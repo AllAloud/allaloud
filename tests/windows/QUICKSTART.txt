@@ -1,7 +1,8 @@
 ALLALOUD - Experimental Windows portable build
 
 Choose ARM64 for Windows 11 on Apple Silicon (Parallels), x64 for an Intel/AMD PC.
-Extract the entire archive to a folder. Keep okur.exe and okur-ui.exe together.
+Extract the entire archive to a folder. Parallels shared Mac folders are
+supported by the launchers; a native Windows folder is preferable for testing. Keep okur.exe and okur-ui.exe together.
 This is an unsigned, non-UIAccess evaluation build, not a production installer.
 It cannot read privileged/UAC/secure desktop surfaces. Do not rely on it as your
 only screen reader. Keep your usual screen reader available and know how to stop it.
