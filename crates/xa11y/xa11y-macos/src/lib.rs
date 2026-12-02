@@ -13,7 +13,7 @@ mod screenshot;
 #[cfg(target_os = "macos")]
 pub use ax::accessibility_grant_instructions;
 #[cfg(target_os = "macos")]
-pub use ax::MacOSProvider;
+pub use ax::{reader_accessibility_trusted, MacOSProvider, ReaderFocus, ReaderSession};
 #[cfg(target_os = "macos")]
 pub use input::MacOSInputProvider;
 #[cfg(target_os = "macos")]

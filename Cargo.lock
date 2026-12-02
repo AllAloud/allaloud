@@ -1241,6 +1241,7 @@ dependencies = [
  "clap",
  "okur-core",
  "okur-linux",
+ "okur-macos",
  "okur-runtime",
  "okur-windows",
  "okur-windows-model",
@@ -1332,6 +1333,18 @@ dependencies = [
  "serde",
  "serde_json",
  "xa11y-core",
+]
+
+[[package]]
+name = "okur-macos"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "okur-core",
+ "okur-model",
+ "okur-runtime",
+ "xa11y-core",
+ "xa11y-macos",
 ]
 
 [[package]]

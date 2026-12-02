@@ -1,5 +1,5 @@
 ## Context
-Initial audit at 19be9d24. Findings F09,F12. Pending approval.
+Initial audit at 19be9d24. Findings F09,F12. Founder authorized this change. See docs/allaloud/macos-foundation.md for implementation and evidence boundaries.
 
 ## Goals / Non-Goals
 Deliver Native macOS vertical slice; no unrelated refactor or unsupported platform claims.

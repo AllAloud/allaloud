@@ -1,0 +1,68 @@
+# AllAloud native macOS pilot — physical acceptance
+
+Experimental, ad-hoc-signed ARM64 console executable. Not notarized and not a
+daily-use screen reader. Do not disable VoiceOver automatically or change
+login items, SIP, Gatekeeper, security policies, or system-wide settings.
+Keep your normal reader available and use a test account and synthetic files.
+If macOS refuses the downloaded executable, use a local source build rather
+than weakening security. Terminal can be operated with VoiceOver.
+
+## Launch and recover
+
+1. Extract the development archive to a local folder. In Terminal, change to
+   that folder. Run `./allaloud doctor`. This only checks existing permissions.
+2. Accessibility permission is required. Input Monitoring preflight is reported
+   separately; the actual session event tap is authoritative. If macOS denies
+   the tap, use System Settings > Privacy & Security > Input Monitoring as
+   needed. Grant only to the executable or launching terminal as macOS requests.
+3. Run `./allaloud run --settings ./pilot-settings`. No start-at-login,
+   persistent service, automatic VoiceOver toggle, or screen recording request.
+4. The pilot command prefix is Control+Command+Shift (all three held).
+   Tab reads current focus, T reads window title, Space interrupts speech,
+   Escape stops AllAloud. Ordinary Tab/Shift+Tab, Command+Tab and all other
+   application shortcuts are passed through. This is a temporary explicit
+   profile, not the complete JAWS-style key map.
+5. Terminal Control+C or TERM is an independent stop. If speech or commands
+   fail, use the regular reader to return to the terminal and stop the
+   foreground process. A disabled event tap is not automatically rearmed.
+6. Restart only after reviewing the cause of any loss of access.
+
+Local source build (Apple Silicon, from the development branch):
+```sh
+cargo build --locked --release -p okur --bin okur
+bash tests/macos/package.sh
+```
+
+## Acceptance protocol (not executed by CI)
+
+Record commit, macOS build, CPU, keyboard layout, VoiceOver state and result.
+Use synthetic data, do not upload actual screen contents or keystrokes.
+Permission denial, silence, unsupported AX attributes, and skipped tests are
+failures or limitations, never passes.
+
+| Test | Expected |
+|---|---|
+| No Accessibility authorization | Doctor reports denial; run exits without hook. |
+| AX allowed, input tap unavailable | Tap creation fails; normal keyboard remains usable. |
+| Start with regular reader available | Focus of a simple control is spoken by AllAloud. |
+| Finder | Move among synthetic files using native keys; focus names/roles follow. |
+| TextEdit | Tab to controls; title and focused edit role are available. Editable text contents and caret navigation are not yet supported. |
+| Application switching | Command+Tab passes unchanged; new app/window focus announced. |
+| Four pilot chords | Focus/title/stop speech/exit; non-pilot chords unaffected. |
+| Checkbox / disabled control | State announced where AX provides it. |
+| Password field | No password value or typed text enters announcements. |
+| Unresponsive app | Reader does not block normal typing; stale focus read disabled after a failed sample. |
+| Tap timeout / permission revocation | Tap stays off or reader exits; keyboard remains available. |
+| VoiceOver fallback | Switch back using ordinary OS controls; no settings altered. |
+| SIGINT / TERM / emergency chord | Reader stops and no hook persists; confirm keyboard works. |
+
+## Current limits
+
+No browser virtual cursor, editable text/caret/selection or typing echo,
+braille, app integration, native GUI, stable signed bundle identity,
+voice enumeration beyond system default, or protected OS surfaces.
+Native control navigation uses the app's own focus behavior (some apps
+and macOS keyboard settings do not put every control in the Tab order).
+Real audio, AX notification coverage, recovery, secure-input behavior,
+and timing are not established until the physical trial. A build or replay
+pass does not constitute native accessibility validation.

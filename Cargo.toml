@@ -7,6 +7,7 @@ members= [
     "crates/okur-windows-model",
     "crates/okur-model",
     "crates/okur-linux",
+    "crates/okur-macos",
     "crates/okur-linux-model",
     "crates/okur-corpus",
     "crates/okur",
@@ -35,6 +36,7 @@ okur-windows = { path = "crates/okur-windows" }
 okur-windows-model = { path = "crates/okur-windows-model" }
 okur-model = { path = "crates/okur-model" }
 okur-linux = { path = "crates/okur-linux" }
+okur-macos = { path = "crates/okur-macos" }
 okur-linux-model = { path = "crates/okur-linux-model" }
 okur-corpus = { path = "crates/okur-corpus" }
 okur-ui-model = { path = "crates/okur-ui-model" }

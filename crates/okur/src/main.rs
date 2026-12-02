@@ -2,8 +2,8 @@
 
 #[tokio::main]
 async fn main() {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     std::process::exit(okur::cli::main().await);
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     std::process::exit(okur::not_on_this_system());
 }

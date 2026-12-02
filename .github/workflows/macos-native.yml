@@ -1,0 +1,79 @@
+name: macOS native foundation (ARM64)
+
+on:
+  push:
+    branches: ['openspec/implement-macos-native-foundation']
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/macos/**'
+      - '.github/workflows/macos-native.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-native-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify ARM64 host and Rust toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install
+          rustc -vV
+          rustc -vV | grep -q 'host: aarch64-apple-darwin'
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Strict macOS adapter and program lint
+        run: cargo clippy --locked -p okur-macos -p okur --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+      - name: Adapter, deterministic focus replay and CLI tests
+        run: cargo test --locked -p okur-macos -p okur -p xa11y-macos --lib
+      - name: Build native development executable
+        run: cargo build --locked --release -p okur --bin okur
+      - name: Package and verify Mach-O
+        run: bash tests/macos/package.sh
+      - name: Noninteractive executable smoke
+        run: |
+          mkdir -p diagnostics
+          target/release/okur --help
+          target/release/okur voices --engine no-speech
+          target/release/okur voices --engine auto
+          # doctor never grants privileges, installs hooks or inspects screen content.
+          set +e
+          target/release/okur doctor > diagnostics/macos-permissions.txt 2>&1
+          status=$?
+          set -e
+          cat diagnostics/macos-permissions.txt
+          case "$status" in
+            0) echo 'AX preflight available; actual session, tap and speech still require a controlled desktop trial.' ;;
+            1) echo 'BLOCKED: AX permission not granted. No live input or AX test attempted.' ;;
+            *) exit "$status" ;;
+          esac
+          echo 'Physical acceptance: NOT RUN (audio, keyboard, VoiceOver fallback, Finder/TextEdit).' >> diagnostics/macos-permissions.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: allaloud-experimental-macos-arm64
+          path: dist/allaloud-macos-arm64.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: allaloud-macos-diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore

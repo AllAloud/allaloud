@@ -19,6 +19,10 @@ use xa11y_core::{
     Toggled,
 };
 
+#[path = "reader.rs"]
+mod reader;
+pub use reader::{reader_accessibility_trusted, ReaderFocus, ReaderSession};
+
 // ── FFI Declarations ──────────────────────────────────────────────────────────
 
 type AXUIElementRef = *const c_void;
