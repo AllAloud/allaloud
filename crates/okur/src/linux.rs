@@ -42,7 +42,7 @@ impl System {
 
     /// A terminate signal, or its terminal closing (a hang-up), stops Okur as Ctrl+C does, so
     /// the desktop's accessibility status is put back.
-    pub fn serve(&mut self, exits: &Exits, _console: bool) {
+    pub fn serve(&mut self, exits: &Exits, _console: bool) -> Result<(), String> {
         use tokio::signal::unix::SignalKind;
         for kind in [SignalKind::terminate(), SignalKind::hangup()] {
             let exit = exits.sender();
@@ -57,6 +57,7 @@ impl System {
                 }
             });
         }
+        Ok(())
     }
 
     /// okur-linux's platform; its event source writing what it read for each event to

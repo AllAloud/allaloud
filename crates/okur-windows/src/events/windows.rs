@@ -10,7 +10,9 @@ use okur_core::AccessibilityEvent;
 use okur_runtime::{EventSink, EventSource, RuntimeError};
 use okur_windows_model::event_trace::{EventConverter, TraceEvent};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// UIA `Document` control type.
 const UIA_DOCUMENT: i32 = 50030;
@@ -48,6 +50,7 @@ fn page_loading(window: ForegroundWindow) -> bool {
 /// (`EVENT_OBJECT_REORDER`), so that only those parts are read again.
 #[derive(Debug, Default)]
 struct ChangedParts {
+    window: Option<ForegroundWindow>,
     objects: Vec<i32>,
     /// More parts changed than are worth reading one by one: the whole page is read.
     whole_page: bool,
@@ -55,6 +58,7 @@ struct ChangedParts {
 
 /// The changes the hook has passed on since the last capture.
 static CHANGED_PARTS: std::sync::Mutex<ChangedParts> = std::sync::Mutex::new(ChangedParts {
+    window: None,
     objects: Vec::new(),
     whole_page: false,
 });
@@ -75,6 +79,13 @@ fn note_page_change(change: crate::event_capture::PageChange) {
         return;
     }
     if let Ok(mut parts) = CHANGED_PARTS.lock() {
+        let window = ForegroundWindow::now();
+        if parts.window != Some(window) {
+            *parts = ChangedParts {
+                window: Some(window),
+                ..ChangedParts::default()
+            };
+        }
         if parts.objects.contains(&change.object) {
             return;
         }
@@ -88,18 +99,24 @@ fn note_page_change(change: crate::event_capture::PageChange) {
 
 /// The parts changed since the last capture, forgotten as they are taken: `None` when the
 /// whole page is to be read (too many parts, or none named).
-fn take_changed_parts() -> Option<Vec<i32>> {
+fn take_changed_parts(window: ForegroundWindow) -> Option<Vec<i32>> {
     let parts = CHANGED_PARTS
         .lock()
         .ok()
         .map(|mut parts| std::mem::take(&mut *parts))?;
-    (!parts.whole_page && !parts.objects.is_empty()).then_some(parts.objects)
+    (parts.window == Some(window) && !parts.whole_page && !parts.objects.is_empty())
+        .then_some(parts.objects)
 }
 
 /// Reads the changed parts of the page in `window` again, through IA2, and sends them together
 /// as [`AccessibilityEvent::PagePartsLoaded`], spliced with one rebuild. False when one cannot be read: the caller reads the
 /// whole page.
-fn read_changed_parts(window: ForegroundWindow, objects: &[i32], sender: &EventSink) -> bool {
+fn read_changed_parts(
+    window: ForegroundWindow,
+    objects: &[i32],
+    sender: &EventSink,
+    current: impl Fn() -> bool,
+) -> bool {
     use windows::Win32::Foundation::HWND;
     let started = std::time::Instant::now();
     let top = HWND(window.0 as *mut core::ffi::c_void);
@@ -118,19 +135,115 @@ fn read_changed_parts(window: ForegroundWindow, objects: &[i32], sender: &EventS
         ms = started.elapsed().as_millis(),
         "page parts read again"
     );
-    if ForegroundWindow::now() != window {
-        tracing::debug!("discarding page parts captured across a foreground change");
+    if !current() {
+        tracing::debug!("discarding superseded page parts");
         return true;
     }
     sender.send(AccessibilityEvent::PagePartsLoaded(parts))
 }
 
-/// The running listener's page worker, for the engine's page requests.
-static PAGE_REQUESTS: std::sync::Mutex<Option<std::sync::mpsc::Sender<PageRequest>>> =
-    std::sync::Mutex::new(None);
+/// One pending capture, plus the one being processed. Requests describe the
+/// current page, not independent commands: a stronger request for that page
+/// covers weaker ones; a new page invalidates all older requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QueuedPage {
+    request: PageRequest,
+    epoch: u64,
+}
 
-/// Asks the page worker for a capture of the window in front now. False when no listener
-/// runs.
+#[derive(Default)]
+struct PendingPage {
+    next: Option<QueuedPage>,
+    window: Option<ForegroundWindow>,
+    epoch: u64,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct PageRequests {
+    state: Mutex<PendingPage>,
+    ready: Condvar,
+}
+
+impl PageRequests {
+    fn send(&self, request: PageRequest) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if state.closed {
+            return false;
+        }
+        let window = request.window();
+        if state.window != Some(window) {
+            state.epoch = state.epoch.wrapping_add(1);
+            state.next = None;
+            state.window = Some(window);
+        }
+        let incoming = QueuedPage {
+            request,
+            epoch: state.epoch,
+        };
+        state.next = Some(match state.next {
+            Some(old) if old.request.strength() > request.strength() => old,
+            _ => incoming,
+        });
+        self.ready.notify_one();
+        true
+    }
+
+    fn observe_window(&self, window: ForegroundWindow) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.window == Some(window) {
+                return;
+            }
+            state.epoch = state.epoch.wrapping_add(1);
+            state.next = None;
+            state.window = Some(window);
+        }
+    }
+
+    fn invalidate(&self, window: ForegroundWindow) {
+        if let Ok(mut state) = self.state.lock() {
+            state.epoch = state.epoch.wrapping_add(1);
+            state.window = Some(window);
+            state.next = None;
+        }
+    }
+
+    fn is_current(&self, job: QueuedPage) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            !state.closed && state.epoch == job.epoch && state.window == Some(job.request.window())
+        })
+    }
+
+    fn recv_timeout(&self, timeout: Duration) -> Result<QueuedPage, RecvTimeoutError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| RecvTimeoutError::Disconnected)?;
+        let (mut state, _) = self
+            .ready
+            .wait_timeout_while(state, timeout, |s| !s.closed && s.next.is_none())
+            .map_err(|_| RecvTimeoutError::Disconnected)?;
+        if state.closed {
+            Err(RecvTimeoutError::Disconnected)
+        } else {
+            state.next.take().ok_or(RecvTimeoutError::Timeout)
+        }
+    }
+
+    fn close(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.closed = true;
+            state.next = None;
+            self.ready.notify_all();
+        }
+    }
+}
+
+static PAGE_REQUESTS: Mutex<Option<Arc<PageRequests>>> = Mutex::new(None);
+
+/// Asks the page worker for a capture of the window in front now.
 fn request_page(request: fn(ForegroundWindow) -> PageRequest) -> bool {
     PAGE_REQUESTS
         .lock()
@@ -138,7 +251,7 @@ fn request_page(request: fn(ForegroundWindow) -> PageRequest) -> bool {
         .and_then(|pages| {
             pages
                 .as_ref()
-                .map(|tx| tx.send(request(ForegroundWindow::now())).is_ok())
+                .map(|tx| tx.send(request(ForegroundWindow::now())))
         })
         .unwrap_or(false)
 }
@@ -175,6 +288,8 @@ impl ForegroundWindow {
 pub struct WindowsAccessibilityEventListener {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    pages: Option<Arc<PageRequests>>,
+    page_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl WindowsAccessibilityEventListener {
@@ -182,6 +297,8 @@ impl WindowsAccessibilityEventListener {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
             thread: None,
+            pages: None,
+            page_thread: None,
         }
     }
 }
@@ -199,7 +316,9 @@ impl EventSource for WindowsAccessibilityEventListener {
         }
         self.stop.store(false, Ordering::Relaxed);
         let stop = Arc::clone(&self.stop);
-        let pages = start_page_worker(sender.clone())?;
+        let (pages, page_thread) = start_page_worker(sender.clone())?;
+        self.pages = Some(pages.clone());
+        self.page_thread = Some(page_thread);
         if let Ok(mut requests) = PAGE_REQUESTS.lock() {
             *requests = Some(pages.clone());
         }
@@ -207,9 +326,10 @@ impl EventSource for WindowsAccessibilityEventListener {
         let thread = std::thread::Builder::new()
             .name("okur-winevents".to_owned())
             .spawn(move || {
-                let mut page: Option<String> = None;
+                let mut page: Option<(ForegroundWindow, String)> = None;
                 let mut converter = EventConverter::default();
                 let changes = sender.clone();
+                let health = sender.clone();
                 let page_changed = move |change: crate::event_capture::PageChange| {
                     note_page_change(change);
                     if change.notify {
@@ -219,10 +339,23 @@ impl EventSource for WindowsAccessibilityEventListener {
                 let sink = move |event: TraceEvent| {
                     deliver(&event, &mut converter, &mut page, &sender, &pages)
                 };
-                let count = run_live(Box::new(sink), Box::new(page_changed), &stop, ready_tx);
+                let count = run_live(
+                    Box::new(sink),
+                    Box::new(page_changed),
+                    &stop,
+                    ready_tx,
+                    health,
+                );
                 tracing::debug!(count, "WinEvent listener stopped");
             })
-            .map_err(|e| RuntimeError::EventSource(e.to_string()))?;
+            .map_err(|e| RuntimeError::EventSource(e.to_string()));
+        let thread = match thread {
+            Ok(thread) => thread,
+            Err(error) => {
+                let _ = self.stop();
+                return Err(error);
+            }
+        };
         self.thread = Some(thread);
         let result = match ready_rx.recv_timeout(std::time::Duration::from_secs(10)) {
             Ok(result) => result.map_err(RuntimeError::EventSource),
@@ -237,11 +370,19 @@ impl EventSource for WindowsAccessibilityEventListener {
     }
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
+        if self.thread.is_none() && self.pages.is_none() && self.page_thread.is_none() {
+            return Ok(());
+        }
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(pages) = self.pages.take() {
+            pages.close();
+        }
         if let Some(thread) = self.thread.take() {
             crate::join_within(thread, std::time::Duration::from_secs(2));
         }
-        // The worker ends with its last sender.
+        if let Some(thread) = self.page_thread.take() {
+            crate::join_within(thread, Duration::from_secs(2));
+        }
         if let Ok(mut requests) = PAGE_REQUESTS.lock() {
             *requests = None;
         }
@@ -252,6 +393,16 @@ impl EventSource for WindowsAccessibilityEventListener {
         self.thread
             .as_ref()
             .is_some_and(|thread| !thread.is_finished())
+            && self
+                .page_thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
+    }
+}
+
+impl Drop for WindowsAccessibilityEventListener {
+    fn drop(&mut self) {
+        let _ = self.stop();
     }
 }
 
@@ -261,10 +412,18 @@ impl EventSource for WindowsAccessibilityEventListener {
 fn deliver(
     event: &TraceEvent,
     converter: &mut EventConverter,
-    page: &mut Option<String>,
+    page: &mut Option<(ForegroundWindow, String)>,
     sender: &EventSink,
-    pages: &std::sync::mpsc::Sender<PageRequest>,
+    pages: &PageRequests,
 ) {
+    let window = ForegroundWindow::now();
+    pages.observe_window(window);
+    if page
+        .as_ref()
+        .is_some_and(|(previous, _)| *previous != window)
+    {
+        *page = None;
+    }
     let events = converter.convert(event);
     if events.is_empty() && okur_windows_model::event_trace::is_focus(event) {
         tracing::debug!(class = ?event.window_class, "focus event without a usable focus chain");
@@ -297,33 +456,41 @@ const REFRESH_MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(3)
 /// 2026-10-19). Any of them reads the page as a refresh would. `Err` when the requests'
 /// sender is gone.
 fn settle(
-    requests: &std::sync::mpsc::Receiver<PageRequest>,
-    quiet: std::time::Duration,
-    max: std::time::Duration,
-) -> Result<Option<PageRequest>, ()> {
-    use std::sync::mpsc::RecvTimeoutError;
-    let first = std::time::Instant::now();
+    requests: &PageRequests,
+    mut job: QueuedPage,
+    quiet: Duration,
+    max: Duration,
+) -> Result<QueuedPage, ()> {
+    let first = Instant::now();
     loop {
         let left = max.saturating_sub(first.elapsed());
         if left.is_zero() {
-            return Ok(None);
+            return Ok(job);
         }
         match requests.recv_timeout(quiet.min(left)) {
-            Ok(PageRequest::Refresh(_)) => {}
-            Ok(other) => {
-                let strongest = requests
-                    .try_iter()
-                    .chain(std::iter::once(other))
-                    .max_by_key(PageRequest::strength);
-                return Ok(strongest);
+            Ok(newer) => {
+                job = newer;
+                if !matches!(job.request, PageRequest::Refresh(_)) {
+                    return Ok(job);
+                }
             }
-            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Timeout) => return Ok(job),
             Err(RecvTimeoutError::Disconnected) => return Err(()),
         }
     }
 }
 
 impl PageRequest {
+    fn window(self) -> ForegroundWindow {
+        match self {
+            Self::Refresh(w)
+            | Self::Refine(w)
+            | Self::Changes(w)
+            | Self::Focus(w)
+            | Self::Load(w) => w,
+        }
+    }
+
     /// Which of two requests serves the other: a focus's capture (quick, then full) serves
     /// every other, the changes at once a refresh and a refinement, a refinement (a full
     /// capture) a refresh.
@@ -339,26 +506,41 @@ impl PageRequest {
 
 fn start_page_worker(
     sender: EventSink,
-) -> Result<std::sync::mpsc::Sender<PageRequest>, RuntimeError> {
-    let (tx, rx) = std::sync::mpsc::channel::<PageRequest>();
-    std::thread::Builder::new()
+) -> Result<(Arc<PageRequests>, std::thread::JoinHandle<()>), RuntimeError> {
+    let tx = Arc::new(PageRequests::default());
+    let rx = tx.clone();
+    let thread = std::thread::Builder::new()
         .name("okur-page-refresh".to_owned())
         .spawn(move || {
-            crate::com::init_mta();
-            while let Ok(mut request) = rx.recv() {
-                if matches!(request, PageRequest::Refresh(_)) {
-                    match settle(&rx, REFRESH_QUIET, REFRESH_MAX_DELAY) {
-                        Ok(Some(other)) => request = other,
-                        Ok(None) => {}
+            let _apartment = match crate::com::Mta::enter() {
+                Ok(apartment) => apartment,
+                Err(error) => {
+                    tracing::error!(%error, "page worker COM initialization failed");
+                    sender.fault("Windows page worker COM");
+                    return;
+                }
+            };
+            loop {
+                let mut job = match rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(job) => job,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                if matches!(job.request, PageRequest::Refresh(_)) {
+                    match settle(&rx, job, REFRESH_QUIET, REFRESH_MAX_DELAY) {
+                        Ok(newer) => job = newer,
                         Err(()) => break,
                     }
                 }
+                let mut request = job.request;
+                let current =
+                    || rx.is_current(job) && ForegroundWindow::now() == job.request.window();
+                if !current() {
+                    continue;
+                }
                 if let PageRequest::Load(window) = request {
                     let started = std::time::Instant::now();
-                    while ForegroundWindow::now() == window
-                        && page_loading(window)
-                        && started.elapsed() < LOAD_MAX
-                    {
+                    while current() && page_loading(window) && started.elapsed() < LOAD_MAX {
                         std::thread::sleep(std::time::Duration::from_millis(100));
                     }
                     tracing::debug!(
@@ -376,7 +558,7 @@ fn start_page_worker(
                 // Each request in a panic guard: a dead page worker would leave pages unread
                 // for the session (performance review 2026-10-24, 5).
                 let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if ForegroundWindow::now() != window {
+                    if !current() {
                         tracing::debug!(
                             ?request,
                             "page request skipped: its window left the front"
@@ -387,13 +569,13 @@ fn start_page_worker(
                     // covers every change noted so far. A focus the buffer lacks is in a part that
                     // changed (WhatsApp's options button, shown with its message's focus): reading
                     // that part takes tens of milliseconds, the whole chat 2 s.
-                    let changed = take_changed_parts();
+                    let changed = take_changed_parts(window);
                     if matches!(
                         request,
                         PageRequest::Refresh(_) | PageRequest::Changes(_) | PageRequest::Focus(_)
                     ) {
                         if let Some(objects) = changed {
-                            if read_changed_parts(window, &objects, &sender) {
+                            if read_changed_parts(window, &objects, &sender, current) {
                                 return;
                             }
                         }
@@ -404,7 +586,7 @@ fn start_page_worker(
                         // Do not discard it on the assumption this capture serves it.
                         match crate::actions::capture_foreground_page_quick() {
                             Ok(root) => {
-                                if ForegroundWindow::now() != window {
+                                if !current() {
                                     tracing::debug!(
                                         "discarding quick page capture after foreground changed"
                                     );
@@ -423,7 +605,7 @@ fn start_page_worker(
                     }
                     match crate::actions::capture_foreground_page() {
                         Ok(root) => {
-                            if ForegroundWindow::now() != window {
+                            if !current() {
                                 tracing::debug!(
                                     "discarding full page capture after foreground changed"
                                 );
@@ -452,15 +634,15 @@ fn start_page_worker(
             }
         })
         .map_err(|e| RuntimeError::EventSource(e.to_string()))?;
-    Ok(tx)
+    Ok((tx, thread))
 }
 
 fn deliver_one(
     event: &TraceEvent,
     converted: AccessibilityEvent,
-    page: &mut Option<String>,
+    page: &mut Option<(ForegroundWindow, String)>,
     sender: &EventSink,
-    pages: &std::sync::mpsc::Sender<PageRequest>,
+    pages: &PageRequests,
 ) {
     match &converted {
         AccessibilityEvent::Focus(focus) => {
@@ -497,9 +679,9 @@ fn deliver_one(
 /// capture as the same page again, keeping the virtual cursor's place.
 fn load_page_if_new(
     event: &TraceEvent,
-    page: &mut Option<String>,
+    page: &mut Option<(ForegroundWindow, String)>,
     sender: &EventSink,
-    pages: &std::sync::mpsc::Sender<PageRequest>,
+    pages: &PageRequests,
 ) {
     let document = event
         .focus_chain
@@ -507,19 +689,29 @@ fn load_page_if_new(
         .find(|n| n.control_type == UIA_DOCUMENT);
     // A page is known by its address (its title can change on it: WhatsApp's counts unread
     // chats), by its title when it has none.
-    let key = document.map(|d| match d.value.as_deref().filter(|url| !url.is_empty()) {
-        Some(url) => url.to_owned(),
-        None => d.name.clone().unwrap_or_default(),
+    let window = ForegroundWindow::now();
+    let key = document.map(|d| {
+        (
+            window,
+            match d.value.as_deref().filter(|url| !url.is_empty()) {
+                Some(url) => url.to_owned(),
+                None => d.name.clone().unwrap_or_default(),
+            },
+        )
     });
     if key == *page {
         return;
     }
     *page = key;
+    pages.invalidate(window);
+    // Changed object IDs from another document must not be spliced into this one.
+    if let Ok(mut parts) = CHANGED_PARTS.lock() {
+        *parts = ChangedParts::default();
+    }
     let title = document.and_then(|d| d.name.clone()).unwrap_or_default();
     // Chromium gives a new page the focus before the page has loaded (GitHub's repository
     // page: 6 lines read of its 596, "Page has 1 Region, 1 heading and 2 links", old-pc,
     // 2026-11-02); the page worker reads it once it has.
-    let window = ForegroundWindow::now();
     let loading = page_loading(window);
     tracing::debug!(%title, loading, "new page focused");
     if loading {
@@ -530,10 +722,13 @@ fn load_page_if_new(
     let started = std::time::Instant::now();
     match crate::actions::capture_foreground_page_quick() {
         Ok(root) => {
+            if ForegroundWindow::now() != window {
+                return;
+            }
             let ms = started.elapsed().as_millis();
             tracing::debug!(%title, ms, "page loaded");
             let _ = sender.send(AccessibilityEvent::DocumentLoaded { title, root });
-            let _ = pages.send(PageRequest::Refine(ForegroundWindow::now()));
+            let _ = pages.send(PageRequest::Refine(window));
         }
         // The page in full through IA2 takes seconds on a big page (3 s on GitHub's): the page
         // worker reads it, and this thread goes on with the focus and the events behind it,
@@ -541,60 +736,126 @@ fn load_page_if_new(
         // after its focus, as a refresh does.
         Err(e) => {
             tracing::debug!("quick page capture failed ({e}); the page worker reads it");
-            let _ = pages.send(PageRequest::Refine(ForegroundWindow::now()));
+            let _ = pages.send(PageRequest::Refine(window));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{settle, ForegroundWindow, PageRequest};
-    use std::time::{Duration, Instant};
-
+    use super::*;
     const WINDOW: ForegroundWindow = ForegroundWindow(1);
 
     #[test]
     fn a_burst_of_refresh_requests_settles_into_one() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        for _ in 0..5 {
-            let _ = tx.send(PageRequest::Refresh(WINDOW));
+        let requests = PageRequests::default();
+        for _ in 0..10_000 {
+            assert!(requests.send(PageRequest::Refresh(WINDOW)));
         }
+        let first = requests.recv_timeout(Duration::ZERO);
+        assert!(first.is_ok());
+        let Ok(first) = first else {
+            return;
+        };
         let started = Instant::now();
         assert_eq!(
-            settle(&rx, Duration::from_millis(20), Duration::from_secs(2)),
-            Ok(None)
+            settle(
+                &requests,
+                first,
+                Duration::from_millis(20),
+                Duration::from_secs(2)
+            ),
+            Ok(first)
         );
-        // The burst was taken, and the wait ended on quiet, long before the limit.
-        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            requests.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Timeout)
+        );
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
-    /// A focus or a refinement asked for while refreshes settle ends the wait and is served
-    /// in their place, the strongest first; none is lost.
     #[test]
     fn another_request_ends_the_wait_and_is_served() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let _ = tx.send(PageRequest::Refresh(WINDOW));
-        let _ = tx.send(PageRequest::Refine(WINDOW));
-        let _ = tx.send(PageRequest::Focus(WINDOW));
-        let _ = tx.send(PageRequest::Refresh(WINDOW));
-        let started = Instant::now();
-        let served = settle(&rx, Duration::from_secs(1), Duration::from_secs(3));
-        assert!(
-            matches!(served, Ok(Some(PageRequest::Focus(_)))),
-            "{served:?}"
+        let requests = PageRequests::default();
+        assert!(requests.send(PageRequest::Refresh(WINDOW)));
+        let first = requests.recv_timeout(Duration::ZERO);
+        assert!(first.is_ok());
+        let Ok(first) = first else {
+            return;
+        };
+        for req in [
+            PageRequest::Refine(WINDOW),
+            PageRequest::Focus(WINDOW),
+            PageRequest::Refresh(WINDOW),
+        ] {
+            assert!(requests.send(req));
+        }
+        let served = settle(
+            &requests,
+            first,
+            Duration::from_secs(1),
+            Duration::from_secs(3),
         );
-        assert!(started.elapsed() < Duration::from_millis(500));
-        assert!(rx.try_recv().is_err());
+        assert!(matches!(
+            served,
+            Ok(QueuedPage {
+                request: PageRequest::Focus(_),
+                ..
+            })
+        ));
+        assert_eq!(
+            requests.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Timeout)
+        );
     }
 
     #[test]
     fn a_closed_request_channel_ends_the_wait() {
-        let (tx, rx) = std::sync::mpsc::channel::<PageRequest>();
-        drop(tx);
+        let requests = PageRequests::default();
+        assert!(requests.send(PageRequest::Refresh(WINDOW)));
+        let first = requests.recv_timeout(Duration::ZERO);
+        assert!(first.is_ok());
+        let Ok(first) = first else {
+            return;
+        };
+        requests.close();
         assert_eq!(
-            settle(&rx, Duration::from_millis(20), Duration::from_secs(2)),
+            settle(
+                &requests,
+                first,
+                Duration::from_millis(20),
+                Duration::from_secs(2)
+            ),
             Err(())
+        );
+        assert!(!requests.send(PageRequest::Focus(WINDOW)));
+    }
+
+    #[test]
+    fn new_window_and_same_window_document_invalidate_inflight_work() {
+        let requests = PageRequests::default();
+        assert!(requests.send(PageRequest::Focus(WINDOW)));
+        let first = requests.recv_timeout(Duration::ZERO);
+        assert!(first.is_ok());
+        let Ok(first) = first else {
+            return;
+        };
+        assert!(requests.is_current(first));
+        let other = ForegroundWindow(2);
+        assert!(requests.send(PageRequest::Refresh(other)));
+        assert!(!requests.is_current(first));
+        let next = requests.recv_timeout(Duration::ZERO);
+        assert!(
+            matches!(next, Ok(QueuedPage { request: PageRequest::Refresh(w), .. }) if w == other)
+        );
+        let Ok(next) = next else {
+            return;
+        };
+        requests.invalidate(other);
+        assert!(!requests.is_current(next));
+        assert_eq!(
+            requests.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Timeout)
         );
     }
 }

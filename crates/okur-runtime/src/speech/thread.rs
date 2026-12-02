@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use okur_core::speech::SpeechOutput;
 
@@ -195,10 +195,43 @@ impl Request {
     }
 }
 
+// This is a fault deadline for native work, not for the duration of audio.
+const SPEECH_WORK_DEADLINE: Duration = Duration::from_secs(15);
+
+struct NativeWork<'a>(&'a Mutex<Option<Instant>>);
+impl<'a> NativeWork<'a> {
+    fn begin(state: &'a Mutex<Option<Instant>>) -> Self {
+        if let Ok(mut since) = state.lock() {
+            *since = Some(Instant::now());
+        }
+        Self(state)
+    }
+}
+impl Drop for NativeWork<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut since) = self.0.lock() {
+            *since = None;
+        }
+    }
+}
+
+fn speech_healthy(healthy: &AtomicBool, busy_since: &Mutex<Option<Instant>>) -> bool {
+    if busy_since
+        .try_lock()
+        .is_ok_and(|since| since.is_some_and(|at| at.elapsed() >= SPEECH_WORK_DEADLINE))
+        && healthy.swap(false, Ordering::AcqRel)
+    {
+        tracing::error!("speech native work exceeded deadline; releasing keyboard");
+    }
+    healthy.load(Ordering::Acquire)
+}
+
 /// A [`TtsManager`] driven from its own thread.
 pub struct SpeechThread {
     requests: SyncSender<Request>,
     healthy: Arc<AtomicBool>,
+    busy_since: Arc<Mutex<Option<Instant>>>,
+    playing: Arc<AtomicBool>,
     startup_name: String,
     tts: Arc<Mutex<TtsManager>>,
     /// Requests sent and not yet carried out: speech asked for is speech going on.
@@ -244,6 +277,10 @@ impl SpeechThread {
         let (made_tx, made_rx) = channel::<Option<String>>();
         let healthy = Arc::new(AtomicBool::new(true));
         let worker_health = healthy.clone();
+        let busy_since = Arc::new(Mutex::new(None));
+        let worker_busy = busy_since.clone();
+        let playing = Arc::new(AtomicBool::new(false));
+        let worker_playing = playing.clone();
         let pending = Arc::new(AtomicUsize::new(0));
         let interruptions = Arc::new(AtomicU64::new(0));
         let worker_interruptions = Arc::clone(&interruptions);
@@ -287,7 +324,7 @@ impl SpeechThread {
                 let mut following = false;
                 let mut idle = 0;
                 while worker_health.load(Ordering::Acquire) {
-                    let next = if following {
+                    let next = if following || worker_playing.load(Ordering::Acquire) {
                         match received.recv_timeout(MARK_POLL) {
                             Ok(request) => Some(request),
                             Err(RecvTimeoutError::Timeout) => None,
@@ -300,6 +337,7 @@ impl SpeechThread {
                         }
                     };
                     if let Some(first) = next {
+                        let _native_work = NativeWork::begin(&worker_busy);
                         // A panic in the synthesizer's work is logged and speech goes on: a dead
                         // speech thread would leave Okur running and silent for the session
                         // (performance review 2026-10-24, 5). Its locks are freed of the panic.
@@ -318,28 +356,40 @@ impl SpeechThread {
                         // Counted out whatever happened in it: a batch that panicked left Okur
                         // speaking forever, its live regions and its exit waiting on it
                         // (performance review 2026-10-25, finding 5).
-                        worker_pending.fetch_sub(count, Ordering::SeqCst);
                         if spoke.is_err() {
                             tracing::error!("speech work panicked; speech goes on");
                             worker_tts.clear_poison();
                             worker_voices.clear_poison();
                             worker_report.clear_poison();
                         }
+                        let speaking = worker_tts.lock().is_ok_and(|tts| tts.is_speaking());
+                        worker_playing.store(speaking, Ordering::Release);
+                        worker_pending.fetch_sub(count, Ordering::SeqCst);
                         idle = 0;
                     }
-                    if following {
+                    if following || worker_playing.load(Ordering::Acquire) {
+                        let _native_work = NativeWork::begin(&worker_busy);
                         let Ok(mut tts) = worker_tts.lock() else {
                             continue;
                         };
-                        match tts.engine.reached() {
-                            Some(mark) => {
-                                idle = 0;
-                                report(&worker_report, mark);
-                            }
-                            None if tts.engine.is_speaking() => idle = 0,
-                            None => {
-                                idle += 1;
-                                following = idle < IDLE_POLLS;
+                        let reached = if following {
+                            tts.engine.reached()
+                        } else {
+                            None
+                        };
+                        let speaking = tts.is_speaking();
+                        worker_playing.store(speaking, Ordering::Release);
+                        if following {
+                            match reached {
+                                Some(mark) => {
+                                    idle = 0;
+                                    report(&worker_report, mark);
+                                }
+                                None if speaking => idle = 0,
+                                None => {
+                                    idle += 1;
+                                    following = idle < IDLE_POLLS;
+                                }
                             }
                         }
                     }
@@ -363,6 +413,8 @@ impl SpeechThread {
         Self {
             requests,
             healthy,
+            busy_since,
+            playing,
             startup_name,
             tts,
             pending,
@@ -394,14 +446,15 @@ impl SpeechThread {
 
     /// Whether startup completed and a live worker still accepts requests.
     pub fn is_healthy(&self) -> bool {
-        self.healthy.load(Ordering::Acquire)
+        speech_healthy(&self.healthy, &self.busy_since)
     }
 
     /// What tells when speech has ended, kept by the host once the engine owns the thread.
     pub fn idle(&self) -> SpeechIdle {
         SpeechIdle {
             healthy: self.healthy.clone(),
-            tts: Arc::clone(&self.tts),
+            busy_since: self.busy_since.clone(),
+            playing: self.playing.clone(),
             pending: Arc::clone(&self.pending),
         }
     }
@@ -412,13 +465,14 @@ impl SpeechThread {
 #[derive(Clone)]
 pub struct SpeechIdle {
     healthy: Arc<AtomicBool>,
-    tts: Arc<Mutex<TtsManager>>,
+    busy_since: Arc<Mutex<Option<Instant>>>,
+    playing: Arc<AtomicBool>,
     pending: Arc<AtomicUsize>,
 }
 
 impl SpeechIdle {
     pub fn is_healthy(&self) -> bool {
-        self.healthy.load(Ordering::Acquire)
+        speech_healthy(&self.healthy, &self.busy_since)
     }
 
     /// Waits until nothing is queued and the synthesizer is silent, at most `limit`: true
@@ -429,11 +483,8 @@ impl SpeechIdle {
             if !self.is_healthy() {
                 return false;
             }
-            let silent = self.pending.load(Ordering::SeqCst) == 0
-                && self
-                    .tts
-                    .try_lock()
-                    .is_ok_and(|tts| !tts.engine.is_speaking());
+            let silent =
+                self.pending.load(Ordering::SeqCst) == 0 && !self.playing.load(Ordering::Acquire);
             if silent {
                 return true;
             }
@@ -818,8 +869,7 @@ impl SpeechOutput for SpeechThread {
     /// Queued speech counts, and so does a synthesizer busy carrying out a request.
     fn is_speaking(&self) -> bool {
         self.is_healthy()
-            && (self.pending.load(Ordering::SeqCst) > 0
-                || self.tts.try_lock().map_or(true, |tts| tts.is_speaking()))
+            && (self.pending.load(Ordering::SeqCst) > 0 || self.playing.load(Ordering::Acquire))
     }
 
     fn voices(&self) -> Vec<String> {
@@ -1401,6 +1451,22 @@ mod panic_tests {
         let made_on = made_on.lock().ok().and_then(|on| on.clone());
         assert_eq!(made_on.as_deref(), Some("okur-speech"));
         assert_eq!(speech.engine_name(), "panicking");
+    }
+
+    #[test]
+    fn a_stalled_speech_operation_is_detected_without_the_provider_lock() {
+        let speech = SpeechThread::start(None, TtsManager::silent);
+        // Inject an expired work timestamp while the provider mutex is held.
+        // No native function can be called by the health or idle check.
+        let Ok(_provider) = speech.tts.lock() else {
+            return;
+        };
+        if let Ok(mut since) = speech.busy_since.lock() {
+            *since = Instant::now().checked_sub(SPEECH_WORK_DEADLINE + Duration::from_secs(1));
+        }
+        assert!(!speech.idle().is_healthy());
+        assert!(!speech.is_healthy());
+        assert!(!speech.idle().wait(Duration::from_secs(1)));
     }
 
     #[test]

@@ -139,6 +139,11 @@ pub fn send(request: Request) -> Result<String, String> {
 
 /// What `okur quit` and `okur-sr.exe --quit` print: whether a copy was asked and agreed.
 pub fn quit_this_desktop() -> Result<String, String> {
+    let desktop = okur_windows::desktop::thread_desktop().unwrap_or_else(|| "Default".into());
+    if instance::signal_stop(&instance::stop_event_name(&desktop)).is_ok() {
+        return Ok("Okur was asked to quit; emergency timeout armed.".into());
+    }
+    // Compatibility with older readers without an emergency event.
     match send(Request::Quit) {
         Ok(reply) if reply == QUITTING => Ok("Okur was asked to quit, and is quitting.".into()),
         Ok(reply) => Err(format!("Okur answered {reply:?}")),
@@ -167,6 +172,12 @@ impl Instances for SystemInstances {
     }
 
     fn ask_to_quit(&mut self) -> Option<u32> {
+        let desktop = okur_windows::desktop::thread_desktop().unwrap_or_else(|| "Default".into());
+        if instance::signal_stop(&instance::stop_event_name(&desktop)).is_ok() {
+            // The old process owns its watchdog. Do not kill a PID obtained from
+            // an untrusted/stale pipe reply when the independent path exists.
+            return None;
+        }
         let pid = send(Request::Status)
             .ok()
             .and_then(|reply| Status::parse(&reply))

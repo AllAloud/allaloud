@@ -27,8 +27,7 @@ mod windows_actions {
     use okur_core::{AccessibilityEvent, TextContext};
     use okur_runtime::EventSink;
     use okur_windows_model::node_ids::{runtime_id, unique_id};
-    use std::sync::mpsc::{channel, Receiver, Sender};
-    use std::sync::Mutex;
+    use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Accessibility::IUIAutomation;
@@ -413,31 +412,43 @@ mod windows_actions {
     pub struct WindowsActions {
         /// The keys, the text reads after them, the caret and page actions: what a key waits
         /// for.
-        requests: Mutex<Sender<Request>>,
+        requests: SyncSender<Request>,
         /// The long reads (the window's text, recognition, the viewer's, the mouse's point,
         /// window and tray lists, drags), on a lane of their own, so that none of them comes
         /// before an edit key's text read (performance review 2026-10-24, 2).
-        bulk: Mutex<Sender<Request>>,
+        bulk: SyncSender<Request>,
+        events: Option<EventSink>,
     }
 
     impl WindowsActions {
         /// `events` receives the text contexts read after edit keys.
         pub fn start(events: Option<EventSink>) -> Self {
-            let (tx, rx) = channel::<Request>();
-            let (bulk_tx, bulk_rx) = channel::<Request>();
+            let (tx, rx) = sync_channel::<Request>(128);
+            let (bulk_tx, bulk_rx) = sync_channel::<Request>(32);
+            let own_events = events.clone();
             let bulk_events = events.clone();
             std::thread::spawn(move || Self::serve(&bulk_rx, bulk_events.as_ref()));
             std::thread::spawn(move || Self::serve(&rx, events.as_ref()));
             Self {
-                requests: Mutex::new(tx),
-                bulk: Mutex::new(bulk_tx),
+                requests: tx,
+                bulk: bulk_tx,
+                events: own_events,
             }
         }
 
         /// One lane of the worker: its requests in order, each in a panic guard, so one that
         /// panics is logged and the lane goes on (performance review 2026-10-24, 5).
         fn serve(rx: &Receiver<Request>, events: Option<&EventSink>) {
-            crate::com::init_mta();
+            let _apartment = match crate::com::Mta::enter() {
+                Ok(apartment) => apartment,
+                Err(error) => {
+                    tracing::error!(%error, "application action worker COM initialization failed");
+                    if let Some(events) = events {
+                        events.fault("Windows action worker COM");
+                    }
+                    return;
+                }
+            };
             // UI Automation's default lets an application take 20 s over an answer, and
             // every read and injected key queued behind it waited (performance review
             // 2026-10-23, P6); 5 s is long enough for a big window's whole tree.
@@ -447,7 +458,7 @@ mod windows_actions {
                 // queued meanwhile only the newest matters, since the engine speaks for
                 // the latest key. Page actions still run, in order.
                 let mut batch = vec![first];
-                batch.extend(rx.try_iter());
+                batch.extend(rx.try_iter().take(127));
                 // The same for the mouse's point, the window's text and a recognition: the
                 // newest answers for all (performance review 2026-10-24, 2).
                 let last = |kind: fn(&Request) -> bool| batch.iter().rposition(kind);
@@ -471,6 +482,9 @@ mod windows_actions {
                     (!coalesced || newest.contains(&Some(i))).then_some(r)
                 });
                 for request in batch {
+                    if events.is_some_and(EventSink::is_closed) {
+                        return;
+                    }
                     let kind = request.kind();
                     // Each sheet place asked for is answered, in turn: the engine pairs the
                     // answers with its asks by their order.
@@ -1130,7 +1144,20 @@ mod windows_actions {
             } else {
                 &self.requests
             };
-            lane.lock().is_ok_and(|tx| tx.send(request).is_ok())
+            if self.events.as_ref().is_some_and(EventSink::is_closed) {
+                return false;
+            }
+            match lane.try_send(request) {
+                Ok(()) => true,
+                Err(_) => {
+                    if let Some(events) = &self.events {
+                        events.fault("Windows application actions");
+                    } else {
+                        tracing::error!("Windows application action queue unavailable");
+                    }
+                    false
+                }
+            }
         }
 
         /// Acts on a page node's live object: by its IA2 uniqueID, or, for a page read through

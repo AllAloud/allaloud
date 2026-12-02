@@ -6,7 +6,6 @@ use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Com::CoUninitialize;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, VIRTUAL_KEY, VK_ADD, VK_BACK, VK_CAPITAL, VK_CLEAR, VK_CONTROL,
@@ -24,6 +23,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 static ACTIVE_CALLBACK: Mutex<Option<HookCallback>> = Mutex::new(None);
 static CONSUMED_KEYS: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static INTERCEPT: AtomicBool = AtomicBool::new(false);
+static EMERGENCY_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Independent emergency path: stop taking new key presses without acquiring
+/// the engine or callback lock. Previously consumed releases remain paired.
+fn disable_interception() {
+    INTERCEPT.store(false, Ordering::Release);
+}
+
+/// Latch for this process lifetime, even if stop is signalled during startup.
+pub fn emergency_disable_interception() {
+    EMERGENCY_REQUESTED.store(true, Ordering::Release);
+    disable_interception();
+}
 
 /// The hook thread's message asking it to install the hook again ([`SLOW_KEY`]).
 const WM_REINSTALL_HOOK: u32 = WM_APP + 1;
@@ -100,6 +113,21 @@ fn modifier_bit(vk: u32) -> u32 {
     }
 }
 
+fn modifiers_in(keys: &HashSet<u32>) -> u32 {
+    keys.iter().fold(0, |bits, &key| bits | modifier_bit(key))
+}
+
+#[cfg(test)]
+#[test]
+fn releasing_one_side_keeps_the_other_modifier_held() {
+    let mut keys = HashSet::from([0xA2, 0xA3, 0xA0]);
+    assert_eq!(modifiers_in(&keys), CTRL_BIT | SHIFT_BIT);
+    keys.remove(&0xA2);
+    assert_eq!(modifiers_in(&keys), CTRL_BIT | SHIFT_BIT);
+    keys.remove(&0xA3);
+    assert_eq!(modifiers_in(&keys), SHIFT_BIT);
+}
+
 pub struct WindowsKeyboardHook {
     running: ArcBool,
     thread_handle: Option<JoinHandle<()>>,
@@ -135,6 +163,11 @@ impl KeyboardHook for WindowsKeyboardHook {
             *consumed = Some(HashSet::new());
         }
 
+        reset_held_state();
+        INTERCEPT.store(true, Ordering::Release);
+        if EMERGENCY_REQUESTED.load(Ordering::Acquire) {
+            disable_interception();
+        }
         self.running.store(true, Ordering::SeqCst);
         let running_clone = self.running.clone();
 
@@ -145,80 +178,100 @@ impl KeyboardHook for WindowsKeyboardHook {
         // hooks that desktop's keys, and the user's Okur the user's. It once attached itself
         // to the desktop named "default", which would have hooked the user's desktop from the
         // secure one (startup-and-secure-screens-proposal.md, §5.1).
-        let handle = thread::spawn(move || {
-            crate::com::init_mta();
+        let handle = thread::Builder::new()
+            .name("okur-keyboard".into())
+            .spawn(move || {
+                let _apartment = match crate::com::Mta::enter() {
+                    Ok(apartment) => apartment,
+                    Err(error) => {
+                        disable_interception();
+                        running_clone.store(false, Ordering::SeqCst);
+                        let _ = init_tx.send(Err(RuntimeError::Hook(error.to_string())));
+                        return;
+                    }
+                };
+                let hook = unsafe {
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0)
+                };
 
-            let hook = unsafe {
-                SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0)
-            };
+                let mut hook_handle = match hook {
+                    Ok(h) => {
+                        // Create the thread's message queue before publishing readiness;
+                        // otherwise an immediate shutdown can lose its WM_QUIT.
+                        let mut msg = MSG::default();
+                        unsafe {
+                            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                        }
+                        let tid = unsafe { GetCurrentThreadId() };
+                        HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
+                        let _ = init_tx.send(Ok(()));
+                        h
+                    }
+                    Err(e) => {
+                        let _ = init_tx.send(Err(RuntimeError::Hook(e.to_string())));
+                        disable_interception();
+                        running_clone.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                };
 
-            let mut hook_handle = match hook {
-                Ok(h) => {
-                    // Create the thread's message queue before publishing readiness;
-                    // otherwise an immediate shutdown can lose its WM_QUIT.
+                tracing::info!("Windows low-level keyboard hook installed successfully");
+
+                // Windows message pump for the hook thread
+                unsafe {
                     let mut msg = MSG::default();
-                    unsafe {
-                        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-                    }
-                    let tid = unsafe { GetCurrentThreadId() };
-                    HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
-                    let _ = init_tx.send(Ok(()));
-                    h
-                }
-                Err(e) => {
-                    let _ = init_tx.send(Err(RuntimeError::Hook(e.to_string())));
-                    running_clone.store(false, Ordering::SeqCst);
-                    return;
-                }
-            };
-
-            tracing::info!("Windows low-level keyboard hook installed successfully");
-
-            // Windows message pump for the hook thread
-            unsafe {
-                let mut msg = MSG::default();
-                while running_clone.load(Ordering::SeqCst) {
-                    let result = GetMessageW(&mut msg, None, 0, 0).0;
-                    if result <= 0 {
-                        if result < 0 {
-                            tracing::error!("keyboard hook message pump failed");
-                        }
-                        break;
-                    }
-                    // A key took the screen reader too long: the hook goes in again, the
-                    // old one out first, in case Windows removed it.
-                    if msg.message == WM_REINSTALL_HOOK {
-                        reset_held_state();
-                        let _ = UnhookWindowsHookEx(hook_handle);
-                        match SetWindowsHookExW(
-                            WH_KEYBOARD_LL,
-                            Some(low_level_keyboard_proc),
-                            None,
-                            0,
-                        ) {
-                            Ok(h) => {
-                                hook_handle = h;
-                                tracing::warn!("keyboard hook installed again after a slow key");
+                    while running_clone.load(Ordering::SeqCst) {
+                        let result = GetMessageW(&mut msg, None, 0, 0).0;
+                        if result <= 0 {
+                            if result < 0 {
+                                tracing::error!("keyboard hook message pump failed");
                             }
-                            Err(e) => {
-                                tracing::error!("keyboard hook not installed again: {e}");
-                                break;
-                            }
+                            break;
                         }
-                        continue;
+                        // A key took the screen reader too long: the hook goes in again, the
+                        // old one out first, in case Windows removed it.
+                        if msg.message == WM_REINSTALL_HOOK {
+                            reset_held_state();
+                            let _ = UnhookWindowsHookEx(hook_handle);
+                            match SetWindowsHookExW(
+                                WH_KEYBOARD_LL,
+                                Some(low_level_keyboard_proc),
+                                None,
+                                0,
+                            ) {
+                                Ok(h) => {
+                                    hook_handle = h;
+                                    tracing::warn!(
+                                        "keyboard hook installed again after a slow key"
+                                    );
+                                }
+                                Err(e) => {
+                                    tracing::error!("keyboard hook not installed again: {e}");
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
                     }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+
+                    let _ = UnhookWindowsHookEx(hook_handle);
+                    HOOK_THREAD_ID.store(0, Ordering::SeqCst);
                 }
 
-                let _ = UnhookWindowsHookEx(hook_handle);
-                HOOK_THREAD_ID.store(0, Ordering::SeqCst);
-                CoUninitialize();
+                disable_interception();
+                running_clone.store(false, Ordering::SeqCst);
+                tracing::info!("Windows low-level keyboard hook uninstalled");
+            });
+        let handle = match handle {
+            Ok(handle) => handle,
+            Err(error) => {
+                disable_interception();
+                let _ = self.stop();
+                return Err(RuntimeError::Hook(error.to_string()));
             }
-
-            running_clone.store(false, Ordering::SeqCst);
-            tracing::info!("Windows low-level keyboard hook uninstalled");
-        });
+        };
 
         self.thread_handle = Some(handle);
         let result = match init_rx.recv_timeout(std::time::Duration::from_secs(5)) {
@@ -238,6 +291,7 @@ impl KeyboardHook for WindowsKeyboardHook {
             return Ok(());
         }
 
+        disable_interception();
         self.running.store(false, Ordering::SeqCst);
 
         let tid = HOOK_THREAD_ID.load(Ordering::SeqCst);
@@ -294,6 +348,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
     })) {
         Ok(result) => result,
         Err(_) => {
+            disable_interception();
             tracing::error!("keyboard callback panicked; stopping hook");
             let tid = HOOK_THREAD_ID.load(Ordering::SeqCst);
             if tid != 0 {
@@ -318,6 +373,17 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
     }
 
     let vk_code = kbd.vkCode;
+    if is_down && !INTERCEPT.load(Ordering::Acquire) {
+        // If a formerly consumed key repeats after fail-open, the application
+        // now sees its down and must also see its eventual release.
+        if let Ok(mut guard) = CONSUMED_KEYS.try_lock() {
+            if let Some(keys) = guard.as_mut() {
+                keys.remove(&vk_code);
+                CONSUMED_MODIFIERS.store(modifiers_in(keys), Ordering::Relaxed);
+            }
+        }
+        return CallNextHookEx(None, ncode, wparam, lparam);
+    }
     // A down event for a key already held is the keyboard's auto-repeat: holding CapsLock
     // as the JAWS key must not count as pressing it twice.
     let mut is_repeat = false;
@@ -336,10 +402,13 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
 
     // If key up was previously consumed on key down, consume key up too
     if is_up {
-        CONSUMED_MODIFIERS.fetch_and(!modifier_bit(vk_code), Ordering::Relaxed);
         if let Ok(mut consumed_guard) = CONSUMED_KEYS.lock() {
             if let Some(ref mut set) = *consumed_guard {
-                if set.remove(&vk_code) {
+                let consumed = set.remove(&vk_code);
+                // Left and right keys can both be held. Releasing one side must
+                // not forget the other side's consumed modifier.
+                CONSUMED_MODIFIERS.store(modifiers_in(set), Ordering::Relaxed);
+                if consumed {
                     return LRESULT(1);
                 }
             }
@@ -429,7 +498,7 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
 
     let mut action = KeyAction::PassThrough;
     let started = std::time::Instant::now();
-    if let Ok(mut cb_guard) = ACTIVE_CALLBACK.lock() {
+    if let Ok(mut cb_guard) = ACTIVE_CALLBACK.try_lock() {
         if let Some(ref mut cb) = *cb_guard {
             action = cb(event);
         }
@@ -447,7 +516,7 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
         }
     }
 
-    if action == KeyAction::Consume {
+    if action == KeyAction::Consume && INTERCEPT.load(Ordering::Acquire) {
         if modifier_bit(vk_code) == 0 {
             let consumed = CONSUMED_MODIFIERS.load(Ordering::Relaxed);
             let seen = |vk: i32, bit: u32| {

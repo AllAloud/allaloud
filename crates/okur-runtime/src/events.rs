@@ -2,7 +2,7 @@
 
 use crate::RuntimeError;
 use okur_core::event::AccessibilityEvent;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -16,10 +16,42 @@ pub struct EventSink {
 enum EventSender {
     Unbounded(UnboundedSender<AccessibilityEvent>),
     Bounded {
-        sender: tokio::sync::mpsc::Sender<AccessibilityEvent>,
+        sender: tokio::sync::mpsc::Sender<QueuedEvent>,
         failed: Arc<AtomicBool>,
+        mouse_shed: Arc<AtomicU64>,
         on_overflow: Arc<dyn Fn() + Send + Sync>,
     },
+}
+
+/// Timestamped envelope is private to live runtime; replay/event contracts are unchanged.
+struct QueuedEvent {
+    event: AccessibilityEvent,
+    queued_at: std::time::Instant,
+}
+
+pub(crate) struct EventReceiver(tokio::sync::mpsc::Receiver<QueuedEvent>);
+
+impl EventReceiver {
+    pub(crate) async fn recv(&mut self) -> Option<AccessibilityEvent> {
+        let item = self.0.recv().await?;
+        tracing::debug!(
+            event = crate::logging::event_kind(&item.event),
+            queue_wait_us = item.queued_at.elapsed().as_micros(),
+            depth = self.0.len(),
+            "runtime event dequeued"
+        );
+        Some(item.event)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(test)]
+    fn try_recv(&mut self) -> Result<AccessibilityEvent, tokio::sync::mpsc::error::TryRecvError> {
+        self.0.try_recv().map(|item| item.event)
+    }
 }
 
 impl std::fmt::Debug for EventSink {
@@ -44,34 +76,56 @@ impl EventSink {
     pub(crate) fn bounded(
         capacity: usize,
         on_overflow: impl Fn() + Send + Sync + 'static,
-    ) -> (Self, tokio::sync::mpsc::Receiver<AccessibilityEvent>) {
+    ) -> (Self, EventReceiver) {
         let (sender, receiver) = tokio::sync::mpsc::channel(capacity);
         (
             Self {
                 sender: EventSender::Bounded {
                     sender,
                     failed: Arc::new(AtomicBool::new(false)),
+                    mouse_shed: Arc::new(AtomicU64::new(0)),
                     on_overflow: Arc::new(on_overflow),
                 },
             },
-            receiver,
+            EventReceiver(receiver),
         )
     }
 
-    /// Passes an event on without blocking its producer. False if the receiver
-    /// has gone or the bounded stream has faulted.
+    /// Passes an event on without blocking its producer. True also means a
+    /// low-priority mouse movement was deliberately shed to protect critical
+    /// capacity. False if the receiver has gone or the stream has faulted.
     pub fn send(&self, event: AccessibilityEvent) -> bool {
         match &self.sender {
             EventSender::Unbounded(sender) => sender.send(event).is_ok(),
             EventSender::Bounded {
                 sender,
                 failed,
+                mouse_shed,
                 on_overflow,
             } => {
                 if failed.load(Ordering::Acquire) {
                     return false;
                 }
-                match sender.try_send(event) {
+                // Mouse position is a replaceable observation, not a keyboard
+                // command or focus transition. Reserve one eighth of the queue
+                // for all other events; no other event class is shed here.
+                let mouse = matches!(event, AccessibilityEvent::MouseMoved { .. });
+                let reserve = (sender.max_capacity() / 8).max(1);
+                if mouse && sender.capacity() <= reserve {
+                    if sender.is_closed() {
+                        return false;
+                    }
+                    let count = mouse_shed.fetch_add(1, Ordering::Relaxed) + 1;
+                    if count.is_power_of_two() {
+                        tracing::warn!(count, "low-priority mouse events shed");
+                    }
+                    return true;
+                }
+                let item = QueuedEvent {
+                    event,
+                    queued_at: std::time::Instant::now(),
+                };
+                match sender.try_send(item) {
                     Ok(()) => {
                         tracing::trace!(
                             depth = sender.max_capacity() - sender.capacity(),
@@ -80,6 +134,13 @@ impl EventSink {
                         true
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) if mouse => {
+                        let count = mouse_shed.fetch_add(1, Ordering::Relaxed) + 1;
+                        if count.is_power_of_two() {
+                            tracing::warn!(count, "low-priority mouse events shed");
+                        }
+                        true
+                    }
                     Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                         if !failed.swap(true, Ordering::AcqRel) {
                             tracing::error!(
@@ -92,6 +153,24 @@ impl EventSink {
                     }
                 }
             }
+        }
+    }
+
+    /// Report loss of a required native processing boundary. The live host
+    /// releases keyboard interception instead of continuing with missing actions.
+    pub fn fault(&self, boundary: &'static str) {
+        if let EventSender::Bounded {
+            failed,
+            on_overflow,
+            ..
+        } = &self.sender
+        {
+            if !failed.swap(true, Ordering::AcqRel) {
+                tracing::error!(boundary, "required native processing boundary failed");
+                on_overflow();
+            }
+        } else {
+            tracing::error!(boundary, "standalone processing boundary failed");
         }
     }
 
@@ -182,6 +261,44 @@ impl EventSource for MockEventSource {
 mod tests {
     use super::*;
     use okur_core::event::{FocusEvent, Role};
+
+    #[tokio::test]
+    async fn a_mouse_storm_reserves_space_for_focus() {
+        let faults = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = faults.clone();
+        let (sink, mut rx) = EventSink::bounded(8, move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        });
+        for _ in 0..10_000 {
+            assert!(sink.send(AccessibilityEvent::MouseMoved { x: 10, y: 20 }));
+        }
+        assert_eq!(rx.len(), 7);
+        let focus = AccessibilityEvent::Focus(FocusEvent::new(Role::Edit));
+        assert!(sink.send(focus.clone()));
+        for _ in 0..7 {
+            assert!(matches!(
+                rx.recv().await,
+                Some(AccessibilityEvent::MouseMoved { .. })
+            ));
+        }
+        assert_eq!(rx.recv().await, Some(focus));
+        assert_eq!(faults.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn native_worker_fault_closes_ingress_once() {
+        let faults = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = faults.clone();
+        let (sink, rx) = EventSink::bounded(2, move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        });
+        sink.fault("synthetic worker");
+        sink.fault("duplicate fault");
+        assert!(sink.is_closed());
+        assert!(!sink.send(AccessibilityEvent::Focus(FocusEvent::new(Role::Edit))));
+        assert_eq!(faults.load(Ordering::SeqCst), 1);
+        assert_eq!(rx.len(), 0);
+    }
 
     #[tokio::test]
     async fn a_saturated_stream_faults_once_without_waiting_or_displacing_events() {

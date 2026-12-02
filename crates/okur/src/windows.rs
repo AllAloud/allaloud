@@ -35,6 +35,7 @@ pub struct System {
     start_options: Option<okur_windows::start_options::RegistryStartOptions>,
     instance_lock: Option<okur_windows::instance::InstanceLock>,
     control: Option<okur_windows::instance::ControlServer>,
+    emergency: Option<okur_windows::instance::EmergencyStop>,
     session_end: Option<okur_windows::process::EndSessionWatcher>,
     /// Told when the exit path is over, for the session's end to let Windows go on.
     ended: Option<std::sync::mpsc::Sender<()>>,
@@ -68,6 +69,7 @@ impl System {
             start_options: Some(start_options),
             instance_lock: Some(instance_lock),
             control: None,
+            emergency: None,
             session_end: None,
             ended: None,
             screen_reader_flag: None,
@@ -76,10 +78,14 @@ impl System {
 
     /// The control pipe, the session's end, the elevation note and the screen-reader flag,
     /// for the run whose exits are `exits`.
-    pub fn serve(&mut self, exits: &Exits, console: bool) {
+    pub fn serve(&mut self, exits: &Exits, console: bool) -> Result<(), String> {
         // The control pipe: `quit` from the installer, `okur quit`, or a copy taking over.
-        let session = okur_windows::desktop::session_id().unwrap_or(0);
-        let desktop = okur_windows::desktop::thread_desktop().unwrap_or_default();
+        let session = okur_windows::desktop::session_id()
+            .ok_or("cannot identify the current Windows session")?;
+        let desktop = okur_windows::desktop::thread_desktop()
+            .filter(|name| !name.is_empty())
+            .ok_or("cannot identify the current Windows desktop")?;
+        self.emergency = Some(serve_emergency(&desktop, &exits.sender())?);
         let status = crate::control::Status::of_this_process(session, &desktop);
         self.control = serve_control(session, &desktop, &status, &exits.sender());
         // Windows ending the session: the window's thread waits, briefly, for the exit path,
@@ -111,6 +117,7 @@ impl System {
         }
         // Applications that adapt to a screen reader know one runs.
         self.screen_reader_flag = Some(okur_windows::process::ScreenReaderFlag::raise());
+        Ok(())
     }
 
     /// Windows' own: the low-level keyboard hook, WinEvents and UI Automation, OneCore's and
@@ -148,6 +155,30 @@ impl System {
             let _ = ended.send(());
         }
     }
+}
+
+/// The former instance may have released its lock just before exiting.
+fn serve_emergency(
+    desktop: &str,
+    exit: &ExitSender,
+) -> Result<okur_windows::instance::EmergencyStop, String> {
+    let name = okur_windows::instance::stop_event_name(desktop);
+    let mut last_error = String::new();
+    for _ in 0..10 {
+        let exit = exit.clone();
+        match okur_windows::instance::EmergencyStop::start(&name, move || {
+            okur_windows::hook::windows::emergency_disable_interception();
+            exit.send(ExitReason::ControlPipe);
+            // Independent of the engine, speech, Tokio and control pipe.
+            std::thread::sleep(std::time::Duration::from_secs(12));
+            okur_windows::process::emergency_terminate_self();
+        }) {
+            Ok(stop) => return Ok(stop),
+            Err(error) => last_error = error,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(last_error)
 }
 
 /// Serves this desktop's control pipe. A copy this one replaced lets the desktop's lock go

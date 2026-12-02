@@ -209,7 +209,13 @@ pub async fn run(config: RunConfig) {
     // Every way out comes here: the runtime takes it from the first.
     let exits = Exits::new();
     // What the system asks to stop Okur by, and tells while it runs.
-    system.serve(&exits, console);
+    if let Err(error) = system.serve(&exits, console) {
+        system.stop();
+        fail(
+            console,
+            &format!("Could not establish safe shutdown: {error}"),
+        );
+    }
     let platform = system.platform(event_trace);
     let config = Config {
         settings,

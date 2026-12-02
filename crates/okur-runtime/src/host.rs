@@ -334,8 +334,8 @@ fn event_kind(event: Option<&AccessibilityEvent>) -> &'static str {
 
 /// Prints utterances from a thread of its own: a console paused in QuickEdit selection
 /// blocks writes, and the event loop must not wait on it.
-fn spawn_console() -> std::sync::mpsc::Sender<String> {
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
+fn spawn_console() -> std::sync::mpsc::SyncSender<String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(256);
     let spawned = std::thread::Builder::new()
         .name("okur-console".to_owned())
         .spawn(move || {
@@ -525,6 +525,12 @@ pub async fn run(
         return Err(RuntimeError::EventSource(
             "Accessibility ingress faulted during startup".into(),
         ));
+    }
+
+    if let Ok(reason) = exit_rx.try_recv() {
+        healthy.store(false, std::sync::atomic::Ordering::Release);
+        let _ = event_listener.stop();
+        return Ok(reason);
     }
 
     // Install low-level keyboard hook
@@ -882,7 +888,7 @@ pub async fn run(
                         .replace('\n', " | ");
                     tracing::debug!(%msg, "spoken for event");
                     if let Some(console) = &console_lines {
-                        let _ = console.send(format!("[Event Spoken] {msg}"));
+                        let _ = console.try_send(format!("[Event Spoken] {msg}"));
                     }
                 }
             }
@@ -989,6 +995,169 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[derive(Clone, Default)]
+    struct TestHook {
+        active: Arc<std::sync::atomic::AtomicBool>,
+        started: Arc<std::sync::atomic::AtomicBool>,
+        callback: Arc<Mutex<Option<crate::HookCallback>>>,
+        fail: bool,
+    }
+
+    impl KeyboardHook for TestHook {
+        fn start(&mut self, callback: crate::HookCallback) -> Result<(), RuntimeError> {
+            use std::sync::atomic::Ordering;
+            self.started.store(true, Ordering::SeqCst);
+            if self.fail {
+                return Err(RuntimeError::Hook(
+                    "synthetic hook initialization failure".into(),
+                ));
+            }
+            if let Ok(mut current) = self.callback.lock() {
+                *current = Some(callback);
+            }
+            self.active.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), RuntimeError> {
+            self.active
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            // Keep a reference to the callback to simulate an in-flight native
+            // callback observing shutdown even after the hook has been removed.
+            Ok(())
+        }
+
+        fn is_active(&self) -> bool {
+            self.active.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    struct NoUi;
+    impl UiSpawner for NoUi {
+        fn spawn(&self, _: &std::path::Path) -> Option<crate::ui_host::UiProcess> {
+            None
+        }
+    }
+
+    fn synthetic_platform(hook: TestHook, source: Box<dyn EventSource>) -> Platform {
+        Platform {
+            keyboard_hook: Box::new(hook),
+            event_source: source,
+            synthesizers: Arc::new(crate::SilentSynthesizers),
+            ui_spawner: Box::new(NoUi),
+            actions: None,
+            clock: None,
+            sounds: None,
+            start_options: None,
+        }
+    }
+
+    fn synthetic_config() -> Config {
+        let mut settings = Settings::default();
+        settings.voice.synthesizer = okur_core::settings::Synthesizer::NoSpeech;
+        Config {
+            layers: SettingsLayers::with_global(&settings),
+            settings,
+            settings_folder: None,
+            first_start: false,
+            speech_log: None,
+            buffer: VirtualBuffer::from_aom(&AomNode::new(0, okur_core::Role::Document)),
+            is_fixture: false,
+            console: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn listener_termination_disables_keyboard_and_exits() {
+        let hook = TestHook::default();
+        let mut source = crate::MockEventSource::new();
+        let platform = synthetic_platform(hook.clone(), Box::new(source.clone()));
+        let inject = async {
+            let ready = tokio::time::timeout(Duration::from_secs(2), async {
+                while !hook.is_active() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await;
+            assert!(ready.is_ok());
+            assert!(source.stop().is_ok());
+        };
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                run(platform, synthetic_config(), Exits::new())
+            ),
+            inject
+        );
+        assert!(
+            matches!(result, Ok(Ok(ExitReason::RuntimeFault))),
+            "{result:?}"
+        );
+        assert!(!hook.is_active());
+        let mut callback = hook.callback.lock().ok();
+        let event = okur_core::input::KeyEvent::new(
+            okur_core::input::Key::Insert,
+            okur_core::input::Modifiers::none(),
+            true,
+        );
+        assert_eq!(
+            callback
+                .as_mut()
+                .and_then(|current| current.as_mut())
+                .map(|callback| callback(event)),
+            Some(KeyAction::PassThrough)
+        );
+    }
+
+    #[tokio::test]
+    async fn hook_initialization_failure_stops_the_started_listener() {
+        let hook = TestHook {
+            fail: true,
+            ..TestHook::default()
+        };
+        let source = crate::MockEventSource::new();
+        let platform = synthetic_platform(hook.clone(), Box::new(source.clone()));
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            run(platform, synthetic_config(), Exits::new()),
+        )
+        .await;
+        assert!(matches!(result, Ok(Err(RuntimeError::Hook(_)))));
+        assert!(!source.is_active());
+        assert!(!hook.is_active());
+    }
+
+    struct FloodSource;
+    impl EventSource for FloodSource {
+        fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
+            for _ in 0..10_000 {
+                let _ = sink.send(AccessibilityEvent::Focus(
+                    okur_core::event::FocusEvent::new(okur_core::Role::Edit),
+                ));
+            }
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        fn is_active(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_event_overflow_never_installs_a_keyboard_hook() {
+        let hook = TestHook::default();
+        let platform = synthetic_platform(hook.clone(), Box::new(FloodSource));
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            run(platform, synthetic_config(), Exits::new()),
+        )
+        .await;
+        assert!(matches!(result, Ok(Err(RuntimeError::EventSource(_)))));
+        assert!(!hook.started.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn page_build_budget_includes_completed_but_unconsumed_results() {
