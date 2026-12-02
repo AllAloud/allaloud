@@ -2899,7 +2899,7 @@ pub fn run_recording(
     page_changes: bool,
     keep_running: impl Fn() -> bool,
 ) -> usize {
-    run_hooks(sink, None, page_changes, keep_running)
+    run_hooks(sink, None, page_changes, None, keep_running)
 }
 
 /// Delivers accessibility events to `sink` as they happen, with the same capture as
@@ -2910,8 +2910,9 @@ pub fn run_live(
     sink: Box<dyn FnMut(TraceEvent)>,
     page_changed: Box<dyn FnMut(PageChange)>,
     stop: &std::sync::atomic::AtomicBool,
+    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> usize {
-    run_hooks(sink, Some(page_changed), false, || {
+    run_hooks(sink, Some(page_changed), false, Some(ready), || {
         !stop.load(std::sync::atomic::Ordering::Relaxed)
     })
 }
@@ -2923,6 +2924,7 @@ fn run_hooks(
     sink: Box<dyn FnMut(TraceEvent)>,
     page_changed: Option<Box<dyn FnMut(PageChange)>>,
     record_page_changes: bool,
+    ready: Option<std::sync::mpsc::SyncSender<Result<(), String>>>,
     keep_running: impl Fn() -> bool,
 ) -> usize {
     let live = page_changed.is_some();
@@ -3080,8 +3082,34 @@ fn run_hooks(
         .is_ok(),
         _ => false,
     };
+    // The live host must not install its keyboard hook when the mandatory
+    // foreground/focus registrations failed. Optional UIA handlers retain their
+    // existing diagnostic behavior; recording semantics are unchanged.
+    let initialized = if let Some(ready) = ready {
+        let foreground = hooks.first().is_some_and(|hook| !hook.is_invalid());
+        let focus = hooks.get(1).is_some_and(|hook| !hook.is_invalid());
+        let required = foreground && (focus || uia_focus_added);
+        if !required {
+            tracing::error!(
+                foreground,
+                focus,
+                uia_focus_added,
+                "required accessibility registrations failed"
+            );
+        }
+        let result = if required {
+            Ok(())
+        } else {
+            Err("Required Windows foreground or focus registration failed".to_owned())
+        };
+        ready.send(result).is_ok() && required && keep_running()
+    } else {
+        true
+    };
     // Where focus is already, as JAWS reads it when it starts: no event will report it.
-    in_turn(record_current_focus);
+    if initialized {
+        in_turn(record_current_focus);
+    }
 
     let mut msg = MSG::default();
     // A trace keeps what happened before it was asked to stop: the events still waiting
@@ -3091,6 +3119,9 @@ fn run_hooks(
     let mut stop_asked: Option<std::time::Instant> = None;
     let mut last_message = std::time::Instant::now();
     loop {
+        if !initialized {
+            break;
+        }
         if !keep_running() {
             if live {
                 break;

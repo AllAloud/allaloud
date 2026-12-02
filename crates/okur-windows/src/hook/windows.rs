@@ -16,9 +16,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SUBTRACT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_APP,
-    WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE,
+    WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 static ACTIVE_CALLBACK: Mutex<Option<HookCallback>> = Mutex::new(None);
@@ -154,6 +154,12 @@ impl KeyboardHook for WindowsKeyboardHook {
 
             let mut hook_handle = match hook {
                 Ok(h) => {
+                    // Create the thread's message queue before publishing readiness;
+                    // otherwise an immediate shutdown can lose its WM_QUIT.
+                    let mut msg = MSG::default();
+                    unsafe {
+                        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                    }
                     let tid = unsafe { GetCurrentThreadId() };
                     HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
                     let _ = init_tx.send(Ok(()));
@@ -171,7 +177,14 @@ impl KeyboardHook for WindowsKeyboardHook {
             // Windows message pump for the hook thread
             unsafe {
                 let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                while running_clone.load(Ordering::SeqCst) {
+                    let result = GetMessageW(&mut msg, None, 0, 0).0;
+                    if result <= 0 {
+                        if result < 0 {
+                            tracing::error!("keyboard hook message pump failed");
+                        }
+                        break;
+                    }
                     // A key took the screen reader too long: the hook goes in again, the
                     // old one out first, in case Windows removed it.
                     if msg.message == WM_REINSTALL_HOOK {
@@ -189,6 +202,7 @@ impl KeyboardHook for WindowsKeyboardHook {
                             }
                             Err(e) => {
                                 tracing::error!("keyboard hook not installed again: {e}");
+                                break;
                             }
                         }
                         continue;
@@ -202,23 +216,25 @@ impl KeyboardHook for WindowsKeyboardHook {
                 CoUninitialize();
             }
 
+            running_clone.store(false, Ordering::SeqCst);
             tracing::info!("Windows low-level keyboard hook uninstalled");
         });
 
-        match init_rx.recv() {
-            Ok(Ok(())) => {
-                self.thread_handle = Some(handle);
-                Ok(())
-            }
-            Ok(Err(e)) => Err(e),
+        self.thread_handle = Some(handle);
+        let result = match init_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(result) => result,
             Err(_) => Err(RuntimeError::Hook(
-                "Failed to initialize hook thread".into(),
+                "Failed to initialize hook thread within five seconds".into(),
             )),
+        };
+        if result.is_err() {
+            let _ = self.stop();
         }
+        result
     }
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
-        if !self.running.load(Ordering::SeqCst) {
+        if !self.running.load(Ordering::SeqCst) && self.thread_handle.is_none() {
             return Ok(());
         }
 
@@ -226,8 +242,9 @@ impl KeyboardHook for WindowsKeyboardHook {
 
         let tid = HOOK_THREAD_ID.load(Ordering::SeqCst);
         if tid != 0 {
-            unsafe {
-                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            // SAFETY: tid is published only after its message queue is created.
+            if let Err(error) = unsafe { PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)) } {
+                tracing::warn!(%error, "keyboard hook quit message failed");
             }
         }
 
@@ -235,10 +252,11 @@ impl KeyboardHook for WindowsKeyboardHook {
             crate::join_within(handle, std::time::Duration::from_secs(2));
         }
 
-        if let Ok(mut cb) = ACTIVE_CALLBACK.lock() {
+        // A stalled callback may still own this mutex after the bounded join.
+        if let Ok(mut cb) = ACTIVE_CALLBACK.try_lock() {
             *cb = None;
         }
-        if let Ok(mut consumed) = CONSUMED_KEYS.lock() {
+        if let Ok(mut consumed) = CONSUMED_KEYS.try_lock() {
             *consumed = None;
         }
 
@@ -247,6 +265,10 @@ impl KeyboardHook for WindowsKeyboardHook {
 
     fn is_active(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+            && self
+                .thread_handle
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
     }
 }
 
@@ -262,10 +284,29 @@ unsafe extern "system" fn low_level_keyboard_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if ncode < 0 {
+    if ncode < 0 || lparam.0 == 0 {
         return CallNextHookEx(None, ncode, wparam, lparam);
     }
+    // Rust unwinding across this system callback is not supported. On a failure
+    // stop interception rather than running an unknown partially mutated hook state.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        handle_keyboard(ncode, wparam, lparam)
+    })) {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::error!("keyboard callback panicked; stopping hook");
+            let tid = HOOK_THREAD_ID.load(Ordering::SeqCst);
+            if tid != 0 {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+            CallNextHookEx(None, ncode, wparam, lparam)
+        }
+    }
+}
 
+unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: the system provides a KBDLLHOOKSTRUCT for a nonnegative hook code.
+    // The callback's pointer is nonnull and only read while the callback is executing.
     let kbd = *(lparam.0 as *const KBDLLHOOKSTRUCT);
     let msg_type = wparam.0 as u32;
 

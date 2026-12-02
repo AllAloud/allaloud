@@ -118,8 +118,11 @@ fn read_changed_parts(window: ForegroundWindow, objects: &[i32], sender: &EventS
         ms = started.elapsed().as_millis(),
         "page parts read again"
     );
-    let _ = sender.send(AccessibilityEvent::PagePartsLoaded(parts));
-    true
+    if ForegroundWindow::now() != window {
+        tracing::debug!("discarding page parts captured across a foreground change");
+        return true;
+    }
+    sender.send(AccessibilityEvent::PagePartsLoaded(parts))
 }
 
 /// The running listener's page worker, for the engine's page requests.
@@ -200,6 +203,7 @@ impl EventSource for WindowsAccessibilityEventListener {
         if let Ok(mut requests) = PAGE_REQUESTS.lock() {
             *requests = Some(pages.clone());
         }
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("okur-winevents".to_owned())
             .spawn(move || {
@@ -215,12 +219,21 @@ impl EventSource for WindowsAccessibilityEventListener {
                 let sink = move |event: TraceEvent| {
                     deliver(&event, &mut converter, &mut page, &sender, &pages)
                 };
-                let count = run_live(Box::new(sink), Box::new(page_changed), &stop);
+                let count = run_live(Box::new(sink), Box::new(page_changed), &stop, ready_tx);
                 tracing::debug!(count, "WinEvent listener stopped");
             })
             .map_err(|e| RuntimeError::EventSource(e.to_string()))?;
         self.thread = Some(thread);
-        Ok(())
+        let result = match ready_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(result) => result.map_err(RuntimeError::EventSource),
+            Err(_) => Err(RuntimeError::EventSource(
+                "Windows event registration did not become ready within ten seconds".into(),
+            )),
+        };
+        if result.is_err() {
+            let _ = self.stop();
+        }
+        result
     }
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
@@ -236,7 +249,9 @@ impl EventSource for WindowsAccessibilityEventListener {
     }
 
     fn is_active(&self) -> bool {
-        self.thread.is_some()
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
     }
 }
 
@@ -340,7 +355,10 @@ fn start_page_worker(
                 }
                 if let PageRequest::Load(window) = request {
                     let started = std::time::Instant::now();
-                    while page_loading(window) && started.elapsed() < LOAD_MAX {
+                    while ForegroundWindow::now() == window
+                        && page_loading(window)
+                        && started.elapsed() < LOAD_MAX
+                    {
                         std::thread::sleep(std::time::Duration::from_millis(100));
                     }
                     tracing::debug!(
@@ -382,10 +400,16 @@ fn start_page_worker(
                     }
                     let started = std::time::Instant::now();
                     if matches!(request, PageRequest::Focus(_)) {
-                        // The full capture below serves every request queued meanwhile.
-                        rx.try_iter().for_each(drop);
+                        // A new request may be for a different foreground window.
+                        // Do not discard it on the assumption this capture serves it.
                         match crate::actions::capture_foreground_page_quick() {
                             Ok(root) => {
+                                if ForegroundWindow::now() != window {
+                                    tracing::debug!(
+                                        "discarding quick page capture after foreground changed"
+                                    );
+                                    return;
+                                }
                                 let title = root.name.clone().unwrap_or_default();
                                 let ms = started.elapsed().as_millis();
                                 tracing::debug!(%title, ms, "page read again for the focus");
@@ -399,6 +423,12 @@ fn start_page_worker(
                     }
                     match crate::actions::capture_foreground_page() {
                         Ok(root) => {
+                            if ForegroundWindow::now() != window {
+                                tracing::debug!(
+                                    "discarding full page capture after foreground changed"
+                                );
+                                return;
+                            }
                             let title = root.name.clone().unwrap_or_default();
                             let ms = started.elapsed().as_millis();
                             match request {

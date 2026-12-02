@@ -223,14 +223,22 @@ pub async fn run(config: RunConfig) {
     };
     let reason = match okur_runtime::host::run(platform, config, exits).await {
         Ok(reason) => reason,
-        Err(e) => fail(console, &format!("Failed to install keyboard hook: {e}")),
+        Err(e) => {
+            tracing::error!(%e, "reader startup failed");
+            system.stop();
+            fail(console, &format!("Failed to start screen reader: {e}"));
+        }
     };
     tracing::debug!(?reason, "the screen reader stopped");
     system.stop();
     if console {
         println!("Okur stopped.");
     }
-    std::process::exit(0);
+    std::process::exit(if reason == okur_runtime::host::ExitReason::RuntimeFault {
+        1
+    } else {
+        0
+    });
 }
 
 #[cfg(test)]
