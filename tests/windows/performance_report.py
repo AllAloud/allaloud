@@ -1,0 +1,47 @@
+"""Summarize synthetic harness measurements, never audible speech timing."""
+import json
+import math
+import sys
+from pathlib import Path
+
+
+def percentile(values, fraction):
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(len(ordered) * fraction) - 1)] if ordered else None
+
+
+def summarize(rows):
+    samples = [row for row in rows if row["name"].startswith("focus-sample-") and row["status"] != "not-reached"]
+    passed = [row for row in samples if row["status"] == "passed"]
+    metrics = [row["metrics"] for row in passed]
+    latencies = [m["command_to_speech_log_ms"] for m in metrics
+                 if m.get("command_to_speech_log_ms") is not None
+                 and m["command_to_speech_log_ms"] >= 0]
+    return {
+        "schema": 1,
+        "workload": "30 paced alternating native button focus transitions",
+        "timing_definition": "harness invocation to first matching speech log wall-clock timestamp; includes process launch; not key capture, dispatch or audible onset",
+        "expected": 30,
+        "attempted": len(samples),
+        "passed": len(passed),
+        "failed": len(samples) - len(passed),
+        "not_reached": 30 - len(samples),
+        "valid_latency_samples": len(latencies),
+        "p50_ms": percentile(latencies, .5),
+        "p95_ms": percentile(latencies, .95),
+        "p99_ms": percentile(latencies, .99),
+        "duplicate_matching_entries_observed": sum(max(0, m.get("matching_entries", 0) - 1) for m in metrics),
+        "peak_sampled_working_set_bytes": max((m["working_set_bytes"] for m in metrics), default=None),
+        "last_sample_cumulative_cpu_seconds": metrics[-1]["cpu_seconds"] if metrics else None,
+        "startup": next((r["metrics"] for r in rows if r["name"] == "reader-startup" and r["status"] == "passed"), None),
+        "limitations": ["No audio onset", "No continuous CPU utilization", "No independent event-loss denominator", "No stress/soak or large-document latency", "No interruption latency"]
+    }
+
+
+if __name__ == "__main__":
+    source, output = map(Path, sys.argv[1:])
+    report = summarize(json.loads(source.read_text(encoding="utf-8-sig")))
+    output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    if report["passed"] != report["expected"] or report["valid_latency_samples"] != report["expected"]:
+        raise SystemExit("Incomplete performance measurement")

@@ -24,8 +24,11 @@ foreach ($name in @('okur','okur-ui','okur-lab')) {
 if ($LASTEXITCODE -ne 0) { throw 'Console executable failed' }
 & target/release/okur.exe voices --engine no-speech
 if ($LASTEXITCODE -ne 0) { throw 'Silent engine failed' }
-New-Item -ItemType Directory -Force dist | Out-Null
-Copy-Item target/release/okur.exe,target/release/okur-ui.exe,LICENSE,NOTICE,README.md,tests/windows/START-ALLALOUD.cmd,tests/windows/STOP-ALLALOUD.cmd,tests/windows/QUICKSTART.txt dist/
-Copy-Item crates/xa11y/LICENSE dist/xa11y-LICENSE
-@{ architecture=$Architecture; pe_machine=$Machine; commit=(git rev-parse HEAD); rust=(rustc "+$env:ALLALOUD_TOOLCHAIN" --version) } | ConvertTo-Json | Set-Content -Encoding utf8 dist/BUILD.json
-Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+$stage = 'dist/portable'
+New-Item -ItemType Directory -Force $stage | Out-Null
+Copy-Item target/release/okur.exe,target/release/okur-ui.exe,LICENSE,NOTICE,README.md,tests/windows/START-ALLALOUD.cmd,tests/windows/STOP-ALLALOUD.cmd,tests/windows/QUICKSTART.txt $stage/
+Copy-Item crates/xa11y/LICENSE "$stage/xa11y-LICENSE"
+@{ architecture=$Architecture; pe_machine=$Machine; commit=(git rev-parse HEAD); rust=(Get-Content -Raw target/release/native-build.json | ConvertFrom-Json).rust } | ConvertTo-Json | Set-Content -Encoding utf8 "$stage/BUILD.json"
+Get-ChildItem $stage -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii "$stage/SHA256SUMS.txt"
+
+Compress-Archive -Path "$stage/*" -DestinationPath "dist/AllAloud-Windows-$Architecture.zip" -Force
