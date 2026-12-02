@@ -1,0 +1,42 @@
+name: Experimental Windows baseline build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baseline-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows x64 baseline
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust
+        run: rustup toolchain install
+      - name: Build upstream console and UI
+        run: cargo build --locked --release --bin okur --bin okur-ui
+      - name: Verify console starts and package experimental binaries
+        shell: pwsh
+        run: |
+          & target/release/okur.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/okur.exe, target/release/okur-ui.exe, LICENSE, NOTICE, README.md dist/
+          if (Test-Path crates/xa11y/LICENSE) { Copy-Item crates/xa11y/LICENSE dist/xa11y-LICENSE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: allaloud-experimental-windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

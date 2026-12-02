@@ -1,4 +1,18 @@
-# Okur
+# AllAloud
+
+**All aloud. All allowed.**
+
+AllAloud is an independent, experimental continuation of [Okur](https://github.com/monatis/okur), an Apache-2.0 screen reader written by M. Yusuf Sarıgöz and contributors. The initial import preserves the upstream Git history, source, reference corpus, license and notices at commit `50fce3817aed72b9178d4a0a3886cf6cef727f90` (2026-11-10).
+
+**Current status: technical feasibility evaluation, not a production release.** We are reproducing the existing Windows and portable-engine baseline before renaming the executable or committing to a broader roadmap. Existing executable names remain `okur` and `okur-ui` during validation. The macOS screen-reader runtime is not yet implemented; an accessibility backend alone is not a complete port.
+
+[Our CI](https://github.com/AllAloud/allaloud/actions/workflows/ci.yml) · [Experimental Windows build workflow](https://github.com/AllAloud/allaloud/actions/workflows/baseline-build.yml) · [License](LICENSE) · [Notices](NOTICE)
+
+The original Okur README follows as upstream documentation. Its reported test and parity figures are historical upstream results, not independently verified AllAloud results.
+
+---
+
+## Upstream documentation: Okur
 
 <img src="packaging/msix/okur-logo.svg" alt="Okur's logo: a white letter O with two amber arcs spreading from it like sound" width="120">
 
