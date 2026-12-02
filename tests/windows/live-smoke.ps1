@@ -47,14 +47,14 @@ try {
     $fixturePath = Join-Path $root 'tests/windows/desktop-fixture.ps1'
     $fixtureProcess = Start-Process powershell.exe -ArgumentList @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $fixturePath + '"')) -PassThru
     Wait-Condition { $fixtureProcess.Refresh(); $fixtureProcess.MainWindowHandle -ne 0 } 'WinForms window'
-    Invoke-Lab front --title 'AllAloud CI Window'
+    Invoke-Lab front 'AllAloud CI Window'
     Start-Sleep -Seconds 1
     Assert-Announcement 'window-title-hotkey' 'AllAloud\s+CI\s+Window' { Invoke-Lab keys --allow powershell --title 'AllAloud CI Window' 'Insert+T' }
     Assert-Announcement 'focused-button' 'Alpha\s+action' { Invoke-Lab keys --allow powershell --title 'AllAloud CI Window' 'Insert+Tab' }
     Assert-Announcement 'tab-navigation' 'Beta\s+action' { Invoke-Lab keys --allow powershell --title 'AllAloud CI Window' 'Tab' }
     Assert-Announcement 'native-dialog' 'Gamma\s+dialog' { Invoke-Lab keys --allow powershell --title 'AllAloud CI Window' 'Enter' }
     Invoke-Lab keys --allow powershell --title 'Gamma dialog' 'Escape'
-    Invoke-Lab front --title 'AllAloud CI Window'
+    Invoke-Lab front 'AllAloud CI Window'
     Assert-Announcement 'edit-focus' 'Delta\s+editor|Delta\s+text' { Invoke-Lab keys --allow powershell --title 'AllAloud CI Window' 'Tab' }
     # Use a local synthetic web page, with no external network or personal data.
     $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe","${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -66,7 +66,7 @@ try {
         $profile = Join-Path $settings 'browser-profile'
         $browserProcess = Start-Process $browser -ArgumentList @('--no-first-run','--no-default-browser-check','--disable-background-networking','--force-renderer-accessibility',('--user-data-dir="' + $profile + '"'),('"' + ([uri]$html).AbsoluteUri + '"')) -PassThru
         $browserName = [IO.Path]::GetFileNameWithoutExtension($browser)
-        Wait-Condition { & $lab front --title 'AllAloud Web CI' 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 'browser window' 25
+        Wait-Condition { & $lab front 'AllAloud Web CI' 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 'browser window' 25
         Start-Sleep -Seconds 3
         Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home'
         Assert-Announcement 'web-heading-navigation' 'Orchard\s+heading|Meadow\s+heading' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'h' }
