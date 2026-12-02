@@ -113,3 +113,93 @@ External blockers: native CI outcomes and manual Office/Explorer/browser,
 coexistence, secure desktop, recovery and multi-instance tests; real
 audio and RSS/CPU measurements. Retain a working alternate reader; do
 not distribute this checkpoint as a safe daily-driver release.
+
+
+## Second implementation batch (38347386 and follow-up)
+
+The first checkpoint 3e4f8ba2 passed full workspace CI (46988585388) and
+OpenSpec CI (46988596869). Native workflow 46988591059 passed x64 live
+accessibility, native builds, ARM64 unit testing, recorded parity and speech
+checks; ARM64 live acceptance timed out waiting for the WinForms fixture
+window before interaction with the reader. This is an unresolved lab blocker,
+not evidence that ARM64 reader interaction passed.
+
+Source changes and regression coverage:
+- Windows instance.rs/control.rs/windows.rs/process.rs: desktop-scoped,
+  session-local named stop event, signal-only client access, dedicated wait
+  thread, latched keyboard pass-through, normal shutdown request followed by
+  self-termination after 12 seconds if the process is still alive. No new
+  global interception chord. Legacy pipe compatibility remains. The new
+  reader refuses startup when its independent stop event cannot be made.
+  Emergency-stop unit tests include a deliberately stalled subprocess.
+  Hard termination can lose unsaved settings, speech or diagnostics; it
+  must not be confused with successful graceful shutdown.
+- hook/windows.rs: left/right modifier tracking, release pairing after
+  pass-through, nonblocking callback lock and emergency latch. Native lost
+  key-up, desktop transitions, concurrent-reader and crash safety remain
+  acceptance cases.
+- events/windows.rs: one pending page capture, coalescing by strength within
+  an epoch; foreground and new-document invalidation, before/after capture
+  checks, explicit worker handle and bounded shutdown. Tests cover 10,000
+  refresh submissions, stale epochs, close and priority.
+- actions.rs: bounded ordinary (128) and bulk (32) queues; overload or
+  disconnect faults live runtime instead of accumulating work.
+- event_capture.rs: live UIA queues capped at 128, critical overflow faults
+  rather than silently evicts, wake messages coalesced, bounded pump batches
+  and WinEvent reentrancy checked; UIA callbacks contain panics. Recording
+  compatibility retains its separate prior policy.
+- com.rs: checked, thread-affine MTA guard balances successful initialization
+  on the changed native workers. Existing other COM sites and native
+  interface ownership still require review.
+- runtime speech/thread.rs: native speaking-status calls on speech worker,
+  cached engine-side state, 15-second native operation deadline. Fault test
+  observes an expired operation while provider lock is held.
+- runtime events.rs/host.rs: monotonic enqueue-to-dequeue wait and depth
+  diagnostics, deliberate low-priority mouse shedding with critical reserve,
+  and explicit worker fault notification. Tests for mouse storm, startup
+  critical flood, listener death and hook initialization failure.
+- runtime settings_file.rs: one pending snapshot per known file/category,
+  one wake slot, generation flush barrier; never waits for queue space.
+  Flush completion is not proof all filesystem writes succeeded. Spawn
+  failure retains old synchronous fallback, later disconnection is logged.
+  Tests cover 20,000 submissions while the writer is paused and normal
+  latest-settings persistence.
+- runtime ui_host.rs: helper request queue 128; fault on saturation or
+  disconnect, bounded close submission/wait. Test covers stalled helper.
+- core retire.rs: queue 16, refused buffer freed on caller. Bounded item
+  count trades memory growth for possible caller latency under overload.
+- runtime logging.rs/host.rs: bounded diagnostic and console queues, raw
+  typed key/text removed from host logs; malformed helper messages omit
+  contents. Other diagnostic paths and speech logs may contain private
+  data, and PRIVACY.md now explicitly states that. No secure-field safety
+  certification.
+
+Verification: 55 portable runtime tests passed, strict core and runtime
+Clippy passed, formatting and strict OpenSpec validation passed. GitHub
+Dependabot API returned zero open alerts at time of query; this is not a
+complete RustSec or transitive advisory scan. cargo-audit/cargo-deny are
+not installed locally. Native validation for 38347386 was dispatched as
+46992283559 and 46992288947; follow-up changes require fresh CI.
+
+Lab handoff: reviewed lab branch 10fb6872, its measurement schema and
+historical x64 results (30/30 navigation, p50 81 ms, p95 122 ms, p99
+132 ms, sampled peak RSS 27.2 MiB, startup 338 ms). These are the lab's
+historical baseline, not a post-stabilization measurement. ARM64 startup
+196 ms but no usable navigation latency because foreground setup failed.
+Keep the lab's speech-log epoch timestamps and readiness markers; the
+new runtime queue_wait_us and depth diagnostics measure only ingress
+waiting. Use synthetic data, preserve both artifact formats. Full
+correlation IDs and audio onset comparison are still absent. No lab or
+macOS agent coordination claim beyond reviewing the lab's branch.
+
+Remaining acceptance: complete source-to-engine focus/document and action
+generation guarantees (including same-window and check/send races);
+heartbeat or independent supervision for every stalled native worker;
+recoverable sustained provider failures without waiting for overflow;
+Linux and OneCore nested queues, native provider cancellation/ownership,
+complete secure-field and diagnostic privacy checks, byte-level memory
+budget and real latency/CPU/RSS/soak results. Native Windows manual
+Office/Explorer/browser, JAWS/NVDA coexistence, desktop/session switches,
+multiple instances, lost modifier releases and emergency recovery are not
+yet signed off. Use a known-good alternative reader for experiments.
+Do not archive the OpenSpec change or merge to main before acceptance.

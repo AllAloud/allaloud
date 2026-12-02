@@ -204,51 +204,57 @@ impl SettingsStore for SettingsFolder {
 /// (performance review 2026-10-25, finding 7).
 #[derive(Clone)]
 pub struct BackgroundStore {
-    writes: std::sync::mpsc::Sender<Write>,
-    /// The folder itself, for the writes the thread could not take (it could not start).
+    wake: std::sync::mpsc::SyncSender<()>,
+    pending: Arc<(Mutex<PendingWrites>, std::sync::Condvar)>,
     folder: SettingsFolder,
+    started: bool,
 }
 
-/// What the writer thread is handed.
+/// All operations carry complete snapshots, so only the latest pending value
+/// of each file is necessary. A generation barrier replaces queued flushes.
 enum Write {
     Layers(SettingsLayers),
     History(okur_core::ui::settings_tree::SavedHistory),
-    /// One of Okur's own files, by its name, written by the job: custom labels, PlaceMarkers,
-    /// Flexible Web and notification rules, which were serialized and written on the
-    /// engine's thread too (performance review 2026-11-02, speech finding 9).
     Own(&'static str, OwnWrite),
-    /// Answered once everything handed before it is written.
-    Flush(std::sync::mpsc::Sender<()>),
 }
 
-/// Writes one of Okur's own files into the folder.
 type OwnWrite = Box<dyn FnOnce(&SettingsFolder) + Send>;
 
-/// How long Okur's exit waits for the settings to be written.
+#[derive(Default)]
+struct PendingWrites {
+    layers: Option<SettingsLayers>,
+    history: Option<okur_core::ui::settings_tree::SavedHistory>,
+    own: HashMap<&'static str, OwnWrite>,
+    submitted: u64,
+    completed: u64,
+}
+
 const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl BackgroundStore {
     pub fn new(folder: SettingsFolder) -> Self {
-        let (writes, waiting) = std::sync::mpsc::channel::<Write>();
+        let (wake, waiting) = std::sync::mpsc::sync_channel::<()>(1);
+        let pending = Arc::new((
+            Mutex::new(PendingWrites::default()),
+            std::sync::Condvar::new(),
+        ));
         let writer = folder.clone();
+        let work = Arc::clone(&pending);
         let started = std::thread::Builder::new()
             .name("okur-settings".into())
             .spawn(move || {
-                while let Ok(first) = waiting.recv() {
-                    let (mut layers, mut history, mut flushes) = (None, None, Vec::new());
-                    let mut own: Vec<(&str, OwnWrite)> = Vec::new();
-                    for write in std::iter::once(first).chain(waiting.try_iter()) {
-                        match write {
-                            Write::Layers(newer) => layers = Some(newer),
-                            Write::History(newer) => history = Some(newer),
-                            // The newest of each file only.
-                            Write::Own(name, job) => {
-                                own.retain(|(waiting, _)| *waiting != name);
-                                own.push((name, job));
-                            }
-                            Write::Flush(done) => flushes.push(done),
-                        }
-                    }
+                while waiting.recv().is_ok() {
+                    let (layers, history, own, generation) = {
+                        let Ok(mut state) = work.0.lock() else {
+                            break;
+                        };
+                        (
+                            state.layers.take(),
+                            state.history.take(),
+                            std::mem::take(&mut state.own),
+                            state.submitted,
+                        )
+                    };
                     if let Some(layers) = layers {
                         writer.save(&layers);
                     }
@@ -258,38 +264,79 @@ impl BackgroundStore {
                     for (_, job) in own {
                         job(&writer);
                     }
-                    for done in flushes {
-                        let _ = done.send(());
+                    if let Ok(mut state) = work.0.lock() {
+                        state.completed = generation;
+                        work.1.notify_all();
                     }
                 }
             });
-        if let Err(e) = started {
-            tracing::warn!(error = %e, "settings writer not started: settings written at once");
+        let started = match started {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, "settings writer not started: settings written at once");
+                false
+            }
+        };
+        Self {
+            wake,
+            pending,
+            folder,
+            started,
         }
-        Self { writes, folder }
     }
 
-    /// Waits up to `wait` for everything handed before to be written: whether it was. Okur's
-    /// exit waits [`FLUSH_WAIT`]; a loaded machine can take longer (a test under the whole
-    /// suite's load read the folder before the write, 2026-11-04).
+    fn submit(&self, write: Write) {
+        if !self.started {
+            match write {
+                Write::Layers(layers) => self.folder.save(&layers),
+                Write::History(history) => self.folder.save_history(&history),
+                Write::Own(_, job) => job(&self.folder),
+            }
+            return;
+        }
+        {
+            let Ok(mut state) = self.pending.0.lock() else {
+                tracing::error!("settings mailbox poisoned");
+                return;
+            };
+            match write {
+                Write::Layers(layers) => state.layers = Some(layers),
+                Write::History(history) => state.history = Some(history),
+                Write::Own(name, job) => {
+                    state.own.insert(name, job);
+                }
+            }
+            state.submitted = state.submitted.saturating_add(1);
+        }
+        // Full means the writer has already been notified. No disk I/O or
+        // waiting for capacity on the engine thread.
+        if matches!(
+            self.wake.try_send(()),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_))
+        ) {
+            tracing::error!("settings writer stopped; latest snapshots not persisted");
+        }
+    }
+
+    /// Waits for the generation submitted at entry. As before, this reports
+    /// writer completion, not the success of every underlying filesystem write.
     pub fn flush_within(&self, wait: std::time::Duration) -> bool {
-        let (done, written) = std::sync::mpsc::channel();
-        match self.writes.send(Write::Flush(done)) {
-            Ok(()) => written.recv_timeout(wait).is_ok(),
-            // No writer thread: everything was written at once.
-            Err(_) => true,
+        if !self.started {
+            return true;
         }
+        let Ok(state) = self.pending.0.lock() else {
+            return false;
+        };
+        let generation = state.submitted;
+        self.pending
+            .1
+            .wait_timeout_while(state, wait, |state| state.completed < generation)
+            .is_ok_and(|(state, _)| state.completed >= generation)
     }
 
-    /// Hands one of Okur's own files to the writer: `value`, written by `write`; at once
-    /// where the writer did not start.
     fn own<T: Send + 'static>(&self, name: &'static str, value: T, write: fn(&SettingsFolder, &T)) {
         let job: OwnWrite = Box::new(move |folder| write(folder, &value));
-        if let Err(std::sync::mpsc::SendError(Write::Own(_, job))) =
-            self.writes.send(Write::Own(name, job))
-        {
-            job(&self.folder);
-        }
+        self.submit(Write::Own(name, job));
     }
 }
 
@@ -335,15 +382,11 @@ impl okur_core::ui::notifications::NotificationRuleStore for BackgroundStore {
 
 impl SettingsStore for BackgroundStore {
     fn save(&self, layers: &SettingsLayers) {
-        if self.writes.send(Write::Layers(layers.clone())).is_err() {
-            self.folder.save(layers);
-        }
+        self.submit(Write::Layers(layers.clone()));
     }
 
     fn save_history(&self, history: &okur_core::ui::settings_tree::SavedHistory) {
-        if self.writes.send(Write::History(history.clone())).is_err() {
-            self.folder.save_history(history);
-        }
+        self.submit(Write::History(history.clone()));
     }
 
     fn flush(&self) {
@@ -720,6 +763,32 @@ mod tests {
         assert!(root.join(LABELS).exists());
         assert_eq!(SettingsFolder::at(&root).load_labels(), empty);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn paused_settings_writer_keeps_only_latest_snapshots() {
+        let (wake, waiting) = std::sync::mpsc::sync_channel(1);
+        let store = BackgroundStore {
+            wake,
+            pending: Arc::new((
+                Mutex::new(PendingWrites::default()),
+                std::sync::Condvar::new(),
+            )),
+            folder: SettingsFolder::at(folder("paused")),
+            started: true,
+        };
+        for _ in 0..10000 {
+            store.save(&SettingsLayers::default());
+            store.own(LABELS, (), |_, _| {});
+        }
+        assert!(waiting.try_recv().is_ok());
+        assert!(waiting.try_recv().is_err());
+        let state = store.pending.0.lock().unwrap();
+        assert!(state.layers.is_some());
+        assert_eq!(state.own.len(), 1);
+        assert_eq!(state.submitted, 20000);
+        drop(state);
+        assert!(!store.flush_within(std::time::Duration::from_millis(1)));
     }
 
     /// The settings handed to the background store are in the files once it is flushed, the

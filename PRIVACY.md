@@ -12,7 +12,11 @@ makes no network connections.
 
 To read your screen, Okur reads the text and controls of the windows you use, through Windows'
 accessibility interfaces, as every screen reader does. What it reads is spoken with the voices
-installed on your computer and is not stored.
+installed on your computer. Diagnostic logs, especially when debug logging or speech logging
+is enabled, may contain screen text, application names, document information and other private
+content. Do not enable detailed diagnostics while entering secrets, and review and redact logs
+before sharing them. Secure-field handling is not yet comprehensively validated in experimental
+AllAloud builds.
 
 Okur keeps on your computer only what you set: its settings, voice profiles, PlaceMarkers and
 the like, in its own folder of your user profile. It also keeps a small log of its own warnings

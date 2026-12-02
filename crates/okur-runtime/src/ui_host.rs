@@ -96,7 +96,8 @@ enum Message {
 }
 
 pub struct ProcessUiHost {
-    messages: mpsc::Sender<Message>,
+    messages: mpsc::SyncSender<Message>,
+    events: EventSink,
 }
 
 /// The windows `okur-ui` shows: its dialogs and wizards by id, oldest first, and whether the
@@ -153,15 +154,31 @@ impl OpenWindows {
 /// Ends `okur-ui` as Okur exits, from outside the engine that owns the host.
 #[derive(Clone)]
 pub struct UiCloser {
-    messages: mpsc::Sender<Message>,
+    messages: mpsc::SyncSender<Message>,
 }
 
 impl UiCloser {
     /// Closes `okur-ui`'s input, so that it exits, and waits up to `wait` for it to go.
     pub fn close(&self, wait: Duration) {
         let (done_tx, done_rx) = mpsc::channel();
-        if self.messages.send(Message::Close(done_tx)).is_ok() {
-            let _ = done_rx.recv_timeout(wait);
+        let until = std::time::Instant::now() + wait;
+        let mut request = Message::Close(done_tx);
+        loop {
+            match self.messages.try_send(request) {
+                Ok(()) => {
+                    let _ = done_rx
+                        .recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
+                    return;
+                }
+                Err(mpsc::TrySendError::Full(message)) if std::time::Instant::now() < until => {
+                    request = message;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => {
+                    tracing::warn!("helper UI close could not be queued before exit");
+                    return;
+                }
+            }
         }
     }
 }
@@ -174,7 +191,8 @@ impl ProcessUiHost {
             tracing::warn!(?program, "okur-ui not found: Okur's windows will not show");
             return None;
         }
-        let (messages, received) = mpsc::channel::<Message>();
+        let (messages, received) = mpsc::sync_channel::<Message>(128);
+        let host_events = events.clone();
         let open = Arc::new(Mutex::new(OpenWindows::default()));
         std::thread::Builder::new()
             .name("okur-ui writer".to_owned())
@@ -224,7 +242,10 @@ impl ProcessUiHost {
                 }
             })
             .ok()?;
-        Some(Self { messages })
+        Some(Self {
+            messages,
+            events: host_events,
+        })
     }
 
     /// What ends `okur-ui` as Okur exits.
@@ -237,7 +258,9 @@ impl ProcessUiHost {
 
 impl UiHost for ProcessUiHost {
     fn send(&self, message: ToUi) {
-        let _ = self.messages.send(Message::Send(message));
+        if self.messages.try_send(Message::Send(message)).is_err() {
+            self.events.fault("helper UI request queue unavailable");
+        }
     }
 }
 
@@ -271,7 +294,7 @@ impl Running {
             .spawn(move || {
                 for line in BufReader::new(error).lines() {
                     let Ok(line) = line else { break };
-                    tracing::warn!(%line, "okur-ui error output");
+                    tracing::warn!(bytes = line.len(), "okur-ui error output (content omitted)");
                 }
             });
         let events = events.clone();
@@ -288,8 +311,8 @@ impl Running {
                             }
                             events.send(AccessibilityEvent::Ui(message));
                         }
-                        Err(e) => {
-                            tracing::warn!(%line, error = %e, "unreadable okur-ui message")
+                        Err(_) => {
+                            tracing::warn!("unreadable okur-ui message (content omitted)")
                         }
                     }
                 }
@@ -345,6 +368,26 @@ mod tests {
                 keys: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn stalled_helper_queue_reports_fault_without_blocking() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let faults = Arc::new(AtomicUsize::new(0));
+        let count = faults.clone();
+        let (events, _received) = EventSink::bounded(8, move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        let (messages, waiting) = mpsc::sync_channel(2);
+        let host = ProcessUiHost { messages, events };
+        host.send(dialog(1));
+        host.send(dialog(2));
+        host.send(dialog(3));
+        assert_eq!(faults.load(Ordering::Relaxed), 1);
+        assert!(waiting.try_recv().is_ok());
+        assert!(waiting.try_recv().is_ok());
+        assert!(waiting.try_recv().is_err());
+        host.closer().close(Duration::from_millis(1));
     }
 
     /// The windows okur-ui leaves as it exits are reported closed, the newest first; those

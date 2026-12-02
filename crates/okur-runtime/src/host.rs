@@ -554,7 +554,7 @@ pub async fn run(
             }
             let action =
                 busy_key_action(&event, OKUR_KEYS.load(std::sync::atomic::Ordering::Relaxed));
-            tracing::warn!(key = ?event.key, ?action, "engine busy: key not handled");
+            tracing::warn!(?action, "engine busy: key not handled");
             return action;
         };
         {
@@ -573,7 +573,6 @@ pub async fn run(
             let held = started.elapsed();
             if waited > SLOW_ENGINE || held > SLOW_ENGINE {
                 tracing::warn!(
-                    key = ?event.key,
                     waited_ms = waited.as_millis(),
                     held_ms = held.as_millis(),
                     "slow key handling"
@@ -581,8 +580,6 @@ pub async fn run(
             }
             if event.is_down {
                 tracing::debug!(
-                    key = ?event.key,
-                    text = ?event.text,
                     ctrl = event.modifiers.ctrl,
                     shift = event.modifiers.shift,
                     alt = event.modifiers.alt,
