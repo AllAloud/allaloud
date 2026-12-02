@@ -1,0 +1,35 @@
+schema: spec-driven
+
+context: |
+  AllAloud is an independent Apache-2.0 continuation of Okur, an experimental
+  Rust screen reader. Preserve upstream attribution and evidence. Windows x64
+  and ARM64 are the current native baseline; Linux is experimental and macOS
+  has an AX backend but no reader runtime. Familiar JAWS-style interaction is
+  a compatibility goal, not a claim of full JAWS functionality.
+  Basic accessibility must work offline; no mandatory AI or network service.
+  AGENTS.md is normative; historical upstream plans are reference material.
+  English artifacts. Use evidence tiers from docs/allaloud/audit.md.
+
+rules:
+  proposal:
+    - State scope, non-goals, accessibility implications, provenance, risks and dependencies.
+  specs:
+    - Use SHALL/MUST and observable WHEN/THEN scenarios.
+    - Separate current capabilities from future requirements; name test and evidence tier.
+    - Include keyboard, speech, recovery and privacy consequences when relevant.
+  design:
+    - Identify platform boundaries, failure modes, licensing and measurable performance budgets.
+    - Prefer small native vertical slices over speculative rewrites.
+  tasks:
+    - Include explicit test commands, diagnostics, manual gates and rollback.
+    - Never mark an unrun test or blocked task complete.
+operations:
+  apply:
+    guidance:
+      - Prefix implementation commits with the change ID in brackets.
+      - Preserve corpus and generated baselines; keep reference and implementation commits separate.
+      - Run applicable existing quality gates and strict OpenSpec validation.
+  archive:
+    guidance:
+      - Record tested commit, OS, architecture, evidence tier, failures and manual signoff.
+      - Archive only after acceptance; do not silently waive failed gates.

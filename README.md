@@ -8,6 +8,8 @@ AllAloud is an independent, experimental continuation of [Okur](https://github.c
 
 [Our CI](https://github.com/AllAloud/allaloud/actions/workflows/ci.yml) · [Experimental Windows build workflow](https://github.com/AllAloud/allaloud/actions/workflows/baseline-build.yml) · [License](LICENSE) · [Notices](NOTICE)
 
+[Technical audit](docs/allaloud/audit.md) · [Validation](docs/allaloud/validation.md) · [Roadmap](docs/allaloud/roadmap.md) · [OpenSpec](openspec/)
+
 The original Okur README follows as upstream documentation. Its reported test and parity figures are historical upstream results, not independently verified AllAloud results.
 
 ---
