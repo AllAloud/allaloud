@@ -223,3 +223,112 @@ merge or archive either change prematurely.
 No native code or reference corpus was changed by this lab work. Native Windows
 builds and fixture builds run on hosted runners; local temporary PowerShell
 parser and metadata lock resolution are bounded and removed after use.
+
+## Fourth iteration evidence — 46991810117, 2aa4eb60
+
+The scoped SearchHost remediation allowed real ARM64 accessibility tests:
+https://github.com/AllAloud/allaloud/actions/runs/46991810117.
+Cross-platform CI 46991809384 completed successfully. Both native workspace
+test jobs, both native builds, both parity jobs, both portable package jobs,
+both SAPI jobs and the harness/report generation executed. The consolidated
+report correctly failed the incomplete mandatory acceptance.
+
+| Capability | x64 | ARM64 |
+|---|---|---|
+| Notepad, Settings, own UI dialogs, notifications | passed | passed |
+| Forms typing, live region and return to browse (both browsers) | passed | passed |
+| Native editing, lists, menus and grid navigation | passed | passed |
+| Recovery and Alt+Tab application switching | passed | passed |
+| Forced crash and keyboard pass-through | passed; restart focus refused | passed; restart focus refused |
+| Laptop profile | passed | initial title stale |
+| Generic named region at Medium verbosity | failed: fixture expectation inconsistent with setting | same |
+| Tree child | failed despite fixture selection | failed despite fixture selection |
+| Slider | focus passed, first value change unspoken | earlier title setup failed |
+| Explorer | selection passed, title stale | selection passed, title stale |
+| Large document | commands sent before virtual buffer loaded | same |
+| Electron/Tauri | fixture build/install failed | fixture build/install failed |
+| SAPI file render and queued replacement | passed | passed |
+| Default endpoint and active audible interruption | blocked | blocked |
+
+Independent paced timing (not audible onset):
+
+| Metric | x64 | ARM64 |
+|---|---:|---:|
+| Successful / intended focus samples | 30/30 | 22/30 |
+| Fixture GotFocus callback to speech log p50/p95/p99 (ms) | 51/76/88 | 52/93/125 |
+| Harness command to speech log p50/p95/p99 (ms) | 67/91/102 | 70/139/143 |
+| Duplicate matching log entries | 0 | 0 |
+| Peak sampled working set | 28254208 B | 38014976 B |
+| Average sampled CPU, one core | 8.67% | 11.20% |
+| Hook observed after launch | 269 ms | 1130 ms |
+| Storm ordered fixture focus events | 200/200 | 200/200 |
+| Storm matching speech entries (observational) | 94 | 90 |
+
+ARM64 paced sample 22 was refused by the native guard when WindowsTerminal
+hosting wsl.exe took foreground. This is not an input-delivery failure of
+the screen reader; the native guard prevented unintended input. New pre-input
+remediation handles only recognized WSL windows in the same hosted session,
+with no retry of partially injected chords. Unknown focus changes still fail.
+A sample with in-action remediation is excluded from latency denominators.
+
+### Resolved fixture/harness causes (changes awaiting native CI)
+- Snapshot proves Cedar landmark is an explicitly named IA2 region. Medium
+  WebVerbosity intentionally suppresses generic regions (settings.rs).
+  Keep default Medium navigation and add explicit High verbosity suites
+  on both browsers and architectures, requiring Cedar, Juniper, main and
+  backward region navigation. No production default was changed.
+- Large document capture was still running when the first keys were issued.
+  Actual debug records show NativeControl pass-through; page loaded about
+  five seconds later (capture itself 1952/2293 ms). Wait for both page worker
+  readiness and engine's two-heading summary, then exercise the documented
+  first/last heading commands ten times each, retaining all individual failures.
+- Crash restart launched a replacement console reader, stealing foreground.
+  Reacquire the synthetic fixture before testing the replacement reader.
+  Initial native title and Explorer title tests now require real navigation
+  to synchronize focus; still require exact title independently. Prior
+  stale-title evidence is retained below.
+- Electron 45 npm package no longer installs binary through npm lifecycle
+  scripts. Explicitly run its official locked install script, which verifies
+  archive checksums, and still verify the PE machine. Capture build errors
+  into diagnostics. Tauri 2.9's semver range admitted incompatible 2.12
+  runtime with 2.9 Wry; update the synthetic fixture only to coherent locked
+  Tauri 2.13.0 / runtime 2.13.0 / runtime-wry 2.13.0 / build 2.8.0.
+  Neither fixture version changes production dependencies.
+
+### Runtime agent handoff: concrete regressions to resolve
+Do not fix these by removing the mandatory lab checks. Source ownership:
+the stabilization agent is concurrently editing event_capture.rs,
+events/windows.rs and runtime ingress; no overlapping production edits
+are made here.
+
+1. **Value change incorrectly coalesced.** x64 Desktop journal shows Eta
+   slider value 1 at 23:16:13.081Z after Right. Debug shows focus at
+   23:16:12.938, Right passed through at 23:16:13.057, value_change read
+   at 23:16:13.158, then "focus echo not read event=value_change" at
+   23:16:13.163. The 300 ms SeenFocus identity-only FOCUS_ECHO filter
+   drops a genuine changed value. Compare actual value/state rather than
+   identity alone (or narrowly exempt value-changing controls), retain
+   the deduplication baseline and test both immediate and paced changes.
+   Lab now checks delivery and subsequent controls even if speech fails.
+2. **WinForms TreeView child not announced.** Both architectures have
+   independent selection of Titan child; the x64 trace log shows a
+   focus WinEvent id_object=-4 id_child=2 at 23:16:34.271 followed by
+   role=Tree name=Planet tree at 23:16:34.316. Selection is then dropped
+   as a focus echo. UIA focus returns the container; inspect the MSAA
+   child object and provider selection, prefer a verified TreeItem
+   with the correct identity without interpreting an unrelated child.
+   Lab now retains a post-failure native focus probe and UIA snapshot.
+3. **Stale window title.** Explorer's Insert+T spoke the reader console
+   path, even though foreground title matched the synthetic folder;
+   its subsequent Items View focus and selection were announced.
+   ARM64 startup Desktop/Profile similarly spoke Desktop 1 before the
+   first target focus was synchronized. Investigate current foreground
+   generation and title on command, not just last native focus state.
+   Retain early-transition test evidence and verify title after real
+   input synchronization. The stabilization agent's existing generation
+   work may address part of this; confirm against integrated native CI.
+
+This fourth iteration deliberately separates host/harness fixes from product
+regressions, and retains previous failing artifacts for comparison. The
+full lab remains unaccepted pending the new CI outcomes, runtime fixes
+and authorized local audible/Office/coexistence checks.

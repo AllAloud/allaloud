@@ -30,19 +30,20 @@ function Get-LabForeground {
 function Invoke-LabDesktopPreflight([string]$DiagnosticFile) {
     $foreground = Get-LabForeground
     $action = 'observe'
-    $eligible = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:PROCESSOR_ARCHITECTURE -eq 'ARM64'
+    $eligible = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+    $armImage = $env:PROCESSOR_ARCHITECTURE -eq 'ARM64'
     if ($eligible -and $foreground.session -eq (Get-Process -Id $PID).SessionId) {
         $handle = [IntPtr]$foreground.handle
         # Known runner-images #14069 and #14264, not a general window-closing utility.
-        if ($foreground.title -eq 'Microsoft account' -and $foreground.process -in @('WWAHost','ApplicationFrameHost')) {
+        if ($armImage -and $foreground.title -eq 'Microsoft account' -and $foreground.process -in @('WWAHost','ApplicationFrameHost')) {
             $action = 'close-known-privacy-popup'
             if ($foreground.process -eq 'WWAHost') {
                 Stop-Process -Id $foreground.pid -Force -ErrorAction Stop
             } else {
                 [void][AllAloudLabForeground]::PostMessage($handle,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
             }
-        } elseif (($foreground.process -eq 'StartMenuExperienceHost' -and $foreground.title -in @('Start','')) -or
-                  ($foreground.process -eq 'SearchHost' -and $foreground.title -eq 'Search')) {
+        } elseif ($armImage -and (($foreground.process -eq 'StartMenuExperienceHost' -and $foreground.title -in @('Start','')) -or
+                  ($foreground.process -eq 'SearchHost' -and $foreground.title -eq 'Search'))) {
             $action = 'dismiss-known-start-or-search'
             # Real Escape to the exactly identified foreground shell window.
             # Posting WM_KEYDOWN did not dismiss these XAML surfaces reliably.
@@ -55,10 +56,10 @@ function Invoke-LabDesktopPreflight([string]$DiagnosticFile) {
                     $action += '-minimize'
                 }
             }
-        } elseif ($foreground.process -eq 'WindowsTerminal' -and $foreground.title -match '^(?:[A-Z]:\\Windows\\system32\\)?wsl\.exe$') {
+        } elseif ($foreground.process -in @('WindowsTerminal','wsl') -and $foreground.title -match '^(?:[A-Z]:\\Windows\\system32\\)?wsl\.exe$') {
             $action = 'minimize-known-wsl-prompt'
             [void][AllAloudLabForeground]::ShowWindowAsync($handle,6)
-        } elseif ($foreground.process -eq 'SystemPropertiesPerformance' -and $foreground.title -in @('System Properties','Performance Options')) {
+        } elseif ($armImage -and $foreground.process -eq 'SystemPropertiesPerformance' -and $foreground.title -in @('System Properties','Performance Options')) {
             $action = 'close-known-runner-settings-popup'
             [void][AllAloudLabForeground]::PostMessage($handle,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
         }
@@ -66,4 +67,5 @@ function Invoke-LabDesktopPreflight([string]$DiagnosticFile) {
     @{time=[DateTimeOffset]::UtcNow.ToString('o'); eligible=$eligible; action=$action; foreground=$foreground} |
         ConvertTo-Json -Compress -Depth 4 | Add-Content -Encoding utf8 $DiagnosticFile
     if ($action -ne 'observe') { Start-Sleep -Milliseconds 300 }
+    return $action
 }

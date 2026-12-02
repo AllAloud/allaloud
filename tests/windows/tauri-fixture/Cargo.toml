@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [build-dependencies]
-tauri-build = "=2.5.3"
+tauri-build = "=2.8.0"
 
 [dependencies]
-tauri = "=2.9.5"
+tauri = "=2.13.0"

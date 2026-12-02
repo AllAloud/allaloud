@@ -318,6 +318,16 @@ jobs:
             target: x86_64-pc-windows-msvc
             machine: 34404
             suite: EdgeModes
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: ChromeLandmarks
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: EdgeLandmarks
           - arch: arm64
             runner: windows-11-vs2026-arm
             target: aarch64-pc-windows-msvc
@@ -338,6 +348,16 @@ jobs:
             target: aarch64-pc-windows-msvc
             machine: 43620
             suite: EdgeModes
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: ChromeLandmarks
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: EdgeLandmarks
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4

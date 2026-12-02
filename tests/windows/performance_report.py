@@ -15,13 +15,15 @@ def summarize(rows):
     passed = [row for row in samples if row["status"] == "passed"]
     metrics = [row["metrics"] for row in passed]
     latencies = [m["command_to_speech_log_ms"] for m in metrics
-                 if m.get("command_to_speech_log_ms") is not None
+                 if not m.get("runner_repair_during_action")
+                 and m.get("command_to_speech_log_ms") is not None
                  and m["command_to_speech_log_ms"] >= 0]
     interval_ms = (metrics[-1]["elapsed_ms"] - metrics[0]["elapsed_ms"]
                    if len(metrics) > 1 and all("elapsed_ms" in m for m in metrics) else 0)
     cpu_delta = metrics[-1]["cpu_seconds"] - metrics[0]["cpu_seconds"] if len(metrics) > 1 else 0
     focus_latencies = [m["fixture_focus_to_speech_log_ms"] for m in metrics
-                       if m.get("fixture_focus_to_speech_log_ms") is not None
+                       if not m.get("runner_repair_during_action")
+                       and m.get("fixture_focus_to_speech_log_ms") is not None
                        and m["fixture_focus_to_speech_log_ms"] >= 0]
     return {
         "schema": 1,
@@ -33,6 +35,7 @@ def summarize(rows):
         "failed": len(samples) - len(passed),
         "not_reached": 30 - len(samples),
         "valid_latency_samples": len(latencies),
+        "samples_interrupted_by_runner_repair": sum(bool(m.get("runner_repair_during_action")) for m in metrics),
         "p50_ms": percentile(latencies, .5),
         "p95_ms": percentile(latencies, .95),
         "p99_ms": percentile(latencies, .99),

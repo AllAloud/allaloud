@@ -34,3 +34,16 @@ class ReportTests(unittest.TestCase):
         timing = summarize(rows)["independent_fixture_focus_timing"]
         self.assertEqual(timing["valid_samples"], 1)
         self.assertEqual(timing["p95_ms"], 8)
+
+
+    def test_runner_intervention_does_not_become_latency(self):
+        rows = [{"name":"focus-sample-000","status":"passed",
+                 "metrics":{"command_to_speech_log_ms":3000,
+                            "fixture_focus_to_speech_log_ms":40,
+                            "runner_repair_during_action":True,
+                            "working_set_bytes":100,"cpu_seconds":1}}]
+        report = summarize(rows)
+        self.assertEqual(report["passed"],1)
+        self.assertEqual(report["valid_latency_samples"],0)
+        self.assertEqual(report["samples_interrupted_by_runner_repair"],1)
+        self.assertEqual(report["independent_fixture_focus_timing"]["valid_samples"],0)

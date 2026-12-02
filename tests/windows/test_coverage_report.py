@@ -21,3 +21,15 @@ class CoverageReportTests(unittest.TestCase):
             path.write_text(json.dumps([{"name": "a", "status": "passed"},
                                        {"name": "b", "status": "failed"}]))
             self.assertEqual(summarize(root, {})["suites"][0]["status"], "failed")
+
+
+    def test_framework_build_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "framework-x64-Tauri/Tauri-build/build-results.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"status":"failed","phase":"dependency-install"}))
+            row = next(r for r in summarize(root,{})["suites"]
+                       if r["suite"]=="Tauri" and r["arch"]=="x64")
+            self.assertEqual(row["status"],"failed")
+            self.assertEqual(row["scenarios"][0]["phase"],"dependency-install")

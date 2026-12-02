@@ -10,7 +10,7 @@ SUITES = {
     "desktop-applications": ["Notepad", "Explorer", "Settings"],
     "desktop-reader": ["Profiles", "OwnUi"],
     "desktop-recovery": ["Recovery", "Switch", "Crash"],
-    "browser": ["Chrome", "Edge", "ChromeModes", "EdgeModes"],
+    "browser": ["Chrome", "Edge", "ChromeModes", "EdgeModes", "ChromeLandmarks", "EdgeLandmarks"],
     "performance": ["Performance", "Storm", "LargeDocument"],
     "framework": ["Electron", "Tauri"],
 }
@@ -36,6 +36,14 @@ def summarize(root, needs):
     for arch, suite, path in expected_reports():
         full = root / path
         if not full.is_file():
+            if suite in ("Electron", "Tauri"):
+                build = full.parent.parent / f"{suite}-build/build-results.json"
+                if build.is_file():
+                    data = json.loads(build.read_text(encoding="utf-8-sig"))
+                    if data.get("status") == "failed":
+                        entries.append({"arch": arch, "suite": suite, "status": "failed",
+                                        "counts": {"failed": 1}, "scenarios": [data]})
+                        continue
             entries.append({"arch": arch, "suite": suite, "status": "not-reached",
                             "detail": "Expected diagnostic report absent", "scenarios": []})
             continue

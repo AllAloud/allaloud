@@ -3,12 +3,21 @@ param([Parameter(Mandatory)][ValidateSet('Electron','Tauri')][string]$Framework,
 $ErrorActionPreference='Stop'
 $diag=(New-Item -ItemType Directory -Force "diagnostics/$Framework-build").FullName
 $root=(Get-Location).Path
+$phase='dependency-install'
+try {
 $fixtureDir=Join-Path $root "tests/windows/$($Framework.ToLowerInvariant())-fixture"
 if ($Framework -eq 'Electron') {
     Push-Location $fixtureDir
     try {
         npm ci --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw 'Electron fixture dependency installation failed' }
+        # Electron 45 moved binary installation out of npm's lifecycle scripts.
+        # Explicitly install the selected native architecture, with the locked
+        # npm package's official archive checksums.
+        $env:ELECTRON_INSTALL_ARCH=if ($Machine -eq 43620) { 'arm64' } else { 'x64' }
+        $env:ELECTRON_INSTALL_PLATFORM='win32'
+        node node_modules/electron/install.js
+        if ($LASTEXITCODE -ne 0) { throw 'Electron native distribution installation failed' }
         $exe=Join-Path $fixtureDir 'node_modules/electron/dist/electron.exe'
     } finally { Pop-Location }
 } else {
@@ -22,6 +31,7 @@ if ($Framework -eq 'Electron') {
     if ($LASTEXITCODE -ne 0) { throw 'Native Tauri fixture build failed' }
     $exe=Join-Path $env:CARGO_TARGET_DIR 'release/allaloud-tauri-fixture.exe'
 }
+$phase='native-PE-verification'
 # Verify actual machine, not just target selection or emulator behavior.
 $r=[IO.BinaryReader]::new([IO.File]::OpenRead($exe))
 try {
@@ -32,4 +42,9 @@ try {
 } finally { $r.Dispose() }
 @{framework=$Framework;machine=$Machine;exe=(Split-Path $exe -Leaf);sha256=(Get-FileHash $exe -Algorithm SHA256).Hash;status='passed'} |
     ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $diag 'build-results.json')
+} catch {
+    @{framework=$Framework;machine=$Machine;status='failed';phase=$phase;detail=$_.Exception.Message} |
+        ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $diag 'build-results.json')
+    throw
+}
 & "$PSScriptRoot/live-smoke.ps1" -Suite $Framework -FixtureExecutable $exe
