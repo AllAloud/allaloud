@@ -1389,6 +1389,49 @@ pub fn focus_event_from_trace(event: &TraceEvent) -> Option<okur_core::FocusEven
             .grid_row_count
             .and_then(|count| usize::try_from(count).ok());
     }
+    // WinForms TreeView may keep UIA focus on the container while a WinEvent
+    // identifies a named outline item. Only use a real MSAA child role/name;
+    // never infer an item from a numeric child ID or unrelated UIA focus.
+    const MSAA_OUTLINEITEM: i32 = 0x24;
+    if focus.role == okur_core::Role::Tree
+        && event.event == "focus"
+        && event.id_object == OBJID_CLIENT
+        && event.id_child > 0
+        && event.window_class.as_deref().is_some_and(|class| {
+            class.starts_with("WindowsForms") && class.contains(".SysTreeView32.")
+        })
+    {
+        if let Some(object) = event.object.as_ref().filter(|object| {
+            object.role == Some(MSAA_OUTLINEITEM)
+                && object
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| !name.trim().is_empty())
+        }) {
+            focus.container_role = Some(okur_core::Role::Tree);
+            focus.container_name = focus.name.take();
+            focus.role = okur_core::Role::TreeItem;
+            focus.name = object.name.clone();
+            focus.value = None;
+            focus.text = None;
+            focus.item_index = None;
+            focus.item_count = None;
+            focus.tree_level = None;
+            focus.child_count = None;
+            focus.item_parent = None;
+            focus.states = okur_core::aom::NodeStates::default();
+            focus.states.selected = Some(object.states & 0x2 != 0);
+            focus.states.focused = object.states & 0x4 != 0;
+            focus.states.disabled = object.states & 0x1 != 0;
+            focus.states.expanded = if object.states & 0x200 != 0 {
+                Some(true)
+            } else if object.states & 0x400 != 0 {
+                Some(false)
+            } else {
+                None
+            };
+        }
+    }
     Some(focus)
 }
 
