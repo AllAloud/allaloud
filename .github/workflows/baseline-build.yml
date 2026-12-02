@@ -31,7 +31,7 @@ permissions:
 
 concurrency:
   group: baseline-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 env:
   CARGO_INCREMENTAL: 0
@@ -147,6 +147,7 @@ jobs:
           name: native-binaries-${{ matrix.arch }}
           path: target/release
       - name: Verify same-commit native binaries
+        id: verify
         shell: pwsh
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - name: Recorded parity
@@ -188,9 +189,22 @@ jobs:
           name: native-binaries-${{ matrix.arch }}
           path: target/release
       - name: Verify same-commit native binaries
+        id: verify
         shell: pwsh
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - run: ./tests/windows/live-smoke.ps1 -Suite Desktop
+      - name: Native editing, menus, lists, trees and grids
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Advanced
+      - name: Recovery after application closure
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Recovery
+      - name: Notepad
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Notepad
+      - name: File Explorer
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Explorer
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -199,7 +213,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   browser:
-    name: Live browser (${{ matrix.arch }})
+    name: Live browser (${{ matrix.arch }}, ${{ matrix.suite }})
     needs: build
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -211,10 +225,42 @@ jobs:
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             machine: 34404
+            suite: Chrome
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: Edge
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: ChromeModes
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: EdgeModes
           - arch: arm64
             runner: windows-11-vs2026-arm
             target: aarch64-pc-windows-msvc
             machine: 43620
+            suite: Chrome
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: Edge
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: ChromeModes
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: EdgeModes
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
@@ -225,17 +271,15 @@ jobs:
           name: native-binaries-${{ matrix.arch }}
           path: target/release
       - name: Verify same-commit native binaries
+        id: verify
         shell: pwsh
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
-      - name: Chrome
-        run: ./tests/windows/live-smoke.ps1 -Suite Chrome
-      - name: Edge
-        if: always() && !cancelled()
-        run: ./tests/windows/live-smoke.ps1 -Suite Edge
+      - name: Synthetic browser interaction
+        run: ./tests/windows/live-smoke.ps1 -Suite ${{ matrix.suite }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: browser-${{ matrix.arch }}
+          name: browser-${{ matrix.arch }}-${{ matrix.suite }}
           path: diagnostics/
           if-no-files-found: error
           retention-days: 14
@@ -266,6 +310,7 @@ jobs:
           name: native-binaries-${{ matrix.arch }}
           path: target/release
       - name: Verify same-commit native binaries
+        id: verify
         shell: pwsh
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - run: ./tests/windows/speech-smoke.ps1
@@ -303,10 +348,17 @@ jobs:
           name: native-binaries-${{ matrix.arch }}
           path: target/release
       - name: Verify same-commit native binaries
+        id: verify
         shell: pwsh
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - run: python -m unittest discover -s tests/windows -p test_performance_report.py
       - run: ./tests/windows/live-smoke.ps1 -Suite Performance
+      - name: Rapid focus workload and recovery
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Storm
+      - name: Large document navigation
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite LargeDocument
       - name: Aggregate timing measurements
         if: always() && !cancelled()
         run: python tests/windows/performance_report.py diagnostics/Performance/live-results.json diagnostics/performance.json
@@ -344,6 +396,7 @@ jobs:
           name: native-binaries-${{ matrix.arch }}
           path: target/release
       - name: Verify same-commit native binaries
+        id: verify
         shell: pwsh
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - run: ./tests/windows/package.ps1 -Machine ${{ matrix.machine }} -Architecture ${{ matrix.arch }}
@@ -351,7 +404,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: allaloud-experimental-windows-${{ matrix.arch }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v4

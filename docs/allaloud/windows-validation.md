@@ -87,3 +87,63 @@ and recovery after a disposable app closes. Audio onset/quality and braille
 require real equipment and consent. Record passed/failed/blocked/not-tested,
 reproduction, expected/actual, recovery outcome; redact logs before sharing.
 No JAWS proprietary scripts or binaries are collected.
+
+### Hosted acceptance evidence — run 46986980018 (47d80113)
+See [run](https://github.com/AllAloud/allaloud/actions/runs/46986980018).
+Both native builds, recorded parity, SAPI synthesis, ZIP extraction and
+local/spaced/loopback SMB UNC launch/stop checks passed. ARM64 workspace
+tests passed. The initial x64 live desktop passed title, focus, tab, dialog,
+edit, checkbox focus and checked state; the next Tab reached the slider
+instead of the unselected lone radio. Both Chrome and Edge passed seven of
+eight original expanded assertions: headings, links, buttons, tables, lists,
+forms and checkbox; the landmark check expected the label of a main region,
+while actual speech was "main region". The engine's main-region formatting
+intentionally omits the name; a separate named ARIA region now tests the
+name, with a distinct main-region assertion. A selected two-option native
+radio group now tests actual focus and changing selection. No previous
+baseline assertion is removed.
+
+ARM64 native fixture stdout confirmed ARM64 STA, PID and shown window handle
+66366; process diagnostics confirmed the title. The remaining failure was
+foreground acquisition, also seen in both browsers. The speech log announced
+the Microsoft account privacy dialog; shutdown succeeded independently.
+The runner-image issues [14069](https://github.com/actions/runner-images/issues/14069)
+and [14264](https://github.com/actions/runner-images/issues/14264) describe
+related hosted desktop interference. The new preflight records foreground
+identity and attempts to dismiss only known interfering windows on disposable
+GitHub-hosted ARM64 runners; it changes no registry or security policy, and
+the real foreground and speech assertions remain mandatory. This remedy
+is not yet validated. Unknown windows are not dismissed.
+
+x64 paced navigation: 30/30, p50 81 ms, p95 122 ms, p99 132 ms, zero observed
+duplicate matches, peak sampled working set 27.2 MiB, launch to observed hook
+338 ms. ARM64 launch to hook observed 196 ms in performance job, but all 30
+navigation samples were not reached, so no ARM64 latency percentile is valid.
+
+### Expanded suite acceptance matrix
+These are observed first-run results, not claims about the subsequent code.
+| Capability | x64 | ARM64 | Follow-up |
+|---|---|---|---|
+| Native build / parity / SAPI / ZIP checks | pass | pass | independent stages |
+| Basic desktop / checkbox | pass | blocked by foreground | preflight pending |
+| Radio / slider / multiline | radio failed; others not reached | blocked | revised fixture pending |
+| Chrome + Edge basic navigation | 7/8 each | blocked by foreground | named region + main check pending |
+| Graceful stop | pass | pass | independently executed |
+| Paced focus workload | 30/30 | not reached | repeat; CPU interval sampling added |
+| Menus / text navigation / selection / list / tree / grid | untested | untested | Advanced synthetic suite added |
+| Explorer / Notepad | untested | untested | isolated temporary document suites added |
+| Browser focus/browse / dynamic ARIA | untested | untested | ChromeModes/EdgeModes added |
+| Application close/reopen | untested | untested | Recovery added |
+| 200 rapid keys / 5000 paragraphs | untested | untested | Storm/LargeDocument added |
+| Default endpoint speech onset | untested | untested | separate conditional endpoint probe added |
+| Typing echo, actual app switching, Windows Settings, voice/settings UI, profiles | untested | untested | further deterministic work |
+| Crash/restart and actual speech interruption | untested | untested | runtime agent coordination required |
+| Electron / Tauri | untested | untested | fixture feasibility still open |
+| Licensed JAWS/Office, physical audio, braille | local only | local only | authorized local checklist |
+
+Keep timing interfaces additive: current epoch speech-log timestamps and
+runtime debug marker remain unchanged. Proposed future monotonic event IDs
+must link input, native focus, enqueue, dispatch, interruption and completion;
+the runtime agent owns changes to that contract. The storm count is observed
+speech, not proof of missed native events. The endpoint probe measures
+system-mix onset, not actual audible speech or process-specific rendering.
