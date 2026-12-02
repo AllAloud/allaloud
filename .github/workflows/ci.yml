@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-24.04]
     # The engine and the accessibility types must build and pass everywhere. The macOS and
     # Linux ports themselves are not built here yet; until they are, this job reports
     # without failing the workflow.
@@ -95,6 +95,14 @@ jobs:
           "Testing: $($crates -join ', ')"
           cargo test @packages
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install Linux native UI and input build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libglib2.0-dev libxkbcommon-dev libdbus-1-dev libatspi2.0-dev libx11-dev libxtst-dev pkg-config
+          pkg-config --atleast-version=4.12 gtk4
+          pkg-config --atleast-version=2.66 gobject-2.0
       # Whether the whole workspace builds here: the Windows driver is gated at its root
       # (crate-structure-proposal step 4.6), the programs say they run on Windows, and the
       # lab's neutral commands build everywhere. It shows a break the tests above cannot.
