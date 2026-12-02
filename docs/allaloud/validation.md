@@ -17,7 +17,7 @@ JAWS parity (Ia2): 12818/13414 steps match exactly; 392 accepted divergences not
 ```
 95.56% history (596 mismatches), 92.63% spoken (993 mismatches). 392 exclusions
 are separately reported. These are independently inspected CI executions, not a
-new local replay or percentage of functionality. No local expensive build triggered.
+new local replay or percentage of functionality. A separate local replay attempt is documented below.
 
 x64 interactive session 2: window-title-hotkey, focused-button, tab-navigation,
 native-dialog, edit-focus, web-heading-navigation passed; web-link-navigation
@@ -50,3 +50,11 @@ cause. Both changes require native CI rerun; no PowerShell on aiserver.
 Added an independently triggered OpenSpec validation workflow pinned to 1.13.0.
 No functional tests were removed; independent shutdown and staged artifact
 architecture remain pending under establish-windows-validation-lab.
+
+## Local independent replay attempt
+
+`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2 timeout 50s cargo run --locked --bin okur-lab -- parity`
+on 31d9d7a7: exit 124 while compiling crates, before replay executed.
+No independent local parity result; do not count this as a passing run.
+Disk remained 10 GB free and target approximately 1.1 GB. Use same-SHA
+hosted replay or a separately budgeted server run for completion.
