@@ -18,6 +18,42 @@ $lab = 'target/release/okur-lab.exe'
 $results = [Collections.Generic.List[object]]::new()
 $results.Add(@{name='sapi-file-render';status='passed';bytes=(Get-Item $wav).Length})
 try {
+    function Render-Queue([string]$Name,[bool]$Purge) {
+        $file = Join-Path $diag "$Name.wav"
+        $v = New-Object -ComObject SAPI.SpVoice
+        $out = New-Object -ComObject SAPI.SpFileStream
+        $paused = $false
+        try {
+            $out.Open($file,3,$false)
+            $v.AudioOutputStream = $out
+            if ($Purge) {
+                $v.Pause()
+                $paused = $true
+                [void]$v.Speak(('Long synthetic queued sentence. ' * 100),1)
+                # SPF_ASYNC | SPF_PURGEBEFORESPEAK, while playback is still paused.
+                [void]$v.Speak('Replacement utterance.',3)
+                $v.Resume()
+                $paused = $false
+                if (!$v.WaitUntilDone(15000)) { throw 'Replacement synthesis did not complete' }
+            } else { [void]$v.Speak('Replacement utterance.') }
+        } finally {
+            if ($paused) { $v.Resume() }
+            $out.Close()
+        }
+        (Get-Item $file).Length
+    }
+    $short = Render-Queue 'sapi-short-reference' $false
+    $purged = Render-Queue 'sapi-queue-purge' $true
+    if ($short -le 44 -or $purged -le 44 -or [math]::Abs($short-$purged) -gt [math]::Max(4096,$short*0.1)) {
+        throw "SAPI queued purge output differs from replacement-only reference: $short vs $purged"
+    }
+    $results.Add(@{name='sapi-queued-purge';status='passed';reference_bytes=$short;purged_bytes=$purged;detail='Paused queued speech replaced before rendering; not active audible interruption'})
+} catch {
+    $results.Add(@{name='sapi-queued-purge';status='failed';detail=$_.Exception.Message})
+    ConvertTo-Json -InputObject @($results.ToArray()) -Depth 5 | Set-Content -Encoding utf8 (Join-Path $diag 'speech-results.json')
+    throw
+}
+try {
     $probe = & $lab wait-silence --onset-ms 600 --quiet-ms 200 --max-ms 1500 2>&1
     $code = $LASTEXITCODE
     $probe | Out-File (Join-Path $diag 'audio-endpoint-probe.txt')
@@ -47,5 +83,15 @@ try {
     $results.Add(@{name='default-audio-endpoint';status='failed';detail=$_.Exception.Message})
     throw
 } finally {
+    if (@($results | Where-Object { $_.name -eq 'default-audio-endpoint' -and $_.status -eq 'blocked' }).Count) {
+        $results.Add(@{name='active-audible-interruption';status='blocked';detail='No attributable audio endpoint activity; physical onset not measured'})
+    } else {
+        $results.Add(@{name='active-audible-interruption';status='not-tested';detail='System mix peak alone cannot identify replacement utterance'})
+    }
     ConvertTo-Json -InputObject @($results.ToArray()) -Depth 5 | Set-Content -Encoding utf8 (Join-Path $diag 'speech-results.json')
 }
+
+# A recognized missing endpoint is an explicitly reported capability block, not
+# a failed mandatory SAPI-file-render gate. PowerShell otherwise returns the
+# native probe's stale exit status to Actions.
+exit 0

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AllAloud Tauri Fixture",
+  "version": "0.1.0",
+  "identifier": "org.allaloud.testfixture",
+  "build": {"frontendDist":"web"},
+  "app": {"windows":[{"label":"main","title":"AllAloud Tauri CI","width":720,"height":540}],"security":{"csp":"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"}},
+  "bundle":{"active":false,"icon":["icons/icon.ico"]}
+}

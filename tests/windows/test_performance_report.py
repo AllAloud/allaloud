@@ -24,3 +24,13 @@ class ReportTests(unittest.TestCase):
     def test_empty_result(self):
         self.assertEqual(summarize([])["not_reached"], 30)
         self.assertIsNone(summarize([])["p50_ms"])
+
+    def test_independent_focus_timing_denominator(self):
+        rows = [{"name": "focus-sample-000", "status": "passed",
+                 "metrics": {"command_to_speech_log_ms": 20,
+                             "fixture_focus_to_speech_log_ms": 8,
+                             "matching_entries": 1, "working_set_bytes": 10,
+                             "cpu_seconds": .1}}]
+        timing = summarize(rows)["independent_fixture_focus_timing"]
+        self.assertEqual(timing["valid_samples"], 1)
+        self.assertEqual(timing["p95_ms"], 8)

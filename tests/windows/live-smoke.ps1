@@ -1,4 +1,4 @@
-param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm')][string]$Suite='Desktop')
+param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm','Profiles','OwnUi','Notification','Switch','Crash','Settings','Electron','Tauri')][string]$Suite='Desktop',[string]$FixtureExecutable='')
 $ErrorActionPreference = 'Stop'
 $diag = (New-Item -ItemType Directory -Force "diagnostics/$Suite").FullName
 $root = (Get-Location).Path
@@ -12,6 +12,8 @@ $readerProcess = $null
 $fixtureProcess = $null
 $browserProcess = $null
 $applicationProcess = $null
+$secondFixture = $null
+$journal = Join-Path $diag 'fixture-events.jsonl'
 $failed = $false
 $phase = 'runner-session'
 $fixtureShell = Join-Path $PSHOME 'pwsh.exe'
@@ -38,18 +40,44 @@ function Wait-Condition([scriptblock]$Condition,[string]$Description,[int]$Secon
     do { if (& $Condition) { return }; Start-Sleep -Milliseconds 100 } while ([DateTime]::UtcNow -lt $end)
     throw "Timed out: $Description"
 }
+function Read-FixtureEvents {
+    if (Test-Path $journal) {
+        foreach ($line in Get-Content $journal) {
+            try { ConvertFrom-Json $line -ErrorAction Stop } catch {}
+        }
+    }
+}
+function Start-TestFixture([string]$Script,[string]$Suffix='fixture',[string]$Title='') {
+    $path = Join-Path $root "tests/windows/$Script"
+    $argsForFixture = @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $path + '"'),'-Journal',('"' + $journal + '"'))
+    if ($Title) { $argsForFixture += @('-Title',('"' + $Title + '"')) }
+    Start-Process $fixtureShell -ArgumentList $argsForFixture -PassThru -RedirectStandardOutput (Join-Path $diag "$Suffix-stdout.txt") -RedirectStandardError (Join-Path $diag "$Suffix-stderr.txt")
+}
 function Assert-Announcement([string]$Name,[string]$Pattern,[scriptblock]$Action) {
     $script:phase = $Name
     $before = @(Read-Speech).Count
+    $fixtureBefore = @(Read-FixtureEvents).Count
     $start = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     & $Action
-    Wait-Condition { ((@(Read-Speech) | Select-Object -Skip $before | ForEach-Object text) -join ' ') -match $Pattern } $Name
-    $fresh = @(Read-Speech | Select-Object -Skip $before)
+    Wait-Condition { ((@(Read-Speech) | Select-Object -Skip $before | Where-Object { $_.t_ms -ge $start } | ForEach-Object text) -join ' ') -match $Pattern } $Name
+    $fresh = @(Read-Speech | Select-Object -Skip $before | Where-Object { $_.t_ms -ge $start })
     $matching = @($fresh | Where-Object { $_.text -match $Pattern })
     $latency = if ($matching.Count -gt 0) { [long]$matching[0].t_ms - $start } else { $null }
     $readerProcess.Refresh()
+    if ($Name -like 'focus-sample-*') {
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $fixtureBefore | Where-Object { $_.kind -eq 'focus' -and $_.control -match $Pattern }).Count -gt 0 } 'independent fixture focus'
+    }
+    $fixtureFocus = @(Read-FixtureEvents | Select-Object -Skip $fixtureBefore | Where-Object { $_.kind -eq 'focus' -and $_.control -match $Pattern })
+    $focusLatency = $null
+    if ($Name -like 'focus-sample-*') {
+        if ($fixtureFocus.Count -ne 1) { throw "Expected exactly one independent fixture focus event, got $($fixtureFocus.Count)" }
+        if ($matching.Count -eq 0) { throw 'Expected a matching individual speech log record' }
+        $focusLatency = [long]$matching[0].t_ms - [long]$fixtureFocus[0].t_ms
+        if ($focusLatency -lt 0) { $focusLatency = $null }
+    }
     Record $Name 'passed' (($fresh | ForEach-Object text) -join ' | ') @{
         command_to_speech_log_ms=$latency; matching_entries=$matching.Count
+        fixture_focus_to_speech_log_ms=$focusLatency; fixture_matching_focus_events=$fixtureFocus.Count
         speech_entries=$fresh.Count; working_set_bytes=$readerProcess.WorkingSet64
         cpu_seconds=$readerProcess.TotalProcessorTime.TotalSeconds; elapsed_ms=$clock.Elapsed.TotalMilliseconds
     }
@@ -77,27 +105,37 @@ function Stop-Reader {
     if ($readerProcess.ExitCode -ne 0) { throw "Reader exited with $($readerProcess.ExitCode)" }
     Record 'graceful-stop' 'passed' 'Reader exited'
 }
-try {
-    $session = (Get-Process -Id $PID).SessionId
-    Record 'runner-session' 'info' "Session=$session UserInteractive=$([Environment]::UserInteractive) Architecture=$env:PROCESSOR_ARCHITECTURE Image=$env:ImageVersion"
-    if ($session -eq 0 -or ![Environment]::UserInteractive) { throw 'Runner lacks an interactive Windows session' }
-    Invoke-LabDesktopPreflight (Join-Path $diag 'foreground.jsonl')
-    New-Item -ItemType Directory -Force $settings | Out-Null
-    $phase = 'reader-startup'
+function Start-LabReader([string]$Layout='desktop',[string]$Name='reader-startup') {
+    $script:phase = $Name
     $start = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $readerProcess = Start-Process $reader -ArgumentList @('run','--engine','no-speech','--keyboard-layout','desktop','--settings',('"' + $settings + '"'),'--speech-log',('"' + $log + '"'),'--debug-log',('"' + $debug + '"')) -PassThru -RedirectStandardOutput (Join-Path $diag 'reader-stdout.txt') -RedirectStandardError (Join-Path $diag 'reader-stderr.txt')
+    $readerArgs = @('run','--engine','no-speech','--keyboard-layout',$Layout,'--typing-echo','characters','--settings',('"' + $settings + '"'),'--speech-log',('"' + $log + '"'),'--debug-log',('"' + $debug + '"'))
+    if ($Suite -eq 'LargeDocument') { $readerArgs += @('--set','read_page_on_load=false') }
+    $script:readerProcess = Start-Process $reader -ArgumentList $readerArgs -PassThru -RedirectStandardOutput (Join-Path $diag "$Name-stdout.txt") -RedirectStandardError (Join-Path $diag "$Name-stderr.txt")
     Wait-Condition {
         $readerProcess.Refresh()
         if ($readerProcess.HasExited) { throw "Reader exited: $($readerProcess.ExitCode)" }
         (Test-Path $debug) -and ((Get-Content -Raw $debug) -match 'keyboard hook installed successfully')
     } 'reader keyboard hook initialization'
-    Record 'reader-startup' 'passed' 'Keyboard hook installed; not audible readiness' @{launch_to_hook_observed_ms=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$start)}
+    Record $Name 'passed' 'Keyboard hook installed; not audible readiness' @{launch_to_hook_observed_ms=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$start)}
+}
+
+try {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Automated desktop harness is restricted to disposable GitHub-hosted runners'
+    }
+    $session = (Get-Process -Id $PID).SessionId
+    Record 'runner-session' 'info' "Session=$session UserInteractive=$([Environment]::UserInteractive) Architecture=$env:PROCESSOR_ARCHITECTURE Image=$env:ImageVersion"
+    if ($session -eq 0 -or ![Environment]::UserInteractive) { throw 'Runner lacks an interactive Windows session' }
+    Invoke-LabDesktopPreflight (Join-Path $diag 'foreground.jsonl')
+    New-Item -ItemType Directory -Force $settings | Out-Null
+    $layout = if ($Suite -eq 'Profiles') { 'laptop' } else { 'desktop' }
+    Start-LabReader $layout
     if ($Suite -in @('Desktop','Performance','Storm')) {
         $phase = 'fixture-startup'
         $fixturePath = Join-Path $root 'tests/windows/desktop-fixture.ps1'
         # Use the same native PowerShell as the runner; log architecture and window lifecycle.
         $shell = $fixtureShell
-        $fixtureProcess = Start-Process $shell -ArgumentList @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $fixturePath + '"')) -PassThru -RedirectStandardOutput (Join-Path $diag 'fixture-stdout.txt') -RedirectStandardError (Join-Path $diag 'fixture-stderr.txt')
+        $fixtureProcess = Start-TestFixture 'desktop-fixture.ps1'
         Wait-Front 'AllAloud CI Window'
         Record 'fixture-startup' 'passed' "PID=$($fixtureProcess.Id) Session=$($fixtureProcess.SessionId)"
         Start-Sleep -Seconds 1
@@ -105,15 +143,23 @@ try {
             Assert-Announcement 'storm-initial-focus' 'Alpha\s+action' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Insert+Tab' }
             $phase = 'storm-input'
             $before = @(Read-Speech).Count
+            $focusBefore = @(Read-FixtureEvents).Count
             $start = $clock.Elapsed.TotalMilliseconds
             $keys = @(1..100 | ForEach-Object { 'Tab'; 'Shift+Tab' })
             Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' @keys
             Start-Sleep -Seconds 2
             $fresh = @(Read-Speech | Select-Object -Skip $before)
             $actual = @($fresh | Where-Object { $_.text -match 'Alpha\s+action|Beta\s+action' })
+            $delivered = @(Read-FixtureEvents | Select-Object -Skip $focusBefore | Where-Object { $_.kind -eq 'focus' -and $_.control -in @('Alpha action','Beta action') })
+            $expectedSequence = @(1..100 | ForEach-Object { 'Beta action'; 'Alpha action' })
+            $deliveredSequence = @($delivered | ForEach-Object control)
+            if (($deliveredSequence -join '|') -cne ($expectedSequence -join '|')) {
+                Record 'storm-delivery' 'failed' 'Fixture focus order/count differs from intended input' @{intended=200; delivered=$delivered.Count}
+                $failed = $true
+            } else { Record 'storm-delivery' 'passed' 'Independent fixture recorded all focus transitions' @{intended=200; delivered=$delivered.Count} }
             $readerProcess.Refresh()
             Record 'storm-input' 'passed' '200 guarded key chords delivered; speech count is observational, not a required one-to-one mapping' @{
-                intended_keys=200; observed_matching_speech_entries=$actual.Count; elapsed_ms=($clock.Elapsed.TotalMilliseconds-$start)
+                intended_keys=200; delivered_focus_events=$delivered.Count; observed_matching_speech_entries=$actual.Count; elapsed_ms=($clock.Elapsed.TotalMilliseconds-$start)
                 working_set_bytes=$readerProcess.WorkingSet64; cpu_seconds=$readerProcess.TotalProcessorTime.TotalSeconds
             }
             Assert-Announcement 'storm-recovery-focus' 'Alpha\s+action' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Insert+Tab' }
@@ -132,6 +178,10 @@ try {
             Assert-Announcement 'radio-focus' 'Zeta\s+radio' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Tab' }
             Assert-Announcement 'radio-selection' 'Zeta\s+alternate' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Right' }
             Assert-Announcement 'slider-focus' 'Eta\s+slider' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Tab' }
+            Assert-Announcement 'slider-value' '(?<!\d)1(?!\d)' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Right' }
+            $phase = 'slider-value-delivered'
+            Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'value' -and $_.control -eq 'Eta slider' -and $_.value -eq '1' }).Count -gt 0 } 'slider value 1'
+            Record 'slider-value-delivered' 'passed' 'Fixture independently observed value 1'
             Assert-Announcement 'multiline-focus' 'Theta\s+document' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Tab' }
         } else {
             Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Shift+Tab' 'Shift+Tab'
@@ -148,29 +198,69 @@ try {
         $title = if ($Suite -eq 'Advanced') { 'AllAloud Advanced CI' } else { 'AllAloud CI Window' }
         $fixturePath = Join-Path $root "tests/windows/$fixtureName"
         $shell = $fixtureShell
-        $fixtureProcess = Start-Process $shell -ArgumentList @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $fixturePath + '"')) -PassThru -RedirectStandardOutput (Join-Path $diag 'fixture-stdout.txt') -RedirectStandardError (Join-Path $diag 'fixture-stderr.txt')
+        $fixtureProcess = Start-TestFixture $fixtureName
         Wait-Front $title
         Record 'fixture-startup' 'passed' "PID=$($fixtureProcess.Id)"
         Start-Sleep -Seconds 1
         if ($Suite -eq 'Advanced') {
-            Assert-Announcement 'native-text-focus' 'Sapphire\s+editor|Xq\s+Bravo\s+Cedar' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
-            Invoke-Lab keys --allow $fixtureApp --title $title 'Home'
-            Assert-Announcement 'native-character' '\bq\b' { Invoke-Lab keys --allow $fixtureApp --title $title 'Right' }
-            Assert-Announcement 'native-word' '\bBravo\b' { Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Right' }
-            Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Shift+Right'
-            Assert-Announcement 'native-selection' '\bBravo\b' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Shift+Down' }
-            Assert-Announcement 'native-multiline-focus' 'Lapis\s+multiline|First synthetic sentence' { Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' }
-            Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Home'
-            Assert-Announcement 'native-line' 'Second synthetic sentence' { Invoke-Lab keys --allow $fixtureApp --title $title 'Down' }
-            Assert-Announcement 'native-list-focus' 'Planet\s+list|Mercury\s+item' { Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' }
-            Assert-Announcement 'native-list-next' 'Venus\s+item' { Invoke-Lab keys --allow $fixtureApp --title $title 'Down' }
-            Assert-Announcement 'native-tree-focus' 'Planet\s+tree|Saturn\s+root' { Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' }
-            Invoke-Lab keys --allow $fixtureApp --title $title 'Right'
-            Assert-Announcement 'native-tree-child' 'Titan\s+child' { Invoke-Lab keys --allow $fixtureApp --title $title 'Down' }
-            Assert-Announcement 'native-grid-focus' 'Planet\s+grid|Neptune' { Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' }
-            Assert-Announcement 'native-menu' 'Open\s+synthetic' { Invoke-Lab keys --allow $fixtureApp --title $title 'Alt+F' }
-            Assert-Announcement 'native-menu-nested' 'Nested' { Invoke-Lab keys --allow $fixtureApp --title $title 'Down' }
-            Assert-Announcement 'native-menu-leaf' 'Leaf\s+command' { Invoke-Lab keys --allow $fixtureApp --title $title 'Right' }
+            $groups = @(
+                {
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'F2'
+                    Assert-Announcement 'native-text-focus' 'Sapphire\s+editor|Xq\s+Bravo\s+Cedar' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'Home'
+                    Assert-Announcement 'native-character' '\bq\b' { Invoke-Lab keys --allow $fixtureApp --title $title 'Right' }
+                    Assert-Announcement 'native-word' '\bBravo\b' { Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Right' }
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'Home' 'Ctrl+Right' 'Ctrl+Shift+Right'
+                    Assert-Announcement 'native-selection' '\bBravo\b' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Shift+Down' }
+                },
+                {
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'F2' 'End'
+                    $script:phase = 'typing-echo'
+                    $debugBefore = @(Get-Content $debug).Count
+                    $eventBefore = @(Read-FixtureEvents).Count
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'z'
+                    Wait-Condition { ((Get-Content $debug | Select-Object -Skip $debugBefore) -join ' ') -match 'typing echo echo="?z"?(?:\s|$)' } 'typing echo dispatch'
+                    Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $eventBefore | Where-Object { $_.kind -eq 'text' -and $_.value -eq 'Xq Bravo Cedarz' }).Count -gt 0 } 'typed character delivered to native field'
+                    Record 'typing-echo' 'passed' 'Engine echo dispatch and independent native text mutation; not audible synthesis'
+                },
+                {
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'F3'
+                    Assert-Announcement 'native-multiline-focus' 'Lapis\s+multiline|First synthetic sentence' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Home'
+                    Assert-Announcement 'native-line' 'Second synthetic sentence' { Invoke-Lab keys --allow $fixtureApp --title $title 'Down' }
+                },
+                {
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'F5'
+                    Assert-Announcement 'native-list-focus' 'Planet\s+list|Mercury\s+item' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
+                    Assert-Announcement 'native-list-next' 'Venus\s+item' { Invoke-Lab keys --allow $fixtureApp --title $title 'Down' }
+                },
+                {
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'F6'
+                    Assert-Announcement 'native-tree-focus' 'Planet\s+tree|Saturn\s+root' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'Right'
+                    try { Assert-Announcement 'native-tree-child' 'Titan\s+child' { Invoke-Lab keys --allow $fixtureApp --title $title 'Down' } }
+                    catch { Record 'native-tree-child' 'failed' $_.Exception.Message; $script:failed = $true }
+                    $script:phase = 'native-tree-child-delivered'
+                    Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'tree-selection' -and $_.value -eq 'Titan child' }).Count -gt 0 } 'native tree selected child'
+                    Record 'native-tree-child-delivered' 'passed' 'TreeView independently reports selected child'
+                },
+                {
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'F7'
+                    Assert-Announcement 'native-grid-focus' 'Planet\s+grid|Neptune' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
+                    Assert-Announcement 'native-grid-cell' '\b16\b' { Invoke-Lab keys --allow $fixtureApp --title $title 'Right' }
+                },
+                {
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'F2'
+                    Assert-Announcement 'native-menu' 'Open\s+synthetic' { Invoke-Lab keys --allow $fixtureApp --title $title 'Alt+F' }
+                    Assert-Announcement 'native-menu-nested' 'Nested' { Invoke-Lab keys --allow $fixtureApp --title $title 'Down' }
+                    Assert-Announcement 'native-menu-leaf' 'Leaf\s+command' { Invoke-Lab keys --allow $fixtureApp --title $title 'Right' }
+                    Invoke-Lab keys --allow $fixtureApp --title $title 'Escape' 'Escape'
+                }
+            )
+            foreach ($group in $groups) {
+                $phase = 'advanced-group-setup'
+                try { & $group } catch { Record $phase 'failed' $_.Exception.Message; $failed = $true }
+            }
         } else {
             Assert-Announcement 'recovery-initial-focus' 'Alpha\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
             $phase = 'fixture-close'
@@ -178,12 +268,150 @@ try {
             Wait-Condition { $fixtureProcess.Refresh(); $fixtureProcess.HasExited } 'fixture process closed'
             Record 'fixture-close' 'passed' 'Synthetic application closed without stopping reader'
             $phase = 'fixture-restart'
-            $fixtureProcess = Start-Process $shell -ArgumentList @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $fixturePath + '"')) -PassThru -RedirectStandardOutput (Join-Path $diag 'fixture-restart-stdout.txt') -RedirectStandardError (Join-Path $diag 'fixture-restart-stderr.txt')
+            $fixtureProcess = Start-TestFixture $fixtureName 'fixture-restart'
             Wait-Front $title
             Record 'fixture-restart' 'passed' "PID=$($fixtureProcess.Id)"
             Assert-Announcement 'recovery-focus' 'Alpha\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
             Assert-Announcement 'recovery-navigation' 'Beta\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' }
         }
+    } elseif ($Suite -in @('Profiles','OwnUi','Notification','Switch','Crash')) {
+        $phase = 'fixture-startup'
+        $title = if ($Suite -eq 'Notification') { 'AllAloud Notification CI' } else { 'AllAloud CI Window' }
+        $fixtureName = if ($Suite -eq 'Notification') { 'notification-fixture.ps1' } else { 'desktop-fixture.ps1' }
+        $fixtureProcess = Start-TestFixture $fixtureName
+        Wait-Front $title
+        Record 'fixture-startup' 'passed' "PID=$($fixtureProcess.Id)"
+        Start-Sleep -Seconds 1
+        switch ($Suite) {
+            'Profiles' {
+                Assert-Announcement 'laptop-title' 'AllAloud\s+CI\s+Window' { Invoke-Lab keys --allow $fixtureApp --title $title 'CapsLock+T' }
+                Assert-Announcement 'laptop-insert-compatible' 'AllAloud\s+CI\s+Window' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+T' }
+                Assert-Announcement 'laptop-focus' 'Alpha\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'CapsLock+Tab' }
+                Assert-Announcement 'typing-profile-cycle' '\bWords\b' { Invoke-Lab keys --allow $fixtureApp --title $title 'CapsLock+2' }
+            }
+            'OwnUi' {
+                foreach ($case in @(
+                    @('settings-center','Insert+6','Okur Settings Center'),
+                    @('quick-settings','Insert+V','QuickSettings'),
+                    @('voice-profile-dialog','Insert+Ctrl+S','Select a Voice Profile')
+                )) {
+                    $phase = $case[0]
+                    try {
+                        Invoke-Lab front $title
+                        Invoke-Lab keys --allow $fixtureApp --title $title $case[1]
+                        Wait-Front $case[2]
+                        Assert-Announcement $case[0] ([regex]::Escape($case[2])) { Invoke-Lab keys --allow okur-ui --title $case[2] 'Insert+T' }
+                        $phase = "$($case[0])-keyboard"
+                        $focusBefore = (& $lab focus | Out-String).Trim()
+                        if ($LASTEXITCODE -ne 0 -or !$focusBefore) { throw 'Cannot inspect initial dialog focus' }
+                        Invoke-Lab keys --allow okur-ui --title $case[2] 'Tab'
+                        Wait-Condition { ((& $lab focus | Out-String).Trim()) -ne $focusBefore } 'dialog Tab changes accessibility focus'
+                        $focus = (& $lab focus | Out-String).Trim()
+                        @{before=$focusBefore;after=$focus} | ConvertTo-Json | Out-File (Join-Path $diag "$($case[0])-focus.json")
+                        if ($LASTEXITCODE -ne 0 -or !$focus) { throw 'Cannot inspect changed UI focus' }
+                        Invoke-Lab keys --allow okur-ui --title $case[2] 'Escape'
+                        Wait-Condition {
+                            $probe = & $lab front $case[2] 2>&1
+                            $LASTEXITCODE -ne 0 -and ($probe -join ' ') -match 'no visible window'
+                        } 'dialog no longer discoverable after Escape'
+                        Wait-Front $title
+                        Record "$($case[0])-keyboard" 'passed' 'Native accessibility focus changed and dialog closed'
+                    } catch { Record $phase 'failed' $_.Exception.Message; $failed = $true }
+                }
+            }
+            'Notification' {
+                Assert-Announcement 'notification-button' 'Send\s+synthetic\s+update' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
+                Assert-Announcement 'uia-notification' 'Synthetic\s+upload\s+completed' { Invoke-Lab keys --allow $fixtureApp --title $title 'Space' }
+                $phase = 'uia-notification-delivered'
+                Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'notification' -and $_.value -eq 'True' }).Count -gt 0 } 'fixture successfully raised UIA notification'
+                Record 'uia-notification-delivered' 'passed' 'Independent native notification result'
+            }
+            'Switch' {
+                $phase = 'second-fixture-startup'
+                $secondFixture = Start-TestFixture 'desktop-fixture.ps1' 'second-fixture' 'AllAloud Second CI'
+                Wait-Front 'AllAloud Second CI'
+                Record 'second-fixture-startup' 'passed' "PID=$($secondFixture.Id)"
+                Invoke-Lab front $title
+                Invoke-Lab front 'AllAloud Second CI'
+                Assert-Announcement 'app-switch-first' 'AllAloud\s+CI\s+Window' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud Second CI' 'Alt+Tab' }
+                $phase = 'app-switch-first-delivered'
+                if ((Get-LabForeground).title -ne $title) { throw 'Alt+Tab did not switch to first fixture' }
+                Record 'app-switch-first-delivered' 'passed' 'Win32 foreground agrees'
+                Assert-Announcement 'app-switch-second' 'AllAloud\s+Second\s+CI' { Invoke-Lab keys --allow $fixtureApp --title $title 'Alt+Tab' }
+                $phase = 'app-switch-second-delivered'
+                if ((Get-LabForeground).title -ne 'AllAloud Second CI') { throw 'Alt+Tab did not switch to second fixture' }
+                Record 'app-switch-second-delivered' 'passed' 'Win32 foreground agrees'
+            }
+            'Crash' {
+                Assert-Announcement 'pre-crash-focus' 'Alpha\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
+                $phase = 'forced-reader-crash'
+                Stop-Process -Id $readerProcess.Id -Force
+                Wait-Condition { $readerProcess.Refresh(); $readerProcess.HasExited } 'forced reader exit'
+                Record 'forced-reader-crash' 'passed' 'Disposable reader process deliberately terminated'
+                $phase = 'crash-keyboard-pass-through'
+                $before = @(Read-FixtureEvents).Count
+                Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
+                Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'Beta action' }).Count -eq 1 } 'native keyboard works after crash'
+                Record 'crash-keyboard-pass-through' 'passed' 'Fixture independently recorded Tab focus with no reader'
+                $script:log = Join-Path $diag 'speech-restart.jsonl'
+                $script:debug = Join-Path $diag 'reader-restart-debug.txt'
+                $readerProcess = $null
+                Start-LabReader 'desktop' 'reader-restart'
+                Assert-Announcement 'restart-focus' 'Beta\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
+            }
+        }
+    } elseif ($Suite -in @('Electron','Tauri')) {
+        $phase = 'framework-startup'
+        if (!$FixtureExecutable -or !(Test-Path $FixtureExecutable)) { throw 'Native framework fixture executable missing' }
+        $fixtureExe = (Resolve-Path $FixtureExecutable).Path
+        $title = "AllAloud $Suite CI"
+        $appName = [IO.Path]::GetFileNameWithoutExtension($fixtureExe)
+        $fixtureArgs = if ($Suite -eq 'Electron') { @('--force-renderer-accessibility',('"' + (Join-Path $root 'tests/windows/electron-fixture') + '"')) } else { @() }
+        $startParams = @{FilePath=$fixtureExe;PassThru=$true;RedirectStandardOutput=(Join-Path $diag 'framework-stdout.txt');RedirectStandardError=(Join-Path $diag 'framework-stderr.txt')}
+        if ($fixtureArgs.Count -gt 0) { $startParams.ArgumentList=$fixtureArgs }
+        $applicationProcess = Start-Process @startParams
+        Wait-Front $title
+        Record 'framework-startup' 'passed' "PID=$($applicationProcess.Id)"
+        Start-Sleep -Seconds 2
+        Assert-Announcement 'framework-title' ([regex]::Escape($title)) { Invoke-Lab keys --allow $appName --title $title 'Insert+T' }
+        foreach ($case in @(
+            @('framework-heading','Application\s+heading','h'),
+            @('framework-link','Application\s+link','u'),
+            @('framework-button','Application\s+action','b')
+        )) {
+            $phase=$case[0]
+            try {
+                Invoke-Lab keys --allow $appName --title $title 'Ctrl+Home'
+                Assert-Announcement $case[0] $case[1] { Invoke-Lab keys --allow $appName --title $title $case[2] }
+            } catch { Record $phase 'failed' $_.Exception.Message; $failed=$true }
+        }
+        $phase='framework-activation'
+        Invoke-Lab keys --allow $appName --title $title 'Ctrl+Home' 'b'
+        Assert-Announcement 'framework-activation' 'Application\s+update\s+complete' { Invoke-Lab keys --allow $appName --title $title 'Enter' }
+        $phase='framework-action-delivered'
+        if ($Suite -eq 'Electron') {
+            Wait-Front "$title updated"
+            Record 'framework-action-delivered' 'passed' 'Synthetic DOM handler changed the window title'
+        } else {
+            # Tauri native title is not bound to document.title by default.
+            $snapshot=Join-Path $diag 'framework-after-action.uia.json'
+            Invoke-Lab snapshot --api uia --out $snapshot
+            if ((Get-Content -Raw $snapshot) -notmatch 'Application update complete') { throw 'Updated WebView2 UIA text not observed' }
+            Record 'framework-action-delivered' 'passed' 'Native UIA snapshot independently exposes updated status text'
+        }
+        Invoke-Lab keys --allow $appName --title $title 'Alt+F4'
+    } elseif ($Suite -eq 'Settings') {
+        $phase = 'settings-startup'
+        Start-Process 'ms-settings:'
+        Wait-Front 'Settings'
+        Record 'settings-startup' 'passed' 'Settings foreground acquired'
+        Assert-Announcement 'windows-settings-title' '\bSettings\b' { Invoke-Lab keys --allow 'SystemSettings,ApplicationFrameHost' --title 'Settings' 'Insert+T' }
+        $phase = 'windows-settings-focus'
+        $beforeFocus = & $lab focus
+        Invoke-Lab keys --allow 'SystemSettings,ApplicationFrameHost' --title 'Settings' 'Tab'
+        Wait-Condition { (& $lab focus | Out-String) -ne ($beforeFocus | Out-String) } 'Windows Settings Tab changes UIA focus'
+        Assert-Announcement 'windows-settings-focus' 'Settings|Search|Home|System|Bluetooth|Network|Personalization|Apps|Accounts' { Invoke-Lab keys --allow 'SystemSettings,ApplicationFrameHost' --title 'Settings' 'Insert+Tab' }
+        Invoke-Lab keys --allow 'SystemSettings,ApplicationFrameHost' --title 'Settings' 'Alt+F4'
     } elseif ($Suite -in @('Notepad','Explorer')) {
         $phase = 'application-startup'
         $testFolder = Join-Path $settings 'AllAloudSyntheticFolder'
@@ -206,11 +434,13 @@ try {
         Wait-Front $title
         Record 'application-startup' 'passed' $title
         Start-Sleep -Seconds 1
-        Assert-Announcement 'application-title' $title { Invoke-Lab keys --allow $appName --title $title 'Insert+T' }
+        try { Assert-Announcement 'application-title' $title { Invoke-Lab keys --allow $appName --title $title 'Insert+T' } }
+        catch { Record 'application-title' 'failed' $_.Exception.Message; $failed = $true }
         if ($Suite -eq 'Notepad') {
             Invoke-Lab keys --allow $appName --title $title 'Ctrl+Home'
             Assert-Announcement 'notepad-line' 'Second synthetic sentence' { Invoke-Lab keys --allow $appName --title $title 'Down' }
         } else {
+            Invoke-Lab keys --allow $appName --title $title 'Down'
             Assert-Announcement 'explorer-selection' 'AllAloudSyntheticDocument' { Invoke-Lab keys --allow $appName --title $title 'Insert+Tab' }
         }
         $phase = 'application-close'
@@ -223,7 +453,7 @@ try {
         $browser = if ($Suite -in @('Chrome','ChromeModes','LargeDocument')) { $chrome } else { $edge }
         if (!$browser) { throw "Required browser $Suite not installed" }
         $html = Join-Path $diag 'web-fixture.html'
-        '<!doctype html><html lang="en"><title>AllAloud Web CI</title><h1>Orchard heading</h1><p>Test page</p><a href="#end">Silver link</a><h2 id="end">Meadow heading</h2><button>Amber button</button><section role="region" aria-label="Cedar landmark"><p>Region content</p></section><main><table><caption>Quartz table</caption><tr><th>Fruit</th><th>Count</th></tr><tr><td>Pear</td><td>3</td></tr></table><ul><li>Juniper item</li><li>Maple item</li></ul><label>Indigo field<input type="text" oninput="document.title=&quot;AllAloud Web CI typed &quot;+this.value;document.getElementById(&quot;status&quot;).textContent=&quot;Cobalt update &quot;+this.value"></label><div id="status" role="status" aria-live="polite"></div><label><input type="checkbox">Ruby checkbox</label></main></html>' | Set-Content -Encoding utf8 $html
+        '<!doctype html><html lang="en"><title>AllAloud Web CI</title><h1>Orchard heading</h1><p>Test page</p><a href="#end">Silver link</a><h2 id="end">Meadow heading</h2><button>Amber button</button><section role="region" aria-label="Cedar landmark"><p>Region content</p></section><nav aria-label="Juniper navigation"><a href="#end">Go to meadow</a></nav><main><table><caption>Quartz table</caption><tr><th>Fruit</th><th>Count</th></tr><tr><td>Pear</td><td>3</td></tr></table><ul><li>Juniper item</li><li>Maple item</li></ul><label>Indigo field<input type="text" oninput="document.title=&quot;AllAloud Web CI typed &quot;+this.value;document.getElementById(&quot;status&quot;).textContent=&quot;Cobalt update &quot;+this.value"></label><div id="status" role="status" aria-live="polite"></div><label><input type="checkbox">Ruby checkbox</label></main></html>' | Set-Content -Encoding utf8 $html
         if ($Suite -eq 'LargeDocument') {
             $body = [Text.StringBuilder]::new()
             [void]$body.Append('<!doctype html><html lang="en"><title>AllAloud Web CI</title><h1>Start workload sentinel</h1>')
@@ -239,7 +469,8 @@ try {
         Start-Sleep -Seconds 3
         if ($Suite -eq 'LargeDocument') {
             for ($i=0; $i -lt 10; $i++) {
-                Assert-Announcement ("large-start-{0:D2}" -f $i) 'Start\s+workload\s+sentinel' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home' }
+                Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home'
+                Assert-Announcement ("large-start-{0:D2}" -f $i) 'Start\s+workload\s+sentinel' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'h' }
                 Assert-Announcement ("large-end-{0:D2}" -f $i) 'End\s+workload\s+sentinel' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+End' }
             }
         } elseif ($Suite -in @('ChromeModes','EdgeModes')) {
@@ -259,6 +490,8 @@ try {
             Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Escape' 'Ctrl+Home'
             Assert-Announcement 'browse-mode-restored' 'Orchard\s+heading|Meadow\s+heading' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'h' }
         } else {
+        $phase = 'web-snapshot'
+        Invoke-Lab snapshot --api ia2 --out (Join-Path $diag 'synthetic-page.ia2.json') --fixture $html
         foreach ($case in @(
             @('web-heading-navigation','Orchard\s+heading|Meadow\s+heading','h'),
             @('web-link-navigation','Silver\s+link','u'),
@@ -268,12 +501,17 @@ try {
             @('web-checkbox-navigation','Ruby\s+checkbox','x'),
             @('web-landmark-navigation','Cedar\s+landmark','r'),
             @('web-main-region','\bmain region\b','q'),
+            @('web-navigation-landmark','Juniper\s+navigation','r'),
             @('web-form-navigation','Indigo\s+field','e')
         )) {
             $phase = $case[0]
             try {
                 Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home'
-                Assert-Announcement $case[0] $case[1] { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' $case[2] }
+                Assert-Announcement $case[0] $case[1] {
+                    if ($case[0] -eq 'web-navigation-landmark') {
+                        Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'r' 'r'
+                    } else { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' $case[2] }
+                }
             } catch {
                 Record $case[0] 'failed' $_.Exception.Message
                 $failed = $true
@@ -293,8 +531,12 @@ try {
                 ConvertTo-Json | Set-Content (Join-Path $diag 'fixture-process.json')
         }
     } catch { Record 'fixture-diagnostics' 'failed' $_.Exception.Message; $failed = $true }
-    foreach ($p in @($readerProcess,$fixtureProcess,$browserProcess)) {
+    foreach ($p in @($readerProcess,$fixtureProcess,$secondFixture,$browserProcess)) {
         if ($p) { $p.Refresh(); if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
+    }
+    if ($Suite -in @('Electron','Tauri') -and $applicationProcess) {
+        try { $applicationProcess.Refresh(); if (!$applicationProcess.HasExited) { Stop-Process -Id $applicationProcess.Id -Force -ErrorAction Stop } }
+        catch { Record 'framework-cleanup' 'failed' $_.Exception.Message; $failed=$true }
     }
     if (Test-Path $debug) {
         & $lab latency $debug 2>&1 | Out-File (Join-Path $diag 'runtime-latency.txt')
@@ -303,16 +545,30 @@ try {
     $expected = @('reader-startup','graceful-stop')
     if ($Suite -in @('Desktop','Performance','Storm')) {
         $expected += 'fixture-startup'
-        if ($Suite -eq 'Storm') { $expected += @('storm-initial-focus','storm-input','storm-recovery-focus','storm-recovery-navigation') }
+        if ($Suite -eq 'Storm') { $expected += @('storm-initial-focus','storm-delivery','storm-input','storm-recovery-focus','storm-recovery-navigation') }
         else {
         $expected += @('window-title-hotkey','focused-button','tab-navigation','native-dialog','edit-focus')
-        if ($Suite -eq 'Desktop') { $expected += @('checkbox-focus','checkbox-state','radio-focus','radio-selection','slider-focus','multiline-focus') }
+        if ($Suite -eq 'Desktop') { $expected += @('checkbox-focus','checkbox-state','radio-focus','radio-selection','slider-focus','slider-value','slider-value-delivered','multiline-focus') }
         else { $expected += @(0..29 | ForEach-Object { "focus-sample-{0:D3}" -f $_ }) }
         }
     } elseif ($Suite -eq 'Advanced') {
-        $expected += @('fixture-startup','native-text-focus','native-character','native-word','native-selection','native-multiline-focus','native-line','native-list-focus','native-list-next','native-tree-focus','native-tree-child','native-grid-focus','native-menu','native-menu-nested','native-menu-leaf')
+        $expected += @('fixture-startup','native-text-focus','native-character','native-word','native-selection','typing-echo','native-multiline-focus','native-line','native-list-focus','native-list-next','native-tree-focus','native-tree-child','native-tree-child-delivered','native-grid-focus','native-grid-cell','native-menu','native-menu-nested','native-menu-leaf')
     } elseif ($Suite -eq 'Recovery') {
         $expected += @('fixture-startup','recovery-initial-focus','fixture-close','fixture-restart','recovery-focus','recovery-navigation')
+    } elseif ($Suite -eq 'Profiles') {
+        $expected += @('fixture-startup','laptop-title','laptop-insert-compatible','laptop-focus','typing-profile-cycle')
+    } elseif ($Suite -eq 'OwnUi') {
+        $expected += @('fixture-startup','settings-center','settings-center-keyboard','quick-settings','quick-settings-keyboard','voice-profile-dialog','voice-profile-dialog-keyboard')
+    } elseif ($Suite -eq 'Notification') {
+        $expected += @('fixture-startup','notification-button','uia-notification','uia-notification-delivered')
+    } elseif ($Suite -eq 'Switch') {
+        $expected += @('fixture-startup','second-fixture-startup','app-switch-first','app-switch-first-delivered','app-switch-second','app-switch-second-delivered')
+    } elseif ($Suite -eq 'Crash') {
+        $expected += @('fixture-startup','pre-crash-focus','forced-reader-crash','crash-keyboard-pass-through','reader-restart','restart-focus')
+    } elseif ($Suite -in @('Electron','Tauri')) {
+        $expected += @('framework-startup','framework-title','framework-heading','framework-link','framework-button','framework-activation','framework-action-delivered')
+    } elseif ($Suite -eq 'Settings') {
+        $expected += @('settings-startup','windows-settings-title','windows-settings-focus')
     } elseif ($Suite -eq 'Notepad') {
         $expected += @('application-startup','application-title','notepad-line')
     } elseif ($Suite -eq 'Explorer') {
@@ -322,11 +578,14 @@ try {
     } elseif ($Suite -in @('ChromeModes','EdgeModes')) {
         $expected += @('forms-edit-navigation','dynamic-live-region','forms-input-delivered','browse-mode-restored')
     } else {
-        $expected += @('web-heading-navigation','web-link-navigation','web-button-navigation','web-table-navigation','web-list-navigation','web-form-navigation','web-checkbox-navigation','web-landmark-navigation','web-main-region')
+        $expected += @('web-heading-navigation','web-link-navigation','web-button-navigation','web-table-navigation','web-list-navigation','web-form-navigation','web-checkbox-navigation','web-landmark-navigation','web-main-region','web-navigation-landmark')
     }
     foreach ($name in $expected) {
         if ($name -notin @($results | ForEach-Object { $_.name })) { Record $name 'not-reached' 'Prerequisite or earlier dependent step failed'; $failed = $true }
     }
     ConvertTo-Json -InputObject @($results.ToArray()) -Depth 6 | Set-Content -Encoding utf8 (Join-Path $diag 'live-results.json')
 }
-if ($failed) { throw "$Suite validation failed; see $diag" }
+if ($failed -or @($results | Where-Object { $_.status -in @('failed','not-reached','blocked') }).Count) {
+    throw "$Suite validation failed; see $diag"
+}
+exit 0

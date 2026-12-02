@@ -147,3 +147,79 @@ must link input, native focus, enqueue, dispatch, interruption and completion;
 the runtime agent owns changes to that contract. The storm count is observed
 speech, not proof of missed native events. The endpoint probe measures
 system-mix onset, not actual audible speech or process-specific rendering.
+
+## Continuation evidence — 46988847928, 10fb6872 (2026-12-03)
+
+This run completed with failures; see
+https://github.com/AllAloud/allaloud/actions/runs/46988847928. The preceding
+quality-gate run 46986980163 completed successfully on Windows, Linux and macOS.
+
+| Observed capability | x64 | ARM64 |
+|---|---|---|
+| Native release builds, workspace tests, parity, portable ZIP + local/space/SMB launchers | passed | passed |
+| Basic desktop, checkbox, selected radio group and radio change, slider focus, multiline focus | passed | foreground blocked |
+| Character/word/line, selection, native list next item | passed | foreground blocked |
+| Tree child announcement | failed | not reached |
+| Native grid/menu group | not reached | not reached |
+| Notepad title and multiline navigation | passed | foreground blocked |
+| Explorer title | failed (stale reader title, then Items View announced) | foreground blocked |
+| Application close/reopen and recovery | passed | foreground blocked |
+| Chrome and Edge basic headings, links, button, table, list, edit, checkbox, main region | passed | foreground blocked |
+| Named generic landmark | failed (main region announced instead) | foreground blocked |
+| Forms input, ARIA update, browse mode restored in Chrome and Edge | passed | foreground blocked |
+| Paced focus workload | 30/30 | not reached |
+| 200 guarded key chords, post-workload focus recovery | passed; 96 matching speech entries | not reached |
+| 5000-paragraph document | first end heading passed; repeated start assertion failed | not reached |
+| SAPI file render | passed | passed |
+| Default audio endpoint | blocked, HRESULT 0x80070490 | blocked, HRESULT 0x80070490 |
+
+ARM64 preflight removed the known Microsoft account privacy popup, exposing a
+persistent SearchHost "Search" foreground window. Actual fixture and browser
+windows existed, but the native front check correctly refused to report success.
+Added scoped, exact-process/title Escape/minimize handling for this second
+interference; acceptance still pending. This does not close unknown windows
+or change registry/security policies. The upstream runner-images issues remain
+open. Both architectures have no default audio render endpoint; previously the
+PowerShell wrapper inherited the probe's nonzero exit status despite recording
+the capability block. The required file-render and new SAPI queue-purge test
+remain mandatory. A blocked endpoint does not count as audio acceptance.
+
+### Third implementation iteration (pending native acceptance)
+- Independent JSONL fixture focus, selection/value and text mutation observations
+  carry UTC ms, QPC ticks/frequency, kind and synthetic label. Paced measurements
+  correlate individual fresh speech-log records, with invalid focus timing omitted
+  and sample count reported. Storm records actual delivered ordered focus events;
+  the count of spoken entries is observational and must not be called event loss.
+- Advanced scenarios are independently reset by fixture shortcuts (real OS focus)
+  so a tree speech failure does not conceal grid/menu results. Explorer title
+  failure no longer suppresses selection. Named landmark assertion remains
+  required; capture the synthetic IA2 tree and add a separate navigation landmark.
+- Fix large-document measurement: disable auto read-on-load and navigate first
+  heading with H after Ctrl+Home. Ctrl+Home alone reads the title by design;
+  initial load-time Say All was not a valid response to that key.
+- New mandatory tests cover typing echo dispatch and actual native text mutation,
+  independent notification delivery, slider state, laptop profile, own dialogs,
+  Settings, application switching, forced reader crash, keyboard pass-through,
+  and restart. Electron/Tauri fixtures are isolated, pinned and native-PE verified;
+  actual framework support is not established until their hosted tests run.
+- New SAPI file queue-purge test is a deterministic queued-speech replacement
+  check, not active audible interruption. Physical onset and interruption
+  remain unavailable on endpoint-less hosts.
+- CI cache preserves original compiled SHA, exact native input fingerprint,
+  toolchain, image version, machine and executable SHA256. It reseals an
+  identical native binary for the current validation checkout, never mislabels
+  the original compiled commit. Normal downstream consumers verify the current
+  manifest and source inputs. A cache miss compiles; no fallback cache key.
+- Consolidated coverage JSON and Markdown report independently records missing
+  suite artifacts and all failures; no continue-on-error for mandatory checks.
+
+Runtime coordination: read 3e4f8ba2's runtime-stabilization handoff (bounded
+queues, proposed monotonic schema). The lab uses the existing debug key,
+event read, event handled stages plus separate QPC fixture markers. Proposed
+common stage/correlation format is compatible with the runtime agent's document;
+direct agreement and runtime correlation changes remain outstanding. Do not
+merge or archive either change prematurely.
+
+No native code or reference corpus was changed by this lab work. Native Windows
+builds and fixture builds run on hosted runners; local temporary PowerShell
+parser and metadata lock resolution are bounded and removed after use.

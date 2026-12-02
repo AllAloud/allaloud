@@ -1,3 +1,5 @@
+param([string]$Journal='')
+. (Join-Path $PSScriptRoot 'fixture-journal.ps1')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -16,6 +18,7 @@ $leaf = [Windows.Forms.ToolStripMenuItem]::new('&Leaf command')
 [void]$file.DropDownItems.Add($nested)
 [void]$menu.Items.Add($file)
 $form.MainMenuStrip = $menu
+$form.KeyPreview = $true
 $edit = [Windows.Forms.TextBox]::new()
 $edit.AccessibleName = 'Sapphire editor'
 $edit.Text = 'Xq Bravo Cedar'
@@ -56,6 +59,22 @@ $grid.ReadOnly = $true
 $grid.Location = [Drawing.Point]::new(20,400)
 $grid.Size = [Drawing.Size]::new(570,160)
 $grid.TabIndex = 4
+$edit.Add_TextChanged({ Write-FixtureEvent 'text' 'Sapphire editor' $edit.Text })
+$edit.Add_GotFocus({ Write-FixtureEvent 'focus' 'Sapphire editor' })
+$document.Add_GotFocus({ Write-FixtureEvent 'focus' 'Lapis multiline' })
+$list.Add_GotFocus({ Write-FixtureEvent 'focus' 'Planet list' })
+$tree.Add_AfterSelect({ param($sender,$event) Write-FixtureEvent 'tree-selection' 'Planet tree' $event.Node.Text })
+$tree.Add_AfterExpand({ param($sender,$event) Write-FixtureEvent 'tree-expand' 'Planet tree' $event.Node.Text })
+$tree.Add_GotFocus({ Write-FixtureEvent 'focus' 'Planet tree' })
+$grid.Add_GotFocus({ Write-FixtureEvent 'focus' 'Planet grid' })
+# Independent starting points for scenarios; the real OS focus event is still required.
+$form.Add_KeyDown({
+    param($sender,$event)
+    $target = switch ($event.KeyCode) {
+        'F2' { $edit }; 'F3' { $document }; 'F5' { $list }; 'F6' { $tree }; 'F7' { $grid }
+    }
+    if ($target) { [void]$target.Focus(); $event.SuppressKeyPress = $true }
+})
 $form.Controls.AddRange(@($edit,$document,$list,$tree,$grid,$menu))
 $form.Add_Shown({
     $form.Activate()
