@@ -6,11 +6,38 @@ use crate::messages::msg;
 use crate::speech::SpeechFormatter;
 
 impl ScreenReaderEngine {
+    /// Known protected input: do not request, retain or echo its actual text.
+    pub(super) fn protected_edit(&self) -> bool {
+        self.last_native_focus
+            .as_ref()
+            .is_some_and(|focus| focus.password)
+            || ((self.forms_mode || self.virtual_cursor_off)
+                && self.app_mode == super::AppMode::VirtualBuffer
+                && self
+                    .last_page_focus
+                    .and_then(|id| self.cursor.buffer.node(id))
+                    .is_some_and(|node| {
+                        node.attributes
+                            .get("password")
+                            .is_some_and(|value| value == "true")
+                    }))
+    }
+
+    fn clear_protected_text(&mut self) {
+        self.last_text = None;
+        self.pending_edit = None;
+        self.typed_word.clear();
+    }
+
     /// Feedback for a key passed to a text field: keys that move the caret, select or
     /// delete are spoken once the application has handled them (from the field's text
     /// before and after); typed characters are echoed, as JAWS does with its default typing
     /// echo (characters).
     pub(super) fn edit_key_feedback(&mut self, event: &KeyEvent) {
+        if self.protected_edit() {
+            self.clear_protected_text();
+            return;
+        }
         // Alt+Down on a drop-down form field of Word's opens its list: "Open List Box" first,
         // then the list's own words [obs, 1057/s7].
         let m = &event.modifiers;
@@ -253,6 +280,10 @@ impl ScreenReaderEngine {
     /// word echo the word a space ends. Space is named only when characters alone are echoed
     /// [obs, 403/s10, s17, s24].
     pub(super) fn echo_typed(&mut self, c: char) {
+        if self.protected_edit() {
+            self.clear_protected_text();
+            return;
+        }
         use crate::settings::TypingEcho;
         let echo = self.settings.typing_echo;
         if c == ' ' {
@@ -352,6 +383,10 @@ impl ScreenReaderEngine {
     /// Remembers the edit key until the field reports its new text, and asks the platform
     /// to read it (applications do not all report caret moves).
     pub(super) fn expect_text_change(&mut self, key: crate::editing::EditKey) {
+        if self.protected_edit() {
+            self.clear_protected_text();
+            return;
+        }
         tracing::debug!(?key, "edit key; reading the field");
         self.pending_edit = Some(key);
         if let Some(actions) = &self.actions {
@@ -366,6 +401,10 @@ impl ScreenReaderEngine {
     /// A field's text and caret read with no key asking: kept as the field's, its misspellings
     /// kept while its text is the same, as a key's read keeps them.
     pub(super) fn field_text(&mut self, context: &crate::event::TextContext) {
+        if self.protected_edit() {
+            self.clear_protected_text();
+            return;
+        }
         let shown = crate::document::as_shown(context);
         let mut context = shown.unwrap_or_else(|| context.clone());
         if context.misspelled.is_empty() {
@@ -380,6 +419,10 @@ impl ScreenReaderEngine {
         &mut self,
         context: &crate::event::TextContext,
     ) -> Option<String> {
+        if self.protected_edit() {
+            self.clear_protected_text();
+            return None;
+        }
         // A Virtual Viewer waiting for a console's text takes it.
         if let Some(spoken) = self.open_console_viewer(context) {
             return spoken;

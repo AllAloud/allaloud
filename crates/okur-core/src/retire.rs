@@ -5,17 +5,17 @@
 //! about 150 ms before Windows passes the key on (responsiveness review, 2026-10-19). Such
 //! values go to a thread of their own, which frees them.
 
-use std::sync::mpsc::{channel, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::OnceLock;
 
 type Retired = Box<dyn Send>;
 
 /// The freeing thread's queue, started on first use; `None` when it could not start.
-fn queue() -> Option<&'static Mutex<Sender<Retired>>> {
-    static QUEUE: OnceLock<Option<Mutex<Sender<Retired>>>> = OnceLock::new();
+fn queue() -> Option<&'static SyncSender<Retired>> {
+    static QUEUE: OnceLock<Option<SyncSender<Retired>>> = OnceLock::new();
     QUEUE
         .get_or_init(|| {
-            let (sender, receiver) = channel::<Retired>();
+            let (sender, receiver) = sync_channel::<Retired>(16);
             std::thread::Builder::new()
                 .name("okur-retire".into())
                 .spawn(move || {
@@ -25,7 +25,7 @@ fn queue() -> Option<&'static Mutex<Sender<Retired>>> {
                     }
                 })
                 .ok()
-                .map(|_| Mutex::new(sender))
+                .map(|_| sender)
         })
         .as_ref()
 }
@@ -36,8 +36,9 @@ pub fn retire<T: Send + 'static>(value: T) {
         return;
     };
     // A value the queue refuses comes back in the error, and is freed here.
-    if let Ok(sender) = queue.lock() {
-        let _ = sender.send(Box::new(value));
+    if queue.try_send(Box::new(value)).is_err() {
+        // The refused value is freed here, not leaked or added to an unbounded queue.
+        tracing::warn!("retirement queue unavailable; freed on caller");
     }
 }
 
@@ -54,7 +55,7 @@ mod tests {
                 let _ = self.0.send(std::thread::current().id());
             }
         }
-        let (sender, receiver) = channel();
+        let (sender, receiver) = std::sync::mpsc::channel();
         retire(Flag(sender));
         let freed_on = receiver.recv_timeout(std::time::Duration::from_secs(5));
         assert!(freed_on.is_ok_and(|id| id != std::thread::current().id()));

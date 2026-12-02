@@ -752,7 +752,9 @@ impl KeyboardHook for X11KeyboardHook {
     }
 
     fn is_active(&self) -> bool {
-        self.running.is_some()
+        self.running
+            .as_ref()
+            .is_some_and(|running| running.threads.iter().all(|thread| !thread.is_finished()))
     }
 }
 

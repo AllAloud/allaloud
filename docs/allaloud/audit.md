@@ -126,3 +126,10 @@ from unsigned portable package.
 Continue on this foundation, not a rewrite. Windows engineering maturity is promising
 but experimental operational readiness. A safe daily-driver claim requires live
 recovery and real application matrix. See validation.md, feasibility.md and roadmap.md.
+
+## Stabilization follow-up — 2026-12-03
+
+F04, F05, F12 and F13 have partial source-level fixes on the dedicated
+stabilization branch; F11 and F16 remain open. See
+[runtime stabilization checkpoint](runtime-stabilization.md) for the updated
+findings, queue inventory, synthetic measurements, and explicit acceptance gaps.

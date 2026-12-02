@@ -86,11 +86,14 @@ pub(crate) fn boolean(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<
 }
 
 fn read_node(el: &IUIAutomationElement, depth: usize) -> UiaNode {
+    let is_password = boolean(el, UIA_IsPasswordPropertyId).unwrap_or(false);
     let mut node = UiaNode {
         control_type: int(el, UIA_ControlTypePropertyId).unwrap_or_default(),
         localized_control_type: string(el, UIA_LocalizedControlTypePropertyId),
         name: string(el, UIA_NamePropertyId),
-        value: string(el, UIA_ValueValuePropertyId),
+        value: (!is_password)
+            .then(|| string(el, UIA_ValueValuePropertyId))
+            .flatten(),
         value_is_read_only: boolean(el, UIA_ValueIsReadOnlyPropertyId),
         aria_role: string(el, UIA_AriaRolePropertyId),
         aria_properties: string(el, UIA_AriaPropertiesPropertyId),
@@ -127,7 +130,7 @@ fn read_node(el: &IUIAutomationElement, depth: usize) -> UiaNode {
         bounds: None,
         is_enabled: boolean(el, UIA_IsEnabledPropertyId).unwrap_or(true),
         is_offscreen: boolean(el, UIA_IsOffscreenPropertyId).unwrap_or(false),
-        is_password: boolean(el, UIA_IsPasswordPropertyId).unwrap_or(false),
+        is_password,
         is_required_for_form: boolean(el, UIA_IsRequiredForFormPropertyId).unwrap_or(false),
         is_keyboard_focusable: boolean(el, UIA_IsKeyboardFocusablePropertyId).unwrap_or(false),
         has_keyboard_focus: boolean(el, UIA_HasKeyboardFocusPropertyId).unwrap_or(false),

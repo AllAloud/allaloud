@@ -209,7 +209,13 @@ pub async fn run(config: RunConfig) {
     // Every way out comes here: the runtime takes it from the first.
     let exits = Exits::new();
     // What the system asks to stop Okur by, and tells while it runs.
-    system.serve(&exits, console);
+    if let Err(error) = system.serve(&exits, console) {
+        system.stop();
+        fail(
+            console,
+            &format!("Could not establish safe shutdown: {error}"),
+        );
+    }
     let platform = system.platform(event_trace);
     let config = Config {
         settings,
@@ -223,14 +229,22 @@ pub async fn run(config: RunConfig) {
     };
     let reason = match okur_runtime::host::run(platform, config, exits).await {
         Ok(reason) => reason,
-        Err(e) => fail(console, &format!("Failed to install keyboard hook: {e}")),
+        Err(e) => {
+            tracing::error!(%e, "reader startup failed");
+            system.stop();
+            fail(console, &format!("Failed to start screen reader: {e}"));
+        }
     };
     tracing::debug!(?reason, "the screen reader stopped");
     system.stop();
     if console {
         println!("Okur stopped.");
     }
-    std::process::exit(0);
+    std::process::exit(if reason == okur_runtime::host::ExitReason::RuntimeFault {
+        1
+    } else {
+        0
+    });
 }
 
 #[cfg(test)]

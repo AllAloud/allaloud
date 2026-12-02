@@ -621,6 +621,9 @@ impl ScreenReaderEngine {
         kind: crate::event::ChangeKind,
         control: &FocusEvent,
     ) -> Option<String> {
+        if control.password {
+            return None;
+        }
         tracing::debug!(
             ?kind,
             role = ?control.role,

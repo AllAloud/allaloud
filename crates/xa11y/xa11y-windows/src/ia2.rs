@@ -594,11 +594,13 @@ mod com {
                     }
                 }
                 node.name = string(acc.get_accName(&me));
-                node.value = string(acc.get_accValue(&me));
                 node.description = string(acc.get_accDescription(&me));
                 node.default_action = string(acc.get_accDefaultAction(&me));
                 if let Ok(state) = acc.get_accState(&me) {
                     node.msaa_states = i32::try_from(&state).map(|s| s as u32).unwrap_or(0);
+                }
+                if node.msaa_states & super::super::msaa_states::STATE_SYSTEM_PROTECTED == 0 {
+                    node.value = string(acc.get_accValue(&me));
                 }
             }
 
@@ -642,8 +644,10 @@ mod com {
                     }
                 }
                 read_relations(&ia2, &mut node);
-                if let Ok(text) = ia2.cast::<IAccessibleText>() {
-                    read_text(&text, &mut node);
+                if node.msaa_states & super::super::msaa_states::STATE_SYSTEM_PROTECTED == 0 {
+                    if let Ok(text) = ia2.cast::<IAccessibleText>() {
+                        read_text(&text, &mut node);
+                    }
                 }
             }
 
@@ -1071,6 +1075,16 @@ mod com {
                 // SAFETY: MSAA focus query on a valid IAccessible.
                 let focus = unsafe { document.accFocus() }.map_err(|e| err("accFocus", e))?;
                 let focused = dispatch_child(&focus).unwrap_or(document);
+                // SAFETY: state query on the focused accessible object.
+                if unsafe { focused.get_accState(&self_child()) }
+                    .ok()
+                    .and_then(|state| i32::try_from(&state).ok())
+                    .is_some_and(|state| {
+                        state as u32 & super::super::msaa_states::STATE_SYSTEM_PROTECTED != 0
+                    })
+                {
+                    return Ok(None);
+                }
                 Ok(ia2_of(&focused)
                     .and_then(|ia2| ia2.cast::<IAccessibleText>().ok())
                     .map(Self))

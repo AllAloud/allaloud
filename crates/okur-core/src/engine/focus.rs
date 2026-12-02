@@ -191,6 +191,15 @@ impl ScreenReaderEngine {
     }
 
     pub fn handle_focus_event(&mut self, focus: &FocusEvent) -> Option<String> {
+        // Providers should mask protected values, but do not trust every provider
+        // to do so. Keep the accessible label and role, never the password text.
+        let protected = focus.password.then(|| {
+            let mut focus = focus.clone();
+            focus.value = None;
+            focus.text = None;
+            focus
+        });
+        let focus = protected.as_ref().unwrap_or(focus);
         // In one of Okur's own dialogs, what it knows of the control it draws.
         let detailed = match self
             .settings_tree

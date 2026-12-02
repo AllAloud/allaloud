@@ -9,6 +9,41 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_I4};
 use windows::Win32::UI::Accessibility::*;
 
+/// Whether the focused control explicitly reports protected input, including
+/// native edit controls whose UIA proxy omits the password property.
+pub fn focused_is_password(uia: &IUIAutomation) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW,
+        GetWindowThreadProcessId, GUITHREADINFO, GWL_STYLE,
+    };
+    // SAFETY: read-only queries; Win32 output buffers are initialized and sized.
+    unsafe {
+        if uia
+            .GetFocusedElement()
+            .ok()
+            .and_then(|element| element.CurrentIsPassword().ok())
+            .is_some_and(|value| value.as_bool())
+        {
+            return true;
+        }
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(thread, &mut info).is_err() {
+            return false;
+        }
+        let mut class = [0u16; 128];
+        let length = usize::try_from(GetClassNameW(info.hwndFocus, &mut class)).unwrap_or(0);
+        class.get(..length).is_some_and(|name| {
+            String::from_utf16_lossy(name)
+                .to_ascii_uppercase()
+                .contains("EDIT")
+        }) && GetWindowLongW(info.hwndFocus, GWL_STYLE) & 0x20 != 0
+    }
+}
+
 /// The element's RuntimeId: what identifies it while it exists. `None` if the call fails or
 /// the SAFEARRAY is not the 1-D array of `i32` UIA documents.
 pub fn runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {

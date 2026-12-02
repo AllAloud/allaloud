@@ -138,6 +138,15 @@ pub fn terminate(pid: u32) -> Result<(), String> {
     unsafe { TerminateProcess(process.0, 1) }.map_err(|e| format!("process {pid}: {e}"))
 }
 
+/// Last-resort emergency exit: terminates this process, never a PID supplied by a client.
+pub fn emergency_terminate_self() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // SAFETY: the pseudo-handle refers to this process and does not need closing.
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+    // Fallback if termination unexpectedly returns an error.
+    std::process::exit(1);
+}
+
 /// A process's executable, by process id.
 pub fn image_path(pid: u32) -> Option<std::path::PathBuf> {
     use windows::core::PWSTR;

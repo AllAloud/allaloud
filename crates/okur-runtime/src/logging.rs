@@ -64,11 +64,13 @@ fn open_kept_log(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Debug-log output, handed to the writer thread ([`spawn_log_writer`]).
-struct LogLines(std::sync::mpsc::Sender<Vec<u8>>);
+struct LogLines(std::sync::mpsc::SyncSender<Vec<u8>>);
 
 impl std::io::Write for LogLines {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let _ = self.0.send(buf.to_vec());
+        // Diagnostics must never block the keyboard or grow without limit.
+        // Returning success avoids recursive subscriber error logging.
+        let _ = self.0.try_send(buf.to_vec());
         Ok(buf.len())
     }
 
@@ -82,8 +84,8 @@ impl std::io::Write for LogLines {
 fn spawn_log_writer(
     file: std::fs::File,
     kept: Option<std::path::PathBuf>,
-) -> std::sync::mpsc::Sender<Vec<u8>> {
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+) -> std::sync::mpsc::SyncSender<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1024);
     let spawned = std::thread::Builder::new()
         .name("okur-debug-log".to_owned())
         .spawn(move || {
@@ -91,7 +93,7 @@ fn spawn_log_writer(
             let mut written = file.metadata().map(|m| m.len()).unwrap_or_default();
             let mut out = std::io::BufWriter::new(file);
             while let Ok(first) = rx.recv() {
-                for lines in std::iter::once(first).chain(rx.try_iter()) {
+                for lines in std::iter::once(first).chain(rx.try_iter().take(1023)) {
                     written += lines.len() as u64;
                     let _ = out.write_all(&lines);
                 }

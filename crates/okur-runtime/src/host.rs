@@ -65,17 +65,19 @@ pub enum ExitReason {
     ControlPipe,
     /// The system is ending the session: out fast, nothing said.
     EndSession,
+    /// A required runtime worker failed or a critical queue was exhausted.
+    RuntimeFault,
 }
 
 /// Every way out of the screen reader: [`run`] takes the first that comes.
 pub struct Exits {
     sender: ExitSender,
-    received: tokio::sync::mpsc::UnboundedReceiver<ExitReason>,
+    received: tokio::sync::mpsc::Receiver<ExitReason>,
 }
 
 impl Exits {
     pub fn new() -> Self {
-        let (sender, received) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, received) = tokio::sync::mpsc::channel(1);
         Self {
             sender: ExitSender(sender),
             received,
@@ -96,11 +98,11 @@ impl Default for Exits {
 
 /// Tells [`run`] to stop.
 #[derive(Debug, Clone)]
-pub struct ExitSender(tokio::sync::mpsc::UnboundedSender<ExitReason>);
+pub struct ExitSender(tokio::sync::mpsc::Sender<ExitReason>);
 
 impl ExitSender {
     pub fn send(&self, reason: ExitReason) {
-        let _ = self.0.send(reason);
+        let _ = self.0.try_send(reason);
     }
 }
 
@@ -117,6 +119,15 @@ const PAGE_BUILDS_ELSEWHERE_FROM: usize = 5_000;
 /// off the engine, this many times in all; after that under it.
 const PARTS_ATTEMPTS: u32 = 3;
 
+/// Limits queued and running page builds together, including results not yet installed.
+/// A count bound is not a byte bound: an individual provider tree can still be large.
+const MAX_PAGE_BUILDS: usize = 4;
+type BuildPermit = tokio::sync::OwnedSemaphorePermit;
+
+fn build_permit(budget: &Arc<tokio::sync::Semaphore>) -> Option<BuildPermit> {
+    budget.clone().try_acquire_owned().ok()
+}
+
 /// Page parts spliced and built off the engine.
 struct BuiltParts {
     /// The page they were spliced into.
@@ -126,6 +137,9 @@ struct BuiltParts {
     parts: Vec<AomNode>,
     /// Which try this was, from 1.
     attempt: u32,
+    document: u64,
+    scope: Option<u64>,
+    _permit: BuildPermit,
 }
 
 /// Splices `parts` into `base` and builds the buffer on the blocking pool, without the
@@ -134,8 +148,11 @@ fn splice_off_engine(
     base: std::sync::Arc<AomNode>,
     parts: Vec<AomNode>,
     attempt: u32,
-    built: tokio::sync::mpsc::UnboundedSender<BuiltParts>,
+    stamp: (u64, Option<u64>),
+    permit: BuildPermit,
+    built: tokio::sync::mpsc::Sender<BuiltParts>,
 ) {
+    let (document, scope) = stamp;
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let buffer = VirtualBuffer::spliced(&base, &parts).map(VirtualBuffer::from_aom_owned);
@@ -146,11 +163,14 @@ fn splice_off_engine(
             ms = started.elapsed().as_millis(),
             "page parts spliced"
         );
-        let _ = built.send(BuiltParts {
+        let _ = built.try_send(BuiltParts {
             base,
             buffer,
             parts,
             attempt,
+            document,
+            scope,
+            _permit: permit,
         });
     });
 }
@@ -317,8 +337,8 @@ fn event_kind(event: Option<&AccessibilityEvent>) -> &'static str {
 
 /// Prints utterances from a thread of its own: a console paused in QuickEdit selection
 /// blocks writes, and the event loop must not wait on it.
-fn spawn_console() -> std::sync::mpsc::Sender<String> {
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
+fn spawn_console() -> std::sync::mpsc::SyncSender<String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(256);
     let spawned = std::thread::Builder::new()
         .name("okur-console".to_owned())
         .spawn(move || {
@@ -377,6 +397,14 @@ pub async fn run(
     let mut speech = SpeechThread::start(speech_log, move || {
         TtsManager::starting(synthesizers, synthesizer)
     });
+    if !speech.is_healthy()
+        || (synthesizer != okur_core::settings::Synthesizer::NoSpeech
+            && speech.engine_name() == "No Speech")
+    {
+        return Err(RuntimeError::Speech(
+            "No usable synthesizer; keyboard hook not installed".into(),
+        ));
+    }
     okur_core::speech::SpeechOutput::configure(&mut speech, &settings.voice);
 
     if console {
@@ -390,23 +418,48 @@ pub async fn run(
     cursor.move_to_start();
 
     // OS accessibility events and caret text both reach the engine through this channel.
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let healthy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let fault_health = healthy.clone();
+    let fault_exit = exit_tx.clone();
+    let (event_tx, mut event_rx) = EventSink::bounded(256, move || {
+        fault_health.store(false, std::sync::atomic::Ordering::Release);
+        fault_exit.send(ExitReason::RuntimeFault);
+    });
+    let source_document = event_tx.document_epoch();
     // What tells the exit path that Okur's last words were said.
     let speech_idle = speech.idle();
+    let _supervisor = event_tx.supervise(speech_idle.clone()).map_err(|error| {
+        RuntimeError::EventSource(format!("Cannot start runtime supervisor: {error}"))
+    })?;
+    let key_watch = event_tx.watch_worker(
+        "keyboard handling deadline",
+        std::time::Duration::from_millis(750),
+    );
+    let engine_watch = event_tx.watch_worker(
+        "engine event handling deadline",
+        std::time::Duration::from_secs(15),
+    );
     // Say All's progress: the mark of each part the synthesizer starts comes back to
     // the event loop, which moves the virtual cursor to its line.
-    let (marks_tx, mut marks_rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
+    let (marks_tx, mut marks_rx) = tokio::sync::mpsc::channel::<u64>(64);
+    let marks_health = healthy.clone();
+    let marks_exit = exit_tx.clone();
     speech.report_marks(Box::new(move |mark| {
-        let _ = marks_tx.send(mark);
+        if let Err(tokio::sync::mpsc::error::TrySendError::Full(_)) = marks_tx.try_send(mark) {
+            if marks_health.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                tracing::error!("speech progress queue exhausted; releasing keyboard");
+                marks_exit.send(ExitReason::RuntimeFault);
+            }
+        }
     }));
     let mut engine = ScreenReaderEngine::new(cursor, Box::new(speech));
     // Enter on an edit focuses it in the page, Enter/Space on a control activates it.
     if let Some(start) = actions {
-        engine.set_actions(start(EventSink::new(event_tx.clone())));
+        engine.set_actions(start(event_tx.clone()));
     }
     // Okur's own windows (the Virtual Viewer on screen), drawn by okur-ui.
     let mut ui_closer = None;
-    if let Some(ui) = ProcessUiHost::start(EventSink::new(event_tx.clone()), ui_spawner) {
+    if let Some(ui) = ProcessUiHost::start(event_tx.clone(), ui_spawner) {
         ui_closer = Some(ui.closer());
         engine.set_ui(Box::new(ui));
     }
@@ -453,6 +506,10 @@ pub async fn run(
     // Insert+F4: the engine asks; the runtime stops.
     let command_exit = exit_tx.clone();
     engine.set_exit(Box::new(move || command_exit.send(ExitReason::Command)));
+    OKUR_KEYS.store(
+        okur_keys(&engine.settings.keyboard),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let engine = Arc::new(Mutex::new(engine));
 
     // Announce startup
@@ -469,26 +526,58 @@ pub async fn run(
             eng.speech.speak(&welcome, true);
         } else {
             eng.app_mode = okur_core::engine::AppMode::NativeControl;
-            say_to_console(console, "[Okur] Ready in live native navigation mode.");
+            tracing::debug!("initial native navigation mode");
         }
+    }
+
+    // Never take over the keyboard before a required event source has started.
+    if let Err(error) = event_listener.start(event_tx) {
+        let _ = event_listener.stop();
+        return Err(error);
+    }
+    if !healthy.load(std::sync::atomic::Ordering::Acquire) {
+        let _ = event_listener.stop();
+        return Err(RuntimeError::EventSource(
+            "Accessibility ingress faulted during startup".into(),
+        ));
+    }
+
+    if let Ok(reason) = exit_rx.try_recv() {
+        healthy.store(false, std::sync::atomic::Ordering::Release);
+        let _ = event_listener.stop();
+        return Ok(reason);
     }
 
     // Install low-level keyboard hook
     let engine_cb = Arc::clone(&engine);
 
-    hook.start(Box::new(move |event| {
+    let hook_health = healthy.clone();
+    let hook_speech = speech_idle.clone();
+    let hook_result = hook.start(Box::new(move |event| {
+        let _work = key_watch.as_ref().map(|watch| watch.begin());
+        if !hook_health.load(std::sync::atomic::Ordering::Acquire) || !hook_speech.is_healthy() {
+            return KeyAction::PassThrough;
+        }
         // Windows silently removes a low-level keyboard hook that once exceeds
         // LowLevelHooksTimeout, so the hook never waits long for the engine: a key
         // that finds it busy for 150 ms passes to the application, unless it is Okur's.
         let arrived = std::time::Instant::now();
         let guard = take_for_key(&engine_cb, arrived);
         let Some(mut eng) = guard else {
+            if !hook_health.load(std::sync::atomic::Ordering::Acquire) || !hook_speech.is_healthy()
+            {
+                return KeyAction::PassThrough;
+            }
             let action =
                 busy_key_action(&event, OKUR_KEYS.load(std::sync::atomic::Ordering::Relaxed));
-            tracing::warn!(key = ?event.key, ?action, "engine busy: key not handled");
+            tracing::warn!(?action, "engine busy: key not handled");
             return action;
         };
         {
+            if !hook_health.load(std::sync::atomic::Ordering::Acquire) || !hook_speech.is_healthy()
+            {
+                return KeyAction::PassThrough;
+            }
             let waited = arrived.elapsed();
             let started = std::time::Instant::now();
             let action = unless_it_panics("key", || eng.handle_key_event(&event))
@@ -500,7 +589,6 @@ pub async fn run(
             let held = started.elapsed();
             if waited > SLOW_ENGINE || held > SLOW_ENGINE {
                 tracing::warn!(
-                    key = ?event.key,
                     waited_ms = waited.as_millis(),
                     held_ms = held.as_millis(),
                     "slow key handling"
@@ -508,8 +596,6 @@ pub async fn run(
             }
             if event.is_down {
                 tracing::debug!(
-                    key = ?event.key,
-                    text = ?event.text,
                     ctrl = event.modifiers.ctrl,
                     shift = event.modifiers.shift,
                     alt = event.modifiers.alt,
@@ -522,18 +608,32 @@ pub async fn run(
                     "key"
                 );
             }
-            action
+            if hook_health.load(std::sync::atomic::Ordering::Acquire) {
+                action
+            } else {
+                KeyAction::PassThrough
+            }
         }
-    }))?;
+    }));
+    if let Err(error) = hook_result {
+        healthy.store(false, std::sync::atomic::Ordering::Release);
+        let _ = hook.stop();
+        let _ = event_listener.stop();
+        return Err(error);
+    }
 
-    // Start OS-level accessibility event listener
-    let mut event_task = None;
-    if let Err(e) = event_listener.start(EventSink::new(event_tx)) {
-        tracing::warn!("Could not start OS accessibility event listener: {}", e);
-    } else {
+    let event_health = healthy.clone();
+    let event_exit = exit_tx.clone();
+    let event_task = {
         let engine_events = Arc::clone(&engine);
         let console_lines = console.then(spawn_console);
-        event_task = Some(tokio::spawn(async move {
+        tokio::spawn(async move {
+            let build_budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
+            let overload = || {
+                tracing::error!("page build budget exhausted; releasing keyboard");
+                event_health.store(false, std::sync::atomic::Ordering::Release);
+                event_exit.send(ExitReason::RuntimeFault);
+            };
             let idle = std::time::Duration::from_millis(150);
             // Since when no event but the mouse's has come: the mouse moving, up to 20 times
             // a second, put off the idle work (speech deferred until no event supersedes it,
@@ -545,21 +645,31 @@ pub async fn run(
             // on a page of 25,000 nodes, during which typing echo and focus events
             // waited; responsiveness review, 2026-10-19). They come back numbered, and
             // one finished after a newer one is dropped.
-            let (built_tx, mut built_rx) =
-                tokio::sync::mpsc::unbounded_channel::<(u64, String, VirtualBuffer)>();
-            let (mut refreshes_sent, mut refresh_applied) = (0_u64, 0_u64);
+            let (built_tx, mut built_rx) = tokio::sync::mpsc::channel::<(
+                u64,
+                Option<u64>,
+                String,
+                VirtualBuffer,
+                BuildPermit,
+            )>(MAX_PAGE_BUILDS);
+            let mut document = 0_u64;
+            let mut document_scope = None;
             // Page parts read again are spliced into the page and built on a thread of
             // their own too (135-175 ms on a page of 25,000 nodes, during which every
             // event waited; performance review, 2026-10-20, P8).
-            let (parts_tx, mut parts_rx) = tokio::sync::mpsc::unbounded_channel::<BuiltParts>();
+            let (parts_tx, mut parts_rx) =
+                tokio::sync::mpsc::channel::<BuiltParts>(MAX_PAGE_BUILDS);
             // A page built again after one of its controls changed, with the change's
             // generation: installed unless another change came meanwhile.
             let (rebuilt_tx, mut rebuilt_rx) =
-                tokio::sync::mpsc::unbounded_channel::<(u64, VirtualBuffer)>();
+                tokio::sync::mpsc::channel::<(u64, Option<u64>, u64, VirtualBuffer, BuildPermit)>(
+                    MAX_PAGE_BUILDS,
+                );
             // Every engine call in this loop runs in `unless_it_panics`: a panic unwinding
             // out of it would end the task, and Okur would hear no event again, keys still
             // working (performance review 2026-11-02, live path finding 6).
-            loop {
+            while event_health.load(std::sync::atomic::Ordering::Acquire) {
+                let _work = engine_watch.as_ref().map(|watch| watch.begin());
                 let received = tokio::select! {
                     biased;
                     Some(mark) = marks_rx.recv() => {
@@ -568,20 +678,25 @@ pub async fn run(
                         unless_it_panics("speech mark", || eng.speech_reached(mark));
                         continue;
                     }
-                    Some((number, title, buffer)) = built_rx.recv() => {
-                        if number > refresh_applied {
-                            refresh_applied = number;
+                    Some((number, scope, title, buffer, _permit)) = built_rx.recv() => {
+                        if number == document && source_document.accepts(scope) {
                             give_way_to_keys();
                             let mut eng = lock_engine(&engine_events);
+                            if !source_document.accepts(scope) { continue; }
                             unless_it_panics("page refreshed", || {
                                 eng.handle_page_refreshed(&title, buffer);
                             });
+                            document_scope = scope;
                         }
                         continue;
                     }
-                    Some((generation, buffer)) = rebuilt_rx.recv() => {
+                    Some((number, scope, generation, buffer, _permit)) = rebuilt_rx.recv() => {
+                        if number != document || !source_document.accepts(scope) {
+                            continue;
+                        }
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
+                        if !source_document.accepts(scope) { continue; }
                         unless_it_panics("page rebuilt", || {
                             eng.install_page_build(generation, buffer);
                         });
@@ -589,9 +704,13 @@ pub async fn run(
                     }
                     // Installed if the page is still the one they were spliced into;
                     // else the parts go into the page as it is now, under the lock.
-                    Some(BuiltParts { base, buffer, parts, attempt }) = parts_rx.recv() => {
+                    Some(BuiltParts { base, buffer, parts, attempt, document: number, scope, _permit }) = parts_rx.recv() => {
+                        if number != document || !source_document.accepts(scope) {
+                            continue;
+                        }
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
+                        if !source_document.accepts(scope) { continue; }
                         let taken = unless_it_panics("page parts", || match buffer {
                             Some(buffer) => eng.install_page_parts(&base, buffer),
                             None => eng.page_parts_not_found(&base),
@@ -614,20 +733,23 @@ pub async fn run(
                         let base = unless_it_panics("page parts", || eng.page_for_parts()).flatten();
                         drop(eng);
                         if let Some(base) = base {
-                            splice_off_engine(base, parts, attempt + 1, parts_tx.clone());
+                            splice_off_engine(base, parts, attempt + 1, (document, scope), _permit, parts_tx.clone());
                         }
                         continue;
                     }
-                    received = tokio::time::timeout_at(quiet_since + idle, event_rx.recv()) => {
+                    received = tokio::time::timeout_at(quiet_since + idle, event_rx.recv_scoped()) => {
                         received
                     }
                 };
-                let event = match received {
-                    Ok(Some(event)) => Some(event),
+                let (event, scope) = match received {
+                    Ok(Some(item)) => (Some(item.event), item.scope),
                     Ok(None) => break,
                     // Quiet for a moment: speech JAWS defers until no event supersedes it.
-                    Err(_) => None,
+                    Err(_) => (None, None),
                 };
+                if !source_document.accepts(scope) {
+                    continue;
+                }
                 if !matches!(event, Some(AccessibilityEvent::MouseMoved { .. })) {
                     quiet_since = tokio::time::Instant::now();
                 }
@@ -637,6 +759,8 @@ pub async fn run(
                 let mut event = event;
                 let page = match &mut event {
                     Some(AccessibilityEvent::DocumentLoaded { title, root }) => {
+                        // Even a new load of the same URL invalidates older asynchronous builds.
+                        document = document.wrapping_add(1);
                         let url = root.attributes.get("url").cloned();
                         // A page the platform read again, unloaded, is the held one's refresh
                         // wherever the focus is (okur_core::aom::READ_AGAIN_ATTR).
@@ -666,8 +790,11 @@ pub async fn run(
                             continue;
                         }
                         if refresh {
-                            refreshes_sent += 1;
-                            let (number, title) = (refreshes_sent, std::mem::take(title));
+                            let Some(permit) = build_permit(&build_budget) else {
+                                overload();
+                                break;
+                            };
+                            let (number, title) = (document, std::mem::take(title));
                             let built = built_tx.clone();
                             tokio::task::spawn_blocking(move || {
                                 let started = std::time::Instant::now();
@@ -677,7 +804,7 @@ pub async fn run(
                                     ms = started.elapsed().as_millis(),
                                     "page refresh built"
                                 );
-                                let _ = built.send((number, title, buffer));
+                                let _ = built.try_send((number, scope, title, buffer, permit));
                             });
                             continue;
                         }
@@ -699,23 +826,42 @@ pub async fn run(
                 // Page parts read again are spliced into the page and built on the
                 // blocking pool, the engine taken only a moment to share its page.
                 if let Some(AccessibilityEvent::PagePartsLoaded(parts)) = &mut event {
+                    if scope.is_some() && scope != document_scope {
+                        tracing::debug!("page parts not for the installed document");
+                        continue;
+                    }
                     give_way_to_keys();
                     let base = {
                         let eng = lock_engine(&engine_events);
                         unless_it_panics("page parts", || eng.page_for_parts()).flatten()
                     };
                     if let Some(base) = base {
-                        splice_off_engine(base, std::mem::take(parts), 1, parts_tx.clone());
+                        let Some(permit) = build_permit(&build_budget) else {
+                            overload();
+                            break;
+                        };
+                        splice_off_engine(
+                            base,
+                            std::mem::take(parts),
+                            1,
+                            (document, scope.or(document_scope)),
+                            permit,
+                            parts_tx.clone(),
+                        );
                         continue;
                     }
                 }
                 let spoken = {
                     give_way_to_keys();
                     let mut eng = lock_engine(&engine_events);
+                    if !source_document.accepts(scope) {
+                        continue;
+                    }
                     let started = std::time::Instant::now();
                     let spoken =
                         unless_it_panics(event_kind(event.as_ref()), || match (&event, page) {
                             (_, Some((title, buffer))) => {
+                                document_scope = scope;
                                 eng.handle_document_loaded(&title, buffer)
                             }
                             (Some(event), None) => eng.handle_accessibility_event(event),
@@ -747,7 +893,13 @@ pub async fn run(
                     if let Some((generation, page)) =
                         unless_it_panics("page build", || eng.take_page_build()).flatten()
                     {
+                        let Some(permit) = build_permit(&build_budget) else {
+                            overload();
+                            break;
+                        };
                         let rebuilt = rebuilt_tx.clone();
+                        let number = document;
+                        let scope = document_scope;
                         tokio::task::spawn_blocking(move || {
                             let started = std::time::Instant::now();
                             let root = okur_core::AomNode::clone(&page);
@@ -759,7 +911,7 @@ pub async fn run(
                                 ms = started.elapsed().as_millis(),
                                 "page built after a change"
                             );
-                            let _ = rebuilt.send((generation, buffer));
+                            let _ = rebuilt.try_send((number, scope, generation, buffer, permit));
                         });
                     }
                     spoken
@@ -774,11 +926,15 @@ pub async fn run(
                         .replace('\n', " | ");
                     tracing::debug!(%msg, "spoken for event");
                     if let Some(console) = &console_lines {
-                        let _ = console.send(format!("[Event Spoken] {msg}"));
+                        let _ = console.try_send(format!("[Event Spoken] {msg}"));
                     }
                 }
             }
-        }));
+        })
+    };
+
+    if !is_fixture {
+        say_to_console(console, "[Okur] Ready in live native navigation mode.");
     }
 
     if console {
@@ -805,10 +961,24 @@ pub async fn run(
             std::future::pending::<()>().await;
         }
     };
-    let reason = tokio::select! {
-        () = interrupted => ExitReason::Interrupted,
-        Some(reason) = exit_rx.recv() => reason,
+    tokio::pin!(interrupted);
+    let mut health_tick = tokio::time::interval(std::time::Duration::from_millis(250));
+    let reason = loop {
+        tokio::select! {
+            biased;
+            () = &mut interrupted => break ExitReason::Interrupted,
+            Some(reason) = exit_rx.recv() => break reason,
+            _ = health_tick.tick() => {
+                if !hook.is_active() || !event_listener.is_active() || !speech_idle.is_healthy()
+                    || event_task.is_finished()
+                {
+                    tracing::error!("required runtime worker stopped; releasing keyboard");
+                    break ExitReason::RuntimeFault;
+                }
+            }
+        }
     };
+    healthy.store(false, std::sync::atomic::Ordering::Release);
     tracing::info!(?reason, "Okur stops");
     if console {
         println!("\nShutting down Okur...");
@@ -816,10 +986,12 @@ pub async fn run(
 
     // The keyboard first, so that no key is held back while Okur goes; then nothing more
     // is read or said but Okur's last words.
-    let _ = hook.stop();
-    let _ = event_listener.stop();
-    if let Some(task) = event_task {
-        task.abort();
+    event_task.abort();
+    if let Err(error) = hook.stop() {
+        tracing::error!(%error, "keyboard hook stop failed");
+    }
+    if let Err(error) = event_listener.stop() {
+        tracing::error!(%error, "event listener stop failed");
     }
     // The engine, within a while: a handler stuck holding it left a process with no keyboard
     // and no speech that held the desktop's lock, until a new start ended it (performance
@@ -832,7 +1004,12 @@ pub async fn run(
                 eng.speech.stop();
                 false
             } else {
-                let words = eng.exit_words();
+                let words = if reason == ExitReason::RuntimeFault {
+                    "Screen reader runtime failed. Restart the reader or use another screen reader."
+                        .to_owned()
+                } else {
+                    eng.exit_words()
+                };
                 eng.speech.speak(&words, true);
                 true
             }
@@ -856,6 +1033,193 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[derive(Clone, Default)]
+    struct TestHook {
+        active: Arc<std::sync::atomic::AtomicBool>,
+        started: Arc<std::sync::atomic::AtomicBool>,
+        callback: Arc<Mutex<Option<crate::HookCallback>>>,
+        fail: bool,
+    }
+
+    impl KeyboardHook for TestHook {
+        fn start(&mut self, callback: crate::HookCallback) -> Result<(), RuntimeError> {
+            use std::sync::atomic::Ordering;
+            self.started.store(true, Ordering::SeqCst);
+            if self.fail {
+                return Err(RuntimeError::Hook(
+                    "synthetic hook initialization failure".into(),
+                ));
+            }
+            if let Ok(mut current) = self.callback.lock() {
+                *current = Some(callback);
+            }
+            self.active.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), RuntimeError> {
+            self.active
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            // Keep a reference to the callback to simulate an in-flight native
+            // callback observing shutdown even after the hook has been removed.
+            Ok(())
+        }
+
+        fn is_active(&self) -> bool {
+            self.active.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    struct NoUi;
+    impl UiSpawner for NoUi {
+        fn spawn(&self, _: &std::path::Path) -> Option<crate::ui_host::UiProcess> {
+            None
+        }
+    }
+
+    fn synthetic_platform(hook: TestHook, source: Box<dyn EventSource>) -> Platform {
+        Platform {
+            keyboard_hook: Box::new(hook),
+            event_source: source,
+            synthesizers: Arc::new(crate::SilentSynthesizers),
+            ui_spawner: Box::new(NoUi),
+            actions: None,
+            clock: None,
+            sounds: None,
+            start_options: None,
+        }
+    }
+
+    fn synthetic_config() -> Config {
+        let mut settings = Settings::default();
+        settings.voice.synthesizer = okur_core::settings::Synthesizer::NoSpeech;
+        Config {
+            layers: SettingsLayers::with_global(&settings),
+            settings,
+            settings_folder: None,
+            first_start: false,
+            speech_log: None,
+            buffer: VirtualBuffer::from_aom(&AomNode::new(0, okur_core::Role::Document)),
+            is_fixture: false,
+            console: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn listener_termination_disables_keyboard_and_exits() {
+        let hook = TestHook::default();
+        let mut source = crate::MockEventSource::new();
+        let platform = synthetic_platform(hook.clone(), Box::new(source.clone()));
+        let inject = async {
+            let ready = tokio::time::timeout(Duration::from_secs(2), async {
+                while !hook.is_active() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await;
+            assert!(ready.is_ok());
+            assert!(source.stop().is_ok());
+        };
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                run(platform, synthetic_config(), Exits::new())
+            ),
+            inject
+        );
+        assert!(
+            matches!(result, Ok(Ok(ExitReason::RuntimeFault))),
+            "{result:?}"
+        );
+        assert!(!hook.is_active());
+        let mut callback = hook.callback.lock().ok();
+        let event = okur_core::input::KeyEvent::new(
+            okur_core::input::Key::Insert,
+            okur_core::input::Modifiers::none(),
+            true,
+        );
+        assert_eq!(
+            callback
+                .as_mut()
+                .and_then(|current| current.as_mut())
+                .map(|callback| callback(event)),
+            Some(KeyAction::PassThrough)
+        );
+    }
+
+    #[tokio::test]
+    async fn hook_initialization_failure_stops_the_started_listener() {
+        let hook = TestHook {
+            fail: true,
+            ..TestHook::default()
+        };
+        let source = crate::MockEventSource::new();
+        let platform = synthetic_platform(hook.clone(), Box::new(source.clone()));
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            run(platform, synthetic_config(), Exits::new()),
+        )
+        .await;
+        assert!(matches!(result, Ok(Err(RuntimeError::Hook(_)))));
+        assert!(!source.is_active());
+        assert!(!hook.is_active());
+    }
+
+    struct FloodSource;
+    impl EventSource for FloodSource {
+        fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
+            for _ in 0..10_000 {
+                let _ = sink.send(AccessibilityEvent::Focus(
+                    okur_core::event::FocusEvent::new(okur_core::Role::Edit),
+                ));
+            }
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        fn is_active(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_event_overflow_never_installs_a_keyboard_hook() {
+        let hook = TestHook::default();
+        let platform = synthetic_platform(hook.clone(), Box::new(FloodSource));
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            run(platform, synthetic_config(), Exits::new()),
+        )
+        .await;
+        assert!(matches!(result, Ok(Err(RuntimeError::EventSource(_)))));
+        assert!(!hook.started.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn page_build_budget_includes_completed_but_unconsumed_results() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
+        let held: Vec<_> = (0..MAX_PAGE_BUILDS)
+            .filter_map(|_| build_permit(&budget))
+            .collect();
+        assert_eq!(held.len(), MAX_PAGE_BUILDS);
+        assert!(build_permit(&budget).is_none());
+        drop(held);
+        assert!(build_permit(&budget).is_some());
+    }
+
+    #[tokio::test]
+    async fn repeated_shutdown_requests_preserve_the_first_reason() {
+        let mut exits = Exits::new();
+        let sender = exits.sender();
+        sender.send(ExitReason::ControlPipe);
+        for _ in 0..10_000 {
+            sender.send(ExitReason::Command);
+        }
+        assert_eq!(exits.received.recv().await, Some(ExitReason::ControlPipe));
+        assert!(exits.received.try_recv().is_err());
+    }
 
     /// The engine left poisoned by a panic while it was held: the next key and the next event
     /// still take it, as they find it (performance review 2026-10-23, T8).

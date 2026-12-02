@@ -134,8 +134,8 @@ mod engine {
     };
     use crate::tts::{TtsEngine, TtsError, VoiceInfo};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-    use std::sync::mpsc::{channel, Receiver, Sender};
-    use std::sync::{Arc, Mutex};
+    use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
     use windows::core::{implement, HSTRING, PCWSTR};
     use windows::Media::SpeechSynthesis::{
@@ -243,7 +243,7 @@ mod engine {
 
     /// The OneCore speech driver: a worker thread synthesizes and plays utterances in order.
     pub struct OneCoreEngine {
-        commands: Mutex<Sender<Command>>,
+        commands: SyncSender<Command>,
         shared: Arc<Shared>,
         voices: Vec<VoiceInfo>,
         /// The voice it started with, the system's default, by id.
@@ -255,7 +255,7 @@ mod engine {
     impl OneCoreEngine {
         /// Starts the worker; fails when OneCore speech or its voices are unavailable.
         pub fn new() -> Result<Self, TtsError> {
-            let (tx, rx) = channel::<Command>();
+            let (tx, rx) = sync_channel::<Command>(512);
             let (ready_tx, ready_rx) = channel::<Result<Started, TtsError>>();
             let shared = Arc::new(Shared::default());
             let worker_shared = shared.clone();
@@ -267,7 +267,7 @@ mod engine {
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(|_| TtsError::InitFailed("OneCore did not start".into()))??;
             Ok(Self {
-                commands: Mutex::new(tx),
+                commands: tx,
                 shared,
                 voices,
                 default_voice,
@@ -314,11 +314,17 @@ mod engine {
         }
 
         fn send(&self, command: Command) -> Result<(), TtsError> {
-            self.commands
-                .lock()
-                .ok()
-                .and_then(|tx| tx.send(command).ok())
-                .ok_or_else(|| TtsError::SynthesisFailed("OneCore worker stopped".into()))
+            self.commands.try_send(command).map_err(|error| {
+                // Interrupt obsolete queued work, never wait for native playback.
+                self.shared.generation.fetch_add(1, Ordering::SeqCst);
+                TtsError::SynthesisFailed(
+                    match error {
+                        std::sync::mpsc::TrySendError::Full(_) => "OneCore queue exhausted",
+                        std::sync::mpsc::TrySendError::Disconnected(_) => "OneCore worker stopped",
+                    }
+                    .into(),
+                )
+            })
         }
     }
 
@@ -562,7 +568,13 @@ mod engine {
         shared: Arc<Shared>,
         ready: Sender<Result<Started, TtsError>>,
     ) {
-        crate::com::init_mta();
+        let _apartment = match crate::com::Mta::enter() {
+            Ok(apartment) => apartment,
+            Err(error) => {
+                let _ = ready.send(Err(TtsError::InitFailed(error.to_string())));
+                return;
+            }
+        };
         let started = SpeechSynthesizer::new().and_then(|synth| {
             let voices = voice_list(SpeechSynthesizer::AllVoices()?);
             Ok((synth, voices))

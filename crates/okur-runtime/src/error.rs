@@ -4,6 +4,8 @@
 pub enum RuntimeError {
     #[error("Keyboard hook error: {0}")]
     Hook(String),
+    #[error("Speech startup error: {0}")]
+    Speech(String),
     #[error("Event source error: {0}")]
     EventSource(String),
 }

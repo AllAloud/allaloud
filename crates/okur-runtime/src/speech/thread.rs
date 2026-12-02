@@ -5,10 +5,10 @@
 //! engine's speech calls are queued, in order, to a thread that talks to the synthesizer. The
 //! speech log is still written when a call is made, so key-to-speech timings keep their meaning.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use okur_core::speech::SpeechOutput;
 
@@ -114,11 +114,12 @@ impl Request {
     /// that usually follows it.
     fn batch(first: Request, queue: &std::sync::mpsc::Receiver<Request>) -> Vec<Request> {
         let mut batch = vec![first];
-        batch.extend(queue.try_iter());
-        if matches!(batch.last(), Some(Request::Stop)) {
+        const MAX_BATCH: usize = 512;
+        batch.extend(queue.try_iter().take(MAX_BATCH - 1));
+        if batch.len() < MAX_BATCH && matches!(batch.last(), Some(Request::Stop)) {
             if let Ok(next) = queue.recv_timeout(STOP_GRACE) {
                 batch.push(next);
-                batch.extend(queue.try_iter());
+                batch.extend(queue.try_iter().take(MAX_BATCH.saturating_sub(batch.len())));
             }
         }
         batch
@@ -195,9 +196,44 @@ impl Request {
     }
 }
 
+// This is a fault deadline for native work, not for the duration of audio.
+const SPEECH_WORK_DEADLINE: Duration = Duration::from_secs(15);
+
+struct NativeWork<'a>(&'a Mutex<Option<Instant>>);
+impl<'a> NativeWork<'a> {
+    fn begin(state: &'a Mutex<Option<Instant>>) -> Self {
+        if let Ok(mut since) = state.lock() {
+            *since = Some(Instant::now());
+        }
+        Self(state)
+    }
+}
+impl Drop for NativeWork<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut since) = self.0.lock() {
+            *since = None;
+        }
+    }
+}
+
+fn speech_healthy(healthy: &AtomicBool, busy_since: &Mutex<Option<Instant>>) -> bool {
+    if busy_since
+        .try_lock()
+        .is_ok_and(|since| since.is_some_and(|at| at.elapsed() >= SPEECH_WORK_DEADLINE))
+        && healthy.swap(false, Ordering::AcqRel)
+    {
+        tracing::error!("speech native work exceeded deadline; releasing keyboard");
+    }
+    healthy.load(Ordering::Acquire)
+}
+
 /// A [`TtsManager`] driven from its own thread.
 pub struct SpeechThread {
-    requests: Sender<Request>,
+    requests: SyncSender<Request>,
+    healthy: Arc<AtomicBool>,
+    busy_since: Arc<Mutex<Option<Instant>>>,
+    playing: Arc<AtomicBool>,
+    startup_name: String,
     tts: Arc<Mutex<TtsManager>>,
     /// Requests sent and not yet carried out: speech asked for is speech going on.
     pending: Arc<AtomicUsize>,
@@ -228,14 +264,28 @@ impl SpeechThread {
         log: Option<SpeechLog>,
         build: impl FnOnce() -> TtsManager + Send + 'static,
     ) -> Self {
+        Self::start_with_timeout(log, build, Duration::from_secs(15))
+    }
+
+    fn start_with_timeout(
+        log: Option<SpeechLog>,
+        build: impl FnOnce() -> TtsManager + Send + 'static,
+        timeout: Duration,
+    ) -> Self {
         let voices = Arc::new(Mutex::new(Vec::new()));
         // Silent until the thread has made its synthesizer.
         let tts = Arc::new(Mutex::new(TtsManager::silent()));
-        let (made_tx, made_rx) = channel::<()>();
+        let (made_tx, made_rx) = channel::<Option<String>>();
+        let healthy = Arc::new(AtomicBool::new(true));
+        let worker_health = healthy.clone();
+        let busy_since = Arc::new(Mutex::new(None));
+        let worker_busy = busy_since.clone();
+        let playing = Arc::new(AtomicBool::new(false));
+        let worker_playing = playing.clone();
         let pending = Arc::new(AtomicUsize::new(0));
         let interruptions = Arc::new(AtomicU64::new(0));
         let worker_interruptions = Arc::clone(&interruptions);
-        let (requests, received) = channel::<Request>();
+        let (requests, received) = sync_channel::<Request>(512);
         let (worker_tts, worker_pending) = (Arc::clone(&tts), Arc::clone(&pending));
         let worker_voices = Arc::clone(&voices);
         let report_to: Arc<Mutex<Option<MarkReport>>> = Arc::new(Mutex::new(None));
@@ -243,25 +293,39 @@ impl SpeechThread {
         let started = std::thread::Builder::new()
             .name("okur-speech".to_owned())
             .spawn(move || {
-                // A synthesizer whose start panicked leaves speech silent, not Okur gone.
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)) {
+                // Any exit, including an unwind while polling native marks, is observable.
+                struct HealthGuard(Arc<AtomicBool>);
+                impl Drop for HealthGuard {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _health_guard = HealthGuard(worker_health.clone());
+                let name = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)) {
                     Ok(made) => {
+                        let name = made.engine_name().to_owned();
                         if let Ok(mut known) = worker_voices.lock() {
                             *known = SpeechOutput::voices(&made);
                         }
                         if let Ok(mut tts) = worker_tts.lock() {
                             *tts = made;
                         }
+                        Some(name)
                     }
-                    Err(_) => tracing::error!("the synthesizer's start panicked: no speech"),
+                    Err(_) => {
+                        tracing::error!("the synthesizer's start panicked: no speech");
+                        None
+                    }
+                };
+                if made_tx.send(name).is_err() || !worker_health.load(Ordering::Acquire) {
+                    return;
                 }
-                let _ = made_tx.send(());
                 // Say All parts whose start the synthesizer reports are out, and the polls
                 // since it last made progress.
                 let mut following = false;
                 let mut idle = 0;
-                loop {
-                    let next = if following {
+                while worker_health.load(Ordering::Acquire) {
+                    let next = if following || worker_playing.load(Ordering::Acquire) {
                         match received.recv_timeout(MARK_POLL) {
                             Ok(request) => Some(request),
                             Err(RecvTimeoutError::Timeout) => None,
@@ -274,6 +338,7 @@ impl SpeechThread {
                         }
                     };
                     if let Some(first) = next {
+                        let _native_work = NativeWork::begin(&worker_busy);
                         // A panic in the synthesizer's work is logged and speech goes on: a dead
                         // speech thread would leave Okur running and silent for the session
                         // (performance review 2026-10-24, 5). Its locks are freed of the panic.
@@ -292,41 +357,73 @@ impl SpeechThread {
                         // Counted out whatever happened in it: a batch that panicked left Okur
                         // speaking forever, its live regions and its exit waiting on it
                         // (performance review 2026-10-25, finding 5).
-                        worker_pending.fetch_sub(count, Ordering::SeqCst);
                         if spoke.is_err() {
                             tracing::error!("speech work panicked; speech goes on");
                             worker_tts.clear_poison();
                             worker_voices.clear_poison();
                             worker_report.clear_poison();
                         }
+                        if matches!(spoke, Ok(false)) {
+                            worker_health.store(false, Ordering::Release);
+                            worker_interruptions.fetch_add(1, Ordering::SeqCst);
+                            worker_pending.fetch_sub(count, Ordering::SeqCst);
+                            tracing::error!("speech recovery failed; reader must release keyboard");
+                            break;
+                        }
+                        let speaking = worker_tts.lock().is_ok_and(|tts| tts.is_speaking());
+                        worker_playing.store(speaking, Ordering::Release);
+                        worker_pending.fetch_sub(count, Ordering::SeqCst);
                         idle = 0;
                     }
-                    if following {
+                    if following || worker_playing.load(Ordering::Acquire) {
+                        let _native_work = NativeWork::begin(&worker_busy);
                         let Ok(mut tts) = worker_tts.lock() else {
                             continue;
                         };
-                        match tts.engine.reached() {
-                            Some(mark) => {
-                                idle = 0;
-                                report(&worker_report, mark);
-                            }
-                            None if tts.engine.is_speaking() => idle = 0,
-                            None => {
-                                idle += 1;
-                                following = idle < IDLE_POLLS;
+                        let reached = if following {
+                            tts.engine.reached()
+                        } else {
+                            None
+                        };
+                        let speaking = tts.is_speaking();
+                        worker_playing.store(speaking, Ordering::Release);
+                        if following {
+                            match reached {
+                                Some(mark) => {
+                                    idle = 0;
+                                    report(&worker_report, mark);
+                                }
+                                None if speaking => idle = 0,
+                                None => {
+                                    idle += 1;
+                                    following = idle < IDLE_POLLS;
+                                }
                             }
                         }
                     }
                 }
             });
-        match started {
-            Ok(_) => {
-                let _ = made_rx.recv();
+        let startup_name = match started {
+            Ok(_) => match made_rx.recv_timeout(timeout) {
+                Ok(Some(name)) => name,
+                _ => {
+                    tracing::error!("speech initialization failed or timed out");
+                    healthy.store(false, Ordering::Release);
+                    "No Speech".to_owned()
+                }
+            },
+            Err(e) => {
+                tracing::error!(error = %e, "the speech thread did not start: no speech");
+                healthy.store(false, Ordering::Release);
+                "No Speech".to_owned()
             }
-            Err(e) => tracing::error!(error = %e, "the speech thread did not start: no speech"),
-        }
+        };
         Self {
             requests,
+            healthy,
+            busy_since,
+            playing,
+            startup_name,
             tts,
             pending,
             interruptions,
@@ -350,15 +447,22 @@ impl SpeechThread {
     /// The name of the synthesizer speaking.
     pub fn engine_name(&self) -> String {
         self.tts
-            .lock()
+            .try_lock()
             .map(|tts| tts.engine_name().to_owned())
-            .unwrap_or_default()
+            .unwrap_or_else(|_| self.startup_name.clone())
+    }
+
+    /// Whether startup completed and a live worker still accepts requests.
+    pub fn is_healthy(&self) -> bool {
+        speech_healthy(&self.healthy, &self.busy_since)
     }
 
     /// What tells when speech has ended, kept by the host once the engine owns the thread.
     pub fn idle(&self) -> SpeechIdle {
         SpeechIdle {
-            tts: Arc::clone(&self.tts),
+            healthy: self.healthy.clone(),
+            busy_since: self.busy_since.clone(),
+            playing: self.playing.clone(),
             pending: Arc::clone(&self.pending),
         }
     }
@@ -368,21 +472,27 @@ impl SpeechThread {
 /// exits are heard before it goes.
 #[derive(Clone)]
 pub struct SpeechIdle {
-    tts: Arc<Mutex<TtsManager>>,
+    healthy: Arc<AtomicBool>,
+    busy_since: Arc<Mutex<Option<Instant>>>,
+    playing: Arc<AtomicBool>,
     pending: Arc<AtomicUsize>,
 }
 
 impl SpeechIdle {
+    pub fn is_healthy(&self) -> bool {
+        speech_healthy(&self.healthy, &self.busy_since)
+    }
+
     /// Waits until nothing is queued and the synthesizer is silent, at most `limit`: true
     /// when it was.
     pub fn wait(&self, limit: Duration) -> bool {
         let until = std::time::Instant::now() + limit;
         loop {
-            let silent = self.pending.load(Ordering::SeqCst) == 0
-                && self
-                    .tts
-                    .try_lock()
-                    .is_ok_and(|tts| !tts.engine.is_speaking());
+            if !self.is_healthy() {
+                return false;
+            }
+            let silent =
+                self.pending.load(Ordering::SeqCst) == 0 && !self.playing.load(Ordering::Acquire);
             if silent {
                 return true;
             }
@@ -405,7 +515,7 @@ fn carry_out(
     worker_voices: &Mutex<Vec<String>>,
     worker_report: &Mutex<Option<MarkReport>>,
     following: &mut bool,
-) {
+) -> bool {
     let generation = interruptions.load(Ordering::SeqCst);
     for request in Request::superseding(batch) {
         let Ok(mut guard) = worker_tts.lock() else {
@@ -433,6 +543,7 @@ fn carry_out(
                 .saturating_add(okur_core::pronounce::character_pitch(text, indicate_caps))
                 .clamp(-10, 10)
         };
+        let speaks = request.speaks();
         match request {
             Request::Marked(text, mark, interrupt) => {
                 let spoken = okur_core::pronounce::spoken_in(
@@ -561,7 +672,10 @@ fn carry_out(
                 }
             }
             Request::Stop => {
-                logged(&mut tts.failed_in_a_row, tts.engine.stop(), "stop");
+                // Stopping a synthesizer is not evidence that it can speak.
+                if let Err(error) = tts.engine.stop() {
+                    logged(&mut tts.failed_in_a_row, Err(error), "stop");
+                }
             }
             Request::Dictionary(entries) => tts.dictionary = entries,
             Request::Configure(voice) => {
@@ -579,9 +693,23 @@ fn carry_out(
             }
         }
         if tts.failed_in_a_row >= super::RESTART_AFTER {
-            tts.restart();
+            if !tts.restart() {
+                return false;
+            }
+            let voices = SpeechOutput::voices(&*tts);
+            if let Ok(mut known) = worker_voices.lock() {
+                *known = voices;
+            }
+        } else if speaks && tts.failed_in_a_row == 0 {
+            tts.recovery_attempts = 0;
+        }
+        if tts.kind != okur_core::settings::Synthesizer::NoSpeech
+            && tts.engine_name() == "No Speech"
+        {
+            return false;
         }
     }
+    true
 }
 
 /// Logs a synthesizer call that failed, the first time and then every hundredth, and counts it
@@ -624,9 +752,26 @@ impl SpeechThread {
         if request.interrupts() {
             self.interruptions.fetch_add(1, Ordering::SeqCst);
         }
+        if !self.is_healthy() {
+            return;
+        }
         self.pending.fetch_add(1, Ordering::SeqCst);
-        if self.requests.send(request).is_err() {
+        if let Err(error) = self.requests.try_send(request) {
             self.pending.fetch_sub(1, Ordering::SeqCst);
+            // A stuck synthesizer must not block the hook or accumulate speech.
+            // Do not report silent success or discard control/configuration requests.
+            self.interruptions.fetch_add(1, Ordering::SeqCst);
+            if self.healthy.swap(false, Ordering::AcqRel) {
+                tracing::error!(
+                    full = matches!(error, std::sync::mpsc::TrySendError::Full(_)),
+                    "speech queue unavailable; reader must release keyboard"
+                );
+            }
+        } else {
+            tracing::trace!(
+                pending = self.pending.load(Ordering::Relaxed),
+                "speech queue"
+            );
         }
     }
 
@@ -749,8 +894,8 @@ impl SpeechOutput for SpeechThread {
 
     /// Queued speech counts, and so does a synthesizer busy carrying out a request.
     fn is_speaking(&self) -> bool {
-        self.pending.load(Ordering::SeqCst) > 0
-            || self.tts.try_lock().map_or(true, |tts| tts.is_speaking())
+        self.is_healthy()
+            && (self.pending.load(Ordering::SeqCst) > 0 || self.playing.load(Ordering::Acquire))
     }
 
     fn voices(&self) -> Vec<String> {
@@ -1295,6 +1440,53 @@ mod panic_tests {
             .is_ok_and(|t| t.engine.name() != "failing" && t.failed_in_a_row == 0));
     }
 
+    struct Unavailable;
+    impl crate::SynthesizerFactory for Unavailable {
+        fn make(&self, _: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError> {
+            Err(TtsError::InitFailed("fixture unavailable".into()))
+        }
+    }
+
+    #[test]
+    fn unrecoverable_provider_faults_instead_of_becoming_silently_healthy() {
+        let tts = Mutex::new(TtsManager::with_engine(
+            Arc::new(Unavailable),
+            Box::new(Failing),
+            Synthesizer::Auto,
+        ));
+        let requests = (0..5)
+            .map(|_| Request::Symbols("fixture".into(), false))
+            .collect();
+        assert!(!carry_out(
+            requests,
+            &AtomicU64::new(0),
+            &tts,
+            &Mutex::new(Vec::new()),
+            &Mutex::new(None),
+            &mut false
+        ));
+    }
+
+    struct Alternative;
+    impl crate::SynthesizerFactory for Alternative {
+        fn make(&self, _: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError> {
+            Err(TtsError::InitFailed("primary unavailable".into()))
+        }
+        fn recover(&self, _: &str) -> Result<Box<dyn TtsEngine>, TtsError> {
+            Ok(Box::new(Panicking))
+        }
+    }
+
+    #[test]
+    fn failed_restart_tries_an_alternate_provider() {
+        let mut tts =
+            TtsManager::with_engine(Arc::new(Alternative), Box::new(Failing), Synthesizer::Auto);
+        assert!(tts.restart());
+        assert_eq!(tts.engine_name(), "panicking");
+        assert_eq!(tts.recovery_attempts, 2);
+        assert!(!tts.restart());
+    }
+
     /// Speech whose work panicked is counted out: Okur is not left speaking forever, its
     /// live regions and its exit waiting on it (performance review 2026-10-25, finding 5).
     #[test]
@@ -1334,6 +1526,38 @@ mod panic_tests {
         assert_eq!(speech.engine_name(), "panicking");
     }
 
+    #[test]
+    fn a_stalled_speech_operation_is_detected_without_the_provider_lock() {
+        let speech = SpeechThread::start(None, TtsManager::silent);
+        // Inject an expired work timestamp while the provider mutex is held.
+        // No native function can be called by the health or idle check.
+        let Ok(_provider) = speech.tts.lock() else {
+            return;
+        };
+        if let Ok(mut since) = speech.busy_since.lock() {
+            *since = Instant::now().checked_sub(SPEECH_WORK_DEADLINE + Duration::from_secs(1));
+        }
+        assert!(!speech.idle().is_healthy());
+        assert!(!speech.is_healthy());
+        assert!(!speech.idle().wait(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn slow_speech_initialization_is_bounded_and_unhealthy() {
+        let (release, blocked) = channel::<()>();
+        let speech = SpeechThread::start_with_timeout(
+            None,
+            move || {
+                let _ = blocked.recv();
+                TtsManager::silent()
+            },
+            Duration::from_millis(20),
+        );
+        assert!(!speech.is_healthy());
+        assert!(!speech.idle().wait(Duration::from_secs(1)));
+        let _ = release.send(());
+    }
+
     /// A synthesizer whose start panics leaves speech silent, its thread still taking
     /// requests, and Okur running.
     #[test]
@@ -1342,6 +1566,7 @@ mod panic_tests {
             std::panic::resume_unwind(Box::new("a bug in the synthesizer's start"))
         });
         assert_eq!(speech.engine_name(), "No Speech");
+        assert!(!speech.is_healthy());
         speech.speak("Hello", true);
         let until = Instant::now() + Duration::from_secs(5);
         while speech.is_speaking() && Instant::now() < until {

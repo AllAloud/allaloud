@@ -1861,7 +1861,9 @@ impl EventSource for AtspiEventSource {
     }
 
     fn is_active(&self) -> bool {
-        self.running.is_some()
+        self.running
+            .as_ref()
+            .is_some_and(|running| !running.thread.is_finished())
     }
 }
 

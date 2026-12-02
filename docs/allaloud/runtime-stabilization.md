@@ -1,0 +1,264 @@
+# Runtime stabilization checkpoint — 2026-12-03
+
+Branch: openspec/stabilize-windows-baseline; base 441906e1. This is a partial
+implementation, not native acceptance or a production-safety certification.
+The inherited corpus, parity expectations and platform trait signatures are
+unchanged. No macOS implementation changes or Windows lab workflow edits.
+
+## Findings and controls
+
+| Finding | Source and intervention | Evidence / outstanding work |
+|---|---|---|
+| F04 | runtime events.rs, host.rs: live ingress 256, speech marks 64, exit one slot, page-build budget four including pending results | Portable saturation and generation tests; on overload fail closed for reader state and fail open for new keys, rather than silently dropping essential events. No native soak or capacity calibration. |
+| F04 speech | runtime speech/thread.rs: 512 requests, bounded startup wait, bounded batch draining, worker health | Portable tests; queued speech and native provider interruption still need investigation. |
+| F05 | runtime host.rs, Windows events/windows.rs and event_capture.rs: listener before hook, registration handshake, periodic health checks, fault exit | Source and portable tests. WinEvent readiness requires foreground and focus coverage; optional UIA registrations still logged separately. Native fault injection pending. |
+| F12 | Windows hook/windows.rs: startup timeout, message queue before readiness, failed reinstall/pump ends worker, bounded join, nonblocking cleanup, panic guard at callback | Native compilation and hook safety tests pending. Reader chords retain old transient-contention policy. |
+| F12 | okur/src/run.rs: system stop on startup error, runtime fault produces nonzero exit | Existing external control pipe is retained, not proven independent of every runtime stall. Need external watchdog/escape and multiple-instance native qualification. |
+| F13 | Linux events.rs and keyboard.rs: liveness reflects thread completion | Native Linux hook shutdown and provider stalls remain unqualified. |
+| F04 stale | runtime host.rs rejects older document-build generations, Windows events/windows.rs checks foreground after capture | Does not provide complete source-side window/focus epochs; same-window navigation and queued focus races remain. |
+| F11/F16 | Existing diagnostics may contain user content; native COM, UIA/IA2 and hook boundaries remain | Synthetic fixtures only for shared logs. Secure-field redaction and dependency advisories not completed. |
+
+## Queue and lifecycle inventory
+
+The changed host ingress and speech requests deliberately fault on capacity
+exhaustion; this avoids silently deleting a focus, command response or speech
+request. Shutdown is separately signalled. Overflow is a stop policy, not
+normal event coalescing or automatic recovery. Capacities are provisional item
+counts, not byte or native-memory limits. Standalone EventSink::new consumers
+retain their compatibility unbounded channel.
+
+Further source-confirmed boundaries requiring policy review: runtime
+settings_file.rs (settings writes), ui_host.rs (IPC), logging.rs and host.rs
+(console output); Windows actions.rs (normal and bulk action requests),
+events/windows.rs (page requests), event_capture.rs (UIA focus/selection/live
+regions/window-opened/notification/deferred collections), OneCore command
+queue; Linux actions and page/field workers; core retire.rs. Distinguish
+one-shot completion channels from sustained producers. Existing Windows
+refresh settling coalesces some requests, but cannot establish a bound on
+the waiting queue when a provider is stuck. Blocking COM and AT-SPI calls,
+provider memory, nested native queues, and full keyboard callback latency
+are not bounded by this patch. Linux joins may block. No new thread is
+assumed safely cancellable merely because its Rust handle was dropped.
+
+## Focused FFI review
+
+Windows hook/windows.rs: low-level callback pointer is checked for null and
+negative hook code before interpreting the native structure; Rust panics
+are caught at the outer callback boundary, with pass-through and a quit
+request. Pointer validity/lifetime still depends on Windows' callback
+contract. Message loop checks error separately from normal quit; readiness
+now follows message-queue creation. A timeout/failed post or unresponsive
+native callback is not proof the hook actually uninstalled. Native COM
+initialization/uninitialization balance, MtaElement Send assumptions,
+provider object lifetimes, callback reentrancy and process/desktop security
+require a broader review. No new unsafe trait implementation introduced.
+No exhaustive unsafe audit or security assurance is claimed.
+
+## Measurements and reproducibility
+
+Linux aiserver, Rust 1.99, cargo test dev profile; 10,000 small synthetic
+Focus events, receiver deliberately paused, timing around each enqueue
+attempt. This compares the legacy unbounded compatibility path with the
+bounded live policy in the same executable; it is not an end-to-end
+benchmark or comparable delivered throughput.
+
+| Metric | Legacy | Bounded |
+|---|---:|---:|
+| Enqueue attempts | 10000 | 10000 |
+| Accepted / final queue depth | 10000 | 256 |
+| Rejected after capacity (including first fault) | 0 | 9744 |
+| Enqueue attempt p50 ns | 1134 | 702 |
+| Enqueue attempt p95 ns | 5763 | 805 |
+| Enqueue attempt p99 ns | 10756 | 2896 |
+
+Most bounded timings are rejected attempts, so do not infer speedup.
+The measured result is a queue-depth bound under a paused consumer, not
+memory usage, successful processing throughput or audio performance.
+
+Run: cargo test -p okur-runtime --lib --locked -- --nocapture
+Observed 47 passed, 0 failed, 0 ignored, 0.19 s test execution.
+Strict runtime clippy with -D warnings -D clippy::indexing_slicing
+-D clippy::string_slice passed; OpenSpec strict validation passed.
+Native Windows x64/ARM64, whole-workspace clippy, parity and live tests
+require GitHub CI on the branch. Do not infer them from Linux runtime tests.
+
+## Lab and macOS handoff
+
+Proposed common measurement format (not yet agreed with other agents):
+record commit, architecture, OS, application/fixture, synthesizer/voice,
+cold/warm mode, event/command correlation ID, monotonic timestamp in us,
+stage (capture/enqueue/dequeue/engine/announcement/audio onset/recovery),
+queue depth/high-water, accepted/coalesced/rejected counts, CPU/RSS and
+sample count. Report p50/p95/p99 and misses separately; include 1000
+navigation transitions and a 30-minute synthetic soak, slow providers,
+large documents, rapid input, speech stop, hook failure, crash, shutdown,
+application switching and two-instance tests. Measure audio onset separately
+from speech-log publication. No sensitive content in artifacts.
+
+No platform trait signature has changed. New public RuntimeError and
+ExitReason variants require consumers to consider exhaustive matches.
+Coordinate any future source-side generation/cancellation contract with
+macOS agent before changing it. Lab owns native harness/workflows; use
+existing workflows on this branch pending integration with its changes.
+Direct cross-agent agreement has not been obtained.
+
+## Acceptance still open
+
+All OpenSpec tasks remain open: partial source audit and regression tests
+do not complete the investigation. Outstanding code work includes native
+queues/coalescing, worker heartbeat and stalled providers, independent
+emergency exit, robust key-up/modifier recovery, complete stale-result
+rejection, speech fallback under ongoing failure, and diagnostic privacy.
+External blockers: native CI outcomes and manual Office/Explorer/browser,
+coexistence, secure desktop, recovery and multi-instance tests; real
+audio and RSS/CPU measurements. Retain a working alternate reader; do
+not distribute this checkpoint as a safe daily-driver release.
+
+
+## Second implementation batch (38347386 and follow-up)
+
+The first checkpoint 3e4f8ba2 passed full workspace CI (46988585388) and
+OpenSpec CI (46988596869). Native workflow 46988591059 passed x64 live
+accessibility, native builds, ARM64 unit testing, recorded parity and speech
+checks; ARM64 live acceptance timed out waiting for the WinForms fixture
+window before interaction with the reader. This is an unresolved lab blocker,
+not evidence that ARM64 reader interaction passed.
+
+Source changes and regression coverage:
+- Windows instance.rs/control.rs/windows.rs/process.rs: desktop-scoped,
+  session-local named stop event, signal-only client access, dedicated wait
+  thread, latched keyboard pass-through, normal shutdown request followed by
+  self-termination after 12 seconds if the process is still alive. No new
+  global interception chord. Legacy pipe compatibility remains. The new
+  reader refuses startup when its independent stop event cannot be made.
+  Emergency-stop unit tests include a deliberately stalled subprocess.
+  Hard termination can lose unsaved settings, speech or diagnostics; it
+  must not be confused with successful graceful shutdown.
+- hook/windows.rs: left/right modifier tracking, release pairing after
+  pass-through, nonblocking callback lock and emergency latch. Native lost
+  key-up, desktop transitions, concurrent-reader and crash safety remain
+  acceptance cases.
+- events/windows.rs: one pending page capture, coalescing by strength within
+  an epoch; foreground and new-document invalidation, before/after capture
+  checks, explicit worker handle and bounded shutdown. Tests cover 10,000
+  refresh submissions, stale epochs, close and priority.
+- actions.rs: bounded ordinary (128) and bulk (32) queues; overload or
+  disconnect faults live runtime instead of accumulating work.
+- event_capture.rs: live UIA queues capped at 128, critical overflow faults
+  rather than silently evicts, wake messages coalesced, bounded pump batches
+  and WinEvent reentrancy checked; UIA callbacks contain panics. Recording
+  compatibility retains its separate prior policy.
+- com.rs: checked, thread-affine MTA guard balances successful initialization
+  on the changed native workers. Existing other COM sites and native
+  interface ownership still require review.
+- runtime speech/thread.rs: native speaking-status calls on speech worker,
+  cached engine-side state, 15-second native operation deadline. Fault test
+  observes an expired operation while provider lock is held.
+- runtime events.rs/host.rs: monotonic enqueue-to-dequeue wait and depth
+  diagnostics, deliberate low-priority mouse shedding with critical reserve,
+  and explicit worker fault notification. Tests for mouse storm, startup
+  critical flood, listener death and hook initialization failure.
+- runtime settings_file.rs: one pending snapshot per known file/category,
+  one wake slot, generation flush barrier; never waits for queue space.
+  Flush completion is not proof all filesystem writes succeeded. Spawn
+  failure retains old synchronous fallback, later disconnection is logged.
+  Tests cover 20,000 submissions while the writer is paused and normal
+  latest-settings persistence.
+- runtime ui_host.rs: helper request queue 128; fault on saturation or
+  disconnect, bounded close submission/wait. Test covers stalled helper.
+- core retire.rs: queue 16, refused buffer freed on caller. Bounded item
+  count trades memory growth for possible caller latency under overload.
+- runtime logging.rs/host.rs: bounded diagnostic and console queues, raw
+  typed key/text removed from host logs; malformed helper messages omit
+  contents. Other diagnostic paths and speech logs may contain private
+  data, and PRIVACY.md now explicitly states that. No secure-field safety
+  certification.
+
+Verification: 55 portable runtime tests passed, strict core and runtime
+Clippy passed, formatting and strict OpenSpec validation passed. GitHub
+Dependabot API returned zero open alerts at time of query; this is not a
+complete RustSec or transitive advisory scan. cargo-audit/cargo-deny are
+not installed locally. Native validation for 38347386 was dispatched as
+46992283559 and 46992288947; follow-up changes require fresh CI.
+
+Lab handoff: reviewed lab branch 10fb6872, its measurement schema and
+historical x64 results (30/30 navigation, p50 81 ms, p95 122 ms, p99
+132 ms, sampled peak RSS 27.2 MiB, startup 338 ms). These are the lab's
+historical baseline, not a post-stabilization measurement. ARM64 startup
+196 ms but no usable navigation latency because foreground setup failed.
+Keep the lab's speech-log epoch timestamps and readiness markers; the
+new runtime queue_wait_us and depth diagnostics measure only ingress
+waiting. Use synthetic data, preserve both artifact formats. Full
+correlation IDs and audio onset comparison are still absent. No lab or
+macOS agent coordination claim beyond reviewing the lab's branch.
+
+Remaining acceptance: complete source-to-engine focus/document and action
+generation guarantees (including same-window and check/send races);
+heartbeat or independent supervision for every stalled native worker;
+recoverable sustained provider failures without waiting for overflow;
+Linux and OneCore nested queues, native provider cancellation/ownership,
+complete secure-field and diagnostic privacy checks, byte-level memory
+budget and real latency/CPU/RSS/soak results. Native Windows manual
+Office/Explorer/browser, JAWS/NVDA coexistence, desktop/session switches,
+multiple instances, lost modifier releases and emergency recovery are not
+yet signed off. Use a known-good alternative reader for experiments.
+Do not archive the OpenSpec change or merge to main before acceptance.
+
+## Third implementation batch
+
+Previous checkpoint 9f3f0d18: OpenSpec CI 46993157464 passed. Workspace
+CI 46993145784 failed on a prohibited unwrap in a new test; corrected here.
+Native workflow 46993151328 passed x64 builds, unit and live tests;
+ARM64 build/unit succeeded but the hosted live fixture failed to initialize.
+These results refer to the previous revision, not this batch.
+
+- Source document epochs now travel with live page events, are checked at
+  ingress and dequeue and after taking the engine lock, and remain attached
+  to async rebuild/parts results. Essential unscoped focus events preserve
+  FIFO ordering. Ordinary post-edit Windows text reads carry foreground,
+  keyboard-focus HWND and epoch; mismatch discards superseded reads before
+  and after provider work, with an additional epoch check at consumption.
+  Same-HWND focus identity, an epoch change during installation, and
+  target binding for side-effecting actions are still incomplete.
+- An independent OS-thread watchdog checks busy periods every 100 ms:
+  keyboard handling 750 ms, engine event processing 15 s, Windows event
+  pump 20 s, page capture 30 s, ordinary/bulk actions 15/60 s. Faults
+  disable interception without the engine lock and request orderly exit.
+  Thresholds are provisional. Stalled OS/COM calls are not forcibly
+  cancelled; callbacks already inside a provider and Linux native work
+  are not exhaustively supervised. External emergency stop remains
+  necessary for a reader that cannot complete shutdown.
+- Speech recovery tries the current provider once, then the alternate
+  (Windows OneCore/SAPI5), and faults after unrecoverable failure.
+  Successful stop calls no longer erase failed-speech counts. Batch
+  size capped at 512, OneCore queue capped at 512, silent history capped
+  at 512 entries of at most 32 KiB each. No forced silent recovery for
+  a non-silent provider. Native nested-worker liveness and real audible
+  interruption/recovery still need acceptance.
+- Secure input defense: suppress echo/edit text retention for explicitly
+  protected focus or protected page field; sanitize protected focus
+  values and text, ignore protected value changes. Windows UIA/Win32
+  password checks prevent focused text requests, IA2 explicitly protected
+  fields omit value/text reads, and UIA cached protected values are omitted
+  from captured nodes. Synthetic core regression passed. Unknown or
+  incorrect provider metadata, delayed focus, other diagnostics, and
+  live native password fixtures still require validation.
+- Lab handoff 5d1ab2c2 (establish-windows-validation-lab): addressed
+  slider value-change suppression within the focus-echo interval by
+  exempting the slider control type, preserving selection/list dedup.
+  Native proof remains pending. WinForms TreeView child identity and
+  stale window title before focus synchronization remain open. Do not
+  weaken the lab assertions. The lab reports independent paced focus
+  p50/p95/p99 51/76/88 ms x64 (30/30), 52/93/125 ms ARM64 (22/30),
+  and 200/200 ordered fixture focus events on each architecture.
+  These are lab measurements, not a controlled before/after result
+  for this branch or proof of audible speech timing.
+
+Local evidence: 60 runtime tests passed before the last privacy and
+stop-count edits; targeted core secure-input test passed after them.
+Strict core/runtime clippy passed before final native-only edits.
+Formatting, strict OpenSpec validation, diff checks, added-line
+prohibited-pattern scan, and the UIA layering ratchet (250) passed.
+Full final revision tests and native CI are separate acceptance gates.
+Reference corpus and expected replay outputs unchanged. Do not archive
+or merge; the remaining native and manual acceptance gates still apply.
