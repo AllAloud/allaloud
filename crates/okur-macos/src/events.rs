@@ -1,27 +1,45 @@
-//! AX focus and state events; one owner, no AX calls on the keyboard hook.
-use okur_core::event::AccessibilityEvent;
+//! AX focus, controlled text and state events; one owner, no AX calls on the keyboard hook.
+use crate::actions::CaretRequest;
+use okur_core::event::{AccessibilityEvent, TextContext};
 use okur_runtime::host::{ExitReason, ExitSender};
 use okur_runtime::{EventSink, EventSource, RuntimeError};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc::Receiver,
+    Arc, Mutex,
 };
 use std::thread::JoinHandle;
 use std::time::Duration;
 use xa11y_macos::ReaderSession;
 
+extern "C" {
+    fn aa_text_pilot_allowed(pid: i32) -> bool;
+}
+
 pub struct MacEvents {
     active: Arc<AtomicBool>,
     fresh: Arc<AtomicBool>,
+    epoch: Arc<AtomicU64>,
+    requests: Arc<Mutex<Receiver<CaretRequest>>>,
+    text_pilot: bool,
     worker: Option<JoinHandle<()>>,
     exit: ExitSender,
 }
 
 impl MacEvents {
-    pub fn new(exit: ExitSender, fresh: Arc<AtomicBool>) -> Self {
+    pub fn new(
+        exit: ExitSender,
+        fresh: Arc<AtomicBool>,
+        epoch: Arc<AtomicU64>,
+        requests: Receiver<CaretRequest>,
+        text_pilot: bool,
+    ) -> Self {
         Self {
             active: Arc::new(AtomicBool::new(false)),
             fresh,
+            epoch,
+            requests: Arc::new(Mutex::new(requests)),
+            text_pilot,
             worker: None,
             exit,
         }
@@ -34,6 +52,9 @@ impl EventSource for MacEvents {
         self.active = Arc::new(AtomicBool::new(true));
         let active = Arc::clone(&self.active);
         let fresh = Arc::clone(&self.fresh);
+        let epoch = Arc::clone(&self.epoch);
+        let requests = Arc::clone(&self.requests);
+        let text_pilot = self.text_pilot;
         let exit = self.exit.clone();
         let (ready, result) = std::sync::mpsc::sync_channel(1);
         self.worker = Some(std::thread::spawn(move || {
@@ -45,15 +66,21 @@ impl EventSource for MacEvents {
             };
             let _ = ready.send(true);
             let mut last = None;
+            let mut last_text: Option<TextContext> = None;
+            let mut pending: Option<CaretRequest> = None;
+            let mut next_epoch = 0u64;
             while active.load(Ordering::Acquire) && !sink.is_closed() {
                 if !xa11y_macos::reader_accessibility_trusted() {
                     break;
                 }
-                // Do not allow cached-focus read commands while AX is querying an unknown
-                // provider. A failed sample invalidates the cached command target.
                 fresh.store(false, Ordering::Release);
+                if let Ok(rx) = requests.lock() {
+                    for request in rx.try_iter().take(8) {
+                        pending = Some(request);
+                    }
+                }
                 if let Some(sample) = session.snapshot() {
-                    let focus = crate::model::focus(
+                    let mut focus = crate::model::focus(
                         &sample.element,
                         sample.application_pid,
                         sample.application_name,
@@ -61,24 +88,84 @@ impl EventSource for MacEvents {
                         sample.window_generation,
                         sample.password,
                     );
-                    let current = (sample.focus_generation, focus);
-                    if last.as_ref() != Some(&current) {
-                        if !active.load(Ordering::Acquire)
-                            || !sink.send(AccessibilityEvent::Focus(current.1.clone()))
-                        {
+                    let generation = sample.focus_generation;
+                    let text = if text_pilot
+                        && !sample.password
+                        && unsafe { aa_text_pilot_allowed(sample.application_pid) }
+                    {
+                        session
+                            .read_text(generation, crate::text::MAX_TEXT_UNITS)
+                            .and_then(|raw| crate::text::context(raw.text, raw.start, raw.length))
+                    } else {
+                        None
+                    };
+                    let text =
+                        text.filter(|_| unsafe { aa_text_pilot_allowed(sample.application_pid) });
+                    if !active.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Ok(rx) = requests.lock() {
+                        for request in rx.try_iter().take(8) {
+                            pending = Some(request);
+                        }
+                    }
+                    // Focus identity and text availability, not document edits, determine a new focus event.
+                    let old_epoch = epoch.load(Ordering::Acquire);
+                    let mut text_epoch = if text.is_some() { old_epoch } else { 0 };
+                    focus.multi_line = text.is_some();
+                    let current = (generation, focus.clone());
+                    let changed =
+                        last.as_ref() != Some(&current) || (text.is_some() != (old_epoch != 0));
+                    if changed && text.is_some() {
+                        next_epoch = next_epoch.wrapping_add(1).max(1);
+                        text_epoch = next_epoch;
+                    }
+                    if changed {
+                        epoch.store(0, Ordering::Release);
+                        pending = None;
+                        focus.text = text.clone();
+                        if !sink.send(AccessibilityEvent::Focus(focus)) {
                             break;
                         }
                         last = Some(current);
+                        last_text = text;
+                    } else if let Some(request) = pending.as_ref() {
+                        if request.epoch != text_epoch || text_epoch == 0 {
+                            pending = None;
+                        } else if let Some(ref text) = text {
+                            // Wait briefly for the native app to handle the passed-through key.
+                            let age = request.requested.elapsed();
+                            if age >= Duration::from_millis(25)
+                                && (request.before.as_ref() != Some(text)
+                                    || age >= Duration::from_millis(250))
+                            {
+                                if !sink.send(AccessibilityEvent::TextContext(text.clone())) {
+                                    break;
+                                }
+                                last_text = Some(text.clone());
+                                pending = None;
+                            }
+                        }
+                    } else if text != last_text {
+                        if let Some(ref text) = text {
+                            if !sink.send(AccessibilityEvent::FieldText(text.clone())) {
+                                break;
+                            }
+                        }
+                        last_text = text;
                     }
-                    if active.load(Ordering::Acquire) {
-                        fresh.store(true, Ordering::Release);
-                    }
+                    epoch.store(text_epoch, Ordering::Release);
+                    fresh.store(true, Ordering::Release);
                 } else {
                     last = None;
+                    last_text = None;
+                    pending = None;
+                    epoch.store(0, Ordering::Release);
                 }
-                session.wait(Duration::from_millis(180));
+                session.wait(Duration::from_millis(if text_pilot { 80 } else { 180 }));
             }
             fresh.store(false, Ordering::Release);
+            epoch.store(0, Ordering::Release);
             if active.swap(false, Ordering::AcqRel) && !sink.is_closed() {
                 exit.send(ExitReason::Interrupted);
             }
@@ -95,8 +182,8 @@ impl EventSource for MacEvents {
     fn stop(&mut self) -> Result<(), RuntimeError> {
         self.active.store(false, Ordering::Release);
         self.fresh.store(false, Ordering::Release);
+        self.epoch.store(0, Ordering::Release);
         if let Some(worker) = self.worker.take() {
-            // Never wait indefinitely on a remote provider. The worker owns its own AX objects.
             let deadline = std::time::Instant::now() + Duration::from_millis(400);
             while !worker.is_finished() && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));

@@ -25,6 +25,7 @@ pub struct ReaderSession {
     observed_pid: i32,
     previous_pid: i32,
     observer: Option<AXElement>,
+    observer_source: Option<AXElement>,
     previous_focus: Option<AXElement>,
     previous_window: Option<AXElement>,
     focus_generation: u64,
@@ -81,6 +82,7 @@ impl ReaderSession {
             observed_pid: 0,
             previous_pid: 0,
             observer: None,
+            observer_source: None,
             previous_focus: None,
             previous_window: None,
             focus_generation: 0,
@@ -93,7 +95,7 @@ impl ReaderSession {
         if pid == self.observed_pid {
             return;
         }
-        self.observer = None; // releasing the observer removes its run-loop source
+        self.remove_observer();
         self.observed_pid = pid;
         let mut ptr: CFTypeRef = std::ptr::null();
         if unsafe { safe_ax_observer_create(pid, wake, &mut ptr) } != AX_ERROR_SUCCESS
@@ -110,6 +112,7 @@ impl ReaderSession {
             "AXFocusedWindowChanged",
             "AXValueChanged",
             "AXSelectedChildrenChanged",
+            "AXSelectedTextChanged",
         ] {
             let notification = CFString::new(name);
             let status = unsafe {
@@ -126,6 +129,7 @@ impl ReaderSession {
             let source = unsafe { safe_ax_observer_get_run_loop_source(observer.as_ptr()) };
             if !source.is_null() {
                 unsafe { safe_cf_run_loop_add_source(source) };
+                self.observer_source = Some(AXElement::from_borrowed(source));
                 self.observer = Some(observer);
             }
         }
@@ -148,10 +152,29 @@ impl ReaderSession {
     }
 
     /// Re-read the system's current focus; discard a sample if focus changed during reads.
+    pub fn focused_pid(&self) -> Option<i32> {
+        let app = object_attr(&self.system, "AXFocusedApplication")?;
+        let mut pid = 0;
+        (unsafe { safe_ax_get_pid(app.as_ptr(), &mut pid) } == AX_ERROR_SUCCESS && pid > 0)
+            .then_some(pid)
+    }
+
     pub fn snapshot(&mut self) -> Option<ReaderFocus> {
+        self.snapshot_scoped(None)
+    }
+
+    /// For fixture tools: refuse other applications before collecting control attributes.
+    pub fn snapshot_for_pid(&mut self, pid: i32) -> Option<ReaderFocus> {
+        self.snapshot_scoped(Some(pid))
+    }
+
+    fn snapshot_scoped(&mut self, expected_pid: Option<i32>) -> Option<ReaderFocus> {
         let app = object_attr(&self.system, "AXFocusedApplication")?;
         let mut pid = 0;
         if unsafe { safe_ax_get_pid(app.as_ptr(), &mut pid) } != AX_ERROR_SUCCESS || pid <= 0 {
+            return None;
+        }
+        if expected_pid.is_some_and(|expected| expected != pid) {
             return None;
         }
         self.observe(pid, &app);
@@ -220,5 +243,97 @@ impl ReaderSession {
             focus_generation: self.focus_generation,
             password,
         })
+    }
+}
+
+/// A bounded native text sample; offsets use AX UTF-16 units, not Rust byte offsets.
+pub struct ReaderText {
+    pub text: String,
+    pub start: usize,
+    pub length: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct NativeRange {
+    location: isize,
+    length: isize,
+}
+
+fn selected_range(element: &AXElement) -> Option<NativeRange> {
+    let value = AXElement::from_owned(ax_attr(element.as_ptr(), "AXSelectedTextRange")?);
+    let mut range = NativeRange::default();
+    const AX_VALUE_CF_RANGE: i32 = 4;
+    let ok = unsafe {
+        safe_ax_value_get_value(
+            value.as_ptr(),
+            AX_VALUE_CF_RANGE,
+            (&mut range as *mut NativeRange).cast(),
+        )
+    };
+    (ok && range.location >= 0 && range.length >= 0).then_some(range)
+}
+
+impl ReaderSession {
+    fn remove_observer(&mut self) {
+        if let Some(source) = self.observer_source.take() {
+            unsafe { safe_cf_run_loop_remove_source(source.as_ptr()) };
+        }
+        self.observer = None;
+    }
+
+    /// Explicitly scoped by the caller to a trusted test app, never a generic UI dump.
+    /// Reads only AXTextArea, bounds the document before requesting AXValue and rejects
+    /// changed selection/focus. A provider that does not supply a range is unsupported.
+    pub fn read_text(&self, generation: u64, max_units: usize) -> Option<ReaderText> {
+        if generation != self.focus_generation {
+            return None;
+        }
+        let old = self.previous_focus.as_ref()?;
+        let app = object_attr(&self.system, "AXFocusedApplication")?;
+        let focus = object_attr(&app, "AXFocusedUIElement")?;
+        if !same(Some(old), Some(&focus)) {
+            return None;
+        }
+        if ax_string(focus.as_ptr(), "AXRole")?.as_str() != "AXTextArea" {
+            return None;
+        }
+        if ax_string(focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField") {
+            return None;
+        }
+        let count = usize::try_from(ax_number_i64(focus.as_ptr(), "AXNumberOfCharacters")?).ok()?;
+        if count > max_units {
+            return None;
+        }
+        let before = selected_range(&focus)?;
+        let text = ax_string(focus.as_ptr(), "AXValue")?;
+        if text.encode_utf16().count() != count {
+            return None;
+        }
+        let after = selected_range(&focus)?;
+        let now_app = object_attr(&self.system, "AXFocusedApplication")?;
+        let now_focus = object_attr(&now_app, "AXFocusedUIElement")?;
+        if before != after
+            || !same(Some(&app), Some(&now_app))
+            || !same(Some(&focus), Some(&now_focus))
+        {
+            return None;
+        }
+        let start = usize::try_from(after.location).ok()?;
+        let length = usize::try_from(after.length).ok()?;
+        if start.checked_add(length)? > count {
+            return None;
+        }
+        Some(ReaderText {
+            text,
+            start,
+            length,
+        })
+    }
+}
+
+impl Drop for ReaderSession {
+    fn drop(&mut self) {
+        self.remove_observer();
     }
 }

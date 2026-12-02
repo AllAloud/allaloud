@@ -45,7 +45,10 @@ jobs:
       - name: Adapter, deterministic focus replay and CLI tests
         run: cargo test --locked -p okur-macos -p okur -p xa11y-macos --lib
       - name: Build native development executable
-        run: cargo build --locked --release -p okur --bin okur
+        run: |
+          cargo build --locked --release -p okur --bin okur
+          cargo build --locked --release -p okur-macos --bin macos-lab
+          bash tests/macos/build-fixture.sh
       - name: Package and verify Mach-O
         run: bash tests/macos/package.sh
       - name: Noninteractive executable smoke

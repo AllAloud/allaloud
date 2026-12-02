@@ -76,15 +76,28 @@ impl System {
             crate::run::fail(true, "Mac lifecycle not initialized");
         };
         let fresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (requests, receiver) = std::sync::mpsc::sync_channel(8);
+        let text_pilot = std::env::var("ALLALOUD_MAC_TEXT_PILOT").as_deref() == Ok("1");
         Platform {
             keyboard_hook: Box::new(okur_macos::keyboard::MacKeyboard::new(
                 exit.clone(),
                 Arc::clone(&fresh),
+                Arc::clone(&epoch),
             )),
-            event_source: Box::new(okur_macos::events::MacEvents::new(exit.clone(), fresh)),
+            event_source: Box::new(okur_macos::events::MacEvents::new(
+                exit.clone(),
+                fresh,
+                Arc::clone(&epoch),
+                receiver,
+                text_pilot,
+            )),
             synthesizers: Arc::new(okur_macos::speech::MacSynthesizers { exit: Some(exit) }),
             ui_spawner: Box::new(NoUi),
-            actions: None,
+            actions: Some(Box::new(move |_sink| {
+                Box::new(okur_macos::actions::MacActions { requests, epoch })
+                    as Box<dyn okur_core::actions::ApplicationActions>
+            })),
             clock: None,
             sounds: None,
             start_options: None,

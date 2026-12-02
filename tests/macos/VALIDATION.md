@@ -46,7 +46,7 @@ failures or limitations, never passes.
 | AX allowed, input tap unavailable | Tap creation fails; normal keyboard remains usable. |
 | Start with regular reader available | Focus of a simple control is spoken by AllAloud. |
 | Finder | Move among synthetic files using native keys; focus names/roles follow. |
-| TextEdit | Tab to controls; title and focused edit role are available. Editable text contents and caret navigation are not yet supported. |
+| TextEdit | Tab to controls; title and focused edit role are available. Optional scoped pilot described below; native acceptance outstanding. |
 | Application switching | Command+Tab passes unchanged; new app/window focus announced. |
 | Four pilot chords | Focus/title/stop speech/exit; non-pilot chords unaffected. |
 | Checkbox / disabled control | State announced where AX provides it. |
@@ -58,7 +58,7 @@ failures or limitations, never passes.
 
 ## Current limits
 
-No browser virtual cursor, editable text/caret/selection or typing echo,
+No browser virtual cursor, general editable text support or typing echo,
 braille, app integration, native GUI, stable signed bundle identity,
 voice enumeration beyond system default, or protected OS surfaces.
 Native control navigation uses the app's own focus behavior (some apps
@@ -66,3 +66,33 @@ and macOS keyboard settings do not put every control in the Tab order).
 Real audio, AX notification coverage, recovery, secure-input behavior,
 and timing are not established until the physical trial. A build or replay
 pass does not constitute native accessibility validation.
+
+## Controlled native text and laboratory pilot
+
+Use **only synthetic text** and do not enable debug or speech logs for personal
+documents. With the fixture open or a synthetic TextEdit document, launch:
+
+```sh
+ALLALOUD_MAC_TEXT_PILOT=1 ./allaloud run --settings ./pilot-settings
+```
+
+The same Control+Command+Shift prefix adds comma (character), K (word), I
+(line), P (paragraph), S (selected text) and A (continuous read).
+Native arrows, Option+Left/Right, Shift selection and delete are never
+consumed; only their semantic edit events are sent to the engine when an
+eligible text context is available. Typing echo is not implemented. Commands
+may be unavailable during an AX read or secure input. Ctrl+C in Terminal
+remains independent. Native behavior is unverified.
+
+Fixture lab (requires AX permission; use no personal apps or data):
+```sh
+open AllAloudValidation.app
+pgrep -x AllAloudValidation
+./macos-lab --fixture-pid PID
+```
+Substitute the actual fixture PID, focus the fixture, and navigate its button,
+checkbox, text area and secure field. Probe samples for 15 seconds and prints
+JSON Lines, structural metadata only, including AX snapshot latency percentiles.
+A result of 77 means permission blocked (or unsupported host), not a pass.
+The browser fixture is a standalone synthetic HTML page, not proof of browser
+navigation. No automated global keyboard injection.

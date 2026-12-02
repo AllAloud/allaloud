@@ -11,6 +11,8 @@ fn main() {
             "CoreGraphics",
             "Foundation",
             "AVFoundation",
+            "AppKit",
+            "Carbon",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

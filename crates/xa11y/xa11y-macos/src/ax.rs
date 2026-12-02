@@ -21,7 +21,7 @@ use xa11y_core::{
 
 #[path = "reader.rs"]
 mod reader;
-pub use reader::{reader_accessibility_trusted, ReaderFocus, ReaderSession};
+pub use reader::{reader_accessibility_trusted, ReaderFocus, ReaderSession, ReaderText};
 
 // ── FFI Declarations ──────────────────────────────────────────────────────────
 
@@ -117,6 +117,7 @@ extern "C" {
     ) -> i32;
     fn safe_ax_observer_get_run_loop_source(observer: CFTypeRef) -> CFTypeRef;
     fn safe_cf_run_loop_add_source(source: CFTypeRef);
+    fn safe_cf_run_loop_remove_source(source: CFTypeRef);
     fn safe_cf_run_loop_get_current() -> CFTypeRef;
     fn safe_cf_run_loop_run();
     fn safe_cf_run_loop_stop(run_loop: CFTypeRef);

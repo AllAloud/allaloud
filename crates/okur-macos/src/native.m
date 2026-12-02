@@ -2,8 +2,11 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef bool (*AAKey)(void *, uint16_t, uint64_t);
 typedef bool (*AARunning)(void *);
@@ -13,12 +16,32 @@ typedef struct {
     AAKey key;
     AARunning running;
     bool disabled;
-    // Track only the four explicit command keys, never ordinary typing.
-    bool consumed[4];
+    // Track only allowlisted command keys; never store ordinary typing.
+    bool consumed[10];
 } AATap;
 
 bool aa_input_permission(void) {
     return CGPreflightListenEventAccess();
+}
+
+bool aa_text_pilot_allowed(int32_t pid) {
+    @autoreleasepool {
+        @try {
+            if (IsSecureEventInputEnabled()) return false;
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            NSString *identifier = app.bundleIdentifier;
+            return [identifier isEqualToString:@"com.apple.TextEdit"] || [identifier isEqualToString:@"org.allaloud.validation"];
+        } @catch (NSException *exception) { (void)exception; return false; }
+    }
+}
+
+bool aa_lab_fixture_allowed(int32_t pid) {
+    @autoreleasepool {
+        @try {
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            return [app.bundleIdentifier isEqualToString:@"org.allaloud.validation"];
+        } @catch (NSException *exception) { (void)exception; return false; }
+    }
 }
 
 static int command_index(CGKeyCode code) {
@@ -27,6 +50,12 @@ static int command_index(CGKeyCode code) {
         case 17: return 1;
         case 49: return 2;
         case 53: return 3;
+        case 43: return 4;
+        case 40: return 5;
+        case 34: return 6;
+        case 35: return 7;
+        case 1: return 8;
+        case 0: return 9;
         default: return -1;
     }
 }
@@ -42,7 +71,12 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type,
     if (!tap->running(tap->context) || event == NULL) return event;
     CGKeyCode code = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     int slot = command_index(code);
-    if (slot < 0) return event;
+    if (IsSecureEventInputEnabled()) { memset(tap->consumed, 0, sizeof(tap->consumed)); return event; }
+    if (slot < 0) {
+        if (type == kCGEventKeyDown && (code == 123 || code == 124 || code == 125 || code == 126 || code == 51 || code == 117))
+            (void)tap->key(tap->context, code, (uint64_t)CGEventGetFlags(event));
+        return event;
+    }
     if (type == kCGEventKeyUp) {
         bool consumed = tap->consumed[slot];
         tap->consumed[slot] = false;

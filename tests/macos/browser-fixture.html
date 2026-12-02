@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html lang="en"><meta charset="utf-8"><title>AllAloud browser fixture</title>
+<main><h1>Library hours</h1><p>Read the <a href="#schedule">weekly schedule</a>.</p>
+<h2 id="schedule">Schedule</h2><ul><li>Monday</li><li>Tuesday</li></ul>
+<table><caption>Opening hours</caption><thead><tr><th scope="col">Day</th><th scope="col">Time</th></tr></thead><tbody><tr><th scope="row">Monday</th><td>9:00</td></tr></tbody></table>
+<form><label for="name">Sample name</label><input id="name" value="Fixture"><label><input type="checkbox">Enable alerts</label></form>
+<button id="update">Update fixture</button><p aria-live="polite" id="status">Ready</p>
+<script>document.getElementById('update').onclick=()=>{document.getElementById('status').textContent='Fixture updated';};</script>
+</main></html>

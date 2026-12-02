@@ -416,6 +416,13 @@ void safe_cf_run_loop_add_source(CFRunLoopSourceRef source) {
     }
 }
 
+// Remove a source on its owning run loop before releasing its observer.
+void safe_cf_run_loop_remove_source(CFRunLoopSourceRef source) {
+    @try {
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+    } @catch (NSException *e) { (void)e; }
+}
+
 // Get the current thread's RunLoop.
 CFRunLoopRef safe_cf_run_loop_get_current(void) {
     return CFRunLoopGetCurrent();
