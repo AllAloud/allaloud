@@ -10,6 +10,27 @@ use tokio::sync::mpsc::UnboundedSender;
 #[derive(Clone)]
 pub struct EventSink {
     sender: EventSender,
+    document: DocumentEpoch,
+    workers: crate::watchdog::Registry,
+}
+
+/// Shared, monotonically advancing source-side document identity. This is
+/// separate from replay event types and from the engine's build generation.
+#[derive(Clone, Debug, Default)]
+pub struct DocumentEpoch(Arc<AtomicU64>);
+
+impl DocumentEpoch {
+    pub fn current(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub fn advance(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+    }
+
+    pub fn accepts(&self, scope: Option<u64>) -> bool {
+        scope.is_none_or(|epoch| epoch == self.current())
+    }
 }
 
 #[derive(Clone)]
@@ -24,33 +45,48 @@ enum EventSender {
 }
 
 /// Timestamped envelope is private to live runtime; replay/event contracts are unchanged.
-struct QueuedEvent {
-    event: AccessibilityEvent,
+pub(crate) struct QueuedEvent {
+    pub(crate) event: AccessibilityEvent,
+    pub(crate) scope: Option<u64>,
     queued_at: std::time::Instant,
 }
 
-pub(crate) struct EventReceiver(tokio::sync::mpsc::Receiver<QueuedEvent>);
+pub(crate) struct EventReceiver {
+    receiver: tokio::sync::mpsc::Receiver<QueuedEvent>,
+    document: DocumentEpoch,
+}
 
 impl EventReceiver {
-    pub(crate) async fn recv(&mut self) -> Option<AccessibilityEvent> {
-        let item = self.0.recv().await?;
-        tracing::debug!(
-            event = crate::logging::event_kind(&item.event),
-            queue_wait_us = item.queued_at.elapsed().as_micros(),
-            depth = self.0.len(),
-            "runtime event dequeued"
-        );
-        Some(item.event)
+    pub(crate) async fn recv_scoped(&mut self) -> Option<QueuedEvent> {
+        while let Some(item) = self.receiver.recv().await {
+            if !self.document.accepts(item.scope) {
+                tracing::debug!("superseded scoped event discarded at ingress");
+                continue;
+            }
+            tracing::debug!(
+                event = crate::logging::event_kind(&item.event),
+                queue_wait_us = item.queued_at.elapsed().as_micros(),
+                depth = self.receiver.len(),
+                "runtime event dequeued"
+            );
+            return Some(item);
+        }
+        None
+    }
+
+    #[cfg(test)]
+    async fn recv(&mut self) -> Option<AccessibilityEvent> {
+        self.recv_scoped().await.map(|item| item.event)
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.0.len()
+        self.receiver.len()
     }
 
     #[cfg(test)]
     fn try_recv(&mut self) -> Result<AccessibilityEvent, tokio::sync::mpsc::error::TryRecvError> {
-        self.0.try_recv().map(|item| item.event)
+        self.receiver.try_recv().map(|item| item.event)
     }
 }
 
@@ -67,6 +103,8 @@ impl EventSink {
     pub fn new(sender: UnboundedSender<AccessibilityEvent>) -> Self {
         Self {
             sender: EventSender::Unbounded(sender),
+            document: DocumentEpoch::default(),
+            workers: crate::watchdog::Registry::default(),
         }
     }
 
@@ -78,6 +116,7 @@ impl EventSink {
         on_overflow: impl Fn() + Send + Sync + 'static,
     ) -> (Self, EventReceiver) {
         let (sender, receiver) = tokio::sync::mpsc::channel(capacity);
+        let document = DocumentEpoch::default();
         (
             Self {
                 sender: EventSender::Bounded {
@@ -86,8 +125,10 @@ impl EventSink {
                     mouse_shed: Arc::new(AtomicU64::new(0)),
                     on_overflow: Arc::new(on_overflow),
                 },
+                document: document.clone(),
+                workers: crate::watchdog::Registry::default(),
             },
-            EventReceiver(receiver),
+            EventReceiver { receiver, document },
         )
     }
 
@@ -95,6 +136,19 @@ impl EventSink {
     /// low-priority mouse movement was deliberately shed to protect critical
     /// capacity. False if the receiver has gone or the stream has faulted.
     pub fn send(&self, event: AccessibilityEvent) -> bool {
+        self.send_scoped(event, None)
+    }
+
+    pub fn document_epoch(&self) -> DocumentEpoch {
+        self.document.clone()
+    }
+
+    /// Native page captures carry the epoch observed before their provider read.
+    /// Unscoped events, including essential focus transitions, retain FIFO order.
+    pub fn send_scoped(&self, event: AccessibilityEvent, scope: Option<u64>) -> bool {
+        if !self.document.accepts(scope) {
+            return !self.is_closed();
+        }
         match &self.sender {
             EventSender::Unbounded(sender) => sender.send(event).is_ok(),
             EventSender::Bounded {
@@ -123,6 +177,7 @@ impl EventSink {
                 }
                 let item = QueuedEvent {
                     event,
+                    scope,
                     queued_at: std::time::Instant::now(),
                 };
                 match sender.try_send(item) {
@@ -154,6 +209,40 @@ impl EventSink {
                 }
             }
         }
+    }
+
+    /// Register a native worker's busy-period deadline. Idle time is excluded.
+    pub fn watch_worker(
+        &self,
+        boundary: &'static str,
+        limit: std::time::Duration,
+    ) -> Option<crate::watchdog::WorkerWatch> {
+        let watch = self.workers.register(boundary, limit);
+        if watch.is_none() {
+            self.fault("worker watchdog registration");
+        }
+        watch
+    }
+
+    pub(crate) fn supervise(
+        &self,
+        speech: crate::SpeechIdle,
+    ) -> std::io::Result<crate::watchdog::Supervisor> {
+        let sink = self.clone();
+        crate::watchdog::Supervisor::start(move || {
+            if sink.is_closed() {
+                return false;
+            }
+            if let Some(boundary) = sink.workers.expired() {
+                sink.fault(boundary);
+                return false;
+            }
+            if !speech.is_healthy() {
+                sink.fault("speech worker unhealthy");
+                return false;
+            }
+            true
+        })
     }
 
     /// Report loss of a required native processing boundary. The live host
@@ -261,6 +350,23 @@ impl EventSource for MockEventSource {
 mod tests {
     use super::*;
     use okur_core::event::{FocusEvent, Role};
+
+    #[tokio::test]
+    async fn queued_old_page_is_discarded_after_source_invalidation() {
+        let (sink, mut rx) = EventSink::bounded(8, || {});
+        let epoch = sink.document_epoch();
+        let old = epoch.current();
+        assert!(sink.send_scoped(AccessibilityEvent::PagePartsLoaded(Vec::new()), Some(old)));
+        let focus = AccessibilityEvent::Focus(FocusEvent::new(Role::Edit));
+        assert!(sink.send(focus.clone()));
+        let new = epoch.advance();
+        assert!(sink.send_scoped(AccessibilityEvent::PagePartsLoaded(Vec::new()), Some(old)));
+        assert!(sink.send_scoped(AccessibilityEvent::PagePartsLoaded(Vec::new()), Some(new)));
+        assert_eq!(rx.recv().await, Some(focus));
+        let item = rx.recv_scoped().await;
+        assert!(item.is_some_and(|item| item.scope == Some(new)));
+        assert_eq!(rx.len(), 0);
+    }
 
     #[tokio::test]
     async fn a_mouse_storm_reserves_space_for_focus() {

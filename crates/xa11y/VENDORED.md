@@ -26,6 +26,8 @@ our cross-platform accessibility API layer. Upstream changes are not tracked aut
 
 - `xa11y-windows/src/uia_element.rs` (2026-11-06): `focus_in_window` takes the focused element for another window's also when it has no window of its own and its process is not the window's (Excel's cell as Okur's dialog came to the front), and stands a list's window for its selected item.
 
+- Windows protected-input reads (2026-12-03): UIA password and Win32 edit-style detection belongs to the provider layer; IA2 explicitly protected fields omit value and text reads. This is defense in depth, not a guarantee for providers that fail to identify secure fields.
+
 ## Hardening
 
 **Production code may not panic.** Every crate's `Cargo.toml` denies `clippy::unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented` and `unreachable`; `xa11y-core`, `xa11y-windows` and `xa11y` also deny `indexing_slicing`. Tests are exempt: unit tests through [`clippy.toml`](clippy.toml) (`allow-*-in-tests`), integration tests through a crate-level `#![allow]`, and two unit-test modules that use `unreachable!()` through `#[allow(clippy::unreachable)]`. Deliberate exceptions carry an `#[allow(..., reason = "...")]`:

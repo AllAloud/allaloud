@@ -12,6 +12,7 @@ pub mod settings_file;
 pub mod speech;
 pub mod synthesizer;
 pub mod ui_host;
+pub mod watchdog;
 
 pub use error::RuntimeError;
 pub use events::{EventSink, EventSource, MockEventSource};

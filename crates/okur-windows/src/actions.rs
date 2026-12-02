@@ -407,28 +407,56 @@ mod windows_actions {
         true
     }
 
+    struct QueuedRequest {
+        request: Request,
+        text_origin: Option<TextOrigin>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct TextOrigin {
+        foreground: isize,
+        focus: isize,
+        epoch: u64,
+    }
+
+    impl TextOrigin {
+        fn capture(events: &EventSink) -> Self {
+            // SAFETY: read-only window identity query, no provider call on the hook thread.
+            Self {
+                foreground: unsafe { GetForegroundWindow() }.0 as isize,
+                focus: crate::event_capture::keyboard_focus_window().0 as isize,
+                epoch: events.document_epoch().current(),
+            }
+        }
+
+        fn current(self, events: &EventSink) -> bool {
+            let now = Self::capture(events);
+            self.foreground == now.foreground && self.focus == now.focus && self.epoch == now.epoch
+        }
+    }
+
     /// Acts on the foreground application from a COM worker thread: page objects by IA2
     /// uniqueID, and the focused text field's text, caret and selection after edit keys.
     pub struct WindowsActions {
         /// The keys, the text reads after them, the caret and page actions: what a key waits
         /// for.
-        requests: SyncSender<Request>,
+        requests: SyncSender<QueuedRequest>,
         /// The long reads (the window's text, recognition, the viewer's, the mouse's point,
         /// window and tray lists, drags), on a lane of their own, so that none of them comes
         /// before an edit key's text read (performance review 2026-10-24, 2).
-        bulk: SyncSender<Request>,
+        bulk: SyncSender<QueuedRequest>,
         events: Option<EventSink>,
     }
 
     impl WindowsActions {
         /// `events` receives the text contexts read after edit keys.
         pub fn start(events: Option<EventSink>) -> Self {
-            let (tx, rx) = sync_channel::<Request>(128);
-            let (bulk_tx, bulk_rx) = sync_channel::<Request>(32);
+            let (tx, rx) = sync_channel::<QueuedRequest>(128);
+            let (bulk_tx, bulk_rx) = sync_channel::<QueuedRequest>(32);
             let own_events = events.clone();
             let bulk_events = events.clone();
-            std::thread::spawn(move || Self::serve(&bulk_rx, bulk_events.as_ref()));
-            std::thread::spawn(move || Self::serve(&rx, events.as_ref()));
+            std::thread::spawn(move || Self::serve(&bulk_rx, bulk_events.as_ref(), true));
+            std::thread::spawn(move || Self::serve(&rx, events.as_ref(), false));
             Self {
                 requests: tx,
                 bulk: bulk_tx,
@@ -438,7 +466,18 @@ mod windows_actions {
 
         /// One lane of the worker: its requests in order, each in a panic guard, so one that
         /// panics is logged and the lane goes on (performance review 2026-10-24, 5).
-        fn serve(rx: &Receiver<Request>, events: Option<&EventSink>) {
+        fn serve(rx: &Receiver<QueuedRequest>, events: Option<&EventSink>, bulk: bool) {
+            let watch = events.and_then(|events| {
+                events.watch_worker(
+                    if bulk {
+                        "Windows bulk action deadline"
+                    } else {
+                        "Windows action deadline"
+                    },
+                    Duration::from_secs(if bulk { 60 } else { 15 }),
+                )
+            });
+            let startup = watch.as_ref().map(|watch| watch.begin());
             let _apartment = match crate::com::Mta::enter() {
                 Ok(apartment) => apartment,
                 Err(error) => {
@@ -453,6 +492,7 @@ mod windows_actions {
             // every read and injected key queued behind it waited (performance review
             // 2026-10-23, P6); 5 s is long enough for a big window's whole tree.
             let uia: Option<IUIAutomation> = crate::uia_capture::automation_within(2000, 5000).ok();
+            drop(startup);
             while let Ok(first) = rx.recv() {
                 // Keys arrive faster than a read settles (key repeat): of the text reads
                 // queued meanwhile only the newest matters, since the engine speaks for
@@ -461,7 +501,8 @@ mod windows_actions {
                 batch.extend(rx.try_iter().take(127));
                 // The same for the mouse's point, the window's text and a recognition: the
                 // newest answers for all (performance review 2026-10-24, 2).
-                let last = |kind: fn(&Request) -> bool| batch.iter().rposition(kind);
+                let last =
+                    |kind: fn(&Request) -> bool| batch.iter().rposition(|r| kind(&r.request));
                 let newest = [
                     last(|r| matches!(r, Request::Text(..))),
                     last(|r| matches!(r, Request::Point(..))),
@@ -472,7 +513,7 @@ mod windows_actions {
                 ];
                 let batch = batch.into_iter().enumerate().filter_map(|(i, r)| {
                     let coalesced = matches!(
-                        r,
+                        r.request,
                         Request::Text(..)
                             | Request::Point(..)
                             | Request::Screen
@@ -481,10 +522,15 @@ mod windows_actions {
                     );
                     (!coalesced || newest.contains(&Some(i))).then_some(r)
                 });
-                for request in batch {
+                for QueuedRequest {
+                    request,
+                    text_origin,
+                } in batch
+                {
                     if events.is_some_and(EventSink::is_closed) {
                         return;
                     }
+                    let _work = watch.as_ref().map(|watch| watch.begin());
                     let kind = request.kind();
                     // Each sheet place asked for is answered, in turn: the engine pairs the
                     // answers with its asks by their order.
@@ -522,6 +568,10 @@ mod windows_actions {
                                     );
                                     return;
                                 };
+                                if text_origin.is_some_and(|origin| !origin.current(events)) {
+                                    tracing::debug!("stale text request discarded");
+                                    return;
+                                }
                                 let started = Instant::now();
                                 let context = read_after_key(uia, before.map(|b| *b), in_page);
                                 // Offsets, not the text: a document's whole text on every key
@@ -536,7 +586,14 @@ mod windows_actions {
                                     "text context read"
                                 );
                                 if let Some(context) = context {
-                                    let _ = events.send(AccessibilityEvent::TextContext(context));
+                                    if text_origin.is_some_and(|origin| !origin.current(events)) {
+                                        tracing::debug!("stale text result discarded");
+                                        return;
+                                    }
+                                    let _ = events.send_scoped(
+                                        AccessibilityEvent::TextContext(context),
+                                        text_origin.map(|origin| origin.epoch),
+                                    );
                                 }
                             }
                             Request::Cell(before, row, column) => {
@@ -1147,7 +1204,15 @@ mod windows_actions {
             if self.events.as_ref().is_some_and(EventSink::is_closed) {
                 return false;
             }
-            match lane.try_send(request) {
+            let text_origin = if matches!(request, Request::Text(..)) {
+                self.events.as_ref().map(TextOrigin::capture)
+            } else {
+                None
+            };
+            match lane.try_send(QueuedRequest {
+                request,
+                text_origin,
+            }) {
                 Ok(()) => true,
                 Err(_) => {
                     if let Some(events) = &self.events {
@@ -1251,6 +1316,9 @@ mod windows_actions {
         known: Option<TextContext>,
         in_page: bool,
     ) -> Option<TextContext> {
+        if crate::text_context::focus_is_password(uia) {
+            return None;
+        }
         // A key can have changed a form field the text shows nothing of.
         crate::text_context::forget_form_fields();
         if !in_page {

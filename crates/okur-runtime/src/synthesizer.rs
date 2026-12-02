@@ -110,6 +110,12 @@ pub trait TtsEngine: Send + Sync {
 pub trait SynthesizerFactory: Send + Sync {
     /// A synthesizer of `kind`; `Auto` is the system's first that starts.
     fn make(&self, kind: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError>;
+
+    /// Alternate provider after a failed restart. Platforms may choose a
+    /// different backend; the default is the platform's automatic choice.
+    fn recover(&self, _failed: &str) -> Result<Box<dyn TtsEngine>, TtsError> {
+        self.make(Synthesizer::Auto)
+    }
 }
 
 /// A silent TTS driver matching JAWS "No Speech" and NVDA "Silence" driver.
@@ -148,7 +154,8 @@ impl NoSpeechEngine {
         self.history.last().map(|s| s.as_str())
     }
 
-    /// Returns all spoken utterances since the engine was created or cleared.
+    /// Returns the most recent 512 utterances (at most 32 KiB each).
+    /// Full diagnostic speech history is available through the explicit speech log.
     pub fn history(&self) -> &[String] {
         &self.history
     }
@@ -169,7 +176,19 @@ impl TtsEngine for NoSpeechEngine {
             // Interruption clears current active output
         }
         // Clean speech text of internal JAWS delimiters (\u{001d}, \u{001e})
-        let clean = text.replace(['\u{001d}', '\u{001e}'], "");
+        const HISTORY_LIMIT: usize = 512;
+        const ENTRY_LIMIT: usize = 32 * 1024;
+        let mut end = text.len().min(ENTRY_LIMIT);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let clean = text
+            .get(..end)
+            .unwrap_or_default()
+            .replace(['\u{001d}', '\u{001e}'], "");
+        if self.history.len() >= HISTORY_LIMIT {
+            self.history.remove(0);
+        }
         self.history.push(clean);
         Ok(())
     }

@@ -1563,7 +1563,7 @@ fn record_current_focus() {
 /// The window with the keyboard focus in the foreground thread (the foreground window
 /// when none has it). A focus event can arrive on another window: the dialog box whose
 /// field has the focus.
-fn keyboard_focus_window() -> HWND {
+pub(crate) fn keyboard_focus_window() -> HWND {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
     };
@@ -2550,7 +2550,14 @@ fn record_at(
                 let echo = state.last_focus_read.as_ref().is_some_and(|last| {
                     last.window == window && last.names(uia, element, FOCUS_ECHO)
                 });
-                if echo {
+                // Slider value changes can be genuine even immediately after focus.
+                // SAFETY: read the type of the valid UIA element already identified.
+                let slider_change = echo
+                    && name == "value_change"
+                    && unsafe { element.CurrentControlType() }.is_ok_and(|kind| {
+                        kind == windows::Win32::UI::Accessibility::UIA_SliderControlTypeId
+                    });
+                if echo && !slider_change {
                     tracing::debug!(event = name, "focus echo not read");
                     return;
                 }
@@ -3038,6 +3045,13 @@ fn run_hooks(
     keep_running: impl Fn() -> bool,
 ) -> usize {
     let live = page_changed.is_some();
+    let watch = health.as_ref().and_then(|health| {
+        health.watch_worker(
+            "Windows accessibility capture deadline",
+            std::time::Duration::from_secs(20),
+        )
+    });
+    let startup = watch.as_ref().map(|watch| watch.begin());
     let _apartment = match crate::com::Mta::enter() {
         Ok(apartment) => apartment,
         Err(error) => {
@@ -3256,6 +3270,7 @@ fn run_hooks(
         in_turn(record_current_focus);
     }
 
+    drop(startup);
     let mut msg = MSG::default();
     // A trace keeps what happened before it was asked to stop: the events still waiting
     // are read, until no message has come for a second (at most a minute). Stopping at
@@ -3276,6 +3291,7 @@ fn run_hooks(
                 break;
             }
         }
+        let _work = watch.as_ref().map(|watch| watch.begin());
         // SAFETY: standard message pump; waits at most 50 ms between stop checks.
         unsafe {
             let _ = MsgWaitForMultipleObjects(None, false, 50, QS_ALLINPUT);

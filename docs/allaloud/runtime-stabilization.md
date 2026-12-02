@@ -203,3 +203,62 @@ Office/Explorer/browser, JAWS/NVDA coexistence, desktop/session switches,
 multiple instances, lost modifier releases and emergency recovery are not
 yet signed off. Use a known-good alternative reader for experiments.
 Do not archive the OpenSpec change or merge to main before acceptance.
+
+## Third implementation batch
+
+Previous checkpoint 9f3f0d18: OpenSpec CI 46993157464 passed. Workspace
+CI 46993145784 failed on a prohibited unwrap in a new test; corrected here.
+Native workflow 46993151328 passed x64 builds, unit and live tests;
+ARM64 build/unit succeeded but the hosted live fixture failed to initialize.
+These results refer to the previous revision, not this batch.
+
+- Source document epochs now travel with live page events, are checked at
+  ingress and dequeue and after taking the engine lock, and remain attached
+  to async rebuild/parts results. Essential unscoped focus events preserve
+  FIFO ordering. Ordinary post-edit Windows text reads carry foreground,
+  keyboard-focus HWND and epoch; mismatch discards superseded reads before
+  and after provider work, with an additional epoch check at consumption.
+  Same-HWND focus identity, an epoch change during installation, and
+  target binding for side-effecting actions are still incomplete.
+- An independent OS-thread watchdog checks busy periods every 100 ms:
+  keyboard handling 750 ms, engine event processing 15 s, Windows event
+  pump 20 s, page capture 30 s, ordinary/bulk actions 15/60 s. Faults
+  disable interception without the engine lock and request orderly exit.
+  Thresholds are provisional. Stalled OS/COM calls are not forcibly
+  cancelled; callbacks already inside a provider and Linux native work
+  are not exhaustively supervised. External emergency stop remains
+  necessary for a reader that cannot complete shutdown.
+- Speech recovery tries the current provider once, then the alternate
+  (Windows OneCore/SAPI5), and faults after unrecoverable failure.
+  Successful stop calls no longer erase failed-speech counts. Batch
+  size capped at 512, OneCore queue capped at 512, silent history capped
+  at 512 entries of at most 32 KiB each. No forced silent recovery for
+  a non-silent provider. Native nested-worker liveness and real audible
+  interruption/recovery still need acceptance.
+- Secure input defense: suppress echo/edit text retention for explicitly
+  protected focus or protected page field; sanitize protected focus
+  values and text, ignore protected value changes. Windows UIA/Win32
+  password checks prevent focused text requests, IA2 explicitly protected
+  fields omit value/text reads, and UIA cached protected values are omitted
+  from captured nodes. Synthetic core regression passed. Unknown or
+  incorrect provider metadata, delayed focus, other diagnostics, and
+  live native password fixtures still require validation.
+- Lab handoff 5d1ab2c2 (establish-windows-validation-lab): addressed
+  slider value-change suppression within the focus-echo interval by
+  exempting the slider control type, preserving selection/list dedup.
+  Native proof remains pending. WinForms TreeView child identity and
+  stale window title before focus synchronization remain open. Do not
+  weaken the lab assertions. The lab reports independent paced focus
+  p50/p95/p99 51/76/88 ms x64 (30/30), 52/93/125 ms ARM64 (22/30),
+  and 200/200 ordered fixture focus events on each architecture.
+  These are lab measurements, not a controlled before/after result
+  for this branch or proof of audible speech timing.
+
+Local evidence: 60 runtime tests passed before the last privacy and
+stop-count edits; targeted core secure-input test passed after them.
+Strict core/runtime clippy passed before final native-only edits.
+Formatting, strict OpenSpec validation, diff checks, added-line
+prohibited-pattern scan, and the UIA layering ratchet (250) passed.
+Full final revision tests and native CI are separate acceptance gates.
+Reference corpus and expected replay outputs unchanged. Do not archive
+or merge; the remaining native and manual acceptance gates still apply.

@@ -55,6 +55,14 @@ impl SynthesizerFactory for WindowsSynthesizers {
         };
         Ok(engine)
     }
+
+    fn recover(&self, failed: &str) -> Result<Box<dyn TtsEngine>, TtsError> {
+        match failed {
+            "OneCore" => self.make(Synthesizer::Sapi5),
+            "SAPI 5" => self.make(Synthesizer::OneCore),
+            _ => self.make(Synthesizer::Auto),
+        }
+    }
 }
 
 #[cfg(test)]

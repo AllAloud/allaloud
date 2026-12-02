@@ -783,7 +783,11 @@ mod tests {
         }
         assert!(waiting.try_recv().is_ok());
         assert!(waiting.try_recv().is_err());
-        let state = store.pending.0.lock().unwrap();
+        let state = store.pending.0.lock();
+        assert!(state.is_ok());
+        let Ok(state) = state else {
+            return;
+        };
         assert!(state.layers.is_some());
         assert_eq!(state.own.len(), 1);
         assert_eq!(state.submitted, 20000);

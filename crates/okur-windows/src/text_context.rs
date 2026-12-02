@@ -42,8 +42,10 @@ pub use reader::{
     word_view,
 };
 
+pub(crate) use xa11y_windows::uia_element::focused_is_password as focus_is_password;
+
 mod reader {
-    use super::{utf16_to_chars, MAX_TEXT_CHARS};
+    use super::{focus_is_password, utf16_to_chars, MAX_TEXT_CHARS};
     use okur_core::TextContext;
     use windows::Win32::UI::Accessibility::{
         IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange,
@@ -51,8 +53,18 @@ mod reader {
     };
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+    fn protected_win32_edit(hwnd: windows::Win32::Foundation::HWND, class: &str) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE};
+        const ES_PASSWORD: i32 = 0x20;
+        // SAFETY: read-only query for a possibly stale window handle.
+        class.contains("EDIT") && unsafe { GetWindowLongW(hwnd, GWL_STYLE) } & ES_PASSWORD != 0
+    }
+
     /// The focused field's text context, or `None` when the focus has no text.
     pub fn read_focused(uia: &IUIAutomation) -> Option<TextContext> {
+        if focus_is_password(uia) {
+            return None;
+        }
         // SAFETY: plain Win32 call with no preconditions.
         let window = unsafe { GetForegroundWindow() };
         match xa11y_windows::ia2::chromium_text_state(window) {
@@ -101,6 +113,9 @@ mod reader {
     /// The focused field of an application other than a page: a browser's own controls (its
     /// address bar), whose page still names a focus of its own, which is not the one typed in.
     pub fn read_focused_outside_page(uia: &IUIAutomation) -> Option<TextContext> {
+        if focus_is_password(uia) {
+            return None;
+        }
         read_uia(uia).map(with_edit_font).or_else(read_win32_edit)
     }
 
@@ -110,6 +125,9 @@ mod reader {
     /// key (performance review 2026-11-02, live path finding 7). Read whole once settled
     /// ([`read_focused_outside_page`]).
     pub fn read_place_outside_page(uia: &IUIAutomation) -> Option<TextContext> {
+        if focus_is_password(uia) {
+            return None;
+        }
         read_uia_with(uia, false).or_else(read_win32_edit)
     }
 
@@ -118,6 +136,9 @@ mod reader {
     /// classic console gives a range per row, without its line break (round 273): each range
     /// is a line of its own.
     pub fn visible_text(uia: &IUIAutomation) -> Option<String> {
+        if focus_is_password(uia) {
+            return None;
+        }
         // SAFETY: UIA client calls on valid objects.
         unsafe {
             let focused = uia.GetFocusedElement().ok()?;
@@ -538,7 +559,7 @@ mod reader {
         // a timeout, and WM_GETTEXT's buffer is marshalled by the system.
         unsafe {
             let (hwnd, class) = focused_window()?;
-            if !class.contains("EDIT") {
+            if !class.contains("EDIT") || protected_win32_edit(hwnd, &class) {
                 return None;
             }
             let ask = |msg: u32, wparam: usize, lparam: isize| {
@@ -1764,6 +1785,12 @@ mod reader {
         // SAFETY: UIA client calls on valid objects.
         unsafe {
             let focused = uia.GetFocusedElement().ok()?;
+            if focused
+                .CurrentIsPassword()
+                .is_ok_and(|value| value.as_bool())
+            {
+                return None;
+            }
             let pattern: IUIAutomationTextPattern =
                 focused.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let document = pattern.DocumentRange().ok()?;

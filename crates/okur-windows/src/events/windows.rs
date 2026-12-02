@@ -116,6 +116,7 @@ fn read_changed_parts(
     objects: &[i32],
     sender: &EventSink,
     current: impl Fn() -> bool,
+    scope: u64,
 ) -> bool {
     use windows::Win32::Foundation::HWND;
     let started = std::time::Instant::now();
@@ -139,7 +140,7 @@ fn read_changed_parts(
         tracing::debug!("discarding superseded page parts");
         return true;
     }
-    sender.send(AccessibilityEvent::PagePartsLoaded(parts))
+    sender.send_scoped(AccessibilityEvent::PagePartsLoaded(parts), Some(scope))
 }
 
 /// One pending capture, plus the one being processed. Requests describe the
@@ -163,6 +164,7 @@ struct PendingPage {
 struct PageRequests {
     state: Mutex<PendingPage>,
     ready: Condvar,
+    document: okur_runtime::events::DocumentEpoch,
 }
 
 impl PageRequests {
@@ -175,7 +177,7 @@ impl PageRequests {
         }
         let window = request.window();
         if state.window != Some(window) {
-            state.epoch = state.epoch.wrapping_add(1);
+            state.epoch = self.document.advance();
             state.next = None;
             state.window = Some(window);
         }
@@ -196,18 +198,20 @@ impl PageRequests {
             if state.window == Some(window) {
                 return;
             }
-            state.epoch = state.epoch.wrapping_add(1);
+            state.epoch = self.document.advance();
             state.next = None;
             state.window = Some(window);
         }
     }
 
-    fn invalidate(&self, window: ForegroundWindow) {
+    fn invalidate(&self, window: ForegroundWindow) -> u64 {
         if let Ok(mut state) = self.state.lock() {
-            state.epoch = state.epoch.wrapping_add(1);
+            state.epoch = self.document.advance();
             state.window = Some(window);
             state.next = None;
+            return state.epoch;
         }
+        self.document.current()
     }
 
     fn is_current(&self, job: QueuedPage) -> bool {
@@ -507,8 +511,12 @@ impl PageRequest {
 fn start_page_worker(
     sender: EventSink,
 ) -> Result<(Arc<PageRequests>, std::thread::JoinHandle<()>), RuntimeError> {
-    let tx = Arc::new(PageRequests::default());
+    let tx = Arc::new(PageRequests {
+        document: sender.document_epoch(),
+        ..PageRequests::default()
+    });
     let rx = tx.clone();
+    let watch = sender.watch_worker("Windows page capture deadline", Duration::from_secs(30));
     let thread = std::thread::Builder::new()
         .name("okur-page-refresh".to_owned())
         .spawn(move || {
@@ -532,9 +540,13 @@ fn start_page_worker(
                         Err(()) => break,
                     }
                 }
+                let _work = watch.as_ref().map(|watch| watch.begin());
                 let mut request = job.request;
-                let current =
-                    || rx.is_current(job) && ForegroundWindow::now() == job.request.window();
+                let current = || {
+                    !sender.is_closed()
+                        && rx.is_current(job)
+                        && ForegroundWindow::now() == job.request.window()
+                };
                 if !current() {
                     continue;
                 }
@@ -575,7 +587,7 @@ fn start_page_worker(
                         PageRequest::Refresh(_) | PageRequest::Changes(_) | PageRequest::Focus(_)
                     ) {
                         if let Some(objects) = changed {
-                            if read_changed_parts(window, &objects, &sender, current) {
+                            if read_changed_parts(window, &objects, &sender, current, job.epoch) {
                                 return;
                             }
                         }
@@ -595,8 +607,10 @@ fn start_page_worker(
                                 let title = root.name.clone().unwrap_or_default();
                                 let ms = started.elapsed().as_millis();
                                 tracing::debug!(%title, ms, "page read again for the focus");
-                                let _ =
-                                    sender.send(AccessibilityEvent::DocumentLoaded { title, root });
+                                let _ = sender.send_scoped(
+                                    AccessibilityEvent::DocumentLoaded { title, root },
+                                    Some(job.epoch),
+                                );
                             }
                             Err(e) => {
                                 tracing::debug!("quick page capture for the focus failed: {e}")
@@ -623,7 +637,10 @@ fn start_page_worker(
                                     tracing::debug!(%title, ms, "page refined")
                                 }
                             }
-                            let _ = sender.send(AccessibilityEvent::DocumentLoaded { title, root });
+                            let _ = sender.send_scoped(
+                                AccessibilityEvent::DocumentLoaded { title, root },
+                                Some(job.epoch),
+                            );
                         }
                         Err(e) => tracing::warn!("page refresh failed: {e}"),
                     }
@@ -703,7 +720,7 @@ fn load_page_if_new(
         return;
     }
     *page = key;
-    pages.invalidate(window);
+    let scope = pages.invalidate(window);
     // Changed object IDs from another document must not be spliced into this one.
     if let Ok(mut parts) = CHANGED_PARTS.lock() {
         *parts = ChangedParts::default();
@@ -722,12 +739,15 @@ fn load_page_if_new(
     let started = std::time::Instant::now();
     match crate::actions::capture_foreground_page_quick() {
         Ok(root) => {
-            if ForegroundWindow::now() != window {
+            if ForegroundWindow::now() != window || !pages.document.accepts(Some(scope)) {
                 return;
             }
             let ms = started.elapsed().as_millis();
             tracing::debug!(%title, ms, "page loaded");
-            let _ = sender.send(AccessibilityEvent::DocumentLoaded { title, root });
+            let _ = sender.send_scoped(
+                AccessibilityEvent::DocumentLoaded { title, root },
+                Some(scope),
+            );
             let _ = pages.send(PageRequest::Refine(window));
         }
         // The page in full through IA2 takes seconds on a big page (3 s on GitHub's): the page

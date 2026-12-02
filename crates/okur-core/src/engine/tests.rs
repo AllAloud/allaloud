@@ -3527,6 +3527,56 @@ fn engine_with_speech() -> (ScreenReaderEngine, SharedSpeech) {
     (engine, speech)
 }
 
+#[test]
+fn protected_field_does_not_retain_or_speak_typed_or_provider_text() {
+    let (mut engine, speech) = engine_with_speech();
+    engine.app_mode = AppMode::NativeControl;
+    let mut settings = engine.settings.clone();
+    settings.typing_echo = crate::settings::TypingEcho::Characters;
+    engine.set_settings(settings);
+    let context = crate::event::TextContext {
+        text: "synthetic-secret".into(),
+        caret: 1,
+        selection: None,
+        font: None,
+        word: None,
+        misspelled: Vec::new(),
+        structure: None,
+        line: None,
+    };
+    let mut focus = FocusEvent::new(Role::Edit).with_name("Password");
+    focus.password = true;
+    focus.value = Some(context.text.clone());
+    focus.text = Some(context.clone());
+    engine.handle_focus_event(&focus);
+    assert!(engine.last_text.is_none());
+    assert!(engine
+        .last_native_focus
+        .as_ref()
+        .is_some_and(|f| f.value.is_none() && f.text.is_none()));
+    assert!(speech
+        .take()
+        .iter()
+        .all(|s| !s.contains("synthetic-secret")));
+    let mut key = KeyEvent::new(Key::Alpha('q'), Modifiers::none(), true);
+    key.text = Some('q');
+    assert_eq!(engine.handle_key_event(&key), KeyAction::PassThrough);
+    assert!(engine.typed_word.is_empty());
+    assert!(engine
+        .handle_accessibility_event(&AccessibilityEvent::TextContext(context.clone()))
+        .is_none());
+    engine.handle_accessibility_event(&AccessibilityEvent::FieldText(context));
+    assert!(engine.last_text.is_none());
+    assert!(speech
+        .take()
+        .iter()
+        .all(|s| !s.contains("synthetic-secret") && s != "q"));
+    engine.handle_focus_event(&FocusEvent::new(Role::Edit).with_name("Ordinary edit"));
+    speech.take();
+    engine.handle_key_event(&key);
+    assert!(speech.take().iter().any(|s| s == "q"));
+}
+
 /// A streamed reply is read once, piece by piece: the region's name before the first piece,
 /// each piece from where the last ended, and a word still growing only once it is whole.
 #[test]

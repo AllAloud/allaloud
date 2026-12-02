@@ -24,3 +24,10 @@ runtime tests: 55 passed. See runtime-stabilization.md for current evidence,
 CI run IDs, trade-offs, lab baseline and remaining acceptance. OpenSpec is
 intentionally not archived; no production safety or parity regression claim
 for the unverified native changes. Reference corpus untouched.
+
+Third runtime batch adds scoped document/text results, independent busy-worker
+watchdog, alternate speech provider recovery, OneCore and silent-history
+bounds, protected-input defense, and a targeted slider echo correction.
+See runtime-stabilization.md for previous revision CI, current local evidence,
+limitations and lab handoff 5d1ab2c2. TreeView child identity and stale
+window title remain unresolved; keep native assertions intact.

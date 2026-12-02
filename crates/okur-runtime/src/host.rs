@@ -138,6 +138,7 @@ struct BuiltParts {
     /// Which try this was, from 1.
     attempt: u32,
     document: u64,
+    scope: Option<u64>,
     _permit: BuildPermit,
 }
 
@@ -147,10 +148,11 @@ fn splice_off_engine(
     base: std::sync::Arc<AomNode>,
     parts: Vec<AomNode>,
     attempt: u32,
-    document: u64,
+    stamp: (u64, Option<u64>),
     permit: BuildPermit,
     built: tokio::sync::mpsc::Sender<BuiltParts>,
 ) {
+    let (document, scope) = stamp;
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let buffer = VirtualBuffer::spliced(&base, &parts).map(VirtualBuffer::from_aom_owned);
@@ -167,6 +169,7 @@ fn splice_off_engine(
             parts,
             attempt,
             document,
+            scope,
             _permit: permit,
         });
     });
@@ -422,8 +425,20 @@ pub async fn run(
         fault_health.store(false, std::sync::atomic::Ordering::Release);
         fault_exit.send(ExitReason::RuntimeFault);
     });
+    let source_document = event_tx.document_epoch();
     // What tells the exit path that Okur's last words were said.
     let speech_idle = speech.idle();
+    let _supervisor = event_tx.supervise(speech_idle.clone()).map_err(|error| {
+        RuntimeError::EventSource(format!("Cannot start runtime supervisor: {error}"))
+    })?;
+    let key_watch = event_tx.watch_worker(
+        "keyboard handling deadline",
+        std::time::Duration::from_millis(750),
+    );
+    let engine_watch = event_tx.watch_worker(
+        "engine event handling deadline",
+        std::time::Duration::from_secs(15),
+    );
     // Say All's progress: the mark of each part the synthesizer starts comes back to
     // the event loop, which moves the virtual cursor to its line.
     let (marks_tx, mut marks_rx) = tokio::sync::mpsc::channel::<u64>(64);
@@ -539,6 +554,7 @@ pub async fn run(
     let hook_health = healthy.clone();
     let hook_speech = speech_idle.clone();
     let hook_result = hook.start(Box::new(move |event| {
+        let _work = key_watch.as_ref().map(|watch| watch.begin());
         if !hook_health.load(std::sync::atomic::Ordering::Acquire) || !hook_speech.is_healthy() {
             return KeyAction::PassThrough;
         }
@@ -592,7 +608,11 @@ pub async fn run(
                     "key"
                 );
             }
-            action
+            if hook_health.load(std::sync::atomic::Ordering::Acquire) {
+                action
+            } else {
+                KeyAction::PassThrough
+            }
         }
     }));
     if let Err(error) = hook_result {
@@ -625,11 +645,15 @@ pub async fn run(
             // on a page of 25,000 nodes, during which typing echo and focus events
             // waited; responsiveness review, 2026-10-19). They come back numbered, and
             // one finished after a newer one is dropped.
-            let (built_tx, mut built_rx) =
-                tokio::sync::mpsc::channel::<(u64, String, VirtualBuffer, BuildPermit)>(
-                    MAX_PAGE_BUILDS,
-                );
+            let (built_tx, mut built_rx) = tokio::sync::mpsc::channel::<(
+                u64,
+                Option<u64>,
+                String,
+                VirtualBuffer,
+                BuildPermit,
+            )>(MAX_PAGE_BUILDS);
             let mut document = 0_u64;
+            let mut document_scope = None;
             // Page parts read again are spliced into the page and built on a thread of
             // their own too (135-175 ms on a page of 25,000 nodes, during which every
             // event waited; performance review, 2026-10-20, P8).
@@ -638,13 +662,14 @@ pub async fn run(
             // A page built again after one of its controls changed, with the change's
             // generation: installed unless another change came meanwhile.
             let (rebuilt_tx, mut rebuilt_rx) =
-                tokio::sync::mpsc::channel::<(u64, u64, VirtualBuffer, BuildPermit)>(
+                tokio::sync::mpsc::channel::<(u64, Option<u64>, u64, VirtualBuffer, BuildPermit)>(
                     MAX_PAGE_BUILDS,
                 );
             // Every engine call in this loop runs in `unless_it_panics`: a panic unwinding
             // out of it would end the task, and Okur would hear no event again, keys still
             // working (performance review 2026-11-02, live path finding 6).
             while event_health.load(std::sync::atomic::Ordering::Acquire) {
+                let _work = engine_watch.as_ref().map(|watch| watch.begin());
                 let received = tokio::select! {
                     biased;
                     Some(mark) = marks_rx.recv() => {
@@ -653,22 +678,25 @@ pub async fn run(
                         unless_it_panics("speech mark", || eng.speech_reached(mark));
                         continue;
                     }
-                    Some((number, title, buffer, _permit)) = built_rx.recv() => {
-                        if number == document {
+                    Some((number, scope, title, buffer, _permit)) = built_rx.recv() => {
+                        if number == document && source_document.accepts(scope) {
                             give_way_to_keys();
                             let mut eng = lock_engine(&engine_events);
+                            if !source_document.accepts(scope) { continue; }
                             unless_it_panics("page refreshed", || {
                                 eng.handle_page_refreshed(&title, buffer);
                             });
+                            document_scope = scope;
                         }
                         continue;
                     }
-                    Some((number, generation, buffer, _permit)) = rebuilt_rx.recv() => {
-                        if number != document {
+                    Some((number, scope, generation, buffer, _permit)) = rebuilt_rx.recv() => {
+                        if number != document || !source_document.accepts(scope) {
                             continue;
                         }
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
+                        if !source_document.accepts(scope) { continue; }
                         unless_it_panics("page rebuilt", || {
                             eng.install_page_build(generation, buffer);
                         });
@@ -676,12 +704,13 @@ pub async fn run(
                     }
                     // Installed if the page is still the one they were spliced into;
                     // else the parts go into the page as it is now, under the lock.
-                    Some(BuiltParts { base, buffer, parts, attempt, document: number, _permit }) = parts_rx.recv() => {
-                        if number != document {
+                    Some(BuiltParts { base, buffer, parts, attempt, document: number, scope, _permit }) = parts_rx.recv() => {
+                        if number != document || !source_document.accepts(scope) {
                             continue;
                         }
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
+                        if !source_document.accepts(scope) { continue; }
                         let taken = unless_it_panics("page parts", || match buffer {
                             Some(buffer) => eng.install_page_parts(&base, buffer),
                             None => eng.page_parts_not_found(&base),
@@ -704,20 +733,23 @@ pub async fn run(
                         let base = unless_it_panics("page parts", || eng.page_for_parts()).flatten();
                         drop(eng);
                         if let Some(base) = base {
-                            splice_off_engine(base, parts, attempt + 1, document, _permit, parts_tx.clone());
+                            splice_off_engine(base, parts, attempt + 1, (document, scope), _permit, parts_tx.clone());
                         }
                         continue;
                     }
-                    received = tokio::time::timeout_at(quiet_since + idle, event_rx.recv()) => {
+                    received = tokio::time::timeout_at(quiet_since + idle, event_rx.recv_scoped()) => {
                         received
                     }
                 };
-                let event = match received {
-                    Ok(Some(event)) => Some(event),
+                let (event, scope) = match received {
+                    Ok(Some(item)) => (Some(item.event), item.scope),
                     Ok(None) => break,
                     // Quiet for a moment: speech JAWS defers until no event supersedes it.
-                    Err(_) => None,
+                    Err(_) => (None, None),
                 };
+                if !source_document.accepts(scope) {
+                    continue;
+                }
                 if !matches!(event, Some(AccessibilityEvent::MouseMoved { .. })) {
                     quiet_since = tokio::time::Instant::now();
                 }
@@ -772,7 +804,7 @@ pub async fn run(
                                     ms = started.elapsed().as_millis(),
                                     "page refresh built"
                                 );
-                                let _ = built.try_send((number, title, buffer, permit));
+                                let _ = built.try_send((number, scope, title, buffer, permit));
                             });
                             continue;
                         }
@@ -794,6 +826,10 @@ pub async fn run(
                 // Page parts read again are spliced into the page and built on the
                 // blocking pool, the engine taken only a moment to share its page.
                 if let Some(AccessibilityEvent::PagePartsLoaded(parts)) = &mut event {
+                    if scope.is_some() && scope != document_scope {
+                        tracing::debug!("page parts not for the installed document");
+                        continue;
+                    }
                     give_way_to_keys();
                     let base = {
                         let eng = lock_engine(&engine_events);
@@ -808,7 +844,7 @@ pub async fn run(
                             base,
                             std::mem::take(parts),
                             1,
-                            document,
+                            (document, scope.or(document_scope)),
                             permit,
                             parts_tx.clone(),
                         );
@@ -818,10 +854,14 @@ pub async fn run(
                 let spoken = {
                     give_way_to_keys();
                     let mut eng = lock_engine(&engine_events);
+                    if !source_document.accepts(scope) {
+                        continue;
+                    }
                     let started = std::time::Instant::now();
                     let spoken =
                         unless_it_panics(event_kind(event.as_ref()), || match (&event, page) {
                             (_, Some((title, buffer))) => {
+                                document_scope = scope;
                                 eng.handle_document_loaded(&title, buffer)
                             }
                             (Some(event), None) => eng.handle_accessibility_event(event),
@@ -859,6 +899,7 @@ pub async fn run(
                         };
                         let rebuilt = rebuilt_tx.clone();
                         let number = document;
+                        let scope = document_scope;
                         tokio::task::spawn_blocking(move || {
                             let started = std::time::Instant::now();
                             let root = okur_core::AomNode::clone(&page);
@@ -870,7 +911,7 @@ pub async fn run(
                                 ms = started.elapsed().as_millis(),
                                 "page built after a change"
                             );
-                            let _ = rebuilt.try_send((number, generation, buffer, permit));
+                            let _ = rebuilt.try_send((number, scope, generation, buffer, permit));
                         });
                     }
                     spoken

@@ -114,11 +114,12 @@ impl Request {
     /// that usually follows it.
     fn batch(first: Request, queue: &std::sync::mpsc::Receiver<Request>) -> Vec<Request> {
         let mut batch = vec![first];
-        batch.extend(queue.try_iter().take(512));
-        if matches!(batch.last(), Some(Request::Stop)) {
+        const MAX_BATCH: usize = 512;
+        batch.extend(queue.try_iter().take(MAX_BATCH - 1));
+        if batch.len() < MAX_BATCH && matches!(batch.last(), Some(Request::Stop)) {
             if let Ok(next) = queue.recv_timeout(STOP_GRACE) {
                 batch.push(next);
-                batch.extend(queue.try_iter().take(512));
+                batch.extend(queue.try_iter().take(MAX_BATCH.saturating_sub(batch.len())));
             }
         }
         batch
@@ -362,6 +363,13 @@ impl SpeechThread {
                             worker_voices.clear_poison();
                             worker_report.clear_poison();
                         }
+                        if matches!(spoke, Ok(false)) {
+                            worker_health.store(false, Ordering::Release);
+                            worker_interruptions.fetch_add(1, Ordering::SeqCst);
+                            worker_pending.fetch_sub(count, Ordering::SeqCst);
+                            tracing::error!("speech recovery failed; reader must release keyboard");
+                            break;
+                        }
                         let speaking = worker_tts.lock().is_ok_and(|tts| tts.is_speaking());
                         worker_playing.store(speaking, Ordering::Release);
                         worker_pending.fetch_sub(count, Ordering::SeqCst);
@@ -507,7 +515,7 @@ fn carry_out(
     worker_voices: &Mutex<Vec<String>>,
     worker_report: &Mutex<Option<MarkReport>>,
     following: &mut bool,
-) {
+) -> bool {
     let generation = interruptions.load(Ordering::SeqCst);
     for request in Request::superseding(batch) {
         let Ok(mut guard) = worker_tts.lock() else {
@@ -535,6 +543,7 @@ fn carry_out(
                 .saturating_add(okur_core::pronounce::character_pitch(text, indicate_caps))
                 .clamp(-10, 10)
         };
+        let speaks = request.speaks();
         match request {
             Request::Marked(text, mark, interrupt) => {
                 let spoken = okur_core::pronounce::spoken_in(
@@ -663,7 +672,10 @@ fn carry_out(
                 }
             }
             Request::Stop => {
-                logged(&mut tts.failed_in_a_row, tts.engine.stop(), "stop");
+                // Stopping a synthesizer is not evidence that it can speak.
+                if let Err(error) = tts.engine.stop() {
+                    logged(&mut tts.failed_in_a_row, Err(error), "stop");
+                }
             }
             Request::Dictionary(entries) => tts.dictionary = entries,
             Request::Configure(voice) => {
@@ -681,9 +693,23 @@ fn carry_out(
             }
         }
         if tts.failed_in_a_row >= super::RESTART_AFTER {
-            tts.restart();
+            if !tts.restart() {
+                return false;
+            }
+            let voices = SpeechOutput::voices(&*tts);
+            if let Ok(mut known) = worker_voices.lock() {
+                *known = voices;
+            }
+        } else if speaks && tts.failed_in_a_row == 0 {
+            tts.recovery_attempts = 0;
+        }
+        if tts.kind != okur_core::settings::Synthesizer::NoSpeech
+            && tts.engine_name() == "No Speech"
+        {
+            return false;
         }
     }
+    true
 }
 
 /// Logs a synthesizer call that failed, the first time and then every hundredth, and counts it
@@ -1412,6 +1438,53 @@ mod panic_tests {
         assert!(tts
             .lock()
             .is_ok_and(|t| t.engine.name() != "failing" && t.failed_in_a_row == 0));
+    }
+
+    struct Unavailable;
+    impl crate::SynthesizerFactory for Unavailable {
+        fn make(&self, _: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError> {
+            Err(TtsError::InitFailed("fixture unavailable".into()))
+        }
+    }
+
+    #[test]
+    fn unrecoverable_provider_faults_instead_of_becoming_silently_healthy() {
+        let tts = Mutex::new(TtsManager::with_engine(
+            Arc::new(Unavailable),
+            Box::new(Failing),
+            Synthesizer::Auto,
+        ));
+        let requests = (0..5)
+            .map(|_| Request::Symbols("fixture".into(), false))
+            .collect();
+        assert!(!carry_out(
+            requests,
+            &AtomicU64::new(0),
+            &tts,
+            &Mutex::new(Vec::new()),
+            &Mutex::new(None),
+            &mut false
+        ));
+    }
+
+    struct Alternative;
+    impl crate::SynthesizerFactory for Alternative {
+        fn make(&self, _: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError> {
+            Err(TtsError::InitFailed("primary unavailable".into()))
+        }
+        fn recover(&self, _: &str) -> Result<Box<dyn TtsEngine>, TtsError> {
+            Ok(Box::new(Panicking))
+        }
+    }
+
+    #[test]
+    fn failed_restart_tries_an_alternate_provider() {
+        let mut tts =
+            TtsManager::with_engine(Arc::new(Alternative), Box::new(Failing), Synthesizer::Auto);
+        assert!(tts.restart());
+        assert_eq!(tts.engine_name(), "panicking");
+        assert_eq!(tts.recovery_attempts, 2);
+        assert!(!tts.restart());
     }
 
     /// Speech whose work panicked is counted out: Okur is not left speaking forever, its

@@ -56,6 +56,7 @@ pub struct TtsManager {
     /// The synthesizer's calls that failed in a row: after [`RESTART_AFTER`] it is started
     /// anew.
     pub(crate) failed_in_a_row: u32,
+    pub(crate) recovery_attempts: u8,
     /// The synthesizer chosen that did not start, another speaking instead ([`Self::starting`]):
     /// the settings applied next do not try it again at once.
     not_started: Option<Synthesizer>,
@@ -135,29 +136,54 @@ impl TtsManager {
             cursor: okur_core::settings::VoiceContext::PcCursor,
             voice_list: None,
             failed_in_a_row: 0,
+            recovery_attempts: 0,
             not_started: None,
         }
     }
 
-    /// Starts the synthesizer anew, of the kind it is, with the voice the settings give the
-    /// voice context speaking: after its calls kept failing.
-    pub(crate) fn restart(&mut self) {
+    /// One restart of the current provider, then a platform-specific alternate.
+    /// Never silently recover to No Speech unless it was explicitly selected.
+    pub(crate) fn restart(&mut self) -> bool {
         self.failed_in_a_row = 0;
-        match self.synthesizers.make(self.kind) {
-            Ok(engine) => {
-                tracing::warn!(kind = ?self.kind, "synthesizer started anew after its calls failed");
-                self.engine = engine;
-                self.voice_list = None;
-                self.voice = None;
-                self.applied = None;
-                if let Some(settings) = self.settings.clone() {
-                    self.apply(&settings.in_context(self.context));
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, kind = ?self.kind, "synthesizer did not start again")
-            }
+        if self.recovery_attempts >= 2 {
+            tracing::error!("speech recovery exhausted");
+            return false;
         }
+        self.recovery_attempts += 1;
+        let requested = self.kind;
+        let intentional_silence = requested == Synthesizer::NoSpeech;
+        let audible = |engine: &dyn TtsEngine| intentional_silence || engine.name() != "No Speech";
+        let replacement = if self.recovery_attempts == 1 {
+            self.synthesizers
+                .make(requested)
+                .ok()
+                .filter(|engine| audible(engine.as_ref()))
+        } else {
+            None
+        };
+        let replacement = replacement.or_else(|| {
+            self.recovery_attempts = 2;
+            self.synthesizers
+                .recover(self.engine.name())
+                .ok()
+                .filter(|engine| audible(engine.as_ref()))
+        });
+        let Some(engine) = replacement else {
+            tracing::error!("no working speech provider could be initialized");
+            return false;
+        };
+        tracing::warn!(kind = ?requested, provider = engine.name(), "speech provider recovered");
+        self.engine = engine;
+        self.voice_list = None;
+        self.voice = None;
+        self.applied = None;
+        if let Some(settings) = self.settings.clone() {
+            // Keep the requested kind so that applying its settings does not
+            // immediately replace the recovered driver with the failed one.
+            self.not_started = Some(requested);
+            self.apply(&settings.in_context(self.context));
+        }
+        true
     }
 
     /// Speaks from now on in `context`'s voice, set if it is not the one speaking.
