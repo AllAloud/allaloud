@@ -122,6 +122,24 @@ function Wait-Front([string]$Title) {
         $code -eq 0
     } "foreground window $Title" 40
 }
+# Wait for reader publication as well as the intended native foreground.
+# The hosted WSL popup can appear *during* capture, not only before key injection.
+function Wait-LabPage([string]$Title,[string]$App,[string]$SummaryPattern,[int]$Seconds=60) {
+    Wait-Condition {
+        $current = Get-LabForeground
+        if ($current.process -ne $App -or $current.title -notlike "*$Title*") {
+            $repair = Invoke-LabDesktopPreflight (Join-Path $diag 'foreground.jsonl')
+            if ($repair -ne 'observe') {
+                Wait-Front $Title
+                Record 'runner-popup-recovery' 'info' "During page readiness: $repair"
+            }
+            return $false
+        }
+        $loaded = (Get-Content -Raw $debug) -match ('page loaded title=' + [regex]::Escape($Title))
+        $summary = ((Read-Speech | ForEach-Object text) -join ' ') -match $SummaryPattern
+        $loaded -and $summary
+    } "reader published virtual buffer for $Title in intended foreground" $Seconds
+}
 function Stop-Reader {
     if (!$readerProcess) { Record 'graceful-stop' 'blocked' 'Reader was not started'; return }
     $readerProcess.Refresh()
@@ -136,7 +154,7 @@ function Start-LabReader([string]$Layout='desktop',[string]$Name='reader-startup
     $script:phase = $Name
     $start = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $readerArgs = @('run','--engine','no-speech','--keyboard-layout',$Layout,'--typing-echo','characters','--settings',('"' + $settings + '"'),'--speech-log',('"' + $log + '"'),'--debug-log',('"' + $debug + '"'))
-    if ($Suite -eq 'LargeDocument') { $readerArgs += @('--set','read_page_on_load=false') }
+    if ($Suite -in @('LargeDocument','Electron','Tauri')) { $readerArgs += @('--set','read_page_on_load=false') }
     if ($Suite -in @('Chrome','Edge')) { $readerArgs += @('--set','web_verbosity=medium') }
     if ($Suite -in @('ChromeLandmarks','EdgeLandmarks')) { $readerArgs += @('--set','web_verbosity=high') }
     $script:readerProcess = Start-Process $reader -ArgumentList $readerArgs -PassThru -RedirectStandardOutput (Join-Path $diag "$Name-stdout.txt") -RedirectStandardError (Join-Path $diag "$Name-stderr.txt")
@@ -314,6 +332,8 @@ try {
                 try { & $group } catch { Record $phase 'failed' $_.Exception.Message; $failed = $true }
             }
         } else {
+            Assert-Announcement 'recovery-initial-tab' 'Beta\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' }
+            Assert-Announcement 'recovery-initial-backtab' 'Alpha\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Shift+Tab' }
             Assert-Announcement 'recovery-initial-focus' 'Alpha\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
             $phase = 'fixture-close'
             Invoke-Lab keys --allow $fixtureApp --title $title 'Alt+F4'
@@ -429,7 +449,9 @@ try {
         $applicationProcess = Start-Process @startParams
         Wait-Front $title
         Record 'framework-startup' 'passed' "PID=$($applicationProcess.Id)"
-        Start-Sleep -Seconds 2
+        $phase = 'framework-page-ready'
+        Wait-LabPage $title $appName 'Page has.*2\s*headings'
+        Record 'framework-page-ready' 'passed' 'Virtual buffer published for intended framework window'
         Assert-Announcement 'framework-title' ([regex]::Escape($title)) { Invoke-Lab keys --allow $appName --title $title 'Insert+T' }
         foreach ($case in @(
             @('framework-heading','Application\s+heading','h'),
@@ -444,17 +466,28 @@ try {
         }
         $phase='framework-activation'
         Invoke-Lab keys --allow $appName --title $title 'Ctrl+Home' 'b'
-        Assert-Announcement 'framework-activation' 'Application\s+update\s+complete' { Invoke-Lab keys --allow $appName --title $title 'Enter' }
+        try {
+            Assert-Announcement 'framework-activation' 'Application\s+update\s+complete' { Invoke-Lab keys --allow $appName --title $title 'Enter' }
+        } catch {
+            Record 'framework-activation' 'failed' $_.Exception.Message
+            $failed = $true
+        }
+        # Independently verify the actual DOM action even if the speech assertion failed.
+        # Never substitute a second activation or simulated announcement.
         $phase='framework-action-delivered'
-        if ($Suite -eq 'Electron') {
-            Wait-Front "$title updated"
-            Record 'framework-action-delivered' 'passed' 'Synthetic DOM handler changed the window title'
-        } else {
-            # Tauri native title is not bound to document.title by default.
+        Wait-Front "$title updated"
+        if ($Suite -eq 'Tauri') {
+            Wait-Condition {
+                (Get-Content -Raw (Join-Path $diag 'framework-stderr.txt')) -match 'fixture-dom-action-delivered'
+            } 'Tauri document-title callback confirmed DOM action'
+        }
+        Record 'framework-action-delivered' 'passed' 'Actual DOM handler updated native window title'
+        if ($Suite -eq 'Tauri') {
+            $phase='framework-updated-uia'
             $snapshot=Join-Path $diag 'framework-after-action.uia.json'
             Invoke-Lab snapshot --api uia --out $snapshot
             if ((Get-Content -Raw $snapshot) -notmatch 'Application update complete') { throw 'Updated WebView2 UIA text not observed' }
-            Record 'framework-action-delivered' 'passed' 'Native UIA snapshot independently exposes updated status text'
+            Record 'framework-updated-uia' 'passed' 'Native UIA snapshot independently exposes updated status text'
         }
         Invoke-Lab keys --allow $appName --title $title 'Alt+F4'
     } elseif ($Suite -eq 'Settings') {
@@ -531,8 +564,7 @@ try {
         Start-Sleep -Seconds 3
         if ($Suite -eq 'LargeDocument') {
             $phase = 'large-document-ready'
-            Wait-Condition { (Get-Content -Raw $debug) -match 'page loaded title=AllAloud Web CI' } 'reader published large-document virtual buffer' 40
-            Wait-Condition { ((Read-Speech | ForEach-Object text) -join ' ') -match 'Page has\s+2\s*headings' } 'engine announced loaded document summary' 15
+            Wait-LabPage 'AllAloud Web CI' $browserName 'Page has\s+2\s*headings' 60
             Record 'large-document-ready' 'passed' 'Page worker finished capture and engine announced two headings'
             for ($i=0; $i -lt 10; $i++) {
                 foreach ($edgeCase in @(
@@ -632,7 +664,7 @@ try {
     } elseif ($Suite -eq 'Advanced') {
         $expected += @('fixture-startup','native-text-focus','native-character','native-word','native-selection','typing-echo','native-multiline-focus','native-line','native-list-focus','native-list-next','native-tree-focus','native-tree-child','native-tree-child-delivered','native-grid-focus','native-grid-cell','native-menu','native-menu-nested','native-menu-leaf')
     } elseif ($Suite -eq 'Recovery') {
-        $expected += @('fixture-startup','recovery-initial-focus','fixture-close','fixture-restart','recovery-focus','recovery-navigation')
+        $expected += @('fixture-startup','recovery-initial-tab','recovery-initial-backtab','recovery-initial-focus','fixture-close','fixture-restart','recovery-focus','recovery-navigation')
     } elseif ($Suite -eq 'Profiles') {
         $expected += @('fixture-startup','profile-initial-tab','profile-initial-backtab','laptop-title','laptop-insert-compatible','laptop-focus','typing-profile-cycle')
     } elseif ($Suite -eq 'OwnUi') {
@@ -644,7 +676,8 @@ try {
     } elseif ($Suite -eq 'Crash') {
         $expected += @('fixture-startup','pre-crash-focus','forced-reader-crash','crash-keyboard-pass-through','reader-restart','restart-foreground','restart-focus')
     } elseif ($Suite -in @('Electron','Tauri')) {
-        $expected += @('framework-startup','framework-title','framework-heading','framework-link','framework-button','framework-activation','framework-action-delivered')
+        $expected += @('framework-startup','framework-page-ready','framework-title','framework-heading','framework-link','framework-button','framework-activation','framework-action-delivered')
+        if ($Suite -eq 'Tauri') { $expected += 'framework-updated-uia' }
     } elseif ($Suite -eq 'Settings') {
         $expected += @('settings-startup','windows-settings-title','windows-settings-focus')
     } elseif ($Suite -eq 'Notepad') {

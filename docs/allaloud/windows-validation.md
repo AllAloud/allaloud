@@ -332,3 +332,86 @@ This fourth iteration deliberately separates host/harness fixes from product
 regressions, and retains previous failing artifacts for comparison. The
 full lab remains unaccepted pending the new CI outcomes, runtime fixes
 and authorized local audible/Office/coexistence checks.
+
+## Fifth iteration evidence — 46994834958, 5d1ab2c2
+
+Native workflow https://github.com/AllAloud/allaloud/actions/runs/46994834958
+completed, and full cross-platform CI 46994834310 passed.
+
+- All 12 browser jobs (two architectures, two browsers, three scenarios)
+  passed, including explicitly High-verbosity named region navigation.
+- Electron 45.6.0 native PE installation and all nine live assertions
+  passed on both architectures.
+- Tauri 2.13.0 native builds passed. The x64 fixture announced headings,
+  links and buttons; ARM64 missed a link while the mode transiently
+  switched to NativeControl. Both failed the post-Enter live announcement.
+  Previous fixture verification did not independently determine whether
+  the DOM action occurred when speech failed.
+- All applications (Explorer, Settings, Notepad), reader dialogs,
+  keyboard profiles, native notifications, switching and crash/restart
+  passed on both architectures. ARM64 initial recovery focus alone
+  failed with stale Desktop focus; the x64 recovery suite passed.
+- Both sliders delivered values 1 and 2 independently, but did not speak
+  either. Both tree fixtures delivered the intended selection, but did not
+  speak Titan child. This is not a fixture assertion failure.
+- Both native speech file and purge tests passed; endpoint measurements
+  remain blocked. Both portable archives and native/parity gates passed.
+- x64 exact-cache reuse was observed: build step skipped, manifest resealed
+  and verified. ARM64 image/cache combination missed and compiled again.
+
+| Paced workload | x64 | ARM64 |
+|---|---:|---:|
+| Passed/valid samples | 30/30 | 30/30 |
+| GotFocus to speech-log p50/p95/p99 (ms) | 45/51/52 | 52/60/74 |
+| Command to speech-log p50/p95/p99 (ms) | 62/67/71 | 70/81/99 |
+| Matching duplicates | 0 | 0 |
+| Sampled peak working set | 28139520 B | 37556224 B |
+| Average sampled CPU, one core | 8.26% | 12.25% |
+| Launch-to-hook observed | 308 ms | 298 ms |
+| Rapid ordered independent focus events | 200/200 | 200/200 |
+| Rapid matching speech entries (observational) | 116 | 74 |
+
+The x64 large document passed all 20 first/last-heading queries; start
+p50/p95/p99 15/26/26 ms, end 14/17/17 ms (10 samples each,
+command to speech-log publication, not page loading time or audible onset).
+ARM64 page capture failed as WSL stole foreground during its readiness
+wait, not during the guarded key action. New readiness polling handles
+only a known hosted popup, restores the target, and requires the page's
+debug marker plus its independently published summary. Native recovery
+also now establishes real focus transitions before the title/focus
+command. Previous evidence is retained.
+
+### Narrow production fixes and integration
+The runtime stabilization branch 4494cf48 independently exempts the
+slider from the 300 ms focus echo filter, but the latest lab data exposed
+a second cause: the paced value change was captured and converted to
+ChangeKind::Value, yet native_focus::change_speech has no Slider case.
+Commit b3df0dc3 adds changed-value speech and tests unchanged and absent
+values. No change to runtime agent's files was needed.
+
+Commit 91f72af6 adds a narrowly scoped model-level fallback for a WinForms
+TreeView focus event identifying a named MSAA outline-item child while
+UIA only reports the tree. It does not infer an ordinal, level or label
+from child ID. A synthetic unit test checks positive identity, container
+focus and unrelated MSAA role. Actual native MSAA role/name availability
+and the resulting live speech must still be verified. Do not assume
+the unit test proves the original WinForms provider case.
+
+Tauri fixture now uses an external local script under self-only CSP, and
+a native document-title-changed callback that updates the actual window
+title and records a test marker only for the real DOM action. The live
+suite requires both speech and independent activation, and captures the
+updated native UIA tree. Speech failure does not suppress the activation
+check. Electron/Tauri both wait for virtual-buffer publication before
+navigation to avoid the previous mode race. No production UIA activation
+implementation is being replaced by a test shortcut.
+
+The runtime agent has acknowledged the earlier lab handoff in
+docs/allaloud/runtime-stabilization.md. Its 4494cf48 CI still fails the
+catalog check for a new non-spoken password attribute literal
+(text_feedback.rs), and its native ARM64 workflow has an outstanding
+failure. Keep the agent's branch independent. Use a separate integration
+branch for a fixed snapshot of lab + runtime changes, with identical
+mandatory tests and provenance. Do not merge either to main or archive
+the OpenSpec change before joint acceptance. No physical audio or
+licensed-application acceptance can be inferred from these hosted runs.
