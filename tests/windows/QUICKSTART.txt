@@ -1,0 +1,21 @@
+ALLALOUD - Experimental Windows portable build
+
+Choose ARM64 for Windows 11 on Apple Silicon (Parallels), x64 for an Intel/AMD PC.
+Extract the entire archive to a folder. Keep okur.exe and okur-ui.exe together.
+This is an unsigned, non-UIAccess evaluation build, not a production installer.
+It cannot read privileged/UAC/secure desktop surfaces. Do not rely on it as your
+only screen reader. Keep your usual screen reader available and know how to stop it.
+
+1. Run START-ALLALOUD.cmd (laptop layout; CapsLock or Insert is the reader key).
+2. Test in Notepad or a browser. Insert+T reads the window title; Insert+Tab
+   reads current focus. CapsLock can substitute for Insert in laptop mode.
+3. Run STOP-ALLALOUD.cmd in another window or press Ctrl+C in the reader console.
+
+For desktop layout, run from the extracted directory:
+  okur.exe run --settings "%LOCALAPPDATA%\AllAloud\experimental-settings"
+
+Settings are isolated from the upstream Okur default profile. The executable
+still identifies itself as Okur during feasibility testing. Speech uses the
+system synthesizer. No installer, signing or automatic startup is included.
+BUILD.json records architecture and commit; SHA256SUMS.txt records checksums.
+See LICENSE and NOTICE for upstream and third-party attribution.

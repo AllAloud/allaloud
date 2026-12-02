@@ -1,6 +1,23 @@
-name: Experimental Windows baseline build
+name: Experimental Windows builds and live accessibility
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'tests/windows/**'
+      - '.github/workflows/baseline-build.yml'
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'tests/windows/**'
+      - '.github/workflows/baseline-build.yml'
   workflow_dispatch:
 
 permissions:
@@ -13,30 +30,81 @@ concurrency:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   windows:
-    name: Windows x64 baseline
-    runs-on: windows-latest
-    timeout-minutes: 40
+    name: Windows ${{ matrix.arch }} build, test and live checks
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
-      - name: Install pinned Rust
-        run: rustup toolchain install
-      - name: Build upstream console and UI
-        run: cargo build --locked --release --bin okur --bin okur-ui
-      - name: Verify console starts and package experimental binaries
+        with:
+          persist-credentials: false
+      - name: Native Rust toolchain
         shell: pwsh
         run: |
-          & target/release/okur.exe --help
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/okur.exe, target/release/okur-ui.exe, LICENSE, NOTICE, README.md dist/
-          if (Test-Path crates/xa11y/LICENSE) { Copy-Item crates/xa11y/LICENSE dist/xa11y-LICENSE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          rustc "+$toolchain" -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
+      - name: Build native screen reader and lab
+        shell: pwsh
+        run: cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked --release --bin okur --bin okur-ui --bin okur-lab
+      - name: Verify executable architecture and package portable test build
+        shell: pwsh
+        run: |
+          ./tests/windows/package.ps1 -Machine ${{ matrix.machine }} -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
-          name: allaloud-experimental-windows-x64
+          name: allaloud-experimental-windows-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
+          retention-days: 30
+      - name: Native workspace tests (ARM64)
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked --workspace
+      - name: Recorded parity report
+        if: always() && !cancelled()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force diagnostics | Out-Null
+          if (!(Test-Path target/release/okur-lab.exe)) { throw "Lab build missing" }
+          & target/release/okur-lab.exe parity 2>&1 | Tee-Object diagnostics/parity.txt
+          exit $LASTEXITCODE
+      - name: Live Windows accessibility and input
+        if: always() && !cancelled()
+        shell: pwsh
+        run: ./tests/windows/live-smoke.ps1
+      - name: Native speech engine smoke
+        if: always() && !cancelled()
+        shell: pwsh
+        run: ./tests/windows/speech-smoke.ps1
+      - name: Upload live diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allaloud-diagnostics-${{ matrix.arch }}
+          path: diagnostics/
+          if-no-files-found: warn
           retention-days: 14
