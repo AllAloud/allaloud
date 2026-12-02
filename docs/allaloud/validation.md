@@ -39,3 +39,14 @@ functional assertion. Add stable scenario IDs, isolated browser profiles,
 independent shutdown and crash tests. Keep token read-only, no private
 runner on public untrusted PRs, no secrets in diagnostics. Add scheduled
 long-running stress only after short mandatory checks are reliable.
+
+## Foundation infrastructure follow-up (not yet native-validated)
+
+The link test now sends U instead of K, preserving its original assertion.
+The ARM64 startup test now waits for the exact visible-window lookup rather
+than MainWindowHandle, checks early fixture exit, and preserves fixture stdout
+and stderr. This targets a readiness hypothesis, not a confirmed ARM64 root
+cause. Both changes require native CI rerun; no PowerShell on aiserver.
+Added an independently triggered OpenSpec validation workflow pinned to 1.13.0.
+No functional tests were removed; independent shutdown and staged artifact
+architecture remain pending under establish-windows-validation-lab.

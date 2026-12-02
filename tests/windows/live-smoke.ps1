@@ -45,9 +45,15 @@ try {
     $readerProcess = Start-Process $reader -ArgumentList @('run','--engine','no-speech','--keyboard-layout','desktop','--settings',('"' + $settings + '"'),'--speech-log',('"' + $log + '"'),'--debug-log',('"' + $debug + '"')) -PassThru -RedirectStandardOutput (Join-Path $diag 'reader-stdout.txt') -RedirectStandardError (Join-Path $diag 'reader-stderr.txt')
     Wait-Condition { !$readerProcess.HasExited -and (Test-Path $log) } 'reader initialization'
     $fixturePath = Join-Path $root 'tests/windows/desktop-fixture.ps1'
-    $fixtureProcess = Start-Process powershell.exe -ArgumentList @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $fixturePath + '"')) -PassThru
-    Wait-Condition { $fixtureProcess.Refresh(); $fixtureProcess.MainWindowHandle -ne 0 } 'WinForms window'
-    Invoke-Lab front 'AllAloud CI Window'
+    $fixtureProcess = Start-Process powershell.exe -ArgumentList @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $fixturePath + '"')) -PassThru -RedirectStandardOutput (Join-Path $diag 'fixture-stdout.txt') -RedirectStandardError (Join-Path $diag 'fixture-stderr.txt')
+    # A nonzero MainWindowHandle does not establish that the expected window is visible.
+    # Wait for the same foreground lookup the next interaction depends on.
+    Wait-Condition {
+        $fixtureProcess.Refresh()
+        if ($fixtureProcess.HasExited) { throw "WinForms fixture exited: $($fixtureProcess.ExitCode)" }
+        & $lab front 'AllAloud CI Window' 2>$null | Out-Null
+        $LASTEXITCODE -eq 0
+    } 'visible WinForms fixture window' 25
     Start-Sleep -Seconds 1
     Assert-Announcement 'window-title-hotkey' 'AllAloud\s+CI\s+Window' { Invoke-Lab keys --allow powershell --title 'AllAloud CI Window' 'Insert+T' }
     Assert-Announcement 'focused-button' 'Alpha\s+action' { Invoke-Lab keys --allow powershell --title 'AllAloud CI Window' 'Insert+Tab' }
@@ -71,7 +77,8 @@ try {
         Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home'
         Assert-Announcement 'web-heading-navigation' 'Orchard\s+heading|Meadow\s+heading' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'h' }
         Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home'
-        Assert-Announcement 'web-link-navigation' 'Silver\s+link' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'k' }
+        # JAWS-style K navigates PlaceMarkers; U navigates unvisited links.
+        Assert-Announcement 'web-link-navigation' 'Silver\s+link' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'u' }
     } else { Record 'browser' 'blocked' 'Chrome and Edge not installed'; throw 'No browser for web checks' }
     & $reader quit
     if ($LASTEXITCODE -ne 0) { throw 'Reader quit command failed' }
