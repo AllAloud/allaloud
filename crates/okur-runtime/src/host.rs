@@ -510,6 +510,7 @@ pub async fn run(
     // A big page whose control changed is built again off the engine, which the keyboard
     // hook waits on (performance review P3); a smaller one at once, in a few milliseconds.
     engine.set_page_builds_elsewhere(PAGE_BUILDS_ELSEWHERE_FROM);
+    engine.sync_source_document_epoch(source_document.current());
     // The settings dialog keeps what it changes in the settings folder, and so do custom
     // labels.
     if let Some(folder) = settings_folder {
@@ -596,6 +597,7 @@ pub async fn run(
 
     let hook_health = healthy.clone();
     let hook_fault = event_tx.clone();
+    let hook_document = source_document.clone();
     let hook_speech = speech_idle.clone();
     let hook_result = hook.start(Box::new(move |event| {
         let _work = key_watch.as_ref().map(|watch| watch.begin());
@@ -625,6 +627,7 @@ pub async fn run(
             let waited = arrived.elapsed();
             let started = std::time::Instant::now();
             let action = guard_live(&hook_fault, "key handling panic", || {
+                eng.sync_source_document_epoch(hook_document.current());
                 eng.handle_key_event(&event)
             })
             .unwrap_or(KeyAction::PassThrough);
@@ -716,7 +719,10 @@ pub async fn run(
                     Some(mark) = marks_rx.recv() => {
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
-                        guard_live(&event_fault, "speech mark", || eng.speech_reached(mark));
+                        guard_live(&event_fault, "speech mark", || {
+                            eng.sync_source_document_epoch(source_document.current());
+                            eng.speech_reached(mark);
+                        });
                         continue;
                     }
                     Some((number, scope, title, buffer, _permit)) = built_rx.recv() => {
@@ -725,7 +731,10 @@ pub async fn run(
                             let mut eng = lock_engine(&engine_events);
                             if !source_document.accepts(scope) { continue; }
                             guard_live(&event_fault, "page refreshed", || {
-                                eng.handle_page_refreshed(&title, buffer);
+                                eng.sync_source_document_epoch(source_document.current());
+                                if source_document.accepts(scope) {
+                                    eng.handle_page_refreshed(&title, buffer);
+                                }
                             });
                             document_scope = scope;
                         }
@@ -739,7 +748,10 @@ pub async fn run(
                         let mut eng = lock_engine(&engine_events);
                         if !source_document.accepts(scope) { continue; }
                         guard_live(&event_fault, "page rebuilt", || {
-                            eng.install_page_build(generation, buffer);
+                            eng.sync_source_document_epoch(source_document.current());
+                            if source_document.accepts(scope) {
+                                eng.install_page_build(generation, buffer);
+                            }
                         });
                         continue;
                     }
@@ -752,9 +764,15 @@ pub async fn run(
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
                         if !source_document.accepts(scope) { continue; }
-                        let taken = guard_live(&event_fault, "page parts", || match buffer {
-                            Some(buffer) => eng.install_page_parts(&base, buffer),
-                            None => eng.page_parts_not_found(&base),
+                        let taken = guard_live(&event_fault, "page parts", || {
+                            eng.sync_source_document_epoch(source_document.current());
+                            if !source_document.accepts(scope) {
+                                return true;
+                            }
+                            match buffer {
+                                Some(buffer) => eng.install_page_parts(&base, buffer),
+                                None => eng.page_parts_not_found(&base),
+                            }
                         })
                         .unwrap_or(true);
                         if taken {
@@ -765,13 +783,18 @@ pub async fn run(
                         // tries, under it.
                         if attempt >= PARTS_ATTEMPTS {
                             guard_live(&event_fault, "page parts", || {
+                                eng.sync_source_document_epoch(source_document.current());
+                                if !source_document.accepts(scope) { return None; }
                                 eng.handle_accessibility_event(
                                     &AccessibilityEvent::PagePartsLoaded(parts),
                                 )
                             });
                             continue;
                         }
-                        let base = guard_live(&event_fault, "page parts", || eng.page_for_parts()).flatten();
+                        let base = guard_live(&event_fault, "page parts", || {
+                            eng.sync_source_document_epoch(source_document.current());
+                            source_document.accepts(scope).then(|| eng.page_for_parts()).flatten()
+                        }).flatten();
                         drop(eng);
                         if let Some(base) = base {
                             splice_off_engine(base, parts, attempt + 1, (document, scope), _permit, parts_tx.clone(), event_fault.clone());
@@ -880,8 +903,15 @@ pub async fn run(
                     }
                     give_way_to_keys();
                     let base = {
-                        let eng = lock_engine(&engine_events);
-                        guard_live(&event_fault, "page parts", || eng.page_for_parts()).flatten()
+                        let mut eng = lock_engine(&engine_events);
+                        guard_live(&event_fault, "page parts", || {
+                            eng.sync_source_document_epoch(source_document.current());
+                            source_document
+                                .accepts(scope)
+                                .then(|| eng.page_for_parts())
+                                .flatten()
+                        })
+                        .flatten()
                     };
                     if let Some(base) = base {
                         let Some(permit) = build_permit(&build_budget) else {
@@ -908,6 +938,10 @@ pub async fn run(
                     }
                     let started = std::time::Instant::now();
                     let spoken = guard_live(&event_fault, event_kind(event.as_ref()), || {
+                        eng.sync_source_document_epoch(source_document.current());
+                        if !source_document.accepts(scope) {
+                            return None;
+                        }
                         match (&event, page) {
                             (_, Some((title, buffer))) => {
                                 document_scope = scope;

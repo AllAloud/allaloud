@@ -177,38 +177,6 @@ fn recover_foreground_focus() {
     }
 }
 
-#[cfg(test)]
-mod foreground_recovery_tests {
-    use super::ForegroundRecovery;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn missing_focus_gets_three_attempts_and_then_stops() {
-        let mut recovery = ForegroundRecovery::default();
-        let start = Instant::now();
-        assert!(!recovery.due(1, start));
-        assert!(!recovery.due(1, start + Duration::from_millis(249)));
-        assert!(recovery.due(1, start + Duration::from_millis(250)));
-        assert!(recovery.due(1, start + Duration::from_millis(750)));
-        assert!(recovery.due(1, start + Duration::from_millis(1750)));
-        assert!(!recovery.due(1, start + Duration::from_secs(20)));
-        assert!(!recovery.due(2, start + Duration::from_secs(21)));
-        assert!(recovery.due(2, start + Duration::from_secs(22)));
-    }
-
-    #[test]
-    fn confirmed_focus_cancels_recovery_even_before_first_tick() {
-        let mut recovery = ForegroundRecovery::default();
-        let start = Instant::now();
-        recovery.confirm(1);
-        assert!(!recovery.due(1, start));
-        assert!(!recovery.due(1, start + Duration::from_secs(20)));
-        assert!(!recovery.due(2, start + Duration::from_secs(21)));
-        recovery.confirm(2);
-        assert!(!recovery.due(2, start + Duration::from_secs(30)));
-    }
-}
-
 /// A dialog's controls as read for a focus in it: its layout and the control tree of the
 /// page the focus was on (or of the dialog). The Font dialog's tree took 801 ms to read
 /// per Tab (median, old-pc, 541; performance review P6); the next focus uses it again
@@ -3622,5 +3590,37 @@ mod live_queue_tests {
         }
         let retained = queue.lock().map(|q| q.iter().copied().collect::<Vec<_>>());
         assert!(retained.is_ok_and(|q| q == (0..MAX_UIA_FOCUSED as u32).collect::<Vec<_>>()));
+    }
+}
+
+#[cfg(test)]
+mod foreground_recovery_tests {
+    use super::ForegroundRecovery;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn missing_focus_gets_three_attempts_and_then_stops() {
+        let mut recovery = ForegroundRecovery::default();
+        let start = Instant::now();
+        assert!(!recovery.due(1, start));
+        assert!(!recovery.due(1, start + Duration::from_millis(249)));
+        assert!(recovery.due(1, start + Duration::from_millis(250)));
+        assert!(recovery.due(1, start + Duration::from_millis(750)));
+        assert!(recovery.due(1, start + Duration::from_millis(1750)));
+        assert!(!recovery.due(1, start + Duration::from_secs(20)));
+        assert!(!recovery.due(2, start + Duration::from_secs(21)));
+        assert!(recovery.due(2, start + Duration::from_secs(22)));
+    }
+
+    #[test]
+    fn confirmed_focus_cancels_recovery_even_before_first_tick() {
+        let mut recovery = ForegroundRecovery::default();
+        let start = Instant::now();
+        recovery.confirm(1);
+        assert!(!recovery.due(1, start));
+        assert!(!recovery.due(1, start + Duration::from_secs(20)));
+        assert!(!recovery.due(2, start + Duration::from_secs(21)));
+        recovery.confirm(2);
+        assert!(!recovery.due(2, start + Duration::from_secs(30)));
     }
 }

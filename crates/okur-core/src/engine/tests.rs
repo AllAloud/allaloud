@@ -5008,6 +5008,40 @@ fn engine_on_a_page() -> (ScreenReaderEngine, SharedSpeech) {
     (engine, speech)
 }
 
+#[test]
+fn a_source_transition_invalidates_deferred_refresh_and_rebuild() {
+    let (mut engine, _) = engine_on_a_page();
+    engine.sync_source_document_epoch(10);
+    let updated = AomNode::new(0, Role::Document)
+        .with_name("Web Menus")
+        .with_children(vec![
+            AomNode::new(1, Role::Paragraph).with_text("Superseded text")
+        ]);
+    engine.handle_page_refreshed("Web Menus", VirtualBuffer::from_aom(&updated));
+    assert!(engine.pending_page.is_some());
+    engine.sync_source_document_epoch(10);
+    assert!(engine.pending_page.is_some());
+    engine.sync_source_document_epoch(11);
+    assert!(engine.pending_page.is_none());
+    engine.apply_pending_page();
+    assert!(!engine
+        .cursor
+        .buffer
+        .lines
+        .iter()
+        .any(|line| line.text.contains("Superseded")));
+    engine.set_page_builds_elsewhere(0);
+    assert!(engine.change_page_node(2, |node| node.text = Some("Changed".into())));
+    let build = engine.take_page_build();
+    assert!(build.is_some());
+    let Some((generation, page)) = build else {
+        return;
+    };
+    engine.sync_source_document_epoch(12);
+    assert!(!engine.install_page_build(generation, VirtualBuffer::from_aom(&page)));
+    assert!(engine.pending_page.is_none());
+}
+
 /// With Okur's windows, Insert+F7 opens a real Links List; Move To Link closes it, moves
 /// the virtual cursor to the link and says it with JAWS's hint; the focus coming back to the
 /// page is taken in silently (JAWS on the dev box, 2026-10-17).

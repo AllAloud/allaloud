@@ -802,36 +802,6 @@ mod engine {
         }
     }
 
-    #[cfg(test)]
-    mod health_tests {
-        use super::*;
-
-        #[test]
-        fn a_stalled_native_worker_is_latched_and_cancelled() {
-            let shared = Shared::default();
-            assert!(shared.healthy());
-            if let Ok(mut since) = shared.busy_since.lock() {
-                *since = Instant::now().checked_sub(PROVIDER_DEADLINE + Duration::from_secs(1));
-            }
-            assert!(!shared.healthy());
-            assert_eq!(shared.generation.load(Ordering::Acquire), 1);
-            shared.progress();
-            assert!(!shared.healthy());
-            assert_eq!(shared.generation.load(Ordering::Acquire), 1);
-        }
-
-        #[test]
-        fn worker_exit_is_observable_while_idle() {
-            let shared = Arc::new(Shared::default());
-            {
-                let _exit = WorkerExit(shared.clone());
-                assert!(shared.healthy());
-                assert!(!shared.confirmed.load(Ordering::Acquire));
-            }
-            assert!(!shared.healthy());
-        }
-    }
-
     impl TtsEngine for OneCoreEngine {
         fn name(&self) -> &str {
             "OneCore"
@@ -937,6 +907,35 @@ mod engine {
                 std::thread::sleep(Duration::from_millis(10));
             }
             Ok(())
+        }
+    }
+    #[cfg(test)]
+    mod health_tests {
+        use super::*;
+
+        #[test]
+        fn a_stalled_native_worker_is_latched_and_cancelled() {
+            let shared = Shared::default();
+            assert!(shared.healthy());
+            if let Ok(mut since) = shared.busy_since.lock() {
+                *since = Instant::now().checked_sub(PROVIDER_DEADLINE + Duration::from_secs(1));
+            }
+            assert!(!shared.healthy());
+            assert_eq!(shared.generation.load(Ordering::Acquire), 1);
+            shared.progress();
+            assert!(!shared.healthy());
+            assert_eq!(shared.generation.load(Ordering::Acquire), 1);
+        }
+
+        #[test]
+        fn worker_exit_is_observable_while_idle() {
+            let shared = Arc::new(Shared::default());
+            {
+                let _exit = WorkerExit(shared.clone());
+                assert!(shared.healthy());
+                assert!(!shared.confirmed.load(Ordering::Acquire));
+            }
+            assert!(!shared.healthy());
         }
     }
 }

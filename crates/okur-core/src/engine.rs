@@ -286,6 +286,9 @@ pub struct ScreenReaderEngine {
     menus: crate::native_focus::Menus,
     /// The page re-read after a change, waiting for the change's events to be handled.
     pending_page: Option<VirtualBuffer>,
+    /// Last synchronized live source epoch. Replay and standalone engine use
+    /// no source epoch; their existing behavior is unchanged.
+    source_document_epoch: Option<u64>,
     /// Page builds the host makes off the engine after a page node changed.
     page_builds: page::PageBuilds,
     /// Forms mode was just turned on by Enter (not by focus moving into a field).
@@ -758,6 +761,7 @@ impl ScreenReaderEngine {
             forms_mode_by_list: false,
             page_said_for: None,
             pending_page: None,
+            source_document_epoch: None,
             page_builds: page::PageBuilds::default(),
             last_text: None,
             actions: None,
