@@ -1,0 +1,17 @@
+## 1. Reconcile
+- [ ] Review existing pilot/lab and relevant B2 requirements; agree scope with owners and founder before implementation.
+- [ ] Map each applicable primary and supplementary acceptance scenario to independent fixtures and native task tests.
+- [ ] Review licensing, permission boundaries, performance baseline and rollback strategy.
+
+## 2. Implement approved slice
+- [ ] Implement scoped capability and diagnostics without replacing existing core or native lab.
+- [ ] Add fault, privacy and safety regression tests; keep optional services independent.
+
+## 3. Verify
+- [ ] Independent manifest/profile fixtures, safe extraction and invalid updates, permission/revocation, command conflict, bounded failure, privacy canaries and replay, offline core regression; no executable plugin before threat review.
+- [ ] Run repository format, Clippy, workspace, native, parity and invariant gates where applicable; document blocked and manual gates.
+- [ ] Run openspec validate --all --strict and obtain acceptance before archive.
+
+## Chief acceptance additions
+- [ ] Run concrete added scenarios on applicable native providers and portable fixtures; record exact SHA and pass/fail/blocked.
+- [ ] Verify contract compatibility, rollback, performance budgets and safety invariants; do not count unsupported as success.

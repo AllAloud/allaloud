@@ -1,0 +1,16 @@
+{
+  "A1": 116,
+  "A2_primary": 98,
+  "A2_supplementary": 117,
+  "canonical_rows": 129,
+  "note": "Coverage relative to B1/B2 authored registers, not independent verification of restricted original inventories. Functional mapping provisional; all distinct source distinctions retained.",
+  "source_crosswalk_rows": 331,
+  "unique_source_ids": 331,
+  "dangling_canonical_refs": 0,
+  "original_private_inventory_verification": "Not performed; authored B1/B2 register coverage only",
+  "authored_register_sha256": {
+    "docs/allaloud/macos-roadmap/capability-reconciliation.csv": "489d121da9371eb807a94042d135aac96f186c4c028a3f23c4fc58490ac96d0a",
+    "docs/allaloud/b2/capability-traceability.csv": "e356f2a538a6f7b855a2b82cf4fc6165b6aba4d80e0de67d27fd9732a2367dae",
+    "docs/allaloud/b2/supplementary-crosswalk.csv": "ca2b7c81a4075178ea0a2aa3f12d1857fc76b296bd6bf0957ef81c08311743d1"
+  }
+}
