@@ -263,3 +263,43 @@ fresh CI on the new head. The shared CI Mac workspace check is not the
 separate macOS native pilot qualification or a physical acceptance test.
 No native hook, speech-owner files or other agent worktree modified.
 No acceptance checkbox closed.
+
+## Fourth checkpoint — capture and intent generation fences
+
+Parent 6fb2585d544ef0058463d751b29287bd713b484e. An observation or command
+prepared before a foreground A→B→A transition must not acquire the new
+generation merely because its old structural identity still matches.
+LiveEnvelope::new now requires the original capture_generation as its
+first argument; send_live compares this generation with independently
+published authority before source-order consumption or queue reservation.
+Owner-attested paired reports must carry the same original generation.
+NativeBroker::submit now requires expected_generation as its first
+argument, bound to the original user intent or command snapshot.
+Both changes are intentionally confined to the not-yet-migrated C1 typed
+interfaces; no legacy producer call shape or C0 core type changed.
+
+Migration for native owners and command agent:
+1. Obtain a current LiveLease before native acquisition/intent preparation.
+2. Preserve lease.generation through the capture or command lifetime.
+3. Construct LiveEnvelope::new(lease.generation, metadata, event), or
+   broker.submit(lease.generation, meta, operation).
+4. Never refresh a delayed result's ticket at submission. Re-resolve and
+   perform a new independent acquisition for a genuinely new request.
+5. Continue to validate scope, source sequence, revision, sensitivity,
+   permission and native owner affinity. A ticket alone is not authority.
+
+Portable regression fixtures explicitly return to the same structural
+foreground identity after a different provider, reject an old capture and
+an old intent, and accept fresh work. Targeted pinned-rustc tests: 93 pass,
+0 fail, 1 ignored existing soak. Strict targeted Clippy, formatting,
+OpenSpec 29/29, reconciliation and diff checks pass.
+
+GitHub CI for previous checkpoint 6fb2585d (run 47206402226):
+macOS portable, Linux portable, Linux native check, format/reference and
+RustSec passed; Windows full workspace and macOS native check running at
+the observation before this commit. OpenSpec run 47206408281 passed.
+Earlier 839c3c4c run 47204750838 passed all completed verification jobs
+except macOS native check, which was cancelled (not a compilation result).
+Dispatch fresh CI for this exact head. These are shared workspace gates;
+the separate macOS native pilot and physical test are not qualified by
+this result. No acceptance checkbox closed.

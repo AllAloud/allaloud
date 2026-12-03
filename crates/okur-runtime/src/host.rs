@@ -1254,7 +1254,7 @@ mod tests {
                 sensitivity: Sensitivity::Ordinary,
             };
             sequence = sequence.checked_next().ok_or(ErrorCode::Fault)?;
-            LiveEnvelope::new(metadata, event)
+            LiveEnvelope::new(generation, metadata, event)
         };
         let text = "Knight f3";
         let mut region = LiveRegionEvent::new(text, Politeness::Assertive);

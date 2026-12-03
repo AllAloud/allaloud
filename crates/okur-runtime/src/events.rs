@@ -155,6 +155,7 @@ enum EventSender {
 /// diagnostics get structural metadata only. Raw protected/unknown payloads
 /// cannot enter the legacy reducer through this adapter.
 pub struct LiveEnvelope {
+    capture_generation: u64,
     metadata: LiveMetadata,
     event: AccessibilityEvent,
     paired_region: Option<Box<PairedRegion>>,
@@ -176,7 +177,13 @@ impl PairedRegion {
 }
 
 impl LiveEnvelope {
-    pub fn new(metadata: LiveMetadata, event: AccessibilityEvent) -> Result<Self, ErrorCode> {
+    /// Bind observations to the lifecycle ticket obtained before native
+    /// acquisition. Never stamp delayed results with a new ticket at send.
+    pub fn new(
+        capture_generation: u64,
+        metadata: LiveMetadata,
+        event: AccessibilityEvent,
+    ) -> Result<Self, ErrorCode> {
         if matches!(
             metadata.sensitivity,
             Sensitivity::Protected | Sensitivity::Unknown
@@ -187,7 +194,11 @@ impl LiveEnvelope {
         {
             return Err(ErrorCode::Protected);
         }
+        if capture_generation == 0 || capture_generation == u64::MAX {
+            return Err(ErrorCode::Stale);
+        }
         Ok(Self {
+            capture_generation,
             metadata,
             event,
             paired_region: None,
@@ -210,6 +221,7 @@ impl LiveEnvelope {
         };
         let a = first.metadata;
         let b = second.metadata;
+        let capture_generation = first.capture_generation;
         let same_anchor = a
             == (LiveMetadata {
                 source_seq: a.source_seq,
@@ -229,6 +241,7 @@ impl LiveEnvelope {
         if first.paired_region.is_some()
             || second.paired_region.is_some()
             || !same_anchor
+            || capture_generation != second.capture_generation
             || a.causal.is_none()
             || a.target.is_none()
             || a.revision.is_none()
@@ -269,11 +282,13 @@ impl LiveEnvelope {
             (event_a, event_b) => {
                 return Err(Box::new((
                     Self {
+                        capture_generation,
                         metadata: a,
                         event: event_a,
                         paired_region: None,
                     },
                     Self {
+                        capture_generation,
                         metadata: b,
                         event: event_b,
                         paired_region: None,
@@ -284,6 +299,7 @@ impl LiveEnvelope {
         // Off is the existing state-only region path, not a replay change.
         region.politeness = Politeness::Off;
         Ok(Self {
+            capture_generation,
             metadata: b,
             event,
             paired_region: Some(Box::new(PairedRegion { first: a, region })),
@@ -783,7 +799,8 @@ impl EventSink {
             self.fault("live ingress lifecycle contention");
             return Admission::FullFault;
         };
-        if !state.fresh(std::time::Instant::now())
+        if state.generation != envelope.capture_generation
+            || !state.fresh(std::time::Instant::now())
             || state
                 .context(envelope.metadata.source.provider)
                 .is_none_or(|context| {
@@ -1268,6 +1285,7 @@ mod tests {
         let samples = 100_000_u128;
         for _ in 0..samples {
             let envelope = LiveEnvelope::new(
+                1,
                 std::hint::black_box(metadata),
                 AccessibilityEvent::MouseMoved { x: 1, y: 2 },
             )?;
@@ -1278,7 +1296,7 @@ mod tests {
             std::mem::size_of::<AccessibilityEvent>(), started.elapsed().as_nanos() / samples);
         sink.publish_live_scope(0, state)?;
         sink.register_live_source(1, metadata.source)?;
-        let envelope = LiveEnvelope::new(metadata, event.clone())?;
+        let envelope = LiveEnvelope::new(1, metadata, event.clone())?;
         assert!(matches!(
             sink.send_live(envelope, &state, None),
             Admission::Accepted(_)
@@ -1291,10 +1309,11 @@ mod tests {
             ..state
         };
         assert_eq!(
-            sink.send_live(LiveEnvelope::new(metadata, event.clone())?, &newer, None),
+            sink.send_live(LiveEnvelope::new(1, metadata, event.clone())?, &newer, None),
             Admission::Stale
         );
         assert!(LiveEnvelope::new(
+            1,
             LiveMetadata {
                 sensitivity: Sensitivity::Protected,
                 ..metadata
@@ -1303,7 +1322,7 @@ mod tests {
         )
         .is_err());
         assert_eq!(
-            sink.send_live(LiveEnvelope::new(metadata, event.clone())?, &state, None),
+            sink.send_live(LiveEnvelope::new(1, metadata, event.clone())?, &state, None),
             Admission::Stale
         );
         let second = LiveMetadata {
@@ -1311,7 +1330,7 @@ mod tests {
             ..metadata
         };
         assert!(matches!(
-            sink.send_live(LiveEnvelope::new(second, event.clone())?, &state, None),
+            sink.send_live(LiveEnvelope::new(1, second, event.clone())?, &state, None),
             Admission::Accepted(_)
         ));
         let next_scope = Scope {
@@ -1335,7 +1354,7 @@ mod tests {
         sink.register_live_source(2, next_metadata.source)?;
         assert!(matches!(
             sink.send_live(
-                LiveEnvelope::new(next_metadata, event.clone())?,
+                LiveEnvelope::new(2, next_metadata, event.clone())?,
                 &next_state,
                 None
             ),
@@ -1359,7 +1378,11 @@ mod tests {
             ..metadata
         };
         assert_eq!(
-            sink.send_live(LiveEnvelope::new(weak, event.clone())?, &next_state, None),
+            sink.send_live(
+                LiveEnvelope::new(2, weak, event.clone())?,
+                &next_state,
+                None
+            ),
             Admission::Stale
         );
         // Fill the ordinary queue and invalidate via the independent control path.
@@ -1371,11 +1394,11 @@ mod tests {
         let generation = saturated.publish_live_scope(0, state)?;
         saturated.register_live_source(generation, metadata.source)?;
         assert!(matches!(
-            saturated.send_live(LiveEnvelope::new(metadata, event.clone())?, &state, None),
+            saturated.send_live(LiveEnvelope::new(1, metadata, event.clone())?, &state, None),
             Admission::Accepted(_)
         ));
         assert!(matches!(
-            saturated.send_live(LiveEnvelope::new(second, event.clone())?, &state, None),
+            saturated.send_live(LiveEnvelope::new(1, second, event.clone())?, &state, None),
             Admission::Accepted(_)
         ));
         assert_eq!(saturated_rx.len(), 2);
@@ -1396,13 +1419,85 @@ mod tests {
         assert!(saturated_rx.recv_scoped().await.is_none());
         let mut focus = FocusEvent::new(Role::Edit).with_value("synthetic protected canary");
         focus.password = true;
-        assert!(LiveEnvelope::new(metadata, AccessibilityEvent::Focus(focus)).is_err());
+        assert!(LiveEnvelope::new(1, metadata, AccessibilityEvent::Focus(focus)).is_err());
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         let legacy = EventSink::new(tx);
         assert_eq!(
-            legacy.send_live(LiveEnvelope::new(metadata, event)?, &state, None),
+            legacy.send_live(LiveEnvelope::new(1, metadata, event)?, &state, None),
             Admission::Closed
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn capture_ticket_prevents_aba_when_foreground_returns() -> Result<(), ErrorCode> {
+        use okur_core::semantic_contract::*;
+        let (sink, mut rx) = EventSink::bounded(8, || {});
+        let scope = Scope {
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            focus: Some(FocusGeneration::FIRST),
+            ..Scope::session(SessionId::FIRST)
+        };
+        let current = ScopeState {
+            scope,
+            object: None,
+            revision: None,
+            text_revision: None,
+        };
+        let a = sink.publish_live_scope(0, current)?;
+        let source = SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        };
+        sink.register_live_source(a, source)?;
+        let metadata = LiveMetadata {
+            schema: LIVE_VERSION,
+            source,
+            source_seq: SourceSequence::FIRST,
+            scope,
+            matching: ScopeMatch::Focus,
+            observed_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: 1,
+            },
+            enqueued_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: 2,
+            },
+            causal: None,
+            target: None,
+            revision: None,
+            text_revision: None,
+            sensitivity: Sensitivity::Ordinary,
+        };
+        let event = AccessibilityEvent::Focus(FocusEvent::new(Role::Button));
+        let delayed = LiveEnvelope::new(a, metadata, event.clone())?;
+        let b = sink.publish_live_scope(
+            a,
+            ScopeState {
+                scope: Scope {
+                    provider: ProviderInstanceId::FIRST.checked_next(),
+                    ..scope
+                },
+                ..current
+            },
+        )?;
+        let c = sink.publish_live_scope(b, current)?;
+        assert_ne!(a, c);
+        assert_eq!(sink.send_live(delayed, &current, None), Admission::Stale);
+        assert!(matches!(
+            sink.send_live(
+                LiveEnvelope::new(c, metadata, event.clone())?,
+                &current,
+                None
+            ),
+            Admission::Accepted(_)
+        ));
+        assert_eq!(rx.recv().await, Some(event));
+        assert_eq!(sink.live_source_gaps(), Some(0));
         Ok(())
     }
 
@@ -1454,7 +1549,7 @@ mod tests {
                 sensitivity: Sensitivity::Ordinary,
             };
             source_seq = source_seq.checked_next().ok_or(ErrorCode::Fault)?;
-            Ok(sink.send_live(LiveEnvelope::new(metadata, event)?, &state, None))
+            Ok(sink.send_live(LiveEnvelope::new(1, metadata, event)?, &state, None))
         };
         let mut samples = Vec::with_capacity(10_000);
         let mut original_slot = None;

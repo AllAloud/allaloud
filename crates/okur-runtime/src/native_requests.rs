@@ -251,13 +251,23 @@ impl NativeBroker {
     }
     /// Request payloads stay with the submitter/native operation; only bounded
     /// structural metadata enters the ledger. IDs increase within provider.
-    pub fn submit(&self, meta: RequestMeta, operation: NativeOperation) -> Result<(), ErrorCode> {
+    /// The generation belongs to the original intent/command snapshot,
+    /// never the later submission time.
+    pub fn submit(
+        &self,
+        expected_generation: u64,
+        meta: RequestMeta,
+        operation: NativeOperation,
+    ) -> Result<(), ErrorCode> {
         self.reconcile();
         let provider = meta.scope.provider.ok_or(ErrorCode::Stale)?;
         let lease = self
             .sink
             .live_lease(provider)
             .ok_or(ErrorCode::ProviderLost)?;
+        if lease.generation != expected_generation {
+            return Err(ErrorCode::Stale);
+        }
         if !operation.permits(&meta) {
             return Err(ErrorCode::Unsupported);
         }
@@ -771,7 +781,7 @@ mod tests {
     fn broker_exactly_once_and_owner_capacity() -> Result<(), ErrorCode> {
         let (sink, _receiver) = EventSink::bounded(8, || {});
         let current = context();
-        sink.publish_live_contexts(0, &[current])?;
+        let generation = sink.publish_live_contexts(0, &[current])?;
         let broker = sink.native_broker();
         let provider = ProviderInstanceId::FIRST;
         let owner = broker.register_owner(provider)?;
@@ -781,15 +791,27 @@ mod tests {
         ));
         let mut id = RequestId::FIRST;
         for _ in 0..MAX_PROVIDER_REQUESTS {
-            broker.submit(meta(&broker, current, id)?, NativeOperation::Query)?;
+            broker.submit(
+                generation,
+                meta(&broker, current, id)?,
+                NativeOperation::Query,
+            )?;
             assert_eq!(
-                broker.submit(meta(&broker, current, id)?, NativeOperation::Query),
+                broker.submit(
+                    generation,
+                    meta(&broker, current, id)?,
+                    NativeOperation::Query
+                ),
                 Err(ErrorCode::Stale)
             );
             id = id.checked_next().ok_or(ErrorCode::Fault)?;
         }
         assert_eq!(
-            broker.submit(meta(&broker, current, id)?, NativeOperation::Query),
+            broker.submit(
+                generation,
+                meta(&broker, current, id)?,
+                NativeOperation::Query
+            ),
             Err(ErrorCode::Busy)
         );
         let result = owner.query(
@@ -820,7 +842,11 @@ mod tests {
             broker.take_terminal(provider, RequestId::FIRST),
             Err(ErrorCode::Stale)
         );
-        broker.submit(meta(&broker, current, id)?, NativeOperation::Query)?;
+        broker.submit(
+            generation,
+            meta(&broker, current, id)?,
+            NativeOperation::Query,
+        )?;
         assert_eq!(broker.outstanding(provider)?, MAX_PROVIDER_REQUESTS);
         Ok(())
     }
@@ -828,11 +854,12 @@ mod tests {
     fn cancel_in_flight_keeps_charge_and_discards_late_result() -> Result<(), ErrorCode> {
         let (sink, _receiver) = EventSink::bounded(8, || {});
         let current = context();
-        sink.publish_live_contexts(0, &[current])?;
+        let generation = sink.publish_live_contexts(0, &[current])?;
         let broker = sink.native_broker();
         let provider = ProviderInstanceId::FIRST;
         let owner = broker.register_owner(provider)?;
         broker.submit(
+            generation,
             meta(&broker, current, RequestId::FIRST)?,
             NativeOperation::Query,
         )?;
@@ -869,17 +896,18 @@ mod tests {
     fn lifecycle_revokes_pending_and_query_cannot_mutate() -> Result<(), ErrorCode> {
         let (sink, _receiver) = EventSink::bounded(8, || {});
         let current = context();
-        sink.publish_live_contexts(0, &[current])?;
+        let generation = sink.publish_live_contexts(0, &[current])?;
         let broker = sink.native_broker();
         let provider = ProviderInstanceId::FIRST;
         let owner = broker.register_owner(provider)?;
         let mut edit = meta(&broker, current, RequestId::FIRST)?;
         edit.capability = Capability::Edit;
         assert_eq!(
-            broker.submit(edit, NativeOperation::Query),
+            broker.submit(generation, edit, NativeOperation::Query),
             Err(ErrorCode::Unsupported)
         );
         broker.submit(
+            generation,
             meta(&broker, current, RequestId::FIRST)?,
             NativeOperation::Query,
         )?;
@@ -916,12 +944,16 @@ mod tests {
     fn underreported_owned_capacity_is_rejected() -> Result<(), ErrorCode> {
         let (sink, _receiver) = EventSink::bounded(8, || {});
         let current = context();
-        sink.publish_live_contexts(0, &[current])?;
+        let generation = sink.publish_live_contexts(0, &[current])?;
         let broker = sink.native_broker();
         let provider = ProviderInstanceId::FIRST;
         let owner = broker.register_owner(provider)?;
         let id = RequestId::FIRST;
-        broker.submit(meta(&broker, current, id)?, NativeOperation::Query)?;
+        broker.submit(
+            generation,
+            meta(&broker, current, id)?,
+            NativeOperation::Query,
+        )?;
         let result = owner.query(id, current, CapabilityState::Supported, |_| {
             let mut facts = String::with_capacity(2048);
             facts.push('x');
@@ -955,7 +987,7 @@ mod tests {
     fn expired_before_dispatch_and_owner_cannot_be_reused() -> Result<(), ErrorCode> {
         let (sink, _receiver) = EventSink::bounded(8, || {});
         let current = context();
-        sink.publish_live_contexts(0, &[current])?;
+        let generation = sink.publish_live_contexts(0, &[current])?;
         let broker = sink.native_broker();
         let provider = ProviderInstanceId::FIRST;
         let owner = broker.register_owner(provider)?;
@@ -964,7 +996,7 @@ mod tests {
         request.deadline = broker
             .deadline_after(Duration::from_millis(20))
             .ok_or(ErrorCode::Fault)?;
-        broker.submit(request, NativeOperation::Query)?;
+        broker.submit(generation, request, NativeOperation::Query)?;
         thread::sleep(Duration::from_millis(25));
         let called = std::cell::Cell::new(false);
         let result = owner.query(id, current, CapabilityState::Supported, |_| {
@@ -1000,12 +1032,16 @@ mod tests {
     fn shutdown_cancels_and_late_query_is_discarded() -> Result<(), ErrorCode> {
         let (sink, _receiver) = EventSink::bounded(8, || {});
         let current = context();
-        sink.publish_live_contexts(0, &[current])?;
+        let generation = sink.publish_live_contexts(0, &[current])?;
         let broker = sink.native_broker();
         let provider = ProviderInstanceId::FIRST;
         let owner = broker.register_owner(provider)?;
         let id = RequestId::FIRST;
-        broker.submit(meta(&broker, current, id)?, NativeOperation::Query)?;
+        broker.submit(
+            generation,
+            meta(&broker, current, id)?,
+            NativeOperation::Query,
+        )?;
         let result = owner.query(id, current, CapabilityState::Supported, |_| {
             sink.retire_on_shutdown();
             assert_eq!(
@@ -1034,7 +1070,7 @@ mod tests {
     fn aggregate_reservations_survive_cancel_until_terminal_consumed() -> Result<(), ErrorCode> {
         let (sink, _receiver) = EventSink::bounded(8, || {});
         let current = context();
-        sink.publish_live_contexts(0, &[current])?;
+        let generation = sink.publish_live_contexts(0, &[current])?;
         let broker = sink.native_broker();
         let provider = ProviderInstanceId::FIRST;
         let _owner = broker.register_owner(provider)?;
@@ -1045,11 +1081,11 @@ mod tests {
             request.budget.max_bytes = 3 * 1024 * 1024;
             Ok(request)
         };
-        broker.submit(large(first)?, NativeOperation::Query)?;
+        broker.submit(generation, large(first)?, NativeOperation::Query)?;
         let reserved = broker.reserved_bytes(provider)?;
         assert!(reserved > 3 * 1024 * 1024);
         assert_eq!(
-            broker.submit(large(second)?, NativeOperation::Query),
+            broker.submit(generation, large(second)?, NativeOperation::Query),
             Err(ErrorCode::Busy)
         );
         broker.cancel(provider, first)?;
@@ -1059,7 +1095,7 @@ mod tests {
             Some(RequestTerminal::CancelledBeforeDispatch)
         );
         assert_eq!(broker.reserved_bytes(provider)?, 0);
-        broker.submit(large(second)?, NativeOperation::Query)?;
+        broker.submit(generation, large(second)?, NativeOperation::Query)?;
         Ok(())
     }
 
@@ -1067,7 +1103,7 @@ mod tests {
     fn overdue_inflight_operation_faults_without_reclaiming_owner_slot() -> Result<(), ErrorCode> {
         let (sink, _receiver) = EventSink::bounded(8, || {});
         let current = context();
-        sink.publish_live_contexts(0, &[current])?;
+        let generation = sink.publish_live_contexts(0, &[current])?;
         let broker = sink.native_broker();
         let provider = ProviderInstanceId::FIRST;
         let owner = broker.register_owner(provider)?;
@@ -1076,7 +1112,7 @@ mod tests {
         request.deadline = broker
             .deadline_after(Duration::from_millis(35))
             .ok_or(ErrorCode::Fault)?;
-        broker.submit(request, NativeOperation::Query)?;
+        broker.submit(generation, request, NativeOperation::Query)?;
         let result = owner.query(id, current, CapabilityState::Supported, |_| {
             thread::sleep(Duration::from_millis(45));
             assert_eq!(
@@ -1148,8 +1184,12 @@ mod tests {
             request.required_match = ScopeMatch::TextRevision;
             request.revision = before.resolved.revision;
             request.text_revision = before.resolved.text_revision;
-            broker.submit(request, NativeOperation::TextAction)?;
-            broker.submit(meta(&broker, before, next_id)?, NativeOperation::Query)?;
+            broker.submit(generation, request, NativeOperation::TextAction)?;
+            broker.submit(
+                generation,
+                meta(&broker, before, next_id)?,
+                NativeOperation::Query,
+            )?;
             let mut after = before;
             after.resolved.revision = Some(RevisionRef {
                 object: target,
@@ -1225,7 +1265,7 @@ mod tests {
     fn late_action_return_without_watchdog_poll_cannot_report_success() -> Result<(), ErrorCode> {
         let (sink, _receiver) = EventSink::bounded(8, || {});
         let before = editable_context();
-        sink.publish_live_contexts(0, &[before])?;
+        let generation = sink.publish_live_contexts(0, &[before])?;
         let broker = sink.native_broker();
         let provider = ProviderInstanceId::FIRST;
         let owner = broker.register_owner(provider)?;
@@ -1240,7 +1280,7 @@ mod tests {
         request.deadline = broker
             .deadline_after(Duration::from_millis(35))
             .ok_or(ErrorCode::Fault)?;
-        broker.submit(request, NativeOperation::TextAction)?;
+        broker.submit(generation, request, NativeOperation::TextAction)?;
         let terminal = owner.action(
             id,
             NativeOperation::TextAction,
@@ -1268,6 +1308,33 @@ mod tests {
         );
         assert!(sink.is_closed());
         assert_eq!(broker.take_terminal(provider, id)?, Some(terminal));
+        Ok(())
+    }
+    #[test]
+    fn intent_ticket_cannot_be_refreshed_on_return_to_same_scope() -> Result<(), ErrorCode> {
+        let (sink, _receiver) = EventSink::bounded(8, || {});
+        let current = context();
+        let generation = sink.publish_live_contexts(0, &[current])?;
+        let broker = sink.native_broker();
+        let provider = ProviderInstanceId::FIRST;
+        let _owner = broker.register_owner(provider)?;
+        let id = RequestId::FIRST;
+        let request = meta(&broker, current, id)?;
+        let mut other = current;
+        other.resolved.scope.provider = provider.checked_next();
+        let switched = sink.publish_live_contexts(generation, &[other])?;
+        let returned = sink.publish_live_contexts(switched, &[current])?;
+        assert_eq!(
+            broker.submit(generation, request, NativeOperation::Query),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(broker.outstanding(provider)?, 0);
+        broker.submit(
+            returned,
+            meta(&broker, current, id)?,
+            NativeOperation::Query,
+        )?;
+        assert_eq!(broker.outstanding(provider)?, 1);
         Ok(())
     }
 }
