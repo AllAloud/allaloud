@@ -1,0 +1,45 @@
+name: Experimental natural voice setup
+on:
+  push:
+    branches: [integration/windows-beta-auto-voice-setup]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  provision:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+          - arch: x64
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native Rust build
+        run: cargo build --locked --release --bin okur
+      - name: Verify script syntax (including embedded elevated command)
+        shell: pwsh
+        run: |
+          $source = Get-Content -Raw crates/okur/src/windows_setup/adapter.ps1
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+          $match = [regex]::Match($source,'(?s)\$installer = @''\r?\n(.*?)\r?\n''@')
+          if (!$match.Success) { throw 'Embedded installer not found' }
+          [void][System.Management.Automation.Language.Parser]::ParseInput($match.Groups[1].Value,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Provision pinned adapter and verify registration
+        shell: pwsh
+        run: ./tests/windows/auto-voice-setup-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: natural-setup-${{ matrix.arch }}
+          path: diagnostics/
+          if-no-files-found: warn

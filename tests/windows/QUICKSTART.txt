@@ -25,15 +25,15 @@ system synthesizer. No installer, signing or automatic startup is included.
 BUILD.json records architecture and commit; SHA256SUMS.txt records checksums.
 See LICENSE and NOTICE for upstream and third-party attribution.
 
-NATURAL VOICES (preferred by default in this beta, external adapter not bundled)
-If no natural voice is installed, run SETUP-NATURAL-VOICES.cmd once.
-It opens Windows Narrator settings and the pinned upstream adapter release.
-Install an available English Natural voice (Jenny, Aria or Guy), then install
-the appropriate reviewed adapter for your Windows architecture. Choose Narrator
-only; disable online Edge and Azure sources. Restart AllAloud.
-Release ZIP SHA256 (verify before using):
- ARM64: 4c924250cbacacb0581cc842ca533c9063666418b2d90fa1f5edaf0113519268
- x86/x64: 01a0d38e4b42750af3cbd82a120215c83bea9a5b1ae133805e0f82819c911994
+NATURAL VOICES (automatically provisioned on first normal beta launch)
+START-ALLALOUD.cmd attempts to download and verify the pinned upstream
+adapter, register its native DLL under Program Files after Windows UAC
+approval, and acquire Jenny through Microsoft Store if needed. Existing
+adapter installations/settings are preserved. No proprietary binaries or
+models are redistributed by AllAloud. Windows/Store policy may prevent
+installation or require user interaction; standard speech remains available.
+SETUP-NATURAL-VOICES.cmd explicitly retries setup, without launching the reader.
+START-SAFE.cmd never performs setup or probes the external provider.
 A provider's Local tag and PCM sample do not prove offline operation.
 Verify actual speech with network disconnected. If natural speech causes
 problems, stop AllAloud and run START-SAFE.cmd; use your usual reader if needed.

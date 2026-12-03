@@ -109,6 +109,13 @@ enum Commands {
     /// Run in a separate process with an external deadline before keyboard capture.
     NaturalVoice,
     #[cfg(windows)]
+    /// Retry automatic local natural voice setup without starting the reader.
+    SetupNaturalVoices {
+        /// Validate adapter provisioning without acquiring a Microsoft voice model.
+        #[arg(long)]
+        adapter_only: bool,
+    },
+    #[cfg(windows)]
     /// Print what Windows grants this process, or another: session, desktop, account,
     /// integrity, UI Access, elevation, the executable's signature and manifest, and Okur's
     /// Ease of Access registration (read only)
@@ -183,7 +190,17 @@ pub async fn main() -> i32 {
         }
         #[cfg(windows)]
         Some(Commands::BetaStart { settings, safe }) => {
-            let voice = if safe { None } else { bounded_natural_probe() };
+            let voice = if safe {
+                None
+            } else {
+                bounded_natural_probe().or_else(|| {
+                    if auto_setup_natural(false, false) {
+                        bounded_natural_probe()
+                    } else {
+                        None
+                    }
+                })
+            };
             let (engine, voice) = match voice {
                 Some((id, name)) => {
                     println!("Experimental natural voice: {name}");
@@ -212,6 +229,21 @@ pub async fn main() -> i32 {
                 event_trace: None,
             })
             .await;
+        }
+        #[cfg(windows)]
+        Some(Commands::SetupNaturalVoices { adapter_only }) => {
+            if adapter_only {
+                return if auto_setup_natural(true, true) { 0 } else { 1 };
+            }
+            if bounded_natural_probe().is_none() {
+                let _ = auto_setup_natural(true, false);
+            }
+            if let Some((_, name)) = bounded_natural_probe() {
+                println!("Natural voice ready: {name}");
+            } else {
+                eprintln!("No qualified local voice. Windows speech remains available.");
+                return 1;
+            }
         }
         #[cfg(windows)]
         Some(Commands::NaturalVoice) => match probe_natural_voice() {
@@ -265,6 +297,89 @@ pub async fn main() -> i32 {
         }
     }
     0
+}
+
+/// One automatic attempt per user and adapter version. An explicit retry
+/// is available; safe startup and package-smoke tests skip provisioning.
+#[cfg(windows)]
+fn auto_setup_natural(retry: bool, adapter_only: bool) -> bool {
+    use std::io::ErrorKind;
+    if std::env::var_os("ALLALOUD_SKIP_VOICE_SETUP").is_some() {
+        return false;
+    }
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let folder = std::path::PathBuf::from(local).join("AllAloud");
+    if std::fs::create_dir_all(&folder).is_err() {
+        return false;
+    }
+    let marker = folder.join("natural-setup-v0.2.11-attempted");
+    if !retry {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => return false,
+            Err(error) => {
+                eprintln!("Natural setup marker: {error}");
+                return false;
+            }
+        }
+    }
+    let architecture = if cfg!(target_arch = "aarch64") {
+        "ARM64"
+    } else {
+        "x64"
+    };
+    let adapter = format!(
+        "$architecture = '{architecture}'\n{}",
+        include_str!("windows_setup/adapter.ps1")
+    );
+    if !setup_command(&adapter, 210) {
+        return false;
+    }
+    if adapter_only || bounded_natural_probe().is_some() {
+        return true;
+    }
+    if !setup_command(include_str!("windows_setup/model.ps1"), 135) {
+        eprintln!("Microsoft Store could not install Jenny automatically. Windows speech remains available.");
+    }
+    true
+}
+
+/// Fixed in-tree commands; no execution-policy override. Timeout terminates
+/// only the launched process, not other readers or Store services.
+#[cfg(windows)]
+fn setup_command(script: &str, seconds: u64) -> bool {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return false;
+    };
+    let shell =
+        std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let Ok(mut child) = Command::new(shell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// Run the native probe outside the live reader before any keyboard hook

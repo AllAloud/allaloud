@@ -1,5 +1,7 @@
 param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture)
 $ErrorActionPreference = 'Stop'
+# Ordinary package smoke never installs system-wide third-party software.
+$env:ALLALOUD_SKIP_VOICE_SETUP = '1'
 $diag = (New-Item -ItemType Directory -Force diagnostics).FullName
 $base = Join-Path $env:RUNNER_TEMP ("AllAloud-package-" + [guid]::NewGuid())
 $results = [Collections.Generic.List[object]]::new()

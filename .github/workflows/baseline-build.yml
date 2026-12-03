@@ -586,7 +586,7 @@ jobs:
         shell: pwsh
         run: |
           $errorsFound = @()
-          Get-ChildItem tests/windows -Filter *.ps1 -Recurse | ForEach-Object {
+          Get-ChildItem tests/windows,crates/okur/src/windows_setup -Filter *.ps1 -Recurse | ForEach-Object {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)

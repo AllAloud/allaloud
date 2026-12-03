@@ -98,3 +98,35 @@ or Microsoft models. This owner-approved experiment is not a change to the
 general Auto engine or production defaults. Live external COM crash
 isolation and network-disconnected playback are still manual acceptance
 limitations; preflight isolation is not a live provider sandbox.
+
+## First-run automatic provisioning (owner request, 2026-12-03)
+
+The native portable beta now attempts automatic setup if no local
+voice has passed preflight. The published upstream ARM64 or x64 ZIP
+is downloaded from a pinned release only, verified against the
+published SHA-256, and checked for the native PE architecture.
+The archive contains Microsoft Speech SDK dependencies as well as
+MIT-licensed adapter code; do not assume redistribution rights for
+the entire archive. No upstream binary or model is embedded.
+Install in a new protected Program Files directory through ordinary
+administrator approval, using upstream's documented regsvr32 path.
+Do not run the legacy SpeechSDKPatcher or alter security policy.
+For a new provider, configure Narrator local only in the initiating
+user's profile before registration; preserve existing registrations
+and conflicting preferences. Registration is machine-wide and affects
+other SAPI consumers; user-specific settings do not govern other users.
+The model step requests Microsoft Jenny Natural via the official
+Microsoft Store product ID 9PFS84F4W50P through winget. No blanket
+acceptance of Store agreements, unofficial mirrors or model extraction.
+Store acquisition is best effort; failures return to standard speech.
+Automatic attempts are bounded and marked once per user/version;
+explicit retry is available. Safe start skips setup and preflight.
+UAC and system Store services may finish after a timeout, so do not
+claim cancellation of external service work. A partial registration
+leaves the protected payload available rather than dangling COM paths.
+No automatic uninstallation or production endorsement yet.
+Dedicated disposable native CI verifies actual adapter registration
+and idempotence, separately from ordinary no-install package smoke.
+Real model acquisition, offline playback and cancellation reliability
+remain acceptance items. The user's Windows installation may require
+administrator approval or Store interaction; do not circumvent those.
