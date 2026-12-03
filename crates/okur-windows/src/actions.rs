@@ -32,7 +32,7 @@ mod windows_actions {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Accessibility::IUIAutomation;
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    use xa11y_windows::ia2::{has_chromium_document, perform_chromium_action, Ia2Action};
+    use xa11y_windows::ia2::{perform_chromium_action_if, Ia2Action};
 
     /// How long to wait for the application to act on a key.
     const SETTLE: Duration = Duration::from_millis(250);
@@ -96,18 +96,76 @@ mod windows_actions {
             && top + shown <= view.bottom
     }
 
-    /// The window in front, for a page action. An action asked for as one of Okur's own
-    /// windows closes (OK in Select a Form Field) finds that window still in front for some
-    /// tens of milliseconds, so a page is waited for (old-pc, 2026-10-18).
-    fn page_in_front() -> HWND {
-        let started = Instant::now();
-        loop {
-            // SAFETY: plain Win32 call with no preconditions.
-            let window = unsafe { GetForegroundWindow() };
-            if has_chromium_document(window) || started.elapsed() >= PAGE_WAIT {
-                return window;
+    /// Identity captured from the accepted document, not from a later key.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct PageTarget {
+        window: isize,
+        pid: u32,
+        epoch: u64,
+    }
+
+    fn window_pid(window: HWND) -> u32 {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let mut pid = 0;
+        // SAFETY: valid out-pointer; an invalid HWND yields no process.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        pid
+    }
+
+    impl PageTarget {
+        fn hwnd(self) -> HWND {
+            HWND(self.window as *mut core::ffi::c_void)
+        }
+
+        fn current(self, front: isize, pid: u32, epoch: u64, returning: bool) -> bool {
+            self.window != 0
+                && self.pid != 0
+                && front == self.window
+                && self.pid == pid
+                && (returning || epoch == self.epoch)
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct PageActionOrigin {
+        target: PageTarget,
+        /// Only the actual helper PID may be in front during dialog dismissal.
+        helper: Option<u32>,
+    }
+
+    impl PageActionOrigin {
+        fn valid(self, events: &EventSink) -> bool {
+            // SAFETY: read-only window query.
+            let front = unsafe { GetForegroundWindow() };
+            !events.is_closed()
+                && self.target.current(
+                    front.0 as isize,
+                    window_pid(front),
+                    events.document_epoch().current(),
+                    self.helper.is_some(),
+                )
+        }
+
+        fn window(self, events: &EventSink) -> Option<HWND> {
+            let started = Instant::now();
+            loop {
+                if self.valid(events) {
+                    return Some(self.target.hwnd());
+                }
+                // Wait only while the reader's own dialog remains foreground.
+                // Never wait for an arbitrary Chromium window to appear.
+                // SAFETY: read-only window identity.
+                let front = unsafe { GetForegroundWindow() };
+                let helper = self.helper.filter(|pid| *pid != 0);
+                if events.is_closed()
+                    || helper != Some(window_pid(front))
+                    || helper != Some(crate::ui_spawner::helper_pid())
+                    || started.elapsed() >= PAGE_WAIT
+                {
+                    return None;
+                }
+                std::thread::sleep(POLL);
             }
-            std::thread::sleep(POLL);
         }
     }
 
@@ -411,6 +469,7 @@ mod windows_actions {
         request: Request,
         text_origin: Option<TextOrigin>,
         key_origin: Option<isize>,
+        page_origin: Option<PageActionOrigin>,
     }
 
     #[derive(Clone, Copy)]
@@ -447,6 +506,7 @@ mod windows_actions {
         /// before an edit key's text read (performance review 2026-10-24, 2).
         bulk: SyncSender<QueuedRequest>,
         events: Option<EventSink>,
+        page_target: std::sync::Mutex<Option<PageTarget>>,
     }
 
     impl WindowsActions {
@@ -462,6 +522,7 @@ mod windows_actions {
                 requests: tx,
                 bulk: bulk_tx,
                 events: own_events,
+                page_target: std::sync::Mutex::new(None),
             }
         }
 
@@ -527,6 +588,7 @@ mod windows_actions {
                     request,
                     text_origin,
                     key_origin,
+                    page_origin,
                 } in batch
                 {
                     if events.is_some_and(EventSink::is_closed) {
@@ -534,6 +596,21 @@ mod windows_actions {
                     }
                     let _work = watch.as_ref().map(|watch| watch.begin());
                     let kind = request.kind();
+                    // Each page action is bound to one accepted buffer's window.
+                    let operation_epoch = std::cell::Cell::new(None);
+                    let page_window = || {
+                        let (origin, events) = page_origin.zip(events)?;
+                        let window = origin.window(events)?;
+                        operation_epoch.set(Some(events.document_epoch().current()));
+                        Some(window)
+                    };
+                    let page_current = || {
+                        page_origin.zip(events).is_some_and(|(origin, events)| {
+                            operation_epoch.get().is_some_and(|epoch| {
+                                events.document_epoch().accepts(Some(epoch)) && origin.valid(events)
+                            })
+                        })
+                    };
                     let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         match request {
                             Request::Keys(keys) => {
@@ -568,8 +645,12 @@ mod windows_actions {
                                 }
                             }
                             Request::Object(id, action) => {
-                                let window = page_in_front();
-                                if let Err(e) = perform_chromium_action(window, id, action) {
+                                let Some(window) = page_window() else {
+                                    return;
+                                };
+                                if let Err(e) =
+                                    perform_chromium_action_if(window, id, action, page_current)
+                                {
                                     tracing::warn!("{action:?} on IA2 object {id} failed: {e}");
                                 }
                             }
@@ -577,7 +658,12 @@ mod windows_actions {
                                 let Some(uia) = uia.as_ref() else {
                                     return;
                                 };
-                                if let Err(e) = perform_uia_action(uia, &id, action) {
+                                let Some(window) = page_window() else {
+                                    return;
+                                };
+                                if let Err(e) =
+                                    perform_uia_action(uia, window, &id, action, page_current)
+                                {
                                     tracing::warn!("{action:?} on UIA object {id:?} failed: {e}");
                                 }
                             }
@@ -1056,14 +1142,23 @@ mod windows_actions {
                                 }
                             }
                             Request::MouseToText(text, offset) => {
+                                if !text_origin
+                                    .zip(events)
+                                    .is_some_and(|(origin, events)| origin.current(events))
+                                {
+                                    return;
+                                }
                                 if !crate::text_context::mouse_to_character_in_edit(&text, offset) {
                                     tracing::debug!(offset, "mouse not moved: not a Win32 edit");
                                 }
                             }
                             Request::MouseToObject(id) => {
-                                let window = page_in_front();
+                                let Some(window) = page_window() else {
+                                    return;
+                                };
                                 match xa11y_windows::ia2::chromium_object_location(window, id) {
-                                    Ok(place) => mouse_onto(place),
+                                    Ok(place) if page_current() => mouse_onto(place),
+                                    Ok(_) => {}
                                     Err(e) => tracing::debug!("no place for IA2 object {id}: {e}"),
                                 }
                             }
@@ -1071,8 +1166,12 @@ mod windows_actions {
                                 let Some(uia) = uia.as_ref() else {
                                     return;
                                 };
-                                match uia_object_location(uia, &id) {
-                                    Ok(place) => mouse_onto(place),
+                                let Some(window) = page_window() else {
+                                    return;
+                                };
+                                match uia_object_location(uia, window, &id) {
+                                    Ok(place) if page_current() => mouse_onto(place),
+                                    Ok(_) => {}
                                     Err(e) => {
                                         tracing::debug!("no place for UIA object {id:?}: {e}")
                                     }
@@ -1082,7 +1181,9 @@ mod windows_actions {
                                 let Some(events) = events else {
                                     return;
                                 };
-                                let window = page_in_front();
+                                let Some(window) = page_window() else {
+                                    return;
+                                };
                                 let started = Instant::now();
                                 let place = xa11y_windows::ia2::chromium_object_location;
                                 let before = place(window, id).ok();
@@ -1090,37 +1191,51 @@ mod windows_actions {
                                 // move it (IA2's "anywhere"), and waiting for the page held
                                 // this lane 80 ms on every move (second review, 2026-11-03).
                                 let in_view = before.is_some_and(|rect| in_page_view(window, rect));
-                                if !in_view {
-                                    if let Err(e) =
-                                        xa11y_windows::ia2::chromium_scroll_to_object(window, id)
-                                    {
+                                if !in_view && page_current() {
+                                    if let Err(e) = xa11y_windows::ia2::chromium_scroll_to_object_if(
+                                        window,
+                                        id,
+                                        page_current,
+                                    ) {
                                         tracing::debug!("IA2 object {id} not scrolled to: {e}");
                                     }
                                     // Chromium scrolls in the page's own process: the place
                                     // is asked for until the page has moved and told its new
                                     // bounds, at most TRACK_SETTLE.
-                                    while started.elapsed() < TRACK_SETTLE {
+                                    while page_current() && started.elapsed() < TRACK_SETTLE {
                                         std::thread::sleep(TRACK_POLL);
                                         if place(window, id).ok() != before {
                                             break;
                                         }
                                     }
                                 }
+                                if !page_current() {
+                                    return;
+                                }
                                 match place(window, id) {
-                                    Ok(rect) => {
+                                    Ok(rect) if page_current() => {
                                         tracing::debug!(
                                             node,
                                             ?rect,
                                             ms = started.elapsed().as_millis(),
                                             "reading highlight placed"
                                         );
-                                        let _ = events
-                                            .send(AccessibilityEvent::TrackedPlace { node, rect });
+                                        let _ = events.send_scoped(
+                                            AccessibilityEvent::TrackedPlace { node, rect },
+                                            operation_epoch.get(),
+                                        );
                                     }
+                                    Ok(_) => {}
                                     Err(e) => tracing::debug!("no place for IA2 object {id}: {e}"),
                                 }
                             }
                             Request::Caret(text, offset) => {
+                                if !text_origin
+                                    .zip(events)
+                                    .is_some_and(|(origin, events)| origin.current(events))
+                                {
+                                    return;
+                                }
                                 if !crate::text_context::move_caret_in_edit(&text, offset) {
                                     tracing::debug!(offset, "caret not moved: not a Win32 edit");
                                 }
@@ -1224,7 +1339,10 @@ mod windows_actions {
             if self.events.as_ref().is_some_and(EventSink::is_closed) {
                 return false;
             }
-            let text_origin = if matches!(request, Request::Text(..)) {
+            let text_origin = if matches!(
+                request,
+                Request::Text(..) | Request::Caret(..) | Request::MouseToText(..)
+            ) {
                 self.events.as_ref().map(TextOrigin::capture)
             } else {
                 None
@@ -1232,10 +1350,48 @@ mod windows_actions {
             // SAFETY: read-only foreground query, never a provider call.
             let key_origin = matches!(request, Request::Keys(..))
                 .then(|| unsafe { GetForegroundWindow() }.0 as isize);
+            let page_origin = if matches!(
+                request,
+                Request::Object(..)
+                    | Request::UiaObject(..)
+                    | Request::MouseToObject(..)
+                    | Request::MouseToUiaObject(..)
+                    | Request::Track(..)
+            ) {
+                let Some(events) = self.events.as_ref() else {
+                    return false;
+                };
+                let Some(target) = self.page_target.try_lock().ok().and_then(|target| *target)
+                else {
+                    return false;
+                };
+                // SAFETY: read-only window identity, no native provider access.
+                let front = unsafe { GetForegroundWindow() };
+                let pid = window_pid(front);
+                let helper = crate::ui_spawner::helper_pid();
+                let returning = pid != 0 && pid == helper && front.0 as isize != target.window;
+                if !returning
+                    && !target.current(
+                        front.0 as isize,
+                        pid,
+                        events.document_epoch().current(),
+                        false,
+                    )
+                {
+                    return false;
+                }
+                Some(PageActionOrigin {
+                    target,
+                    helper: returning.then_some(helper),
+                })
+            } else {
+                None
+            };
             match lane.try_send(QueuedRequest {
                 request,
                 text_origin,
                 key_origin,
+                page_origin,
             }) {
                 Ok(()) => true,
                 Err(_) => {
@@ -1261,12 +1417,18 @@ mod windows_actions {
 
     /// Where the UIA element with RuntimeId `id` in the window in front is on the screen:
     /// `[left, top, width, height]`.
-    fn uia_object_location(uia: &IUIAutomation, id: &[i32]) -> Result<[i32; 4], String> {
+    fn uia_object_location(
+        uia: &IUIAutomation,
+        window: HWND,
+        id: &[i32],
+    ) -> Result<[i32; 4], String> {
         use xa11y_windows::uia_element::find_by_runtime_id;
         // SAFETY: plain Win32 and UIA calls on valid objects.
-        let root =
-            unsafe { uia.ElementFromHandle(GetForegroundWindow()) }.map_err(|e| e.to_string())?;
+        let root = unsafe { uia.ElementFromHandle(window) }.map_err(|e| e.to_string())?;
         let element = find_by_runtime_id(uia, &root, id).ok_or("not found")?;
+        if xa11y_windows::uia_element::runtime_id(&element).as_deref() != Some(id) {
+            return Err("page location identity mismatch".into());
+        }
         // SAFETY: a UIA property read on a valid element.
         let rect = unsafe { element.CurrentBoundingRectangle() }.map_err(|e| e.to_string())?;
         Ok([
@@ -1289,14 +1451,21 @@ mod windows_actions {
     /// Focuses or activates the UIA element with RuntimeId `id` in the window in front.
     fn perform_uia_action(
         uia: &IUIAutomation,
+        window: HWND,
         id: &[i32],
         action: Ia2Action,
+        current: impl Fn() -> bool,
     ) -> Result<(), String> {
         use xa11y_windows::uia_element::{do_default_action, find_by_runtime_id};
         // SAFETY: plain Win32 and UIA calls on valid objects.
-        let root =
-            unsafe { uia.ElementFromHandle(GetForegroundWindow()) }.map_err(|e| e.to_string())?;
+        let root = unsafe { uia.ElementFromHandle(window) }.map_err(|e| e.to_string())?;
         let element = find_by_runtime_id(uia, &root, id).ok_or("not found")?;
+        if !current()
+            || xa11y_windows::uia_element::runtime_id(&element).as_deref() != Some(id)
+            || !current()
+        {
+            return Err("page action target changed".into());
+        }
         match action {
             // SAFETY: a UIA call on a valid element.
             Ia2Action::Focus => unsafe { element.SetFocus() }.map_err(|e| e.to_string()),
@@ -1305,6 +1474,9 @@ mod windows_actions {
             Ia2Action::DefaultAction => {
                 // SAFETY: a UIA call on a valid element.
                 let _ = unsafe { element.SetFocus() };
+                if !current() {
+                    return Err("page action target changed".into());
+                }
                 do_default_action(&element).map_err(|e| e.to_string())
             }
         }
@@ -1460,6 +1632,16 @@ mod windows_actions {
     }
 
     impl okur_core::actions::ApplicationActions for WindowsActions {
+        fn bind_live_page(&self, epoch: u64) {
+            let target = crate::events::windows::source_window(epoch).and_then(|window| {
+                let pid = window_pid(HWND(window as *mut core::ffi::c_void));
+                (pid != 0).then_some(PageTarget { window, pid, epoch })
+            });
+            if let Ok(mut known) = self.page_target.lock() {
+                *known = target;
+            }
+        }
+
         fn foreground_title_if_changed(&self, known_window: Option<&str>) -> Option<String> {
             use windows::Win32::System::Threading::GetCurrentProcessId;
             use windows::Win32::UI::WindowsAndMessaging::{
@@ -1739,6 +1921,26 @@ mod windows_actions {
                 ),
                 None => (x, y),
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod target_tests {
+        use super::PageTarget;
+
+        #[test]
+        fn page_target_rejects_other_window_process_or_document() {
+            let target = PageTarget {
+                window: 1,
+                pid: 2,
+                epoch: 3,
+            };
+            assert!(target.current(1, 2, 3, false));
+            assert!(!target.current(2, 2, 3, false));
+            assert!(!target.current(1, 3, 3, false));
+            assert!(!target.current(1, 2, 4, false));
+            assert!(target.current(1, 2, 4, true));
+            assert!(!target.current(2, 2, 4, true));
         }
     }
 }

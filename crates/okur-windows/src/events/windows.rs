@@ -247,6 +247,19 @@ impl PageRequests {
 
 static PAGE_REQUESTS: Mutex<Option<Arc<PageRequests>>> = Mutex::new(None);
 
+/// The native window that supplied an accepted source epoch. Do not infer
+/// it from a later foreground read (the engine may be behind the producer).
+pub(crate) fn source_window(epoch: u64) -> Option<isize> {
+    let requests = PAGE_REQUESTS.lock().ok()?;
+    let pages = requests.as_ref()?;
+    let state = pages.state.lock().ok()?;
+    (!state.closed && state.epoch == epoch && pages.document.accepts(Some(epoch)))
+        .then_some(state.window)
+        .flatten()
+        .map(|window| window.0)
+        .filter(|window| *window != 0)
+}
+
 /// Asks the page worker for a capture of the window in front now.
 fn request_page(request: fn(ForegroundWindow) -> PageRequest) -> bool {
     PAGE_REQUESTS

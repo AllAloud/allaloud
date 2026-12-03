@@ -106,6 +106,7 @@ impl ScreenReaderEngine {
             return;
         }
         if held {
+            self.bind_live_page();
             if let Some(old) = self.pending_page.replace(buffer) {
                 crate::retire::retire(old);
             }
@@ -135,6 +136,7 @@ impl ScreenReaderEngine {
         // After Ctrl+R or F5 the same page is loaded anew, and announced [obs, 507/s1].
         let reloaded = self.reload_pending();
         self.reload_asked = None;
+        self.bind_live_page();
         if self.is_refresh(title, buffer.document_url(), buffer.read_again()) && !reloaded {
             // Applied once the events of this change are handled: several live regions can
             // change at once, and each is compared with the page before the change
@@ -712,6 +714,12 @@ impl ScreenReaderEngine {
             self.page_stale = true;
         } else if let Some(actions) = &self.actions {
             actions.page_changed(false);
+        }
+    }
+
+    fn bind_live_page(&self) {
+        if let (Some(epoch), Some(actions)) = (self.source_document_epoch, &self.actions) {
+            actions.bind_live_page(epoch);
         }
     }
 
