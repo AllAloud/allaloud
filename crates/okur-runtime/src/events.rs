@@ -20,6 +20,7 @@ pub struct EventSink {
     document: DocumentEpoch,
     workers: crate::watchdog::Registry,
     admission_sequence: Arc<AtomicU64>,
+    console_echoes: Arc<AtomicU64>,
     live: Arc<RwLock<LiveState>>,
     requests: crate::native_requests::RequestRegistry,
     mouse_tail: MouseTail,
@@ -455,6 +456,7 @@ impl EventSink {
             document: DocumentEpoch::default(),
             workers: crate::watchdog::Registry::default(),
             admission_sequence: Arc::new(AtomicU64::new(0)),
+            console_echoes: Arc::new(AtomicU64::new(0)),
             live: Arc::new(RwLock::new(LiveState::default())),
             requests: Default::default(),
             mouse_tail: Default::default(),
@@ -484,6 +486,7 @@ impl EventSink {
                 document: document.clone(),
                 workers: crate::watchdog::Registry::default(),
                 admission_sequence: Arc::new(AtomicU64::new(0)),
+                console_echoes: Arc::new(AtomicU64::new(0)),
                 live: live.clone(),
                 requests: Default::default(),
                 mouse_tail: Default::default(),
@@ -564,6 +567,55 @@ impl EventSink {
             return Err(ErrorCode::Stale);
         }
         Ok(permit)
+    }
+
+    /// Linearize an independently resolved query result and its structural
+    /// terminal record against lifecycle publication. The caller holds its
+    /// ledger lock; no native work or payload scanning belongs in commit.
+    pub(crate) fn fence_query_result<T>(
+        &self,
+        generation: u64,
+        after: LiveContext,
+        commit: impl FnOnce(&ScopeState) -> T,
+    ) -> Result<T, ErrorCode> {
+        let state = self.live.try_read().map_err(|_| ErrorCode::Busy)?;
+        if state.generation != generation
+            || state.context(after.resolved.scope.provider) != Some(after)
+            || !state.fresh(std::time::Instant::now())
+            || self.is_closed()
+        {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(commit(&after.resolved))
+    }
+
+    /// Owner destruction retires its identity independently of the normal
+    /// event queue. A surviving foreground provider keeps its original lease.
+    pub(crate) fn retire_native_owner(&self, provider: ProviderInstanceId) {
+        if self.is_closed() {
+            return;
+        }
+        let Ok(mut state) = self.live.try_write() else {
+            self.fault("native owner retirement contention");
+            return;
+        };
+        let result = state.retire(provider);
+        if let Ok(empty) = result {
+            if self.document.try_advance().is_none() {
+                drop(state);
+                self.fault("document epoch exhausted");
+                return;
+            }
+            drop(state);
+            if empty {
+                self.invalidate_live(LiveInvalidation::ProviderRetired);
+            } else {
+                self.requests.reconcile(|| self.current_live_generation());
+            }
+        } else if result != Err(ErrorCode::Stale) {
+            drop(state);
+            self.fault("native owner retirement failed");
+        }
     }
 
     /// Complete an owner action under the lifecycle write fence. Only
@@ -680,6 +732,52 @@ impl EventSink {
             .ok()?
             .lease(provider, std::time::Instant::now())?;
         (!self.is_closed()).then_some(lease)
+    }
+
+    /// Count native-owner-confirmed reader console feedback observations.
+    /// No content, hashes or native handles are retained.
+    pub fn suppressed_reader_console_echoes(&self) -> u64 {
+        self.console_echoes.load(Ordering::Relaxed)
+    }
+
+    /// Only the native owner may attest that the observed output consists
+    /// wholly of reader-owned diagnostic feedback. This path deliberately
+    /// cannot accept text. Mixed or uncertain output is not eligible.
+    pub(crate) fn note_reader_console_echo(
+        &self,
+        generation: u64,
+        metadata: LiveMetadata,
+    ) -> Result<(), ErrorCode> {
+        let state = self.live.try_read().map_err(|_| ErrorCode::Busy)?;
+        if self.is_closed()
+            || state.generation != generation
+            || !state.fresh(std::time::Instant::now())
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let context = state
+            .context(metadata.source.provider)
+            .ok_or(ErrorCode::Stale)?;
+        metadata.validate(&context.resolved)?;
+        if !metadata
+            .scope
+            .matches(context.resolved.scope, ScopeMatch::Focus)
+            || metadata.sensitivity != Sensitivity::Ordinary
+            || context.sensitivity != Sensitivity::Ordinary
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let order = state.source(metadata.source).ok_or(ErrorCode::Stale)?;
+        let _publication = order.publication.try_lock().map_err(|_| ErrorCode::Busy)?;
+        if self.is_closed() || !order.offer(metadata.source_seq) {
+            return Err(ErrorCode::Stale);
+        }
+        let _ = self
+            .console_echoes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                Some(count.saturating_add(1))
+            });
+        Ok(())
     }
 
     pub fn live_source_gaps(&self) -> Option<u64> {

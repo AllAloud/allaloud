@@ -303,3 +303,52 @@ except macOS native check, which was cancelled (not a compilation result).
 Dispatch fresh CI for this exact head. These are shared workspace gates;
 the separate macOS native pilot and physical test are not qualified by
 this result. No acceptance checkbox closed.
+
+## Fifth checkpoint — query completion, owner retirement, console provenance
+
+Parent 63dcee2fcd8482697f073256026d126207a8b2ee. Query facts and
+their structural terminal record are now committed under one lifecycle
+read fence and the bounded request ledger lock. Payload measurement occurs
+before this fence; no native call occurs under it. Stale, cancelled or
+overdue work cannot publish successful facts. An independently observed
+changed post-state which cannot be reconciled with the still-current
+generation faults the reader instead of preserving stale authority. A
+result remains scoped to its original generation; this logical commit
+does not guarantee later native effects or final speech dispatch.
+
+Destroying a native owner retires its provider incarnation immediately,
+before waiting for the ledger. Other explicitly resolved healthy
+foreground providers keep their original lease deadline. The last
+provider's loss faults/disarms; retirement contention also faults
+conservatively. A retired owner cannot re-register or republish the
+same provider incarnation. No automatic worker respawn.
+
+NativeOwner::suppress_reader_console_echo is an opt-in, content-free
+provenance interface. The native owner must independently establish
+that the observed output consists entirely of reader-owned diagnostic
+feedback, before acquiring its text. Text equality, application title
+and temporal proximity are not proof. The interface validates the
+original capture ticket, scope, sensitivity, registered source and
+sequence, consumes that observation sequence, and increments a
+saturating structural counter. It allocates no queued payload. Mixed
+or uncertain output is not eligible. Independent application console
+observations still follow the normal event path. Native adapters must
+supply the actual provenance; no automatic native detection is claimed.
+
+Validation on aiserver: 96 targeted runtime tests pass, zero failures,
+one existing ignored soak. The new regression fixtures verify immediate
+provider retirement with a surviving lease, no successful query result
+when independent post-state differs, and content-free echo suppression
+with independent application console delivery. Strict targeted Clippy,
+format, whitespace, OpenSpec 29/29 and reconciliation pass. Same pinned
+C0 extern artifacts; no core, native adapter or other agent files changed.
+
+Previous checkpoint 63dcee2f: GitHub OpenSpec run 47209943539 passed;
+CI 47209938001 passed Linux portable/native workspace, RustSec and
+format/reference; Windows and macOS native checks running, macOS
+portable queued at observation. Full CI for 6fb2585d (47206402226)
+completed successfully across Windows, macOS and Linux (optional
+30-minute soak skipped). Dispatch new CI for this exact checkpoint.
+Native adapter migration, cross-provider asynchronous causal
+correlation and final output fencing remain separate integration and
+qualification obligations. No acceptance checkbox closed.

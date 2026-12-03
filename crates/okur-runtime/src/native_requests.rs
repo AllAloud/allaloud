@@ -431,6 +431,24 @@ impl NativeOwner {
         LiveEnvelope::owner_attested_pair(first, second)
     }
 
+    /// Record suppression of a confirmed reader-owned console observation.
+    /// Native provenance must identify the reader's own output, not merely
+    /// match spoken text or the application's title. No payload is acquired
+    /// or passed here. Unproven and mixed application output is ineligible.
+    pub fn suppress_reader_console_echo(
+        &self,
+        capture_generation: u64,
+        metadata: LiveMetadata,
+    ) -> Result<(), ErrorCode> {
+        if self.thread != thread::current().id() || metadata.source.provider != Some(self.provider)
+        {
+            return Err(ErrorCode::PermissionDenied);
+        }
+        self.broker
+            .sink
+            .note_reader_console_echo(capture_generation, metadata)
+    }
+
     fn claim(
         &self,
         id: RequestId,
@@ -521,29 +539,7 @@ impl NativeOwner {
             }
             _ => result,
         };
-        self.broker.reconcile();
-        let result = if self
-            .broker
-            .sink
-            .live_lease(self.provider)
-            .is_some_and(|lease| lease.generation == flight.generation && lease.context == after)
-        {
-            permit.complete_query(&after.resolved, self.broker.now(), usage, result)
-        } else {
-            QueryResult::Error {
-                code: ErrorCode::Stale,
-            }
-        };
-        let terminal = match &result {
-            QueryResult::Complete { .. } => RequestTerminal::QueryComplete,
-            QueryResult::Partial { .. } => RequestTerminal::QueryPartial,
-            QueryResult::Error { code } => RequestTerminal::Rejected(*code),
-        };
-        if flight.finish(terminal) == terminal {
-            Ok(result)
-        } else {
-            Err(ErrorCode::Stale)
-        }
+        flight.finish_query(current, after, permit, usage, result)
     }
 
     pub fn action(
@@ -588,6 +584,9 @@ impl NativeOwner {
 }
 impl Drop for NativeOwner {
     fn drop(&mut self) {
+        // Revoke provider authority before waiting for the ledger, so a
+        // dying worker cannot leave an apparently healthy input lease.
+        self.broker.sink.retire_native_owner(self.provider);
         if let Ok(mut ledger) = self.broker.registry.ledger.lock() {
             if let Ok(lane) = ledger.lane(self.provider) {
                 lane.owner = None;
@@ -604,6 +603,72 @@ struct Running<'a> {
     generation: u64,
 }
 impl Running<'_> {
+    fn finish_query<T>(
+        &self,
+        before: LiveContext,
+        after: LiveContext,
+        permit: DispatchPermit,
+        usage: Usage,
+        result: QueryResult<T>,
+    ) -> Result<QueryResult<T>, ErrorCode> {
+        let broker = &self.owner.broker;
+        let mut ledger = broker
+            .registry
+            .ledger
+            .lock()
+            .map_err(|_| ErrorCode::Fault)?;
+        let lane = ledger.lane(self.owner.provider)?;
+        let entry = find(lane, self.id)?;
+        let mut overdue = !broker.now().before(entry.meta.deadline);
+        if overdue {
+            cancel_entry(entry, ErrorCode::Deadline);
+        }
+        // Terminal cancellation wins. No stale or cancelled facts escape.
+        let result = if entry.terminal.is_some() {
+            Err(ErrorCode::Stale)
+        } else {
+            broker
+                .sink
+                .fence_query_result(self.generation, after, |resolved| {
+                    let now = broker.now();
+                    if !now.before(entry.meta.deadline) {
+                        overdue = true;
+                        cancel_entry(entry, ErrorCode::Deadline);
+                        return Err(ErrorCode::Deadline);
+                    }
+                    let result = permit.complete_query(resolved, now, usage, result);
+                    entry.terminal = Some(match &result {
+                        QueryResult::Complete { .. } => RequestTerminal::QueryComplete,
+                        QueryResult::Partial { .. } => RequestTerminal::QueryPartial,
+                        QueryResult::Error { code } => RequestTerminal::Rejected(*code),
+                    });
+                    Ok(result)
+                })
+                .and_then(std::convert::identity)
+        };
+        if let Err(code) = &result {
+            if entry.terminal.is_none() {
+                cancel_entry(entry, *code);
+            }
+        }
+        entry.running = false;
+        lane.entries
+            .retain(|entry| entry.running || !entry.consumed);
+        drop(ledger);
+        if overdue {
+            broker.sink.fault("native query deadline exceeded");
+        } else if result.is_err()
+            && before != after
+            && broker
+                .sink
+                .live_generation()
+                .is_none_or(|generation| generation == self.generation)
+        {
+            broker.sink.fault("unresolved native query post-state");
+        }
+        result
+    }
+
     fn finish_action(
         &self,
         before: LiveContext,
@@ -1021,9 +1086,10 @@ mod tests {
             Some(RequestTerminal::Rejected(ErrorCode::Deadline))
         );
         drop(owner);
+        assert!(sink.is_closed());
         assert!(matches!(
             broker.register_owner(provider),
-            Err(ErrorCode::Busy)
+            Err(ErrorCode::ProviderLost)
         ));
         Ok(())
     }
@@ -1335,6 +1401,140 @@ mod tests {
             NativeOperation::Query,
         )?;
         assert_eq!(broker.outstanding(provider)?, 1);
+        Ok(())
+    }
+    #[test]
+    fn owner_drop_retires_only_lost_provider_when_another_survives() -> Result<(), ErrorCode> {
+        let (sink, _receiver) = EventSink::bounded(8, || {});
+        let current = context();
+        let provider = ProviderInstanceId::FIRST;
+        let survivor = provider.checked_next().ok_or(ErrorCode::Fault)?;
+        let mut second = current;
+        second.resolved.scope.provider = Some(survivor);
+        let generation = sink.publish_live_contexts(0, &[current, second])?;
+        let broker = sink.native_broker();
+        let owner = broker.register_owner(provider)?;
+        let _surviving_owner = broker.register_owner(survivor)?;
+        broker.submit(
+            generation,
+            meta(&broker, current, RequestId::FIRST)?,
+            NativeOperation::Query,
+        )?;
+        let expiry = sink
+            .live_lease(survivor)
+            .ok_or(ErrorCode::Fault)?
+            .expires_at;
+        drop(owner);
+        assert!(!sink.is_closed());
+        assert!(sink.live_lease(provider).is_none());
+        let lease = sink.live_lease(survivor).ok_or(ErrorCode::Fault)?;
+        assert_eq!(lease.expires_at, expiry);
+        assert_ne!(lease.generation, generation);
+        assert_eq!(
+            broker.take_terminal(provider, RequestId::FIRST)?,
+            Some(RequestTerminal::Rejected(ErrorCode::Stale))
+        );
+        assert_eq!(
+            sink.publish_live_contexts(lease.generation, &[current, second]),
+            Err(ErrorCode::Stale)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn query_cannot_publish_when_native_poststate_is_unresolved() -> Result<(), ErrorCode> {
+        let (sink, _receiver) = EventSink::bounded(8, || {});
+        let current = context();
+        let generation = sink.publish_live_contexts(0, &[current])?;
+        let broker = sink.native_broker();
+        let provider = ProviderInstanceId::FIRST;
+        let owner = broker.register_owner(provider)?;
+        let id = RequestId::FIRST;
+        broker.submit(
+            generation,
+            meta(&broker, current, id)?,
+            NativeOperation::Query,
+        )?;
+        let mut after = current;
+        after.resolved.scope.focus = FocusGeneration::FIRST.checked_next();
+        let result = owner.query(id, current, CapabilityState::Supported, |_| {
+            (
+                after,
+                Usage {
+                    items: 1,
+                    bytes: 4,
+                    depth: 1,
+                },
+                QueryResult::Complete {
+                    facts: 1_i32,
+                    revision: None,
+                },
+            )
+        });
+        assert!(matches!(result, Err(ErrorCode::Stale)));
+        assert!(sink.is_closed());
+        assert_eq!(
+            broker.take_terminal(provider, id)?,
+            Some(RequestTerminal::OutcomeUnknown(ErrorCode::Stale))
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn console_feedback_provenance_is_content_free_and_does_not_drop_app_output(
+    ) -> Result<(), ErrorCode> {
+        use crate::events::LiveEnvelope;
+        use okur_core::event::AccessibilityEvent;
+        let (sink, mut rx) = EventSink::bounded(8, || {});
+        let current = context();
+        let generation = sink.publish_live_contexts(0, &[current])?;
+        let provider = ProviderInstanceId::FIRST;
+        let broker = sink.native_broker();
+        let owner = broker.register_owner(provider)?;
+        let scope = current.resolved.scope;
+        let source = SourceRef {
+            session: scope.session,
+            provider: Some(provider),
+            source: SourceId::FIRST,
+        };
+        sink.register_live_source(generation, source)?;
+        let metadata = LiveMetadata {
+            schema: LIVE_VERSION,
+            source,
+            source_seq: SourceSequence::FIRST,
+            scope,
+            matching: ScopeMatch::Focus,
+            observed_at: broker.now(),
+            enqueued_at: broker.now(),
+            causal: None,
+            target: None,
+            revision: None,
+            text_revision: None,
+            sensitivity: Sensitivity::Ordinary,
+        };
+        owner.suppress_reader_console_echo(generation, metadata)?;
+        assert_eq!(sink.suppressed_reader_console_echoes(), 1);
+        assert_eq!(sink.ingress_bytes().map(|value| value.0), Some(0));
+        assert_eq!(
+            owner.suppress_reader_console_echo(generation, metadata),
+            Err(ErrorCode::Stale)
+        );
+        let next = LiveMetadata {
+            source_seq: metadata.source_seq.checked_next().ok_or(ErrorCode::Fault)?,
+            ..metadata
+        };
+        let event = AccessibilityEvent::ConsoleText("synthetic console output".to_owned());
+        assert!(matches!(
+            sink.send_live(
+                LiveEnvelope::new(generation, next, event.clone())?,
+                &current.resolved,
+                None
+            ),
+            Admission::Accepted(_)
+        ));
+        let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+        assert_eq!(item.event, event);
+        assert_eq!(sink.live_source_gaps(), Some(0));
+        assert_eq!(sink.suppressed_reader_console_echoes(), 1);
         Ok(())
     }
 }
