@@ -5049,6 +5049,74 @@ fn the_address_bar_says_its_shortcut_and_the_page_its_name_on_return() {
     );
 }
 
+#[test]
+fn browser_address_typing_survives_delayed_focus_and_page_load() {
+    let (mut engine, _) = engine_on_a_page();
+    let mut document = page_document();
+    document.app = Some("msedge.exe".into());
+    engine.handle_focus_event(&document);
+    let ctrl_l = KeyEvent::new(
+        Key::Alpha('L'),
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::none()
+        },
+        true,
+    );
+    assert_eq!(engine.handle_key_event(&ctrl_l), KeyAction::PassThrough);
+    assert_eq!(
+        engine.handle_key_event(&key(Key::Alpha('H'))),
+        KeyAction::PassThrough
+    );
+    let mut address = FocusEvent::new(Role::Edit).with_name("Address and search bar");
+    address.app = Some("msedge.exe".into());
+    engine.handle_focus_event(&address);
+    let new_page = AomNode::new(0, Role::Document)
+        .with_name("New tab")
+        .with_children(vec![
+            AomNode::new(1, Role::Heading { level: 1 }).with_text("New heading")
+        ]);
+    engine.handle_document_loaded("New tab", VirtualBuffer::from_aom(&new_page));
+    assert_eq!(engine.app_mode, AppMode::NativeControl);
+    assert_eq!(
+        engine.handle_key_event(&key(Key::Alpha('L'))),
+        KeyAction::PassThrough
+    );
+    engine.handle_focus_event(&document);
+    assert_eq!(engine.app_mode, AppMode::VirtualBuffer);
+    assert_eq!(
+        engine.handle_key_event(&key(Key::Alpha('H'))),
+        KeyAction::Consume
+    );
+}
+
+#[test]
+fn background_live_region_refresh_cannot_announce_a_new_document() {
+    let (mut engine, speech) = engine_on_a_page();
+    speech.take();
+    let mut other = AomNode::new(0, Role::Document).with_name("Board window");
+    other
+        .attributes
+        .insert(crate::aom::REFRESH_ONLY_ATTR.into(), "true".into());
+    let live = LiveRegionEvent::new("Knight C5", Politeness::Assertive);
+    engine.handle_live_region_event(&live);
+    assert!(engine
+        .handle_document_loaded("Board window", VirtualBuffer::from_aom(&other))
+        .is_none());
+    assert_eq!(engine.cursor.buffer.document_title(), Some("Web Menus"));
+    assert_eq!(speech.take(), vec!["Knight C5".to_owned()]);
+    // A later refresh is not a focus event, even outside the document.
+    let address = FocusEvent::new(Role::Edit).with_name("Address and search bar");
+    engine.handle_focus_event(&address);
+    let mut held = AomNode::new(0, Role::Document).with_name("Web Menus");
+    held.attributes
+        .insert(crate::aom::REFRESH_ONLY_ATTR.into(), "true".into());
+    assert!(engine
+        .handle_document_loaded("Web Menus", VirtualBuffer::from_aom(&held))
+        .is_none());
+    assert_eq!(engine.app_mode, AppMode::NativeControl);
+}
+
 /// Ctrl+Tab from a new tab's address bar back to a page (JAWS on the dev box, 2026-10-17):
 /// "Web Menus document | Web Menus - Google Chrome".
 #[test]

@@ -23,3 +23,16 @@ offline status, third-party binary provenance and failure containment
 remain distinct acceptance items, not implied by a stock PCM pass.
 Do not record or share real private content. Manual tests may uncover
 defects; this is beta acceptance, not final production certification.
+
+### Owner feedback on cd47f705 (2026-12-03)
+Real Parallels natural speech reported working and much better than stock
+speech, with slight audible artifacts compared with Windows voice preview.
+Exact voice identity and offline playback have not been independently
+verified. Two regressions: Edge address bar consumes typing as web quick
+keys; chess move announcement can contain unrelated application title and
+repeated number. Treat these as input ownership and speech correctness
+release gates. Browser shortcuts must pass immediately, including before
+focus notification, and background page refreshes must not initiate page
+loads/summary speech. Regression tests use synthetic document and chess move
+text; no private app source or data is included in public repository.
+The specific observed prefix is not yet traced to a particular event.

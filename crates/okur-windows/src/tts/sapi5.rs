@@ -419,16 +419,18 @@ fn natural_voice_rank(name: &str, kind: &str) -> Option<u8> {
         return None;
     }
     let name = name.to_ascii_lowercase();
-    // Prefer familiar English Narrator voices for this English-language beta.
-    // A different installed local voice remains a valid candidate.
-    Some(if name.contains("jenny") {
+    // Prefer installed Ava HD for the current English-language beta,
+    // then familiar Narrator voices. All candidates still require a PCM probe.
+    Some(if name.contains("ava") && name.contains("hd") {
         0
-    } else if name.contains("aria") {
+    } else if name.contains("jenny") {
         1
-    } else if name.contains("guy") {
+    } else if name.contains("aria") {
         2
-    } else {
+    } else if name.contains("guy") {
         3
+    } else {
+        4
     })
 }
 
@@ -543,9 +545,13 @@ mod catalog_tests {
     #[test]
     fn natural_default_rejects_cloud_and_unknown_tokens() {
         use super::natural_voice_rank;
-        assert_eq!(natural_voice_rank("Jenny", "Narrator;Local"), Some(0));
-        assert_eq!(natural_voice_rank("Guy", "Narrator;Local"), Some(2));
-        assert_eq!(natural_voice_rank("Other", "Narrator;Local"), Some(3));
+        assert_eq!(
+            natural_voice_rank("Microsoft Ava Natural HD", "Narrator;Local"),
+            Some(0)
+        );
+        assert_eq!(natural_voice_rank("Jenny", "Narrator;Local"), Some(1));
+        assert_eq!(natural_voice_rank("Guy", "Narrator;Local"), Some(3));
+        assert_eq!(natural_voice_rank("Other", "Narrator;Local"), Some(4));
         assert_eq!(natural_voice_rank("Jenny", "Narrator;Local;Cloud"), None);
         assert_eq!(natural_voice_rank("Jenny", "Edge;Cloud"), None);
         assert_eq!(natural_voice_rank("Jenny", "Local"), None);

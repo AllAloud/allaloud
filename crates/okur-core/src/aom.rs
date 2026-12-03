@@ -252,6 +252,9 @@ pub const UNIQUE_ID_ATTR: &str = "ia2_unique_id";
 /// of the one held wherever the focus was, unless a reload was asked.
 pub const READ_AGAIN_ATTR: &str = "read_again";
 
+/// A background change capture, never a new focus or navigation event.
+pub const REFRESH_ONLY_ATTR: &str = "okur_refresh_only";
+
 /// Accessibility Object Model (AOM) node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AomNode {

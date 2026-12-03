@@ -451,8 +451,11 @@ fn deliver(
     }
     for converted in events {
         // The page after a live region change is captured off this thread.
-        if matches!(converted, AccessibilityEvent::LiveRegion(_)) {
-            let _ = pages.send(PageRequest::Refresh(ForegroundWindow::now()));
+        if matches!(converted, AccessibilityEvent::LiveRegion(_))
+            && page.is_some()
+            && event.region.is_some()
+        {
+            let _ = pages.send(PageRequest::Refresh(window));
         }
         deliver_one(event, converted, page, sender, pages);
     }
@@ -635,7 +638,7 @@ fn start_page_worker(
                         }
                     }
                     match crate::actions::capture_foreground_page() {
-                        Ok(root) => {
+                        Ok(mut root) => {
                             if !current() {
                                 tracing::debug!(
                                     "discarding full page capture after foreground changed"
@@ -646,6 +649,10 @@ fn start_page_worker(
                             let ms = started.elapsed().as_millis();
                             match request {
                                 PageRequest::Refresh(_) | PageRequest::Changes(_) => {
+                                    root.attributes.insert(
+                                        okur_core::aom::REFRESH_ONLY_ATTR.to_owned(),
+                                        "true".to_owned(),
+                                    );
                                     tracing::debug!(%title, ms, "page refreshed")
                                 }
                                 PageRequest::Refine(_)

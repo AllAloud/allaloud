@@ -203,6 +203,9 @@ pub struct ScreenReaderEngine {
     page_focus_is_field: bool,
     /// The last native focus outside menus, re-announced when menus close.
     last_native_focus: Option<FocusEvent>,
+    // A browser address shortcut is processed before its asynchronous focus.
+    // Page builds must not turn quick keys back on during this transition.
+    browser_address_input: bool,
     /// The page of the wizard in front, kept while the focus is on its buttons, which are
     /// the sheet's and on no page.
     wizard_page: Option<String>,
@@ -716,6 +719,7 @@ impl ScreenReaderEngine {
             web_application: None,
             page_focus_is_field: false,
             last_native_focus: None,
+            browser_address_input: false,
             wizard_page: None,
             last_selected: None,
             combo_items: Vec::new(),
@@ -1207,6 +1211,26 @@ impl ScreenReaderEngine {
         action
     }
 
+    /// Browser chrome is distinct from document editing (and from Electron
+    /// applications which happen to use Chromium). Use the actual application
+    /// identity rather than English accessibility labels.
+    fn chromium_browser(&self) -> bool {
+        matches!(
+            self.settings_place.0.as_deref(),
+            Some("msedge" | "chrome" | "chromium" | "brave" | "vivaldi")
+        )
+    }
+
+    fn browser_address_shortcut(&self, event: &KeyEvent) -> bool {
+        let m = event.modifiers;
+        self.chromium_browser()
+            && !m.insert
+            && !m.win
+            && !m.shift
+            && ((m.ctrl && !m.alt && matches!(event.key, Key::Alpha('L' | 'T')))
+                || (m.alt && !m.ctrl && event.key == Key::Alpha('D')))
+    }
+
     fn handle_key(&mut self, event: &KeyEvent) -> KeyAction {
         if event.key == Key::Alt {
             self.alt_held = event.is_down;
@@ -1242,6 +1266,60 @@ impl ScreenReaderEngine {
             if let Some(action) = self.describe_key(event) {
                 return action;
             }
+        }
+        // Address bar/new tab shortcuts are the browser's even if the
+        // focus notification has not reached us yet.
+        if self.viewer.is_none() && self.browser_address_shortcut(event) {
+            self.browser_address_input = true;
+            self.forms_delay_due = None;
+            self.speech.stop();
+            self.end_say_all();
+            self.pending_edit = None;
+            self.pending_text_read = None;
+            self.reload_asked = None;
+            return KeyAction::PassThrough;
+        }
+        // While focus is being transferred to browser chrome, don't consume
+        // printable or editing/navigation keys as virtual cursor commands.
+        // The next actual focus event establishes the normal mode again.
+        if self.browser_address_input
+            && self.viewer.is_none()
+            && self.app_mode == AppMode::VirtualBuffer
+            && !event.modifiers.insert
+            && !event.modifiers.win
+            && (!event.modifiers.alt || event.modifiers.ctrl)
+            && (event.text.is_some()
+                || matches!(
+                    event.key,
+                    Key::Alpha(_)
+                        | Key::Digit(_)
+                        | Key::Space
+                        | Key::Backspace
+                        | Key::Delete
+                        | Key::LeftArrow
+                        | Key::RightArrow
+                        | Key::UpArrow
+                        | Key::DownArrow
+                        | Key::Home
+                        | Key::End
+                        | Key::Tab
+                        | Key::Enter
+                        | Key::Escape
+                        | Key::Apostrophe
+                        | Key::Semicolon
+                        | Key::Comma
+                        | Key::Period
+                        | Key::Minus
+                        | Key::Equals
+                        | Key::Slash
+                        | Key::Backslash
+                        | Key::LeftBracket
+                        | Key::RightBracket
+                ))
+        {
+            self.speech.stop();
+            self.end_say_all();
+            return KeyAction::PassThrough;
         }
         // Typing echo's key names, before what the key does.
         self.echo_key_label(event);

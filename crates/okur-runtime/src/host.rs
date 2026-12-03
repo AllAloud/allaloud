@@ -824,19 +824,25 @@ pub async fn run(
                 let page = match &mut event {
                     Some(AccessibilityEvent::DocumentLoaded { title, root }) => {
                         // Even a new load of the same URL invalidates older asynchronous builds.
-                        document = document.wrapping_add(1);
                         let url = root.attributes.get("url").cloned();
                         // A page the platform read again, unloaded, is the held one's refresh
                         // wherever the focus is (okur_core::aom::READ_AGAIN_ATTR).
                         let read_again = root
                             .attributes
                             .contains_key(okur_core::aom::READ_AGAIN_ATTR);
+                        let refresh_only = root
+                            .attributes
+                            .contains_key(okur_core::aom::REFRESH_ONLY_ATTR);
                         give_way_to_keys();
                         let read = {
                             let eng = lock_engine(&engine_events);
                             guard_live(&event_fault, "page loaded", || {
                                 (
-                                    eng.is_refresh(title, url.as_deref(), read_again),
+                                    eng.is_refresh(
+                                        title,
+                                        url.as_deref(),
+                                        read_again || refresh_only,
+                                    ),
                                     eng.reading_marks(),
                                 )
                             })
@@ -844,6 +850,11 @@ pub async fn run(
                         let Some((refresh, marks)) = read else {
                             continue;
                         };
+                        if refresh_only && !refresh {
+                            tracing::debug!("background refresh does not match the held page");
+                            continue;
+                        }
+                        document = document.wrapping_add(1);
                         let mut root = std::mem::replace(
                             root,
                             okur_core::AomNode::new(0, okur_core::Role::Document),

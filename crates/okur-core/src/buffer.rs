@@ -1273,6 +1273,13 @@ impl VirtualBuffer {
             .is_some_and(|page| page.attributes.contains_key(crate::aom::READ_AGAIN_ATTR))
     }
 
+    /// A background capture may refresh the held document, but never open one.
+    pub fn refresh_only(&self) -> bool {
+        self.page
+            .as_deref()
+            .is_some_and(|page| page.attributes.contains_key(crate::aom::REFRESH_ONLY_ATTR))
+    }
+
     /// The page's address, when it has one.
     pub fn document_url(&self) -> Option<&str> {
         self.page

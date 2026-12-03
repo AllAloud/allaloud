@@ -264,6 +264,13 @@ impl ScreenReaderEngine {
         self.as_find_dialog_focus(&mut keyed);
         self.as_list_dialog_focus(&mut keyed);
         let focus = &keyed;
+        // The native omnibox focus remains authoritative while a page capture
+        // is installed in the background. A confirmed document focus restores
+        // ordinary quick navigation.
+        self.browser_address_input = self.chromium_browser()
+            && !focus.in_document
+            && (matches!(focus.role, Role::Edit | Role::ComboBox)
+                || (self.browser_address_input && focus.role == Role::ListItem));
         self.last_selected = None;
         // The field's text as an arrow onto it left it, for a platform that reads none with the
         // focus that follows.
@@ -488,10 +495,11 @@ impl ScreenReaderEngine {
             }
         }
 
-        let is_in_document = focus.in_document
-            || focus
-                .node_id
-                .is_some_and(|id| self.cursor.buffer.contains_node(id));
+        let is_in_document = !self.browser_address_input
+            && (focus.in_document
+                || focus
+                    .node_id
+                    .is_some_and(|id| self.cursor.buffer.contains_node(id)));
 
         if is_in_document {
             // A page's menu closed with the focus back in the page: a browser ends no menu

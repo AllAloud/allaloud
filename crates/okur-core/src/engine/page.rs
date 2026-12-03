@@ -100,8 +100,16 @@ impl ScreenReaderEngine {
     pub fn handle_page_refreshed(&mut self, title: &str, buffer: VirtualBuffer) {
         // After Ctrl+R or F5 the page comes back as a refresh: it is a new load, announced
         // and read [obs, 507/s1; live9, where the reload came as "page refreshed"].
-        let held = self.is_refresh(title, buffer.document_url(), buffer.read_again());
-        if self.reload_pending() && held {
+        let held = self.is_refresh(
+            title,
+            buffer.document_url(),
+            buffer.read_again() || buffer.refresh_only(),
+        );
+        if self.reload_pending()
+            && held
+            && !self.browser_address_input
+            && self.app_mode == AppMode::VirtualBuffer
+        {
             let _ = self.handle_document_loaded(title, buffer);
             return;
         }
@@ -134,10 +142,29 @@ impl ScreenReaderEngine {
         // on the page (WhatsApp's counts unread chats, "(8) WhatsApp"), and JAWS keeps its
         // place then (dev box, 2026-10-17).
         // After Ctrl+R or F5 the same page is loaded anew, and announced [obs, 507/s1].
+        if buffer.refresh_only()
+            && (!self.is_page_held(title, buffer.document_url())
+                || self.app_mode != AppMode::VirtualBuffer
+                || self.browser_address_input)
+        {
+            if self.is_page_held(title, buffer.document_url()) {
+                if let Some(old) = self.pending_page.replace(buffer) {
+                    crate::retire::retire(old);
+                }
+            } else {
+                crate::retire::retire(buffer);
+            }
+            return None;
+        }
         let reloaded = self.reload_pending();
         self.reload_asked = None;
         self.bind_live_page();
-        if self.is_refresh(title, buffer.document_url(), buffer.read_again()) && !reloaded {
+        if self.is_refresh(
+            title,
+            buffer.document_url(),
+            buffer.read_again() || buffer.refresh_only(),
+        ) && !reloaded
+        {
             // Applied once the events of this change are handled: several live regions can
             // change at once, and each is compared with the page before the change
             // [obs, 206/s2].
@@ -164,6 +191,12 @@ impl ScreenReaderEngine {
         self.live_streams.clear();
         let leaving = self.leaving_customizations();
         self.load_buffer(buffer);
+        // Background document loading is not a keyboard focus transition.
+        // Keep a browser address bar's input available, without starting Say All.
+        if self.browser_address_input {
+            self.app_mode = AppMode::NativeControl;
+            return None;
+        }
         self.app_mode = AppMode::VirtualBuffer;
         self.last_window_title = Some(title.to_owned());
         // With temporary customizations on the page before, Flexible Web asks whether to save
