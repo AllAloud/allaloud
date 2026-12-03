@@ -70,6 +70,8 @@ fn run() -> i32 {
     let mut action_attempted = false;
     let mut action_receipt = false;
     let mut action_observed = false;
+    let mut native_line_samples = 0usize;
+    let mut collapsed_samples = 0usize;
     let mut foreground_matches = 0;
     let mut foreground_unavailable = 0;
     let mut system_unavailable = 0;
@@ -162,9 +164,13 @@ fn run() -> i32 {
                     if let Some(raw) =
                         session.read_text(generation, okur_macos::text::MAX_TEXT_UNITS)
                     {
-                        if let Some(context) =
-                            okur_macos::text::context(raw.text, raw.start, raw.length)
-                        {
+                        if let Some(context) = okur_macos::text::context_with_line(
+                            raw.text, raw.start, raw.length, raw.line,
+                        ) {
+                            if context.selection.is_none() {
+                                collapsed_samples += 1;
+                                native_line_samples += usize::from(context.line.is_some());
+                            }
                             evidence.observe_caret(context.caret, context.selection);
                             evidence.observe_selected_text(&context.text, context.selection);
                             println!("{{\"event\":\"caret\",\"generation\":{},\"scalar_offset\":{},\"selection\":{}}}", generation, context.caret, context.selection.is_some());
@@ -181,6 +187,7 @@ fn run() -> i32 {
         session.wait(Duration::from_millis(120));
     }
     println!("{{\"event\":\"scope_diagnostics\",\"iterations\":{iterations},\"foreground_matches\":{foreground_matches},\"foreground_unavailable\":{foreground_unavailable},\"system_unavailable\":{system_unavailable},\"workspace_matches\":{workspace_matches},\"direct_window_available\":{direct_window_available},\"direct_focus_available\":{direct_focus_available},\"snapshot_failures\":{snapshot_failures}}}");
+    println!("{{\"event\":\"native_visual_line\",\"collapsed_samples\":{collapsed_samples},\"provider_line_samples\":{native_line_samples}}}");
     samples.sort_unstable();
     let maximum = samples.last().copied().unwrap_or_default();
     let n = samples.len();

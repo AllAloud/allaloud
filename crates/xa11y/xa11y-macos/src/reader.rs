@@ -3,6 +3,18 @@
 use super::*;
 use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
 
+extern "C" {
+    fn safe_reader_is_element(value: CFTypeRef) -> bool;
+    fn safe_reader_string_length(value: CFTypeRef) -> isize;
+    fn safe_ax_copy_parameterized_attribute_value(
+        element: AXUIElementRef,
+        attribute: CFStringRef,
+        parameter: CFTypeRef,
+        value: *mut CFTypeRef,
+    ) -> i32;
+    fn safe_reader_extract_range(value: CFTypeRef, range: *mut NativeRange) -> bool;
+}
+
 /// A partial, privacy-filtered focus snapshot. It does not contain editable field contents.
 #[derive(Clone, Debug)]
 pub struct ReaderFocus {
@@ -27,6 +39,9 @@ pub struct ReaderSession {
     previous_pid: i32,
     observer: Option<AXElement>,
     observer_source: Option<AXElement>,
+    observed_focus: Option<AXElement>,
+    focus_notifications: u8,
+    focus_retry_after: Option<Instant>,
     previous_focus: Option<AXElement>,
     previous_window: Option<AXElement>,
     focus_generation: u64,
@@ -35,7 +50,8 @@ pub struct ReaderSession {
 }
 
 fn object_attr(element: &AXElement, attribute: &str) -> Option<AXElement> {
-    ax_attr(element.as_ptr(), attribute).map(AXElement::from_owned)
+    let value = AXElement::from_owned(ax_attr(element.as_ptr(), attribute)?);
+    unsafe { safe_reader_is_element(value.as_ptr()) }.then_some(value)
 }
 
 fn same(a: Option<&AXElement>, b: Option<&AXElement>) -> bool {
@@ -85,6 +101,9 @@ impl ReaderSession {
             previous_pid: 0,
             observer: None,
             observer_source: None,
+            observed_focus: None,
+            focus_notifications: 0,
+            focus_retry_after: None,
             previous_focus: None,
             previous_window: None,
             focus_generation: 0,
@@ -134,12 +153,75 @@ impl ReaderSession {
             };
             registered |= status == AX_ERROR_SUCCESS;
         }
-        if registered {
+        // Even if application-level notifications are all unsupported,
+        // the focused element may support value/selection notifications.
+        // Preserve the observer if it can supply a run-loop source.
+        if registered || !observer.is_null() {
             let source = unsafe { safe_ax_observer_get_run_loop_source(observer.as_ptr()) };
             if !source.is_null() {
                 unsafe { safe_cf_run_loop_add_source(source) };
                 self.observer_source = Some(AXElement::from_borrowed(source));
                 self.observer = Some(observer);
+            }
+        }
+    }
+
+    /// Observe the current element only. One owner and at most three focused
+    /// subscriptions, replaced on focus change. Unsupported notifications use
+    /// the existing polling fallback; retry only after a bounded interval.
+    fn observe_focus(&mut self, focus: &AXElement) {
+        const NAMES: [&str; 3] = ["AXValueChanged", "AXSelectedTextChanged", "AXTitleChanged"];
+        if same(self.observed_focus.as_ref(), Some(focus))
+            && (self.focus_notifications != 0
+                || self
+                    .focus_retry_after
+                    .is_some_and(|deadline| Instant::now() < deadline))
+        {
+            return;
+        }
+        self.remove_focus_observer();
+        let Some(observer) = self.observer.as_ref() else {
+            return;
+        };
+        self.observed_focus = Some(focus.clone());
+        self.focus_retry_after = Some(Instant::now() + Duration::from_secs(2));
+        for (index, name) in NAMES.into_iter().enumerate() {
+            let notification = CFString::new(name);
+            let status = unsafe {
+                safe_ax_observer_add_notification(
+                    observer.as_ptr(),
+                    focus.as_ptr(),
+                    notification.as_concrete_TypeRef() as CFTypeRef,
+                    std::ptr::null_mut(),
+                )
+            };
+            if status == AX_ERROR_SUCCESS {
+                self.focus_notifications |= 1u8 << index;
+            }
+        }
+    }
+
+    fn remove_focus_observer(&mut self) {
+        let old = self.observed_focus.take();
+        let registered = std::mem::take(&mut self.focus_notifications);
+        self.focus_retry_after = None;
+        if let (Some(observer), Some(old)) = (self.observer.as_ref(), old) {
+            for (index, name) in ["AXValueChanged", "AXSelectedTextChanged", "AXTitleChanged"]
+                .into_iter()
+                .enumerate()
+            {
+                if registered & (1u8 << index) != 0 {
+                    let notification = CFString::new(name);
+                    // The element may have disappeared; removing the local
+                    // observer source on app switch/drop is still mandatory.
+                    let _ = unsafe {
+                        safe_ax_observer_remove_notification(
+                            observer.as_ptr(),
+                            old.as_ptr(),
+                            notification.as_concrete_TypeRef() as CFTypeRef,
+                        )
+                    };
+                }
             }
         }
     }
@@ -316,6 +398,7 @@ impl ReaderSession {
             self.previous_focus = None;
             self.previous_window = None;
             self.previous_pid = 0;
+            self.remove_focus_observer();
         }
         result
     }
@@ -338,6 +421,7 @@ impl ReaderSession {
         if unsafe { safe_ax_get_pid(ptr, &mut owner) } != AX_ERROR_SUCCESS || owner != pid {
             return None;
         }
+        self.observe_focus(&focus);
         let role_name = ax_string(ptr, "AXRole")?;
         let subrole = ax_string(ptr, "AXSubrole");
         let role = map_ax_role(&role_name, subrole.as_deref());
@@ -410,6 +494,8 @@ pub struct ReaderText {
     pub text: String,
     pub start: usize,
     pub length: usize,
+    /// Provider visual-line range, UTF-16 start and length. No inferred selection direction.
+    pub line: Option<(usize, usize)>,
 }
 
 #[repr(C)]
@@ -421,20 +507,105 @@ struct NativeRange {
 
 fn selected_range(element: &AXElement) -> Option<NativeRange> {
     let value = AXElement::from_owned(ax_attr(element.as_ptr(), "AXSelectedTextRange")?);
+    extract_range(&value)
+}
+
+fn extract_range(value: &AXElement) -> Option<NativeRange> {
     let mut range = NativeRange::default();
-    const AX_VALUE_CF_RANGE: i32 = 4;
-    let ok = unsafe {
-        safe_ax_value_get_value(
-            value.as_ptr(),
-            AX_VALUE_CF_RANGE,
-            (&mut range as *mut NativeRange).cast(),
+    let ok = unsafe { safe_reader_extract_range(value.as_ptr(), &mut range) };
+    (ok && range.location >= 0 && range.length >= 0).then_some(range)
+}
+
+fn parameterized(
+    element: &AXElement,
+    name: &str,
+    parameter: CFTypeRef,
+) -> std::result::Result<AXElement, i32> {
+    let name = CFString::new(name);
+    let mut value: CFTypeRef = std::ptr::null();
+    let status = unsafe {
+        safe_ax_copy_parameterized_attribute_value(
+            element.as_ptr(),
+            name.as_concrete_TypeRef() as CFTypeRef,
+            parameter,
+            &mut value,
         )
     };
-    (ok && range.location >= 0 && range.length >= 0).then_some(range)
+    let owned = AXElement::from_owned(value);
+    if status == AX_ERROR_SUCCESS && !owned.is_null() {
+        Ok(owned)
+    } else {
+        Err(if status == AX_ERROR_SUCCESS {
+            AX_ERROR_NO_VALUE
+        } else {
+            status
+        })
+    }
+}
+
+fn bounded_string(value: &AXElement, count: usize) -> Option<String> {
+    // Inspect UTF-16 length before allocating the Rust copy. A native provider
+    // can still return an unexpectedly large IPC result; this caps our copy.
+    if usize::try_from(unsafe { safe_reader_string_length(value.as_ptr()) }).ok()? != count {
+        return None;
+    }
+    let string = unsafe { CFString::wrap_under_get_rule(value.as_ptr() as *const _) }.to_string();
+    (string.encode_utf16().count() == count).then_some(string)
+}
+
+fn read_bounded_text(focus: &AXElement, count: usize) -> Option<String> {
+    if count == 0 {
+        return Some(String::new());
+    }
+    let range = AXElement::from_owned(unsafe {
+        safe_ax_value_create_cf_range(0, isize::try_from(count).ok()?)
+    });
+    if range.is_null() {
+        return None;
+    }
+    match parameterized(focus, "AXStringForRange", range.as_ptr()) {
+        Ok(value) => bounded_string(&value, count),
+        // Only missing/unsupported parameterized API permits fallback, never
+        // transient errors or denied permission. Caller already bounds count.
+        Err(AX_ERROR_ATTRIBUTE_UNSUPPORTED | AX_ERROR_NO_VALUE | -25213) => {
+            let value = AXElement::from_owned(ax_attr(focus.as_ptr(), "AXValue")?);
+            bounded_string(&value, count)
+        }
+        Err(_) => None,
+    }
+}
+
+fn visual_line(focus: &AXElement, caret: usize, count: usize) -> Option<(usize, usize)> {
+    let index = CFNumber::from(i64::try_from(caret).ok()?);
+    let line = parameterized(
+        focus,
+        "AXLineForIndex",
+        index.as_concrete_TypeRef() as CFTypeRef,
+    )
+    .ok()?;
+    let mut number = 0i64;
+    if unsafe {
+        safe_cf_get_type_id(line.as_ptr()) != safe_cf_number_get_type_id()
+            || !safe_cf_number_get_value(
+                line.as_ptr(),
+                CF_NUMBER_SINT64,
+                (&mut number as *mut i64).cast(),
+            )
+    } || number < 0
+    {
+        return None;
+    }
+    let value = parameterized(focus, "AXRangeForLine", line.as_ptr()).ok()?;
+    let range = extract_range(&value)?;
+    let start = usize::try_from(range.location).ok()?;
+    let len = usize::try_from(range.length).ok()?;
+    let end = start.checked_add(len)?;
+    (start <= caret && caret <= end && end <= count).then_some((start, len))
 }
 
 impl ReaderSession {
     fn remove_observer(&mut self) {
+        self.remove_focus_observer();
         if let Some(source) = self.observer_source.take() {
             unsafe { safe_cf_run_loop_remove_source(source.as_ptr()) };
         }
@@ -528,11 +699,18 @@ impl ReaderSession {
         if end > count {
             return None;
         }
-        let text = ax_string(focus.as_ptr(), "AXValue")?;
-        if text.encode_utf16().count() != count {
+        let text = read_bounded_text(&focus, count)?;
+        let line = if before.length == 0 {
+            visual_line(&focus, usize::try_from(before.location).ok()?, count)
+        } else {
+            None
+        };
+        let after = selected_range(&focus)?;
+        // Recheck length; this detects size-changing mutations, not an atomic
+        // revision or all equal-length edits. C3/C5 own revision semantics.
+        if usize::try_from(ax_number_i64(focus.as_ptr(), "AXNumberOfCharacters")?).ok()? != count {
             return None;
         }
-        let after = selected_range(&focus)?;
         let (now_pid, now_app) = self.focused_application()?;
         if now_pid != pid {
             return None;
@@ -553,6 +731,7 @@ impl ReaderSession {
             text,
             start,
             length,
+            line,
         })
     }
 }
@@ -598,6 +777,9 @@ fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>>
         return Some(Vec::new());
     }
     let owned = AXElement::from_owned(array as CFTypeRef);
+    if unsafe { safe_cf_get_type_id(array) != safe_cf_array_get_type_id() } {
+        return None;
+    }
     let count = usize::try_from(unsafe { safe_cf_array_get_count(array) }).ok()?;
     if count > limit {
         return None;
@@ -605,7 +787,7 @@ fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>>
     let children = (0..count)
         .map(|index| {
             let child = unsafe { safe_cf_array_get_value(array, isize::try_from(index).ok()?) };
-            (!child.is_null()).then(|| AXElement::from_borrowed(child))
+            unsafe { safe_reader_is_element(child) }.then(|| AXElement::from_borrowed(child))
         })
         .collect();
     drop(owned);

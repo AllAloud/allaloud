@@ -35,7 +35,9 @@ impl TapPolicy {
             self.consumed &= !mask;
             return consumed;
         }
-        if repeat {
+        if repeat || consumed {
+            // The first accepted down owns its pair until up or explicit
+            // secure/disabled transition. A duplicate down never redispatches.
             return consumed;
         }
         let accepted = dispatch();
@@ -66,6 +68,15 @@ mod tests {
         assert!(p.handle(48, false, false, || panic!("up must not dispatch")));
         assert!(!p.handle(48, false, false, || panic!("second up")));
     }
+    #[test]
+    fn duplicate_down_preserves_original_pair() {
+        let mut p = TapPolicy::default();
+        assert!(p.handle(48, true, false, || true));
+        assert!(p.handle(48, true, false, || panic!("duplicate down")));
+        assert!(p.handle(48, false, false, || panic!("up")));
+        assert!(!p.handle(48, false, false, || panic!("duplicate up")));
+    }
+
     #[test]
     fn ordinary_typing_never_dispatches_and_passive_never_consumes() {
         let mut p = TapPolicy::default();

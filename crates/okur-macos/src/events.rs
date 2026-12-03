@@ -96,7 +96,11 @@ impl EventSource for MacEvents {
                     {
                         session
                             .read_text(generation, crate::text::MAX_TEXT_UNITS)
-                            .and_then(|raw| crate::text::context(raw.text, raw.start, raw.length))
+                            .and_then(|raw| {
+                                crate::text::context_with_line(
+                                    raw.text, raw.start, raw.length, raw.line,
+                                )
+                            })
                     } else {
                         None
                     };
@@ -117,7 +121,10 @@ impl EventSource for MacEvents {
                     let changed =
                         last.as_ref() != Some(&current) || (text.is_some() != (old_epoch != 0));
                     if changed && text.is_some() {
-                        next_epoch = next_epoch.wrapping_add(1).max(1);
+                        let Some(next) = next_epoch.checked_add(1) else {
+                            break;
+                        };
+                        next_epoch = next;
                         text_epoch = next_epoch;
                     }
                     if changed {
