@@ -95,6 +95,21 @@ jobs:
             77) echo "BLOCKED: fixture probe lacks Accessibility permission." ;;
             *) cat diagnostics/macos-fixture-stderr.txt; exit "$status" ;;
           esac
+      - name: Synthetic AX provider restart and stale lease recovery
+        if: always() && steps.package.outcome == 'success'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          bash tests/macos/run-recovery-scenario.sh dist/allaloud-macos-arm64 > diagnostics/macos-recovery.jsonl 2> diagnostics/macos-recovery-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-recovery.jsonl
+          cat diagnostics/macos-recovery-stderr.txt
+          case "$status" in
+            0) ;;
+            77) echo 'BLOCKED: provider restart probe lacks Accessibility permission' ;;
+            *) exit "$status" ;;
+          esac
       - name: Native listen-only tap lifecycle smoke
         if: always() && steps.package.outcome == 'success'
         run: |

@@ -15,6 +15,14 @@ fn run() -> i32 {
     use xa11y_macos::{ReaderSession, ReaderTextError};
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("--fixture-recovery") {
+        let pid = args.next().and_then(|value| value.parse::<i32>().ok());
+        let directory = args.next().map(std::path::PathBuf::from);
+        return match (pid, directory, args.next()) {
+            (Some(pid), Some(directory), None) if pid > 0 => fixture_recovery(pid, &directory),
+            _ => 2,
+        };
+    }
     if command.as_deref() == Some("--tap-smoke") {
         return if args.next().is_none() {
             okur_macos::lab_tap_smoke()
@@ -42,7 +50,7 @@ fn run() -> i32 {
         return if granted { 0 } else { 77 };
     }
     if command.as_deref() != Some("--fixture-pid") {
-        eprintln!("Usage: macos-lab --preflight | --tap-smoke | --speech-smoke | --speech-controls | --fixture-pid PID [--require-scenario] (synthetic fixture only)");
+        eprintln!("Usage: macos-lab --preflight | --tap-smoke | --speech-smoke | --speech-controls | --fixture-recovery PID DIR | --fixture-pid PID [--require-scenario] (synthetic fixture only)");
         return 2;
     }
     let Some(pid) = args
@@ -404,6 +412,101 @@ fn speech_smoke() -> i32 {
     let passed = matches!(run, Ok(true));
     println!("{{\"event\":\"speech_acceptance\",\"passed\":{passed},\"audible_verified\":false}}");
     if passed {
+        0
+    } else {
+        1
+    }
+}
+
+// Explicit synthetic provider lifecycle probe. The harness creates the private
+// handshake directory and launches both instances. No user application actions.
+#[cfg(target_os = "macos")]
+fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
+    use std::time::{Duration, Instant};
+    use xa11y_macos::ReaderSession;
+
+    if !directory.is_dir() || !okur_macos::lab_fixture_allowed(first_pid) {
+        return 2;
+    }
+    if !xa11y_macos::reader_accessibility_trusted() {
+        println!(r#"{{"status":"permission-blocked","permission":"accessibility"}}"#);
+        return 77;
+    }
+    let Ok(mut session) = ReaderSession::new() else {
+        return 1;
+    };
+    let start = Instant::now();
+    let first = loop {
+        if start.elapsed() >= Duration::from_secs(8) {
+            return 1;
+        }
+        if okur_macos::lab_fixture_allowed(first_pid) {
+            if let Some(sample) = session.snapshot_for_pid(first_pid) {
+                if sample.element.role == xa11y_core::Role::Button
+                    && session.focus_is_current(sample.focus_generation, sample.window_generation)
+                    && session.read_window(sample.window_generation).is_some()
+                {
+                    break sample;
+                }
+            }
+        }
+        session.wait(Duration::from_millis(80));
+    };
+    println!(r#"{{"event":"recovery_first_lease","passed":true}}"#);
+    if std::fs::write(directory.join("exit-first"), b"observed").is_err() {
+        return 1;
+    }
+    let lost_start = Instant::now();
+    while okur_macos::lab_fixture_allowed(first_pid) {
+        if lost_start.elapsed() >= Duration::from_secs(8) {
+            return 1;
+        }
+        session.wait(Duration::from_millis(80));
+    }
+    // Scoped read explicitly refuses a missing or unrelated PID.
+    let retired = session.snapshot_for_pid(first_pid).is_none()
+        && !session.focus_is_current(first.focus_generation, first.window_generation)
+        && session.read_window(first.window_generation).is_none();
+    println!(
+        "{{\"event\":\"recovery_old_lease_retired\",\"passed\":{retired},\"elapsed_ms\":{}}}",
+        lost_start.elapsed().as_millis()
+    );
+    if !retired || std::fs::write(directory.join("first-lost"), b"observed").is_err() {
+        return 1;
+    }
+    let recover_start = Instant::now();
+    let recovered = loop {
+        if recover_start.elapsed() >= Duration::from_secs(12) {
+            break false;
+        }
+        if let Ok(value) = std::fs::read_to_string(directory.join("second-ready")) {
+            if let Ok(pid) = value.trim().parse::<i32>() {
+                if pid > 0 && pid != first_pid && okur_macos::lab_fixture_allowed(pid) {
+                    if let Some(sample) = session.snapshot_for_pid(pid) {
+                        if sample.element.role == xa11y_core::Role::Button
+                            && sample.focus_generation > first.focus_generation
+                            && sample.window_generation > first.window_generation
+                            && session
+                                .focus_is_current(sample.focus_generation, sample.window_generation)
+                            && !session
+                                .focus_is_current(first.focus_generation, first.window_generation)
+                            && session.read_window(first.window_generation).is_none()
+                            && session.read_window(sample.window_generation).is_some()
+                        {
+                            break true;
+                        }
+                    }
+                }
+            }
+        }
+        session.wait(Duration::from_millis(80));
+    };
+    println!(
+        "{{\"event\":\"recovery_new_lease\",\"passed\":{recovered},\"elapsed_ms\":{}}}",
+        recover_start.elapsed().as_millis()
+    );
+    println!(r#"{{"event":"provider_restart","passed":{recovered}}}"#);
+    if recovered {
         0
     } else {
         1

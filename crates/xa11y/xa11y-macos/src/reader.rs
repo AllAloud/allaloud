@@ -300,7 +300,10 @@ impl ReaderSession {
     /// Lab-only structural diagnostics for a caller-authorized synthetic fixture.
     /// No text, names, window titles, tree dumps, or activation is performed.
     pub fn application_focus_available(&self, pid: i32) -> (bool, bool) {
-        if pid <= 0 {
+        if !reader_accessibility_trusted()
+            || !crate::reader_application_matches(pid, &["org.allaloud.validation"])
+            || self.focused_pid() != Some(pid)
+        {
             return (false, false);
         }
         let app = AXElement::from_owned(unsafe { safe_ax_create_application(pid) });
@@ -422,13 +425,29 @@ impl ReaderSession {
     }
 
     fn snapshot_scoped(&mut self, expected_pid: Option<i32>) -> Option<ReaderFocus> {
-        let result = self.acquire_snapshot(expected_pid);
+        let result = if expected_pid.is_some_and(|pid| {
+            !crate::reader_application_matches(pid, &["org.allaloud.validation"])
+        }) {
+            None
+        } else {
+            self.acquire_snapshot(expected_pid)
+        };
         if result.is_none() {
             // Failed or conflicting samples retire old focus/window leases.
             self.previous_focus = None;
             self.previous_window = None;
             self.previous_pid = 0;
-            self.remove_focus_observer();
+            // Do not issue more notification-removal IPC to a provider whose
+            // snapshot just failed. Retire the local source and all leases.
+            // Keep a bounded backoff for the same PID, but allow a new PID
+            // to establish its own observer immediately.
+            if self.observer.is_some() {
+                self.observer_retry_after = Some(Instant::now() + Duration::from_secs(2));
+            }
+            self.observed_focus = None;
+            self.focus_notifications = 0;
+            self.focus_retry_after = None;
+            self.release_observer();
         }
         result
     }

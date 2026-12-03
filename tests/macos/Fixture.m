@@ -62,6 +62,23 @@
             return;
         }
     }
+    NSUInteger recoveryIndex = [arguments indexOfObject:@"--recovery-exit-file"];
+    if (recoveryIndex != NSNotFound && recoveryIndex + 1 < arguments.count) {
+        NSString *signal = arguments[recoveryIndex + 1];
+        // The fixture exits itself; the harness never terminates another app.
+        [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+            if ([[NSFileManager defaultManager] fileExistsAtPath:signal]) {
+                [timer invalidate];
+                [NSApp terminate:nil];
+            }
+        }];
+    }
+    if ([arguments containsObject:@"--recovery-fixture"]) {
+        [NSTimer scheduledTimerWithTimeInterval:20.0 repeats:NO block:^(NSTimer *timer) {
+            (void)timer;
+            [NSApp terminate:nil];
+        }];
+    }
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--scenario"]) {
         // Only change this synthetic app's own controls; never steal focus back.
         __block NSUInteger step = 0;

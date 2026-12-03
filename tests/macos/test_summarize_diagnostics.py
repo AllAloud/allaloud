@@ -63,6 +63,18 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(result["Objective-C pause/resume/cancellation"], "PASS")
             self.assertEqual(result["Rust pause/resume/cancellation"], "PASS")
 
+    def test_restart_requires_independent_old_and_new_lease_evidence(self):
+        rows = [{"event": "provider_restart", "passed": True}]
+        self.assertEqual(summary.recovery_status(rows), "FAIL")
+        rows.extend({"event": event, "passed": True} for event in (
+            "recovery_first_lease", "recovery_old_lease_retired",
+            "recovery_process_exit", "recovery_new_lease"
+        ))
+        self.assertEqual(summary.recovery_status(rows), "PASS")
+        rows[-2]["passed"] = False
+        self.assertEqual(summary.recovery_status(rows), "FAIL")
+        self.assertEqual(summary.recovery_status(None), "NOT RUN")
+
     def test_report_never_promotes_physical_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

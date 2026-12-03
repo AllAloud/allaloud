@@ -47,3 +47,7 @@
 
 - [x] W0 named voice selection, Unicode and scoped checkbox action qualification on Apple Silicon: run 47176779195 at 2458aad181696e5bbe623c883cf4b5651da0a591; actual diagnostic artifact inspected. This is a native synthetic gate only.
 - [x] W0 follow-up native synthetic gate: parameterized text, AppKit wrapped-line oracle, oversized-document refusal and bounded fragment, stale focus lease rejection, native pause/resume, rapid cancellation and development bundle PASS at f451f592c433c978bd86662f39930ff32d560205 (run 47186205262; diagnostic artifact inspected). Observer retirement implementation is present; independent provider restart/removal failure injection remains NOT RUN. Physical acceptance remains open.
+
+
+- [x] W0 follow-up: native diagnostic classifier and CLI/AX probe resource measurements PASS at 0cacd5273e039cf6b5d448d59828d405cbec1955 (run 47188618442; actual diagnostics inspected). Not full-reader CPU, acoustic or physical acceptance.
+- [ ] W0 recovery: native distinct-PID fixture restart, old lease retirement and new acquisition in one owner session. CI qualification pending; real provider stalls, TCC revocation and physical recovery remain separate.

@@ -71,7 +71,7 @@ Stable bundle/TCC/installation, supported OS version, native action identity and
 
 This matrix is an engineering readiness assessment, not a claim of daily-use
 compatibility. The strongest permission-gated native behavioral artifact
-currently available is f451f592 (47186205262). The source is not promoted merely
+currently available is 0cacd527 (47188618442). The source is not promoted merely
 because it builds. No evidence here warrants importing GPL code or changing
 the project license; full product feasibility remains open.
 
@@ -153,3 +153,46 @@ diagnostic artifact 15764544162 independently inspected.
 
 The qualified build is experimental. Physical acceptance and D0 coordination
 remain open; retain the existing default speech backend and do not archive.
+
+
+## Provider restart follow-up
+
+Added a native CI-only recovery harness for two independently launched,
+self-terminating synthetic AppKit instances. A single ReaderSession must
+observe the original focused button and window, reject its old leases
+after termination, and observe distinct, strictly newer generations in
+the replacement instance. Both sides of the transition have separate
+bounded observation windows; no external application is terminated or
+activated by the reader. Failed snapshots now retire the local observer
+source without extra notification-removal IPC to a potentially stalled
+provider; same-PID observer retries retain the two-second backoff.
+Fixture-only scoped queries also verify the fixture bundle and foreground
+before acquisition. Evidence classification requires all three lease
+observations and an independent check that the original fixture PID has
+exited before the replacement is launched. Native CI qualification pending. This tests a distinct-PID
+restart, not PID reuse, forced provider hangs, permission revocation,
+or real application recovery. Physical acceptance remains open.
+
+
+## Follow-up diagnostic and resource qualification
+
+Run 47188618442 passed all native ARM64 CI stages at exact source
+0cacd5273e039cf6b5d448d59828d405cbec1955. Package artifact 15767296964;
+diagnostic artifact 15768510371. Actual machine-readable evidence reports
+all ten synthetic capability rows PASS and physical acceptance NOT RUN.
+The new permission-independent unit-test gate passed. Resource measurements
+are for the respective processes only (not the live reader):
+
+- CLI help: 20 ms wall time, peak resident set 5,341,184 bytes (5.09 MiB).
+- AX fixture probe: 18.10 s wall, 0.10 s user + 0.11 s system CPU
+  (about 1.16% average of one CPU), peak RSS 6,619,136 bytes (6.31 MiB).
+- First observed focus 85 ms from probe loop start.
+- AX snapshots: 123 successes, one failed sample out of 124 iterations;
+  p50 1.259 ms, p95 6.211 ms, p99 38.084 ms, max 66.085 ms.
+- Text: 61 successful acquisitions, p50 1.142 ms, p95 3.097 ms;
+  13 rejected reads recorded separately. No full-reader or acoustic latency
+  conclusion inferred.
+
+These are repeatable hosted synthetic measurements, not hardware-user
+acceptance. The subsequent provider-restart change requires its own
+native CI run.

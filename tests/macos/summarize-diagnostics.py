@@ -84,6 +84,16 @@ def controls_status(rows):
     )) else "FAIL"
 
 
+def recovery_status(rows):
+    status = event_status(rows, "provider_restart")
+    if status != "PASS":
+        return status
+    return "PASS" if all(event_status(rows, event) == "PASS" for event in (
+        "recovery_first_lease", "recovery_old_lease_retired",
+        "recovery_process_exit", "recovery_new_lease"
+    )) else "FAIL"
+
+
 def summarize(directory):
     fixture = records(directory / "macos-fixture.jsonl")
     tap = records(directory / "macos-tap.jsonl")
@@ -94,6 +104,9 @@ def summarize(directory):
             fixture, "large_document", "bounded_fragment_status"
         ),
         "Listen-only tap lifecycle": tap_status(tap),
+        "Synthetic provider restart and stale lease recovery": recovery_status(
+            records(directory / "macos-recovery.jsonl")
+        ),
     }
     for backend, prefix in (("Objective-C", "macos"), ("Rust", "macos-rust")):
         speech = records(directory / f"{prefix}-speech.jsonl")
