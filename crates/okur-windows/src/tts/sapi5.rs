@@ -384,6 +384,54 @@ pub(super) fn installed_voices() -> Option<Vec<VoiceInfo>> {
     )
 }
 
+/// The beta launcher probes only explicitly local Narrator tokens. The
+/// metadata is a provider assertion, not a security or offline guarantee.
+pub fn preferred_natural_voice() -> Option<VoiceInfo> {
+    let _apartment = crate::com::Mta::enter().ok()?;
+    let candidates = voice_tokens().into_iter().filter_map(|(id, name, token)| {
+        if id.is_empty() || name.is_empty() {
+            return None;
+        }
+        let kind = natural_voice_type(&token)?;
+        let rank = natural_voice_rank(&name, &kind)?;
+        Some((
+            rank,
+            name.to_lowercase(),
+            id.clone(),
+            VoiceInfo {
+                id,
+                name,
+                language: None,
+            },
+        ))
+    });
+    candidates
+        .min_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)))
+        .map(|(_, _, _, voice)| voice)
+}
+
+fn natural_voice_rank(name: &str, kind: &str) -> Option<u8> {
+    let has = |word: &str| {
+        kind.split(';')
+            .any(|part| part.trim().eq_ignore_ascii_case(word))
+    };
+    if !has("Narrator") || !has("Local") || has("Cloud") {
+        return None;
+    }
+    let name = name.to_ascii_lowercase();
+    // Prefer familiar English Narrator voices for this English-language beta.
+    // A different installed local voice remains a valid candidate.
+    Some(if name.contains("jenny") {
+        0
+    } else if name.contains("aria") {
+        1
+    } else if name.contains("guy") {
+        2
+    } else {
+        3
+    })
+}
+
 /// Optional metadata exposed by NaturalVoiceSAPIAdapter's public SAPI tokens.
 /// This is a provider assertion, not proof that the installed engine is offline.
 fn natural_voice_type(token: &windows::Win32::Media::Speech::ISpObjectToken) -> Option<String> {
@@ -492,6 +540,18 @@ fn pitched_xml(text: &str, pitch: i32) -> String {
 #[cfg(test)]
 mod catalog_tests {
     use super::catalog_name;
+    #[test]
+    fn natural_default_rejects_cloud_and_unknown_tokens() {
+        use super::natural_voice_rank;
+        assert_eq!(natural_voice_rank("Jenny", "Narrator;Local"), Some(0));
+        assert_eq!(natural_voice_rank("Guy", "Narrator;Local"), Some(2));
+        assert_eq!(natural_voice_rank("Other", "Narrator;Local"), Some(3));
+        assert_eq!(natural_voice_rank("Jenny", "Narrator;Local;Cloud"), None);
+        assert_eq!(natural_voice_rank("Jenny", "Edge;Cloud"), None);
+        assert_eq!(natural_voice_rank("Jenny", "Local"), None);
+        assert_eq!(natural_voice_rank("Jenny", ""), None);
+    }
+
     #[test]
     fn natural_voice_labels_distinguish_local_cloud_and_unknown() {
         assert_eq!(
