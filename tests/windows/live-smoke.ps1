@@ -67,6 +67,30 @@ function Invoke-Lab {
         throw "Lab failed: $args"
     }
 }
+# Probe a provider in a bounded child process without allocating a console window.
+# A redirected Start-Process without this isolation displaced the target on both architectures.
+function Invoke-LabProbe([string[]]$Arguments,[string]$Output,[string]$ErrorOutput,[int]$TimeoutMs=10000) {
+    $info=[Diagnostics.ProcessStartInfo]::new()
+    $info.FileName=$lab
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.RedirectStandardOutput=$true
+    $info.RedirectStandardError=$true
+    foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
+    $process=[Diagnostics.Process]::Start($info)
+    try {
+        $stdout=$process.StandardOutput.ReadToEndAsync()
+        $stderr=$process.StandardError.ReadToEndAsync()
+        $finished=$process.WaitForExit($TimeoutMs)
+        if (!$finished) {
+            $process.Kill($true)
+            if (!$process.WaitForExit(3000)) {throw 'Provider diagnostic process could not be stopped'}
+        }
+        [IO.File]::WriteAllText($Output,$stdout.GetAwaiter().GetResult())
+        [IO.File]::WriteAllText($ErrorOutput,$stderr.GetAwaiter().GetResult())
+        return @{timed_out=!$finished; exit_code=$process.ExitCode}
+    } finally {$process.Dispose()}
+}
 function Read-Speech {
     if (Test-Path $log) {
         foreach ($line in Get-Content $log) {
@@ -91,7 +115,7 @@ function Start-TestFixture([string]$Script,[string]$Suffix='fixture',[string]$Ti
     $argsForFixture = @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $path + '"'),'-Journal',('"' + $journal + '"'))
     if ($Title) { $argsForFixture += @('-Title',('"' + $Title + '"')) }
     $argsForFixture += $Extra
-    $process = Start-Process $fixtureShell -ArgumentList $argsForFixture -PassThru -RedirectStandardOutput (Join-Path $diag "$Suffix-stdout.txt") -RedirectStandardError (Join-Path $diag "$Suffix-stderr.txt")
+    $process = Start-Process $fixtureShell -ArgumentList $argsForFixture -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $diag "$Suffix-stdout.txt") -RedirectStandardError (Join-Path $diag "$Suffix-stderr.txt")
     [void](Write-LabProcessArchitecture "fixture-$Suffix" $process.Id (Join-Path $diag 'process-architecture.jsonl'))
     return $process
 }
@@ -201,7 +225,7 @@ function Start-LabReader([string]$Layout='desktop',[string]$Name='reader-startup
     if ($Suite -in @('Chrome','Edge')) { $readerArgs += @('--set','web_verbosity=medium') }
     if ($Suite -in @('ChromeLandmarks','EdgeLandmarks')) { $readerArgs += @('--set','web_verbosity=high') }
     New-Item -ItemType Directory -Force $readerTraceDirectory | Out-Null
-    $script:readerProcess = Start-Process $reader -ArgumentList $readerArgs -PassThru -RedirectStandardOutput (Join-Path $readerTraceDirectory "$Name-stdout.txt") -RedirectStandardError (Join-Path $readerTraceDirectory "$Name-stderr.txt")
+    $script:readerProcess = Start-Process $reader -ArgumentList $readerArgs -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $readerTraceDirectory "$Name-stdout.txt") -RedirectStandardError (Join-Path $readerTraceDirectory "$Name-stderr.txt")
     $native = Write-LabProcessArchitecture 'reader' $readerProcess.Id (Join-Path $diag 'process-architecture.jsonl')
     try {
         Wait-Condition {
@@ -331,33 +355,47 @@ try {
         $profile=Join-Path $settings 'firefox-profile'
         New-Item -ItemType Directory -Force $profile | Out-Null
         # Isolated disposable profile; no persistent/global accessibility configuration.
-        'user_pref("accessibility.force_disabled", 0);' | Set-Content -Encoding ascii (Join-Path $profile 'user.js')
+        @('user_pref("accessibility.force_disabled", 0);',
+          'user_pref("browser.aboutwelcome.enabled", false);',
+          'user_pref("browser.shell.checkDefaultBrowser", false);',
+          'user_pref("browser.startup.homepage_override.mstone", "ignore");') |
+            Set-Content -Encoding ascii (Join-Path $profile 'user.js')
         $html=Join-Path $diag 'firefox-fixture.html'
-        '<!doctype html><html lang="en"><title>AllAloud Firefox CI</title><h1>Firefox synthetic heading</h1><label>Firefox synthetic edit<input autofocus oninput="document.title=&quot;AllAloud Firefox CI typed &quot;+this.value"></label><button>Firefox synthetic button</button></html>' | Set-Content -Encoding utf8 $html
+        '<!doctype html><html lang="en"><title>AllAloud Firefox CI</title><h1>Firefox synthetic heading</h1><label>Firefox synthetic edit<input id="fixtureEdit" autofocus oninput="document.title=&quot;AllAloud Firefox CI typed &quot;+this.value"></label><button>Firefox synthetic button</button><script>const edit=document.getElementById("fixtureEdit");const timer=setInterval(()=>{if(edit.value){clearInterval(timer);return;}document.title=(document.hasFocus()&&document.activeElement===edit)?"AllAloud Firefox CI ready":"AllAloud Firefox CI";},100);setTimeout(()=>clearInterval(timer),30000);</script></html>' | Set-Content -Encoding utf8 $html
         $browserProcess=Start-Process $firefox -ArgumentList @('-no-remote','-new-instance','-profile',('"' + $profile + '"'),('"' + ([uri]$html).AbsoluteUri + '"')) -PassThru
         Wait-Front 'AllAloud Firefox CI'
-        $f=Get-LabForeground
-        if ($f.process -ne 'firefox' -or $f.title -notlike '*AllAloud Firefox CI*') {throw 'Unexpected Firefox foreground'}
-        [void](Write-LabProcessArchitecture 'browser-foreground' $f.pid (Join-Path $diag 'process-architecture.jsonl'))
-        Record $phase 'passed' 'Firefox synthetic local page foreground verified'
+        try {
+            Wait-Condition {
+                $f=Get-LabForeground
+                $f.process -eq 'firefox' -and $f.title -match '^AllAloud Firefox CI ready(?:\s+[-—].*)?$'
+            } 'Firefox DOM focus readiness (not title alone)' 30
+        } catch {
+            Record $phase 'blocked' 'Firefox local page did not independently confirm document focus; onboarding or foreground prerequisite not established'
+            throw
+        }
+        $firefoxTarget=Get-LabForeground
+        [void](Write-LabProcessArchitecture 'browser-foreground' $firefoxTarget.pid (Join-Path $diag 'process-architecture.jsonl'))
+        Record $phase 'passed' 'Firefox local fixture independently confirmed DOM edit focus and Win32 foreground'
         $phase='firefox-uia-focus'
-        $f=& $lab focus | ConvertFrom-Json
-        if ((Get-LabForeground).process -ne 'firefox') {throw 'Firefox target changed during UIA probe'}
-        $f | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $diag 'firefox-uia-focus.json')
-        if ($f.name -match 'Firefox synthetic edit' -and $f.control_type -eq 50004 -and $f.in_document) {
+        $uiaOut=Join-Path $diag 'firefox-uia-focus.json'
+        $uiaProbe=Invoke-LabProbe @('focus') $uiaOut (Join-Path $diag 'firefox-uia-stderr.txt')
+        $afterProbe=Get-LabForeground
+        if ($afterProbe.pid -ne $firefoxTarget.pid -or $afterProbe.handle -ne $firefoxTarget.handle -or $afterProbe.title -ne $firefoxTarget.title) {throw 'Firefox target changed during UIA probe'}
+        $f=if (!$uiaProbe.timed_out -and $uiaProbe.exit_code -eq 0) {Get-Content -Raw $uiaOut | ConvertFrom-Json}
+        if ($f -and $f.name -match 'Firefox synthetic edit' -and $f.control_type -eq 50004 -and $f.in_document) {
             Record $phase 'passed' 'UIA independently reports synthetic document edit'
         } else {
             Record $phase 'blocked' 'Expected UIA document edit not observed; cannot infer missing provider support from one focused-object probe'
         }
         $phase='firefox-ia2-interface'
         $probeOut=Join-Path $diag 'firefox-ia2-probe.jsonl'
-        $probe=Start-Process $lab -ArgumentList 'ia2-probe' -PassThru -RedirectStandardOutput $probeOut -RedirectStandardError (Join-Path $diag 'firefox-ia2-stderr.txt')
-        if (!$probe.WaitForExit(10000)) {
-            Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
+        $probe=Invoke-LabProbe @('ia2-probe') $probeOut (Join-Path $diag 'firefox-ia2-stderr.txt')
+        if ($probe.timed_out) {
             Record $phase 'blocked' 'Direct IA2 interface probe exceeded bounded deadline'
         } else {
-            if ((Get-LabForeground).process -ne 'firefox') {throw 'Firefox target changed during IA2 probe'}
-            if ($probe.ExitCode -ne 0) {throw 'IA2 probe execution failed'}
+            $afterProbe=Get-LabForeground
+            if ($afterProbe.pid -ne $firefoxTarget.pid -or $afterProbe.handle -ne $firefoxTarget.handle -or $afterProbe.title -ne $firefoxTarget.title) {throw 'Firefox target changed during IA2 probe'}
+            if ($probe.exit_code -ne 0) {throw 'IA2 probe execution failed'}
             $facts=@(Get-Content $probeOut | ForEach-Object {ConvertFrom-Json $_})
             if (@($facts | Where-Object {$_.probe.ia2 -eq $true}).Count) {
                 Record $phase 'passed' 'Actual IServiceProvider::QueryService yielded IAccessible2 on a Firefox HWND; only interface availability'
@@ -367,6 +405,8 @@ try {
         }
         $phase='firefox-dom-input'
         # No provider fallback can turn this into a Firefox reader-navigation pass.
+        $beforeInput=Get-LabForeground
+        if ($beforeInput.pid -ne $firefoxTarget.pid -or $beforeInput.handle -ne $firefoxTarget.handle -or $beforeInput.title -ne $firefoxTarget.title) {throw 'Firefox fixture identity changed before input'}
         Invoke-Lab keys --allow 'firefox' --title 'AllAloud Firefox CI' 'h' '1' '2' '3'
         Wait-Condition { (Get-LabForeground).title -match '^AllAloud Firefox CI typed h123(?:\s+[-—].*)?$' } 'Firefox DOM input exact value'
         Record $phase 'passed' 'Actual synthetic DOM input handler published exact h123'
@@ -424,25 +464,26 @@ try {
         $phase='keyboard-uia-focus'
         $foreground=Get-LabForeground
         if ($foreground.pid -ne $fixtureProcess.Id -or $foreground.title -ne $title) { throw 'UIA probe target lost foreground' }
-        $f=& $lab focus | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0 -or $f.name -ne 'Ownership action' -or $f.control_type -ne 50000 -or $f.in_document -ne $false) {
+        $uiaOut=Join-Path $diag 'keyboard-uia-focus.json'
+        $probe=Invoke-LabProbe @('focus') $uiaOut (Join-Path $diag 'keyboard-uia-stderr.txt')
+        if ($probe.timed_out -or $probe.exit_code -ne 0) {throw 'Bounded UIA focus probe failed'}
+        $f=Get-Content -Raw $uiaOut | ConvertFrom-Json
+        if ($f.name -ne 'Ownership action' -or $f.control_type -ne 50000 -or $f.in_document -ne $false) {
             throw 'UIA did not independently report the expected native button'
         }
         if ((Get-LabForeground).pid -ne $fixtureProcess.Id) { throw 'UIA probe target changed during acquisition' }
-        $f | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $diag 'keyboard-uia-focus.json')
         Record $phase 'passed' 'UIA focus name and native button control type verified; not evidence of MSAA'
         $phase='keyboard-msaa-focus'
         $msaaOut=Join-Path $diag 'keyboard-msaa-focus.json'
         $msaaErr=Join-Path $diag 'keyboard-msaa-stderr.txt'
         if ((Get-LabForeground).pid -ne $fixtureProcess.Id) { throw 'MSAA probe target lost foreground' }
-        $probe=Start-Process $lab -ArgumentList 'msaa-focus' -PassThru -RedirectStandardOutput $msaaOut -RedirectStandardError $msaaErr
-        if (!$probe.WaitForExit(10000)) {
-            Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
+        $probe=Invoke-LabProbe @('msaa-focus') $msaaOut $msaaErr
+        if ($probe.timed_out) {
             Record $phase 'blocked' 'Bounded MSAA probe timed out; no fallback substituted'
             $failed=$true
         } else {
             if ((Get-LabForeground).pid -ne $fixtureProcess.Id) { throw 'MSAA probe target changed during acquisition' }
-            if ($probe.ExitCode -ne 0) { throw 'MSAA probe execution failed' }
+            if ($probe.exit_code -ne 0) { throw 'MSAA probe execution failed' }
             $data=Get-Content -Raw $msaaOut | ConvertFrom-Json
             if ($null -eq $data.msaa.name -or $null -eq $data.msaa.role -or $null -eq $data.msaa.states) {
                 Record $phase 'blocked' 'Direct MSAA focus facts unavailable; UIA conversion does not count'
@@ -530,13 +571,14 @@ try {
         $before=@(Read-FixtureEvents).Count
         $stopStart=[Diagnostics.Stopwatch]::GetTimestamp()
         Stop-Reader
+        $stopCompleted=[Diagnostics.Stopwatch]::GetTimestamp()
         Record $phase 'passed' 'External quit completed; no injected stop chord'
         $phase='emergency-keyboard-restored'
         Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
         Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'Beta action' -and $_.pid -eq $fixtureProcess.Id }).Count -eq 1 } 'ordinary input after stop'
         $effect=@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'Beta action' })[0]
         $elapsed=1000.0*([long]$effect.qpc_ticks-$stopStart)/[Diagnostics.Stopwatch]::Frequency
-        Record $phase 'passed' 'Fixture independently observed ordinary Tab after external stop; not a hung-engine scenario' @{stop_to_observed_focus_ms=$elapsed;includes_process_launch=$true}
+        Record $phase 'passed' 'Fixture independently observed ordinary Tab after external stop; not a hung-engine scenario' @{stop_to_observed_focus_ms=$elapsed;includes_process_launch=$true;stop_start_ticks=$stopStart;stop_completed_ticks=$stopCompleted;fixture_event_id=$effect.event_id}
     } elseif ($Suite -eq 'Console') {
         $phase='console-fixture-ready'
         $title='AllAloud Synthetic Console CI'
@@ -676,9 +718,16 @@ try {
                     Invoke-Lab keys --allow $fixtureApp --title $title 'Escape' 'Escape'
                 }
             )
+            $groupIndex=0
             foreach ($group in $groups) {
-                $phase = 'advanced-group-setup'
-                try { & $group } catch { Record $phase 'failed' $_.Exception.Message; $failed = $true }
+                $groupIndex++
+                $phase = ('advanced-group-setup-{0:D2}' -f $groupIndex)
+                try { & $group } catch {
+                    if (@($results | Where-Object { $_.name -eq $phase -and $_.status -ne 'info' }).Count) {
+                        Record ('advanced-group-followup-{0:D2}' -f $groupIndex) 'failed' $_.Exception.Message
+                    } else {Record $phase 'failed' $_.Exception.Message}
+                    $failed = $true
+                }
             }
         } else {
             Assert-Announcement 'recovery-initial-tab' 'Beta\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' }

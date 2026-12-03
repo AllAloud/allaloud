@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import sys
+from independent_oracles import verify_effects
 from parity_report import BASELINE_SHA256, evaluate as evaluate_parity
 from qualification_evidence import (validate_artifact, validate_rows, read_native_manifest,
                                     validate_live_environment, strict_json)
@@ -113,7 +114,12 @@ def summarize(root, needs, *, strict=False):
             manifest = manifests[path.parts[0]]
             entry["build"] = {k: manifest[k] for k in ("commit", "compiled_commit", "build_inputs",
                              "executable_hashes", "machine", "compiler", "os_build", "shell_architecture")}
-            if suite not in ("Speech", "Package", "Parity") and (status == "passed" or
+            oracle_errors = verify_effects(full.parent, suite, data)
+            if oracle_errors:
+                entry["observed_status"] = status
+                entry["status"] = "failed"
+                entry["detail"] = "; ".join(oracle_errors)
+            if not oracle_errors and suite not in ("Speech", "Package", "Parity") and (status == "passed" or
                     (suite == "Console" and status == "not-run")):
                 blocker = validate_live_environment(full.parent, arch)
                 if blocker:
@@ -135,6 +141,7 @@ def summarize(root, needs, *, strict=False):
     layers = {
         "recorded-parity":"recorded-replay",
         "reader-startup":"reader-readiness", "graceful-stop":"process-exit",
+        "onecore-voice-query":"backend-inventory", "sapi-voice-query":"backend-inventory",
         "sapi-file-render":"pcm-file-render", "selected-sapi-voice-render":"pcm-file-render",
         "sapi-queued-purge":"synthesizer-queue", "default-audio-endpoint":"endpoint-availability",
         "active-audible-interruption":"acoustic-required",

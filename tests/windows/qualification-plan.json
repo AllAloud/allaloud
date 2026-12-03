@@ -330,6 +330,8 @@
     "address-return-repeat"
   ],
   "Speech": [
+    "onecore-voice-query",
+    "sapi-voice-query",
     "sapi-file-render",
     "selected-sapi-voice-render",
     "sapi-queued-purge",

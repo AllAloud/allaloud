@@ -6,6 +6,7 @@ $diag = (New-Item -ItemType Directory -Force diagnostics).FullName
 $base = Join-Path $env:RUNNER_TEMP ("AllAloud-package-" + [guid]::NewGuid())
 $results = [Collections.Generic.List[object]]::new()
 $share = $null
+$phase='plain'
 $zip = (Resolve-Path "dist/AllAloud-Windows-$Architecture.zip").Path
 function Record($name,$status,$detail) {
     $results.Add(@{name=$name;status=$status;detail=$detail})
@@ -33,14 +34,14 @@ function Test-Launchers([string]$Path,[string]$Name,[string]$StartName = "START-
     $stopper = $null
     try {
         $launcher = Start-Process cmd.exe -ArgumentList ('/d /c call "' + $start + '"') -PassThru -RedirectStandardOutput (Join-Path $diag "$Name-start.txt") -RedirectStandardError (Join-Path $diag "$Name-start-error.txt")
-        $deadline = [DateTime]::UtcNow.AddSeconds(55)
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
         do {
             $launcher.Refresh()
             if ($launcher.HasExited) { throw "Start launcher exited early: $($launcher.ExitCode)" }
             $running = @(Get-Process okur -ErrorAction SilentlyContinue)
             if ($running.Count -eq 1 -and (Get-Process okur-ui -ErrorAction SilentlyContinue)) { break }
             Start-Sleep -Milliseconds 200
-        } while ([DateTime]::UtcNow -lt $deadline)
+        } while ($deadline.Elapsed.TotalSeconds -lt 55)
         if (!(Get-Process okur-ui -ErrorAction SilentlyContinue) -or $running.Count -ne 1) { throw 'Reader and UI did not become ready' }
         $stopper = Start-Process cmd.exe -ArgumentList ('/d /c call "' + $stop + '"') -PassThru -RedirectStandardOutput (Join-Path $diag "$Name-stop.txt") -RedirectStandardError (Join-Path $diag "$Name-stop-error.txt")
         if (!$stopper.WaitForExit(15000) -or $stopper.ExitCode -ne 0) { throw 'Stop launcher failed' }
@@ -57,12 +58,14 @@ function Test-Launchers([string]$Path,[string]$Name,[string]$StartName = "START-
 }
 try {
     foreach ($name in @('plain','path with spaces')) {
+        $phase=$name
         $path = Join-Path $base $name
         Expand-Archive $zip -DestinationPath $path
         Verify-Package $path
         Test-Launchers $path $name
-        if ($name -eq "plain") { Test-Launchers $path "safe-start" "START-SAFE.cmd" }
+        if ($name -eq "plain") { $phase='safe-start'; Test-Launchers $path "safe-start" "START-SAFE.cmd" }
     }
+    $phase='unc'
     $name = 'AllAloudLab' + [guid]::NewGuid().ToString('N')
     if (!(Get-Command New-SmbShare -ErrorAction SilentlyContinue)) {
         Record 'unc' 'blocked' 'SMB share cmdlets unavailable'
@@ -81,11 +84,15 @@ try {
         }
     }
 } catch {
-    Record 'package-validation' 'failed' $_.Exception.Message
+    if (@($results | Where-Object name -eq $phase).Count) {Record 'package-validation-followup' 'failed' $_.Exception.Message}
+    else {Record $phase 'failed' $_.Exception.Message}
     throw
 } finally {
     if ($share) { Remove-SmbShare -Name $share.Name -Force -ErrorAction SilentlyContinue }
     Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($name in @('plain','path with spaces','safe-start','unc')) {
+        if ($name -notin @($results | ForEach-Object name)) {Record $name 'not-reached' 'Earlier dependent package step failed'}
+    }
     ConvertTo-Json -InputObject @($results.ToArray()) -Depth 4 | Set-Content -Encoding utf8 (Join-Path $diag 'package-results.json')
     (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + (Split-Path $zip -Leaf) | Set-Content -Encoding ascii (Join-Path $diag 'zip-sha256.txt')
 }

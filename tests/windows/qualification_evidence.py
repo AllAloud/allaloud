@@ -32,7 +32,7 @@ def validate_artifact(root, arch, commit, run_id, attempt):
                     "run_attempt": attempt, "architecture": arch, "os_architecture": arch,
                     "machine": 43620 if arch == "arm64" else 34404, "build_profile": "release"}
         for key, value in expected.items():
-            if m.get(key) != value:
+            if type(m.get(key)) is not type(value) or m.get(key) != value:
                 raise ValueError(f"manifest {key} mismatch")
         if not SHA.fullmatch(m["compiled_commit"]) or not DIGEST.fullmatch(m["build_inputs"]):
             raise ValueError("invalid build identity")

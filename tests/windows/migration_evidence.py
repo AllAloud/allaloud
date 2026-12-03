@@ -69,7 +69,7 @@ def validate(export, journal, identity, requirements):
             errors.append("terminal command inventory disagrees with independent plan")
         for cid, want in requirements.items():
             actual = observed.get(cid)
-            if not isinstance(want, dict) or not actual:
+            if not isinstance(want, dict) or not actual or not {"outcome","action_outcome","fixture_event_ids","scope_revision"} <= set(want):
                 errors.append("missing or invalid planned command")
                 continue
             for field, value in want.items():
