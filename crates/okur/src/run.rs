@@ -23,6 +23,8 @@ use crate::system::{self, System};
 pub struct RunOptions {
     pub engine: Option<String>,
     pub voice: Option<String>,
+    /// Portable beta session override: do not inherit another provider's voice identities.
+    pub reset_voice_identity: bool,
     pub rate: Option<i32>,
     pub volume: Option<u16>,
     pub keyboard_layout: Option<String>,
@@ -38,6 +40,13 @@ impl RunOptions {
     pub fn apply(self, settings: &mut okur_core::settings::Settings) -> Result<(), String> {
         use okur_core::settings::registry::set_named;
         use okur_core::settings::LiveRegionAppend;
+        if self.reset_voice_identity {
+            settings.voice.voice = None;
+            settings.voice.profile = None;
+            for context in okur_core::settings::VoiceContext::ALL {
+                settings.voice.contexts.get_mut(context).voice = None;
+            }
+        }
         if let Some(engine) = self.engine {
             settings.voice.synthesizer = system::synthesizer_named(&engine)?;
         }

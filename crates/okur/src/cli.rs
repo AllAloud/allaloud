@@ -96,6 +96,15 @@ enum Commands {
         engine: String,
     },
     #[cfg(windows)]
+    /// Portable beta: prefer a qualified installed natural voice.
+    BetaStart {
+        #[arg(long)]
+        settings: String,
+        /// Skip external natural voice discovery and use OneCore first.
+        #[arg(long)]
+        safe: bool,
+    },
+    #[cfg(windows)]
     /// Probe an installed local Narrator SAPI voice with synthetic PCM.
     /// Run in a separate process with an external deadline before keyboard capture.
     NaturalVoice,
@@ -154,6 +163,7 @@ pub async fn main() -> i32 {
                 options: crate::run::RunOptions {
                     engine,
                     voice,
+                    reset_voice_identity: false,
                     rate,
                     volume,
                     keyboard_layout,
@@ -168,6 +178,38 @@ pub async fn main() -> i32 {
                 start: crate::startup::StartKind::Manual,
                 console: true,
                 event_trace,
+            })
+            .await;
+        }
+        #[cfg(windows)]
+        Some(Commands::BetaStart { settings, safe }) => {
+            let voice = if safe { None } else { bounded_natural_probe() };
+            let (engine, voice) = match voice {
+                Some((id, name)) => {
+                    println!("Experimental natural voice: {name}");
+                    ("sapi5", Some(id))
+                }
+                None => {
+                    if !safe {
+                        println!("No qualified local natural voice; using Windows speech. See SETUP-NATURAL-VOICES.cmd.");
+                    }
+                    ("onecore", None)
+                }
+            };
+            crate::run::run(crate::run::RunConfig {
+                options: crate::run::RunOptions {
+                    engine: Some(engine.into()),
+                    voice,
+                    reset_voice_identity: true,
+                    keyboard_layout: Some("laptop".into()),
+                    ..Default::default()
+                },
+                fixture: None,
+                speech_log: None,
+                settings: Some(settings),
+                start: crate::startup::StartKind::Manual,
+                console: true,
+                event_trace: None,
             })
             .await;
         }
@@ -223,6 +265,65 @@ pub async fn main() -> i32 {
         }
     }
     0
+}
+
+/// Run the native probe outside the live reader before any keyboard hook
+/// exists. A hung or crashed adapter cannot prevent ordinary startup here.
+#[cfg(windows)]
+fn bounded_natural_probe() -> Option<(String, String)> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let folder =
+        std::env::temp_dir().join(format!("allaloud-probe-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&folder).ok()?;
+    let result = (|| {
+        let path = folder.join("result.txt");
+        let output = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .ok()?;
+        let mut child = Command::new(std::env::current_exe().ok()?)
+            .arg("natural-voice")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(output))
+            .spawn()
+            .ok()?;
+        let deadline = Instant::now() + Duration::from_secs(35);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+        if std::fs::metadata(&path).ok()?.len() > 16_384 {
+            return None;
+        }
+        let output = std::fs::read_to_string(&path).ok()?;
+        let value: serde_json::Value = serde_json::from_str(output.lines().last()?).ok()?;
+        if value.get("rendered")?.as_bool() != Some(true) {
+            return None;
+        }
+        let id = value.get("id")?.as_str()?;
+        let name = value.get("name")?.as_str()?;
+        if id.is_empty() || id.len() > 2048 || id.chars().any(|c| c.is_control() || c == '"') {
+            return None;
+        }
+        Some((id.to_owned(), name.to_owned()))
+    })();
+    let _ = std::fs::remove_dir_all(&folder);
+    result
 }
 
 /// A disposable subprocess renders only synthetic text, before the reader
