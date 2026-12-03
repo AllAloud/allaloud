@@ -230,7 +230,9 @@ mod reader {
         let Some((hwnd, class)) = focused_window() else {
             return false;
         };
-        if !(class.contains("EDIT") || class.contains("RICHEDIT")) {
+        if !(class.contains("EDIT") || class.contains("RICHEDIT"))
+            || protected_win32_edit(hwnd, &class)
+        {
             return false;
         }
         let units: usize = text.chars().take(offset).map(char::len_utf16).sum();
@@ -275,7 +277,10 @@ mod reader {
             return false;
         };
         // A rich edit takes a pointer to fill, which another process cannot be given.
-        if !class.contains("EDIT") || class.contains("RICHEDIT") {
+        if !class.contains("EDIT")
+            || class.contains("RICHEDIT")
+            || protected_win32_edit(hwnd, &class)
+        {
             return false;
         }
         let units: usize = text.chars().take(offset).map(char::len_utf16).sum();

@@ -140,6 +140,10 @@ impl CellRange {
 
 /// Platform actions on the live element a buffer node was captured from.
 pub trait ApplicationActions: Send {
+    /// Bind subsequent page actions to the live source that supplied the
+    /// accepted buffer. Replay/standalone adapters need not implement this.
+    fn bind_live_page(&self, _epoch: u64) {}
+
     /// Requests keyboard focus on the node's element. Returns false when the node has no
     /// live counterpart.
     fn focus(&self, node: &AomNode) -> bool;

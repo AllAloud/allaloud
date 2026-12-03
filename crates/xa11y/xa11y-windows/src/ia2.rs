@@ -253,9 +253,9 @@ pub struct Ia2Probe {
 pub use com::capture::{
     capture_chromium_document, capture_chromium_object, capture_render_object, chromium_caret_text,
     chromium_document_busy, chromium_focus_runs, chromium_modal_dialog_of, chromium_object_chain,
-    chromium_object_location, chromium_scroll_to_object, chromium_text_state,
-    has_chromium_document, perform_chromium_action, probe_window, ChromiumTextField, Ia2Action,
-    Ia2CaptureError,
+    chromium_object_location, chromium_scroll_to_object, chromium_scroll_to_object_if,
+    chromium_text_state, has_chromium_document, perform_chromium_action,
+    perform_chromium_action_if, probe_window, ChromiumTextField, Ia2Action, Ia2CaptureError,
 };
 
 #[cfg(target_os = "windows")]
@@ -892,16 +892,21 @@ mod com {
             unique_id: i32,
             action: Ia2Action,
         ) -> Result<(), Ia2CaptureError> {
-            let document = chromium_document(top_level)?;
-            // Chromium hands out negative uniqueIDs, which are valid child ids as they are;
-            // a positive one is negated, as the IA2 spec describes.
-            let child_id = if unique_id < 0 { unique_id } else { -unique_id };
-            let child = VARIANT::from(child_id);
-            // SAFETY: MSAA child lookup on a valid IAccessible; Chromium returns an object.
-            let target: IAccessible = unsafe { document.get_accChild(&child) }
-                .map_err(|e| err("accChild", e))?
-                .cast()
-                .map_err(|e| err("IAccessible of the target", e))?;
+            perform_chromium_action_if(top_level, unique_id, action, || true)
+        }
+
+        /// Resolve the exact object and revalidate its source immediately before
+        /// an effect. A caller may cancel while the provider lookup is running.
+        pub fn perform_chromium_action_if(
+            top_level: HWND,
+            unique_id: i32,
+            action: Ia2Action,
+            current: impl Fn() -> bool,
+        ) -> Result<(), Ia2CaptureError> {
+            let target = verified_target(top_level, unique_id)?;
+            if !current() {
+                return Err(Ia2CaptureError("page action superseded".into()));
+            }
             let me = self_child();
             // SAFETY: plain MSAA calls on a valid IAccessible.
             unsafe {
@@ -914,20 +919,34 @@ mod com {
             .map_err(|e| err("MSAA action", e))
         }
 
+        fn verified_target(
+            top_level: HWND,
+            unique_id: i32,
+        ) -> Result<IAccessible, Ia2CaptureError> {
+            let child_id = if unique_id > 0 { -unique_id } else { unique_id };
+            if child_id == 0 {
+                return Err(Ia2CaptureError("invalid IA2 object ID".into()));
+            }
+            let target = child_object(&chromium_document(top_level)?, child_id)?;
+            let mut observed = 0;
+            if !ia2_of(&target).is_some_and(|ia2| {
+                // SAFETY: valid interface and local output.
+                unsafe { ia2.get_uniqueID(&mut observed) }.is_ok() && observed == child_id
+            }) {
+                return Err(Ia2CaptureError(
+                    "IA2 action object identity mismatch".into(),
+                ));
+            }
+            Ok(target)
+        }
+
         /// Where a live object of a Chromium window's page is on the screen, by its IA2
         /// `uniqueID`: `[left, top, width, height]` in pixels (MSAA `accLocation`).
         pub fn chromium_object_location(
             top_level: HWND,
             unique_id: i32,
         ) -> Result<[i32; 4], Ia2CaptureError> {
-            let document = chromium_document(top_level)?;
-            let child_id = if unique_id < 0 { unique_id } else { -unique_id };
-            let child = VARIANT::from(child_id);
-            // SAFETY: MSAA child lookup on a valid IAccessible; Chromium returns an object.
-            let target: IAccessible = unsafe { document.get_accChild(&child) }
-                .map_err(|e| err("accChild", e))?
-                .cast()
-                .map_err(|e| err("IAccessible of the target", e))?;
+            let target = verified_target(top_level, unique_id)?;
             let (mut x, mut y, mut width, mut height) = (0, 0, 0, 0);
             // SAFETY: a plain MSAA call on a valid IAccessible with valid out-pointers.
             unsafe { target.accLocation(&mut x, &mut y, &mut width, &mut height, &self_child()) }
@@ -953,17 +972,20 @@ mod com {
             top_level: HWND,
             unique_id: i32,
         ) -> Result<(), Ia2CaptureError> {
-            // IA2_SCROLL_TYPE_ANYWHERE (IA2CommonTypes.idl).
+            chromium_scroll_to_object_if(top_level, unique_id, || true)
+        }
+
+        pub fn chromium_scroll_to_object_if(
+            top_level: HWND,
+            unique_id: i32,
+            current: impl Fn() -> bool,
+        ) -> Result<(), Ia2CaptureError> {
             const ANYWHERE: i32 = 6;
-            let document = chromium_document(top_level)?;
-            let child_id = if unique_id < 0 { unique_id } else { -unique_id };
-            let child = VARIANT::from(child_id);
-            // SAFETY: MSAA child lookup on a valid IAccessible; Chromium returns an object.
-            let target: IAccessible = unsafe { document.get_accChild(&child) }
-                .map_err(|e| err("accChild", e))?
-                .cast()
-                .map_err(|e| err("IAccessible of the target", e))?;
+            let target = verified_target(top_level, unique_id)?;
             let ia2 = ia2_of(&target).ok_or_else(|| Ia2CaptureError("no IAccessible2".into()))?;
+            if !current() {
+                return Err(Ia2CaptureError("page scroll superseded".into()));
+            }
             // SAFETY: a plain IA2 call on a valid interface.
             unsafe { ia2.scrollTo(ANYWHERE) }
                 .ok()
@@ -986,6 +1008,17 @@ mod com {
                 // The document itself has focus (VT_I4 CHILDID_SELF) or nothing does.
                 None => document,
             };
+            // A boundary read can reveal password characters just as a full
+            // text-state read can. Do not attempt either on a protected object.
+            // SAFETY: a read-only MSAA query on this valid object.
+            let state =
+                unsafe { focused.get_accState(&self_child()) }.map_err(|e| err("accState", e))?;
+            let state = i32::try_from(&state)
+                .map_err(|_| Ia2CaptureError("unavailable protected state".into()))?
+                as u32;
+            if state & super::super::msaa_states::STATE_SYSTEM_PROTECTED != 0 {
+                return Ok(None);
+            }
             let Some(ia2) = ia2_of(&focused) else {
                 return Ok(None);
             };

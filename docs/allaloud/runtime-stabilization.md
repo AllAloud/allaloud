@@ -491,3 +491,70 @@ lockfile; manual Windows/Office and JAWS coexistence, real protected-field
 transition privacy, deliberate speech provider loss, extended stress,
 and tighter target identity for queued native side effects. Do not
 archive the change or merge main merely on the earlier green run.
+
+## Eighth batch: source-bound actions and native array validation
+
+CI 47006528845 (d54f7c4b, same code as 34e7cc23) completed the Windows
+source gate, strict Clippy and workspace tests, Linux and macOS portable
+tests and workspace checks, format/reference integrity, and RustSec
+advisory gate successfully. Its 30-minute synthetic soak is still
+running. Do not dispatch another CI on that branch until it finishes:
+the workflow's concurrency policy cancels older runs on the same ref.
+
+The later combined native run 47006712507 (c9985804) completed 36/38 jobs
+successfully, including native compilation/tests, parity, packaging,
+both Tauri and Electron, Chrome/Edge, controls, applications, reader,
+recovery and speech. ARM64 performance and consolidated acceptance
+failed. This does not invalidate the earlier exact 38/38 checkpoint.
+The ARM64 performance artifact has zero paced samples: the initial Tab
+was independently delivered to Beta action, but a WSL/Windows Terminal
+window took foreground at about the same time. The reader announced
+that actual foreground, not the expected button. Keep this failure
+visible; neither a successful paced workload nor a reader regression
+is proven. ARM64 storm delivered all 200 ordered focus transitions and
+large-document start/end both passed 10/10. x64 paced focus passed 30/30,
+zero observed duplicate matching entries, focus-to-speech-log p50/p95/p99
+41/49/49 ms, invocation-to-log 55/64/69 ms, sampled peak working set
+28,893,184 bytes, average sampled CPU 10.01% of one core. These are
+speech-log observations, not audible onset or controlled speedups.
+
+e5236e5d addresses a specific queued-action hazard: the old
+page_in_front() could wait until *any* Chromium window was in front,
+then resolve a previously captured object's ID there. Accepted live
+buffers now bind their source epoch to the native window recorded
+by PageRequests. Queue entries retain the exact HWND, process ID and
+epoch for IA2/UIA focus, activation, object mouse routing and highlight
+scrolls. Recheck the identity after provider lookup and immediately
+before an effect; reject mismatched IA2 unique IDs or UIA RuntimeIds.
+Only an actual registered UI helper PID may briefly occupy foreground
+during the reader's dialog dismissal; the original target must return
+within the 500 ms budget. That exception permits the expected epoch
+transition, then fixes the operation's observed epoch for delivery.
+No arbitrary new foreground page is eligible. Native text caret and
+mouse-to-character work also checks the queued HWND/focus/epoch, and
+rejects protected Win32 edits. IA2 caret-boundary reads refuse protected
+objects before requesting text.
+
+This is a reduction in stale-target risk, not atomic Windows action
+binding: an app can change between final validation and native call;
+same-window tab transitions during dialog dismissal still rely on
+verified object identity. A legitimate action may be rejected if the
+dialog's focus/epoch changes before it is enqueued. Office actions,
+global pointer clicks/drags, same-HWND UIA control changes and arbitrary
+provider cancellation still require separate review. Do not claim full
+input-target or protected-field acceptance from this implementation.
+
+The FFI audit found that runtime_id and text_range_rectangles claimed to
+validate SAFEARRAY rank and element type but instead directly copied
+from provider pointers using the first dimension's count. Added owned
+array/access-lock guards, dimension, element size, scalar vartype,
+bounds, null/alignment checks, and limits (256 runtime ID components,
+40,000 rectangle components). Reject incomplete quadruples and invalid
+coordinates. Added native OleAut array tests (null, wrong type, empty,
+oversized, valid) and pure PageTarget identity tests. No unsafe provider
+pointer is accepted as a valid arbitrary memory address: the COM
+contract still must supply a valid allocated descriptor.
+
+Formatting and strict OpenSpec validation pass at e5236e5d. Fresh
+native validation and strict CI are needed; no archive, release claim
+or merge to main. No reference data changed.

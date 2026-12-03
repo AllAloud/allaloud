@@ -1,6 +1,13 @@
 //! How Windows starts `okur-ui` ([`okur_runtime::ui_host::UiSpawner`]).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static UI_PID: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn helper_pid() -> u32 {
+    UI_PID.load(Ordering::Acquire)
+}
 
 use okur_runtime::ui_host::{spawn_plain, UiChild, UiProcess, UiSpawner};
 
@@ -58,6 +65,7 @@ impl UiSpawner for WindowsUiSpawner {
     /// main window were left to the thread-attach trick alone: performance review 2026-10-25,
     /// finding 10).
     fn allow_foreground(&self, pid: u32) {
+        UI_PID.store(pid, Ordering::Release);
         if self.lowered {
             crate::process::allow_foreground(pid);
         }
