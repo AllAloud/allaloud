@@ -19,6 +19,12 @@ Write-Host "SAPI produced $((Get-Item $wav).Length) bytes of synthetic WAV audio
 $lab = 'target/release/okur-lab.exe'
 $results = [Collections.Generic.List[object]]::new()
 $results.Add(@{name='sapi-file-render';status='passed';bytes=(Get-Item $wav).Length})
+# Exercise the exact selected voice through AllAloud's own SAPI driver,
+# independent of the runner's ability to play to an audio endpoint.
+$stockVoice = $voice.GetVoices().Item(0).Id
+& (Join-Path $PSScriptRoot 'voice-render-smoke.ps1') -VoiceId $stockVoice -Lab $lab -OutputDirectory (Join-Path $diag 'voice-render')
+$results.Add(@{name='selected-sapi-voice-render';status='passed';detail='Exact installed token rendered non-silent PCM through AllAloud; unknown token rejected'})
+
 try {
     function Render-Queue([string]$Name,[bool]$Purge) {
         $file = Join-Path $diag "$Name.wav"
