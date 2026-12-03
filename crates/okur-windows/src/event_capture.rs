@@ -85,6 +85,8 @@ struct TraceState {
     /// The last focus event read, of any kind: a selection or value change for its
     /// element right after is its echo.
     last_focus_read: Option<SeenFocus>,
+    /// A foreground change for which a usable focus has not yet arrived.
+    foreground_recovery: ForegroundRecovery,
     /// Told when the page in front changes (live only), at most every
     /// [`PAGE_CHANGE_INTERVAL`].
     page_changed: Option<Box<dyn FnMut(PageChange)>>,
@@ -103,6 +105,108 @@ struct TraceState {
     /// The object of the last focus event, by window and object id: the one NetUI state
     /// change that is read.
     focused_object: Option<(isize, i32)>,
+}
+
+/// A foreground transition gets a small, bounded recovery budget. Ordinary
+/// focus events satisfy it; steady-state keyboard navigation adds no reads.
+#[derive(Default)]
+struct ForegroundRecovery {
+    window: isize,
+    attempts: usize,
+    next: Option<std::time::Instant>,
+}
+
+impl ForegroundRecovery {
+    fn confirm(&mut self, window: isize) {
+        if window != 0 {
+            self.window = window;
+            self.attempts = 0;
+            self.next = None;
+        }
+    }
+
+    fn due(&mut self, window: isize, now: std::time::Instant) -> bool {
+        use std::time::Duration;
+        const DELAYS: [Duration; 3] = [
+            Duration::from_millis(250),
+            Duration::from_millis(500),
+            Duration::from_secs(1),
+        ];
+        if window == 0 {
+            return false;
+        }
+        if self.window != window {
+            self.window = window;
+            self.attempts = 0;
+            self.next = Some(now + DELAYS.first().copied().unwrap_or_default());
+        }
+        if self.next.is_none_or(|next| now < next) {
+            return false;
+        }
+        self.attempts += 1;
+        self.next = DELAYS.get(self.attempts).map(|delay| now + *delay);
+        true
+    }
+}
+
+/// Retry a missing focus only on a new foreground, not on every timer tick.
+/// The read still goes through all normal live event filtering and conversion.
+fn recover_foreground_focus() {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: read-only query.
+    let front = unsafe { GetForegroundWindow() };
+    let due = STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let Some(state) = state.as_mut().filter(|s| s.live) else {
+            return false;
+        };
+        if !state
+            .foreground_recovery
+            .due(front.0 as isize, std::time::Instant::now())
+        {
+            return false;
+        }
+        // A failed or incomplete read must not suppress this fresh observation.
+        state.last_object_focus = None;
+        true
+    });
+    // SAFETY: verify that the transition was not superseded before querying.
+    if due && unsafe { GetForegroundWindow() } == front {
+        tracing::debug!("foreground focus recovery read");
+        record_current_focus();
+    }
+}
+
+#[cfg(test)]
+mod foreground_recovery_tests {
+    use super::ForegroundRecovery;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn missing_focus_gets_three_attempts_and_then_stops() {
+        let mut recovery = ForegroundRecovery::default();
+        let start = Instant::now();
+        assert!(!recovery.due(1, start));
+        assert!(!recovery.due(1, start + Duration::from_millis(249)));
+        assert!(recovery.due(1, start + Duration::from_millis(250)));
+        assert!(recovery.due(1, start + Duration::from_millis(750)));
+        assert!(recovery.due(1, start + Duration::from_millis(1750)));
+        assert!(!recovery.due(1, start + Duration::from_secs(20)));
+        assert!(!recovery.due(2, start + Duration::from_secs(21)));
+        assert!(recovery.due(2, start + Duration::from_secs(22)));
+    }
+
+    #[test]
+    fn confirmed_focus_cancels_recovery_even_before_first_tick() {
+        let mut recovery = ForegroundRecovery::default();
+        let start = Instant::now();
+        recovery.confirm(1);
+        assert!(!recovery.due(1, start));
+        assert!(!recovery.due(1, start + Duration::from_secs(20)));
+        assert!(!recovery.due(2, start + Duration::from_secs(21)));
+        recovery.confirm(2);
+        assert!(!recovery.due(2, start + Duration::from_secs(30)));
+    }
 }
 
 /// A dialog's controls as read for a focus in it: its layout and the control tree of the
@@ -733,8 +837,19 @@ fn chromium_live_region(
     }
     // SAFETY: plain Win32 query on a window handle.
     let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    // Live events from another tab/window of the same process are not the
+    // foreground's announcements. Keep historical trace capture separate.
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    if !with_page && (top.is_invalid() || unsafe { GetForegroundWindow() } != top) {
+        return (None, None);
+    }
+    // Do not search another render tree using a window-local object ID.
+    let region = xa11y_windows::ia2::capture_render_object(hwnd, child_id).ok();
+    if !with_page && unsafe { GetForegroundWindow() } != top {
+        return (None, None);
+    }
     (
-        xa11y_windows::ia2::capture_chromium_object(top, child_id).ok(),
+        region,
         with_page
             .then(|| xa11y_windows::ia2::capture_chromium_document(top).ok())
             .flatten(),
@@ -3019,6 +3134,25 @@ fn record_at(
             netui_control: netui.control,
             modal_dialog,
         };
+        if state.live && focused && !event.focus_elsewhere {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetAncestor, GetForegroundWindow, GA_ROOT,
+            };
+            // SAFETY: read-only window queries. A stale handle cannot confirm focus.
+            let front = unsafe { GetForegroundWindow() };
+            let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+            let usable = event
+                .focus_chain
+                .last()
+                .is_some_and(|node| node.has_keyboard_focus)
+                || event
+                    .object
+                    .as_ref()
+                    .is_some_and(|object| object.states & 0x4 != 0);
+            if usable && !front.is_invalid() && front == root {
+                state.foreground_recovery.confirm(front.0 as isize);
+            }
+        }
         (state.sink)(event);
         state.count += 1;
     });
@@ -3130,6 +3264,7 @@ fn run_hooks(
             last_mouse: None,
             mouse_moved_at: None,
             last_focus_read: None,
+            foreground_recovery: ForegroundRecovery::default(),
             dialog_read: None,
             focused_object: None,
             page_changed,
@@ -3420,6 +3555,9 @@ fn run_hooks(
                     || UIA_WINDOWS_OPENED.lock().is_ok_and(|q| !q.is_empty())
                 {
                     record_uia_windows_opened();
+                }
+                if live {
+                    recover_foreground_focus();
                 }
                 record_mouse_move();
                 record_console_text();
