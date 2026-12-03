@@ -69,3 +69,11 @@ buffer-source-bound page actions, guarded native caret work, IA2
 protected-boundary checks and SAFEARRAY validation. Keep exact failure
 evidence and retest the latest source. No claim of atomic side-effect
 binding or completed manual privacy/coexistence acceptance.
+
+Ninth batch: completed stress test 47006528845 (all six jobs green).
+84,716 rounds, 1,355,456 ordered focus events, 242/256 max depth,
+127 us histogram upper p99. Combined CI 47008464615 green; native
+47008468646 36/38, x64 delayed Home/Right edit-read race plus aggregate
+failure. Both performance architectures passed. acd95212 introduces
+correlated edit results and protection checks; fresh CI 47058391269.
+See runtime-stabilization.md for exact evidence and limitations.
