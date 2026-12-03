@@ -129,3 +129,24 @@ Do not assert a device implements standard 0x41 solely because it is HID. Prefer
 20. https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/hid-api
 21. https://www.humanware.com/en-usa/support/brailliant-bi-20x/ ; https://www.humanware.com/en-usa/support/brailliant-bi-40x/
 22. https://github.com/LeonarddeR/oxidizedBraille (experimental NVDA adoption, not parity proof)
+
+## Supplement: concrete table and transport evidence
+
+The upstream table licensing wiki was edited in 2021, so its entries are **historical candidate evidence**, not a current release bill of materials. It identifies the following top-level files as LGPL-2.1-or-later except where noted:
+| Locale | Candidate filenames from upstream inventory | Caveat |
+|---|---|---|
+| English | en-ueb-g1.ctb, en-ueb-g2.ctb, en-us-comp8.ctb, en-gb-comp8.ctb | UEB vs computer separate modes; include closure |
+| Hebrew | he-IL.utb, he-IL-comp8.utb | modern Israeli code; independently test vowels and direction |
+| Russian | ru-litbrl.ctb, ru-litbrl-detailed.utb, ru-compbrl.ctb, ru-ru-g1.ctb | verify current capitalization variant metadata |
+| German | de-g1.ctb, de-g2.ctb and corresponding core includes | verify basic grade and computer tables separately |
+| French | fr-bfu-comp6.utb, fr-bfu-comp8.utb, fr-bfu-g2.ctb | confirm literary uncontracted mode and locale |
+| Spanish | es-g1.ctb, es-g2.ctb; historical Es-Es-G0.utb LGPL-3+ | verify modern 3.40 grade-0 name and licenses |
+| Italian | it-it-comp6.utb, it-it-comp8.utb | Italian literary mode must be confirmed by metadata, not inferred from computer filename |
+
+The same wiki reports historical unknown licensing on several hyphenation dictionaries (including en_US, de_DE, es_ES, fr_FR, it_IT, ru). Treat every transitive include/dictionary as independent evidence, do not bundle wholesale. W4 should fetch only pinned official release artifacts, calculate hashes, traverse include directives with cycle/depth/path bounds, verify file headers and provenance (including generated files), and produce a manifest: release, path, role, sha256, SPDX/license-text path, copyright, includes, approved distribution status. Unknown license blocks distribution, not optional user-supplied separately installed resources. No resources copied here.
+
+Rust position APIs have explicit directional names: upstream changelog describes TranslationResult.output_positions (input character -> output cell), input_positions (output -> input), cursor_pos, composed over pipeline stages; position mismatches reported separately from translation failures. louis-capi 0.1.0 docs specify character positions rather than bytes and distinct UTF-8 output byte length. This reinforces mandatory independent mapping tests and explicit coordinate conversion. C API is available but not compatible with legacy lou_* ABI. Sources: https://docs.rs/crate/louis-rs/latest/source/CHANGELOG.md ; https://docs.rs/louis-capi/latest/louis_capi/index.html
+
+Public API refinement: hidapi-rs exposes bounded caller-provided report descriptor buffer; Windows backend may reconstruct descriptor from preparsed data, so test parsed semantic layout and native HidP as alternative, not assume exact original byte identity. Apple documents IOHIDManager discovery and close; qualify callbacks/ownership on Apple Silicon. Sources: https://docs.rs/hidapi/latest/src/hidapi/lib.rs.html ; https://docs.rs/crate/hidapi/latest/source/etc/hidapi/windows/hid.c ; https://developer.apple.com/documentation/iokit/iohidmanager_h
+
+Manufacturer evidence: Orbit Reader 20 documentation confirms USB/Bluetooth remote mode and Perkins input; do not assume dedicated per-cell routing keys. Eurobraille b.note 40 standard/basic have 40 routing cursors and Perkins keyboard; light variants differ, and Bluetooth is variant-specific. APH Monarch is 10 by 32 cells, listed at US$15,500 on manufacturer page (US list price, not procurement quote); its 320-cell layout exceeds proposed initial 256-cell cap, requiring a separate reviewed multiline budget, not silent clipping. These are manufacturer claims, not qualification. Sources: https://www.orbitresearch.com/products/blindness-products/braille-devices/orbit-reader-20/ ; https://www.eurobraille.com/product/b-note-40/ ; https://www.aph.org/product/monarch/ . JAWS startup wizard documents structured mode, language/input settings, flash messages and word wrap: https://support.freedomscientific.com/teachers/lessons/2.3_StartupWizard-transcript-Navigating.htm .
