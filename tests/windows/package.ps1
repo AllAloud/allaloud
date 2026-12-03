@@ -26,7 +26,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Console executable failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Silent engine failed' }
 $stage = 'dist/portable'
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item target/release/okur.exe,target/release/okur-ui.exe,LICENSE,NOTICE,README.md,tests/windows/START-ALLALOUD.cmd,tests/windows/STOP-ALLALOUD.cmd,tests/windows/QUICKSTART.txt $stage/
+Copy-Item target/release/okur.exe,target/release/okur-ui.exe,LICENSE,NOTICE,README.md,tests/windows/START-ALLALOUD.cmd,tests/windows/STOP-ALLALOUD.cmd,tests/windows/START-SAFE.cmd,tests/windows/SETUP-NATURAL-VOICES.cmd,tests/windows/QUICKSTART.txt $stage/
 Copy-Item crates/xa11y/LICENSE "$stage/xa11y-LICENSE"
 $native = Get-Content -Raw target/release/native-build.json | ConvertFrom-Json
 @{ architecture=$Architecture; pe_machine=$Machine; commit=$native.commit; compiled_commit=$native.compiled_commit; build_inputs=$native.build_inputs; rust=$native.rust } | ConvertTo-Json | Set-Content -Encoding utf8 "$stage/BUILD.json"

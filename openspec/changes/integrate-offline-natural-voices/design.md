@@ -84,3 +84,17 @@ provider identity and synthetic-only diagnostic data. Terminate only our
 helper on failure and fall back to a trusted system provider. Do not claim
 this process boundary exists yet. A reviewed, user-managed optional SAPI
 provider is the current compatibility path, not a packaged neural backend.
+
+## Experimental default (owner-approved 2026-12-03)
+The portable beta launcher prefers an installed provider-reported local Narrator
+voice only after a separate native process renders a non-silent synthetic
+sample. Prefer Jenny, Aria, Guy, then another local Narrator token; exclude
+cloud and unknown tokens. The probe is killed at 35 seconds; fallback uses
+OneCore first. The launcher clears inherited voice identities for this run
+only, retaining other settings. START-SAFE.cmd skips the probe with a separate
+settings folder. SETUP-NATURAL-VOICES.cmd opens the OS settings and pinned
+official adapter release; it never installs or redistributes native binaries
+or Microsoft models. This owner-approved experiment is not a change to the
+general Auto engine or production defaults. Live external COM crash
+isolation and network-disconnected playback are still manual acceptance
+limitations; preflight isolation is not a live provider sandbox.

@@ -4,9 +4,9 @@ pushd "%~dp0" || (
     pause
     exit /b 1
 )
-echo AllAloud experimental baseline - press Ctrl+C or run STOP-ALLALOUD.cmd to stop.
+echo AllAloud experimental natural voice beta - press Ctrl+C or run STOP-ALLALOUD.cmd to stop.
 echo This is an unsigned portable build. Keep your usual screen reader available.
-okur.exe run --keyboard-layout laptop --settings "%LOCALAPPDATA%\AllAloud\experimental-settings"
+okur.exe beta-start --settings "%LOCALAPPDATA%\AllAloud\natural-beta-settings"
 
 set "ALLALOUD_EXIT=%ERRORLEVEL%"
 popd

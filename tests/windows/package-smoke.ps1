@@ -10,7 +10,7 @@ function Record($name,$status,$detail) {
     Write-Host "[$status] $name - $detail"
 }
 function Verify-Package([string]$Path) {
-    $names = @('okur.exe','okur-ui.exe','LICENSE','NOTICE','README.md','xa11y-LICENSE','QUICKSTART.txt','START-ALLALOUD.cmd','STOP-ALLALOUD.cmd','BUILD.json')
+    $names = @('okur.exe','okur-ui.exe','LICENSE','NOTICE','README.md','xa11y-LICENSE','QUICKSTART.txt','START-ALLALOUD.cmd','STOP-ALLALOUD.cmd','START-SAFE.cmd','SETUP-NATURAL-VOICES.cmd','BUILD.json')
     $seen = @()
     foreach ($line in Get-Content (Join-Path $Path 'SHA256SUMS.txt')) {
         if ($line -notmatch '^([a-f0-9]{64})  ([^\\/]+)$') { throw "Bad checksum entry: $line" }
@@ -23,15 +23,15 @@ function Verify-Package([string]$Path) {
     $build = Get-Content -Raw (Join-Path $Path 'BUILD.json') | ConvertFrom-Json
     if ($build.architecture -ne $Architecture -or $build.commit -ne (git rev-parse HEAD)) { throw 'Package provenance mismatch' }
 }
-function Test-Launchers([string]$Path,[string]$Name) {
+function Test-Launchers([string]$Path,[string]$Name,[string]$StartName = "START-ALLALOUD.cmd") {
     if (Get-Process okur -ErrorAction SilentlyContinue) { throw 'Unexpected reader process already running' }
-    $start = Join-Path $Path 'START-ALLALOUD.cmd'
+    $start = Join-Path $Path $StartName
     $stop = Join-Path $Path 'STOP-ALLALOUD.cmd'
     $launcher = $null
     $stopper = $null
     try {
         $launcher = Start-Process cmd.exe -ArgumentList ('/d /c call "' + $start + '"') -PassThru -RedirectStandardOutput (Join-Path $diag "$Name-start.txt") -RedirectStandardError (Join-Path $diag "$Name-start-error.txt")
-        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        $deadline = [DateTime]::UtcNow.AddSeconds(55)
         do {
             $launcher.Refresh()
             if ($launcher.HasExited) { throw "Start launcher exited early: $($launcher.ExitCode)" }
@@ -59,6 +59,7 @@ try {
         Expand-Archive $zip -DestinationPath $path
         Verify-Package $path
         Test-Launchers $path $name
+        if ($name -eq "plain") { Test-Launchers $path "safe-start" "START-SAFE.cmd" }
     }
     $name = 'AllAloudLab' + [guid]::NewGuid().ToString('N')
     if (!(Get-Command New-SmbShare -ErrorAction SilentlyContinue)) {
