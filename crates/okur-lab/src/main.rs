@@ -366,6 +366,14 @@ enum Commands {
         #[arg(short, long, default_value = "auto")]
         engine: String,
 
+        /// Exact installed voice ID or unambiguous display name
+        #[arg(long)]
+        voice: Option<String>,
+
+        /// Fail if system render endpoint activity is not observed (requires a quiet endpoint)
+        #[arg(long, requires = "measure_latency")]
+        require_audio: bool,
+
         /// Speech rate (-10 to 10)
         #[arg(short, long, default_value_t = 0)]
         rate: i32,
@@ -934,6 +942,8 @@ async fn main() {
         Some(Commands::Speak {
             text,
             engine,
+            voice,
+            require_audio,
             rate,
             volume,
             measure_latency,
@@ -952,6 +962,25 @@ async fn main() {
                 eprintln!("Failed to initialize TTS engine: {}", e);
                 std::process::exit(1);
             });
+
+            if let Some(wanted) = voice {
+                let voices = tts.get_voices();
+                let exact = voices.iter().find(|voice| voice.id == wanted);
+                let selected = exact.or_else(|| {
+                    let mut names = voices.iter().filter(|voice| voice.name == wanted);
+                    let first = names.next()?;
+                    names.next().is_none().then_some(first)
+                });
+                let Some(selected) = selected else {
+                    eprintln!("Voice missing or ambiguous: {wanted}");
+                    std::process::exit(1);
+                };
+                if let Err(error) = tts.set_voice(&selected.id) {
+                    eprintln!("Voice selection failed: {error}");
+                    std::process::exit(1);
+                }
+                println!("Selected voice: {} [{}]", selected.name, selected.id);
+            }
 
             let _ = tts.set_rate(rate);
             let _ = tts.set_volume(volume);
@@ -979,13 +1008,26 @@ async fn main() {
                     std::time::Duration::from_secs(5),
                 ) {
                     Ok(Some(latency)) => println!("latency_ms={}", latency.as_millis()),
-                    Ok(None) => println!("latency_ms=none (no sound within 5 s)"),
-                    Err(e) => eprintln!("cannot meter the output: {e}"),
+                    Ok(None) => {
+                        println!("latency_ms=none (no sound within 5 s)");
+                        if require_audio {
+                            std::process::exit(1);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("cannot meter the output: {e}");
+                        if require_audio {
+                            std::process::exit(1);
+                        }
+                    }
                 }
             }
 
-            // Wait for audio rendering to finish
-            let _ = tts.wait_until_done(15000);
+            // Wait for audio rendering to finish.
+            if let Err(error) = tts.wait_until_done(15000) {
+                eprintln!("Speech completion failed: {error}");
+                std::process::exit(1);
+            }
         }
         #[cfg(windows)]
         Some(Commands::Read {
