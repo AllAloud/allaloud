@@ -107,3 +107,59 @@ license itself notes uncertainty about generated Apple SDK derivatives;
 do not represent this as a legal clearance of Apple SDK redistribution.
 No SDK headers or framework binaries are vendored. Confirm all third-party
 notices and deployment compatibility before a production release.
+
+
+## Rust keyboard-tap migration — implementation evidence
+
+The native Rust adapter now owns CGEvent tap creation, CF Mach port and
+run-loop source lifetime, event decoding, fail-open command pairing, and
+shutdown. The Objective-C tap state, callback and run-loop implementation
+are removed. objc2 CoreGraphics and CoreFoundation provide the typed native
+objects and retain/release ownership. One private direct C declaration of
+CGEventTapCreate deliberately allows a null callback event: the generated
+0.3.2 callback signature uses NonNull, whereas disabled notifications must
+be handled without dereferencing any event. The existing tiny secure-input
+query is retained to preserve SDK Boolean conversion; no protected input
+is observed or bypassed.
+
+The explicit command table is the source of truth for the consumed-key
+bitset. Rejected commands and their repeats pass through; accepted commands
+pair down/up; passive editing keys never consume; unrelated key codes never
+enter command dispatch. Secure input clears pairing state before fields are
+examined. Disabled notifications stop the tap, without automatically rearming.
+The callback is bounded, does not retain events, allocate a log, call AX,
+or wait for the engine; Rust panic containment disables the tap. The CF
+source is removed and both source and Mach port invalidated before callback
+state expires, including ordinary Rust unwinding. Failed shutdown retains
+worker handles so the next start cannot overlap an old tap.
+
+New validation:
+- Four portable policy regressions (17 total portable adapter tests passed).
+- Native unit tests use synthetic in-memory CGEvent objects, never posted;
+  validate decoded fields, pairing, secure rejection and null disabled event.
+- `macos-lab --tap-smoke` starts a permission-gated listen-only tap, ignores
+  every input event, and explicitly shuts down. It emits only a structural
+  pass/fail record; it is not physical keyboard/interception acceptance.
+- No Swift, new Vosh port, private API, global event injection or new
+  dependency family. CoreFoundation feature selection is target-only.
+- Native CI of this migration remains required; active interception,
+  ordinary application Tab behavior, TCC revocation and VoiceOver coexistence
+  still need physical validation. Native speech bridge remains unchanged.
+
+
+## AppKit migration boundary: preliminary source review
+
+Cached objc2 0.6.4 src/exception.rs distinguishes the explicit exception
+feature (exception::catch returns Result) from catch-all (panics after
+message-send exceptions). The explicit catch calls a small Objective-C
+helper through C-unwind; it does not catch Rust panics, is not suitable
+under panic=abort, and documents exceptional failures during exception
+memory management. Do not turn catch-all on globally. Candidate for a
+small AppKit identity adapter: use narrowly scoped typed NSWorkspace /
+NSRunningApplication queries and return only owned PID / allowlist
+decisions; test failures and exception handling on native CI before
+replacing wrappers. Keep xa11y CF/AX exception guards, including release
+and type checks, for potentially malformed provider objects. A full
+migration must demonstrate no regression in the already-green 71/71
+foreground acquisition fixture. No additional AppKit or exception
+dependency is introduced by the keyboard migration.

@@ -126,3 +126,13 @@ content and secure-field descendants are never included. Unknown controls
 may be omitted from speech; complex windows may exceed the pilot budget.
 The fixture scenario now requires a successful bounded walk with button,
 checkbox and edit roles. This is not an object cursor or native activation.
+
+
+## Rust native keyboard tap lifecycle
+
+Run `./macos-lab --tap-smoke` to check permission-gated creation, servicing
+and teardown of a listen-only CGEvent tap. It examines no event contents,
+does not suppress or post keys, and reports status only. Exit 77 means
+permissions are blocked. This is not interactive acceptance: separately
+verify command chords, ordinary Tab and typing, secure input, key pairing,
+emergency exit, and VoiceOver coexistence on a physical Mac.

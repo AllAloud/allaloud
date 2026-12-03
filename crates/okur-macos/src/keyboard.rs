@@ -3,7 +3,6 @@ use crate::commands::{passive_edit, Command};
 use okur_core::input::KeyEvent;
 use okur_runtime::host::{ExitReason, ExitSender};
 use okur_runtime::{HookCallback, KeyboardHook, RuntimeError};
-use std::ffi::c_void;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc, Arc,
@@ -11,14 +10,6 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-extern "C" {
-    fn aa_run_tap(
-        context: *mut c_void,
-        key: extern "C" fn(*mut c_void, u16, u64) -> bool,
-        running: extern "C" fn(*mut c_void) -> bool,
-        ready: extern "C" fn(*mut c_void, bool),
-    );
-}
 pub fn input_permission() -> bool {
     objc2_core_graphics::CGPreflightListenEventAccess()
 }
@@ -35,17 +26,7 @@ struct Context {
     ready: mpsc::SyncSender<bool>,
     exit: ExitSender,
 }
-extern "C" fn running(context: *mut c_void) -> bool {
-    unsafe { &*context.cast::<Context>() }
-        .active
-        .load(Ordering::Acquire)
-}
-extern "C" fn ready(context: *mut c_void, ok: bool) {
-    let ctx = unsafe { &*context.cast::<Context>() };
-    let _ = ctx.ready.try_send(ok);
-}
-extern "C" fn key(context: *mut c_void, code: u16, flags: u64) -> bool {
-    let ctx = unsafe { &*context.cast::<Context>() };
+fn key(ctx: &Context, code: u16, flags: u64) -> bool {
     if !ctx.active.load(Ordering::Acquire) {
         return false;
     }
@@ -145,7 +126,7 @@ impl KeyboardHook for MacKeyboard {
         let fresh = Arc::clone(&self.fresh);
         let epoch = Arc::clone(&self.epoch);
         self.tap = Some(std::thread::spawn(move || {
-            let mut context = Context {
+            let context = Context {
                 active: Arc::clone(&active),
                 fresh,
                 epoch,
@@ -153,7 +134,14 @@ impl KeyboardHook for MacKeyboard {
                 ready: ready_tx,
                 exit,
             };
-            unsafe { aa_run_tap((&mut context as *mut Context).cast(), key, running, ready) };
+            let _ = crate::tap::run(
+                &active,
+                &|code, flags| key(&context, code, flags),
+                |ok| {
+                    let _ = context.ready.try_send(ok);
+                },
+                false,
+            );
             if active.swap(false, Ordering::AcqRel) {
                 context.exit.send(ExitReason::Interrupted);
             }
@@ -169,19 +157,31 @@ impl KeyboardHook for MacKeyboard {
     }
     fn stop(&mut self) -> Result<(), RuntimeError> {
         self.active.store(false, Ordering::Release);
-        for worker in [self.tap.take(), self.dispatch.take()]
-            .into_iter()
-            .flatten()
-        {
+        let mut clean = true;
+        for slot in [&mut self.tap, &mut self.dispatch] {
+            let Some(worker) = slot.take() else {
+                continue;
+            };
             let deadline = Instant::now() + Duration::from_millis(300);
             while !worker.is_finished() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
             if worker.is_finished() {
-                let _ = worker.join();
+                clean &= worker.join().is_ok();
+            } else {
+                // Keep ownership and refuse a subsequent start until the old
+                // worker has stopped. Do not silently report successful teardown.
+                *slot = Some(worker);
+                clean = false;
             }
         }
-        Ok(())
+        if clean {
+            Ok(())
+        } else {
+            Err(RuntimeError::Hook(
+                "macOS keyboard worker did not shut down cleanly".into(),
+            ))
+        }
     }
     fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)

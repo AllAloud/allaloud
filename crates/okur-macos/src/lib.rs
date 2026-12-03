@@ -13,6 +13,10 @@ mod model;
 pub mod speech;
 #[cfg(any(target_os = "macos", test))]
 mod speech_queue;
+#[cfg(target_os = "macos")]
+mod tap;
+#[cfg(any(target_os = "macos", test))]
+mod tap_policy;
 #[cfg(any(target_os = "macos", test))]
 pub mod text;
 pub mod window;
@@ -81,5 +85,23 @@ pub fn on_main_run_loop(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
+    }
+}
+
+/// Explicit lab only; exercises native tap lifecycle without examining input.
+#[cfg(target_os = "macos")]
+pub fn lab_tap_smoke() -> i32 {
+    if !keyboard::input_permission() || !reader_accessibility_trusted() {
+        println!(r#"{{"event":"tap_smoke","status":"permission-blocked"}}"#);
+        return 77;
+    }
+    let passed = tap::lifecycle_smoke();
+    println!(
+        r#"{{"event":"tap_smoke","passed":{passed},"listen_only":true,"input_examined":false}}"#
+    );
+    if passed {
+        0
+    } else {
+        1
     }
 }

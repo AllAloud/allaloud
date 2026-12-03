@@ -15,6 +15,13 @@ fn run() -> i32 {
     use xa11y_macos::ReaderSession;
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("--tap-smoke") {
+        return if args.next().is_none() {
+            okur_macos::lab_tap_smoke()
+        } else {
+            2
+        };
+    }
     if command.as_deref() == Some("--speech-smoke") {
         return if args.next().is_none() {
             speech_smoke()
@@ -28,7 +35,7 @@ fn run() -> i32 {
         return if granted { 0 } else { 77 };
     }
     if command.as_deref() != Some("--fixture-pid") {
-        eprintln!("Usage: macos-lab --preflight | --speech-smoke | --fixture-pid PID [--require-scenario] (synthetic fixture only)");
+        eprintln!("Usage: macos-lab --preflight | --tap-smoke | --speech-smoke | --fixture-pid PID [--require-scenario] (synthetic fixture only)");
         return 2;
     }
     let Some(pid) = args

@@ -167,3 +167,13 @@ The founder approved Rust-first architecture and explicit Swift exception
 policy. See macos-rust-first.md and OpenSpec tasks section 5. Initial direct
 CoreGraphics permission query and Rust CFRunLoop pump implemented, portable
 13/13 tests and strict lint passed; native migration validation pending.
+
+
+## Rust-owned keyboard tap follow-up
+
+Rust now owns event tap, callback, pairing, CF lifetime and teardown.
+Portable adapter tests 17/17 and strict lint passed. New unposted CGEvent
+native tests and permission-gated listen-only lifecycle gate are included
+in CI; neither has been run locally on physical hardware. The secure-input
+query and exception-safe AppKit/AX and AVSpeech shims are retained. See
+macos-rust-first.md for explicit boundaries and remaining validation.

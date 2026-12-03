@@ -4,6 +4,7 @@ use okur_core::input::{Key, KeyEvent, Modifiers};
 
 #[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum Command {
     Focus,
     Title,
@@ -25,6 +26,11 @@ impl Command {
         if flags & MODIFIERS != CHORD {
             return None;
         }
+        Self::from_code(code)
+    }
+
+    /// Single source of truth for command keys and the tap pairing policy.
+    pub(crate) fn from_code(code: u16) -> Option<Self> {
         match code {
             48 => Some(Self::Focus),
             17 => Some(Self::Title),

@@ -87,6 +87,21 @@ jobs:
             77) echo "BLOCKED: fixture probe lacks Accessibility permission." ;;
             *) cat diagnostics/macos-fixture-stderr.txt; exit "$status" ;;
           esac
+      - name: Native listen-only tap lifecycle smoke
+        if: always() && steps.package.outcome == 'success'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          dist/allaloud-macos-arm64/macos-lab --tap-smoke > diagnostics/macos-tap.jsonl 2> diagnostics/macos-tap-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-tap.jsonl
+          cat diagnostics/macos-tap-stderr.txt
+          case "$status" in
+            0) ;;
+            77) echo 'BLOCKED: tap permission not granted' ;;
+            *) exit "$status" ;;
+          esac
       - name: Native speech delegate smoke
         if: always() && steps.package.outcome == 'success'
         run: |
