@@ -10,14 +10,14 @@ Independent author-created cases; no captured competitor code or private data. C
 | F6-02 / AC-AA-BRL-01,03 | en UEB grade 2 "the" standalone lowercase | 2346; span [0,3), reverse the; route to first grapheme only under explicitly qualified contraction policy else reject |
 | F6-03 / AC-AA-BRL-01,03 | en UEB uncontracted "A" | 6,1; both associated with single source grapheme [0,1), capital sign non-routable unless qualified |
 | F6-04 / AC-AA-BRL-01 | en UEB uncontracted "12" | 3456,1,12; reverse 12 with number mode |
-| F6-05 / AC-AA-BRL-01 | he modern Hebrew "אב" | 1,12 in logical reading order candidate; independently validate chosen table and physical order; reverse Hebrew letters with selected table |
+| F6-05 / AC-AA-BRL-01 | he modern Hebrew "אב" | 1,1236 in logical reading order candidate (bet without dagesh); separate בּ -> 12; validate physical order with Hebrew reader; literary reverse is NOT qualified (table metadata forward-only) |
 | F6-06 / AC-AA-BRL-01,03 | he mixed "אב 12 AB" | logical ranges preserve each run, no global reversal; numeric/Latin signs table-specific goldens pending native reader review; no invalid index/incorrect target |
 | F6-07 / AC-AA-BRL-01,03 | UTF16 "A😀é אב" | valid scalar boundaries [0,1,3,4,5,6,7,8]; reject 2 and routing to interior combining boundary 4; emoji [1,3), é [3,5); no silent normalization, no guessed emoji cells |
 | F6-08 / AC-AA-BRL-01 | ru "абв", de "abc", fr "abc", es "abc", it "abc" literary | ru 1,12,2456 (proposed alphabet golden); others 1,12,14; independent reverse per table; additional accents below |
 | F6-09 / AC-AA-BRL-01,08 | ru "Ёж", de "Grüße", fr "été", es "niño", it "città", he niqqud | no wrong routing across expansion; exact cells/back-translation require separately approved table vectors; record ambiguities rather than claim lossless roundtrip |
 | F6-10 / AC-AA-BRL-01,08 | unsupported emoji/symbol/isolated mark | explicit unsupported or safe visible escape, non-routable if position uncertain; no crash, no silent substitution advertised as correct |
 
-All exact dot vectors above require human independent confirmation; F6-06/07/09/10 specify structural invariants only, not complete linguistic goldens. Compare reference C and Rust engine mappings separately from strings, with mismatches adjudicated by Braille expert. Add UEB computer eight-dot table-specific ASCII and punctuation, Hebrew niqqud/mixed direction, locale capitals and math only on later approval; don't treat missing vectors as pass.
+Hebrew alphabet evidence: https://www.blindscholar.com/hebrew-braille/ distinguishes alef dot 1, bet with dagesh dot 12 and without dagesh dots 1236; the pinned Israeli table independently agrees. All exact dot vectors above require human independent confirmation; F6-06/07/09/10 specify structural invariants only, not complete linguistic goldens. Compare reference C and Rust engine mappings separately from strings, with mismatches adjudicated by Braille expert. Add UEB computer eight-dot table-specific ASCII and punctuation, Hebrew niqqud/mixed direction, locale capitals and math only on later approval; don't treat missing vectors as pass.
 
 ## Deterministic virtual device
 
@@ -49,3 +49,12 @@ IDs shortened in table refer to AC-AA-BRL-XX; preserve canonical source crosswal
 ## Performance and hardware recording
 
 Use architecture.md stage definitions. For deterministic test use simulated delay and verify invariants, never report simulated delay as measured real-world latency. Native runs record exact reader SHA, engine and table closure versions, OS/arch, device model/firmware, report descriptor signature (nonprotected hardware metadata), USB/Bluetooth/serial path, backend, permissions, evidence tier, fixture hash, steps, observed output/route/edit, p50/p95/p99 and sample count, timeout/ack absence, high-water and memory, privacy/recovery, outcome and blockers per qualification-protocol.md. Tactile confirmation by independent Braille user or instrument, separately from transport timing. Human gate includes speech disabled read, pan, route, edit where claimed, reconnect, handover, and independent recovery. Do not solicit user data in public CI.
+
+## Targeted translator migration regression variants (NOT RUN)
+
+- F6-29 / AC-AA-BRL-01,03: mixed Latin/Cyrillic "ABC", "HАH" (middle Cyrillic A); check alphabet mode indicators and ranges against independent Russian reader and pinned C reference. Upstream Rust parity report explicitly documents failures here.
+- F6-30 / AC-AA-BRL-04: UEB capitals passage and capital word input, Spanish opening punctuation, German detailed numeric suffix "8fach"; compare intended source, reverse cells and emphasis. Do not automatically insert discrepant back-translation.
+- F6-31 / AC-AA-BRL-01,03: source containing deleted characters, indicators with no source, correction and multipass mappings, cursor at end, empty translation; never interpret a default index of 0 as proven source position.
+- F6-32 / AC-AA-BRL-01,04,08: request Hebrew literary input with he-IL.utb (forward-only), then explicit computer input table; refuse unqualified mode, preserve prior config, qualify computer input separately. Apply analogous direction gate to German grades 0–2 and Spanish grade 2.
+- F6-33 / AC-AA-BRL-03,06: two histories have identical host write completion and untagged router input, but in one the button was pressed before physical update, in the other after it. A host-only epoch cannot distinguish them; reject both as ambiguous without sufficient protocol evidence. Verify no wrong edit even if target text revision is unchanged.
+- F6-34 / AC-AA-BRL-01,08: explicit Unicode display encoding and exact table search path; conflicting table in ambient path, missing include, grade mismatch, zero output, unsupported opcode. No silent fallback or injection; pin resolved closure and invalidate frames on changes.

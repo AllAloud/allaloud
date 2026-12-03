@@ -87,3 +87,5 @@ Attach exact SHA, provider/OS/app and result schema, pass/fail/blocked/unsupport
 ## W0 feasibility fixture refinements (NOT RUN)
 
 Use docs/allaloud/braille/fixtures.md F6-01–28 as proposed variants of existing canonical IDs, retaining all original source obligations. Require independent goldens, explicit index units, table provenance, negative routing and privacy checks. F6-27 distinguishes write completion without correlated acknowledgement from device acknowledgement; routing remains unavailable. F6-24 must also satisfy C1 protected lifecycle, AC-AA-SEC-03, AC-AA-SPK-06 and C-NV-TXT-04. Measure preparation separately from acknowledgement and tactile observation; missing ack is reported, never fabricated. W0 feasibility does not satisfy Q2/Q3 or G4.
+
+Pinned upstream follow-up: see docs/allaloud/braille/pinned-feasibility.md and F6-29–34. Qualify translation directions independently; forward-only metadata or absent reverse evidence cannot authorize Braille text entry. Include pinned table closure audit and uncorrelated HID router history counterexample. No new acceptance status or canonical IDs.
