@@ -159,6 +159,10 @@ The archive now contains BUILD-INFO.txt with the build SHA, system and Mach-O
 minimum OS metadata. It remains ad-hoc signed and portable; do not assume
 macOS 14 or Intel support from the package name. The automated fixture now
 requires selected emoji and Hebrew word observations as well as prior cases.
+The explicit automated fixture scenario also attempts one AXPress on its
+uniquely identified, focused synthetic checkbox after prior assertions pass.
+It checks the resulting checked state and an independent AppKit action journal.
+It never posts keyboard events or enables actions in ordinary applications.
 Run both speech-smoke commands; voice_catalog and explicit_voice_selected
 report catalog availability and requested identifier, not actual audible voice
 quality. An unavailable named voice is BLOCKED separately. The invalid voice

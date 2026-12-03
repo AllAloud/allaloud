@@ -30,9 +30,11 @@ struct MarkState {
 }
 impl MarkState {
     fn started(&mut self, id: usize) {
-        if let Some((current, mark)) = self.current {
-            if current == id {
-                self.reached = mark;
+        if let Some((current, mark)) = self.current.as_mut() {
+            if *current == id {
+                if let Some(mark) = mark.take() {
+                    self.reached = Some(mark);
+                }
             }
         }
     }
@@ -323,8 +325,11 @@ mod tests {
         assert_eq!(state.current, Some((2, Some(9))));
         assert_eq!(state.reached, None);
         state.started(2);
+        assert_eq!(state.reached.take(), Some(9));
+        state.started(2);
+        assert_eq!(state.reached, None);
         state.finished(2);
         assert_eq!(state.current, None);
-        assert_eq!(state.reached, Some(9));
+        assert_eq!(state.reached, None);
     }
 }

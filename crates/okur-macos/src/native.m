@@ -30,6 +30,7 @@ bool aa_secure_input_active(void) {
         if (self.current == utterance && self.hasMark) {
             self.reachedMark = self.mark;
             self.reached = YES;
+            self.hasMark = NO; // One start mark per utterance, even on duplicate callback.
         }
     }
 }

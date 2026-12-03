@@ -3,8 +3,14 @@
 
 @interface FixtureDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic,strong) NSWindow *window;
+@property(nonatomic,copy) NSString *effectFile;
 @end
 @implementation FixtureDelegate
+- (void)recordCheckboxAction:(NSButton *)sender {
+    if (self.effectFile && sender.state == NSControlStateValueOn) {
+        [@"checkbox-on" writeToFile:self.effectFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,640,480)
@@ -14,7 +20,8 @@
     NSView *view = self.window.contentView;
     NSButton *button = [NSButton buttonWithTitle:@"Open sample" target:nil action:nil];
     button.frame = NSMakeRect(20,420,180,32); [view addSubview:button];
-    NSButton *check = [NSButton checkboxWithTitle:@"Enable sample" target:nil action:nil];
+    NSButton *check = [NSButton checkboxWithTitle:@"Enable sample" target:self action:@selector(recordCheckboxAction:)];
+    check.accessibilityIdentifier = @"allaloud.fixture.action-checkbox";
     check.frame = NSMakeRect(20,380,230,32); [view addSubview:check];
     NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(20,335,550,30)];
     field.stringValue = @"Fixture label"; field.accessibilityLabel = @"Sample field";
@@ -34,6 +41,10 @@
     [self.window makeFirstResponder:button];
     [NSApp activateIgnoringOtherApps:YES];
     NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+    NSUInteger effectIndex = [arguments indexOfObject:@"--effect-file"];
+    if (effectIndex != NSNotFound && effectIndex + 1 < arguments.count) {
+        self.effectFile = arguments[effectIndex + 1];
+    }
     NSUInteger readyIndex = [arguments indexOfObject:@"--ready-file"];
     if (readyIndex != NSNotFound && readyIndex + 1 < arguments.count) {
         NSString *pid = [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier];
@@ -62,6 +73,7 @@
                 case 6: [text setSelectedRange:NSMakeRange(6,4)]; break;
                 case 7: [text setSelectedRange:[text.string rangeOfString:@"\U0001F600"]]; break;
                 case 8: [text setSelectedRange:[text.string rangeOfString:@"\u05d0\u05d1\u05d2"]]; break;
+                case 9: check.state = NSControlStateValueOff; [self.window makeFirstResponder:check]; break;
                 default: [timer invalidate]; break;
             }
         }];

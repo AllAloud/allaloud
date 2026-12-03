@@ -441,6 +441,61 @@ impl ReaderSession {
         self.observer = None;
     }
 
+    // Re-resolve an explicitly scoped synthetic fixture target. No generic
+    // runtime AOM identity is accepted here; this is not a C3 action port.
+    fn fixture_focus(&self, pid: i32, generation: u64) -> Option<AXElement> {
+        if generation == 0
+            || generation != self.focus_generation
+            || self.previous_pid != pid
+            || !reader_accessibility_trusted()
+            || !crate::reader_application_matches(pid, &["org.allaloud.validation"])
+            || crate::reader_frontmost_pid() != Some(pid)
+        {
+            return None;
+        }
+        let old = self.previous_focus.as_ref()?;
+        let old_window = self.previous_window.as_ref()?;
+        let (current_pid, app) = self.focused_application()?;
+        if current_pid != pid {
+            return None;
+        }
+        let focus = object_attr(&app, "AXFocusedUIElement")?;
+        let window = object_attr(&app, "AXFocusedWindow")?;
+        if !same(Some(old), Some(&focus)) || !same(Some(old_window), Some(&window)) {
+            return None;
+        }
+        let mut owner = 0;
+        (unsafe { safe_ax_get_pid(focus.as_ptr(), &mut owner) } == AX_ERROR_SUCCESS && owner == pid)
+            .then_some(focus)
+    }
+
+    /// Explicit test-only action. The caller must separately verify application
+    /// state and the fixture's independent effect journal; a receipt is not success.
+    pub fn press_fixture_checkbox(&self, pid: i32, generation: u64) -> Option<i32> {
+        let focus = self.fixture_focus(pid, generation)?;
+        let ptr = focus.as_ptr();
+        if ax_string(ptr, "AXRole").as_deref() != Some("AXCheckBox")
+            || ax_string(ptr, "AXIdentifier").as_deref() != Some("allaloud.fixture.action-checkbox")
+            || ax_bool(ptr, "AXEnabled") != Some(true)
+            || ax_number_i32(ptr, "AXValue") != Some(0)
+            || !ax_action_names(ptr).iter().any(|name| name == "AXPress")
+        {
+            return None;
+        }
+        // Check current scope again immediately before dispatch. A native call
+        // may race subsequent focus changes; never retry an ambiguous receipt.
+        let current = self.fixture_focus(pid, generation)?;
+        if !same(Some(&focus), Some(&current))
+            || ax_number_i32(current.as_ptr(), "AXValue") != Some(0)
+        {
+            return None;
+        }
+        Some(do_perform_action(
+            current.as_ptr(),
+            &CFString::new("AXPress"),
+        ))
+    }
+
     /// Explicitly scoped by the caller to a trusted test app, never a generic UI dump.
     /// Reads only AXTextArea, bounds the document before requesting AXValue and rejects
     /// changed selection/focus. A provider that does not supply a range is unsupported.

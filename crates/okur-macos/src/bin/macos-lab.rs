@@ -67,6 +67,9 @@ fn run() -> i32 {
     let mut last = None;
     let mut focus_changes = 0;
     let mut window_passed = false;
+    let mut action_attempted = false;
+    let mut action_receipt = false;
+    let mut action_observed = false;
     let mut foreground_matches = 0;
     let mut foreground_unavailable = 0;
     let mut system_unavailable = 0;
@@ -136,6 +139,25 @@ fn run() -> i32 {
                         );
                     }
                 }
+                if require_scenario
+                    && evidence.passed()
+                    && window_passed
+                    && sample.element.role == xa11y_core::Role::CheckBox
+                    && okur_macos::lab_text_allowed(pid)
+                {
+                    if !action_attempted
+                        && sample.element.states.checked == Some(xa11y_core::Toggled::Off)
+                    {
+                        action_attempted = true;
+                        let receipt = session.press_fixture_checkbox(pid, generation);
+                        action_receipt = receipt == Some(0);
+                        println!("{{\"event\":\"fixture_action_receipt\",\"dispatched\":{},\"accepted\":{action_receipt}}}", receipt.is_some());
+                    } else if action_receipt
+                        && sample.element.states.checked == Some(xa11y_core::Toggled::On)
+                    {
+                        action_observed = true;
+                    }
+                }
                 if !sample.password && okur_macos::lab_text_allowed(pid) {
                     if let Some(raw) =
                         session.read_text(generation, okur_macos::text::MAX_TEXT_UNITS)
@@ -153,7 +175,7 @@ fn run() -> i32 {
                 snapshot_failures += 1;
             }
         }
-        if require_scenario && evidence.passed() && window_passed {
+        if require_scenario && evidence.passed() && window_passed && action_observed {
             break;
         }
         session.wait(Duration::from_millis(120));
@@ -176,7 +198,8 @@ fn run() -> i32 {
             "{{\"event\":\"unicode_selection\",\"emoji\":{},\"rtl\":{}}}",
             evidence.selected_emoji, evidence.selected_rtl
         );
-        return if evidence.passed() && window_passed {
+        println!("{{\"event\":\"fixture_action_observed\",\"passed\":{action_observed}}}");
+        return if evidence.passed() && window_passed && action_observed {
             0
         } else {
             1

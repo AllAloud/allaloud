@@ -130,7 +130,7 @@ fn installed_voices() -> Vec<VoiceInfo> {
             });
         }
     }
-    let mut voices = Vec::new();
+    let mut voices: Vec<VoiceInfo> = Vec::new();
     if !unsafe { aa_speech_voices((&mut voices as *mut Vec<VoiceInfo>).cast(), append) } {
         voices.clear();
     }
@@ -150,7 +150,6 @@ struct NativeSpeech {
     queue: Arc<Mutex<Queue>>,
     busy: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
-    reached: Arc<Mutex<Option<u64>>>,
     rate: i32,
     volume: u16,
     voice: Option<String>,
@@ -165,8 +164,6 @@ impl NativeSpeech {
         let alive = Arc::new(AtomicBool::new(true));
         let worker_busy = Arc::clone(&busy);
         let worker_alive = Arc::clone(&alive);
-        let reached = Arc::new(Mutex::new(None));
-        let worker_reached = Arc::clone(&reached);
         std::thread::spawn(move || {
             let rust = std::env::var("ALLALOUD_MAC_RUST_SPEECH").as_deref() == Ok("1");
             let Some(backend) = Backend::new(rust) else {
@@ -182,15 +179,16 @@ impl NativeSpeech {
             let mut paused = false;
             let mut native_busy = false;
             let mut idle_pending_since: Option<Instant> = None;
+            let mut active_generation = 0;
             while worker_alive.load(Ordering::Acquire) {
-                let message = match worker_queue.lock() {
+                let (message, generation) = match worker_queue.lock() {
                     Ok(mut queue) => {
                         let message = queue.pop_ready(native_busy || paused);
                         worker_busy.store(
                             native_busy || paused || message.is_some(),
                             Ordering::Release,
                         );
-                        message
+                        (message, queue.generation())
                     }
                     Err(_) => {
                         failed = true;
@@ -200,11 +198,9 @@ impl NativeSpeech {
                 match message {
                     Some(Message::Speak(utterance)) => {
                         idle_pending_since = None;
+                        active_generation = generation;
                         if utterance.interrupt {
                             paused = false;
-                            if let Ok(mut reached) = worker_reached.lock() {
-                                *reached = None;
-                            }
                         }
                         if !backend.say(utterance) {
                             failed = true;
@@ -219,24 +215,29 @@ impl NativeSpeech {
                         }
                         paused = action == 1;
                         if action == 0 {
-                            if let Ok(mut reached) = worker_reached.lock() {
-                                *reached = None;
-                            }
+                            active_generation = generation;
                         }
                     }
                     None => std::thread::sleep(Duration::from_millis(5)),
                 }
                 std::thread::sleep(Duration::from_millis(5));
-                if let Some(mark) = backend.take_mark() {
-                    if let Ok(mut reached) = worker_reached.lock() {
-                        *reached = Some(mark);
-                    }
-                }
                 let status = backend.status();
                 if status < 0 {
                     eprintln!("AllAloud: native speech status query failed.");
                     failed = true;
                     break;
+                }
+                // Read marks after status: an idle result must not let the next
+                // utterance overwrite a just-delivered native start mark.
+                if let Some(mark) = backend.take_mark() {
+                    if !worker_queue
+                        .lock()
+                        .is_ok_and(|mut queue| queue.report_mark(active_generation, mark))
+                    {
+                        eprintln!("AllAloud: native speech mark delivery fault.");
+                        failed = true;
+                        break;
+                    }
                 }
                 // A lost start/finish callback must not leave the reader silently wedged.
                 if status == 2 && !paused {
@@ -277,7 +278,6 @@ impl NativeSpeech {
             queue,
             busy,
             alive,
-            reached,
             rate: 0,
             volume: 100,
             voice: None,
@@ -347,7 +347,10 @@ impl TtsEngine for NativeSpeech {
         true
     }
     fn reached(&mut self) -> Option<u64> {
-        self.reached.lock().ok()?.take()
+        if !self.alive.load(Ordering::Acquire) {
+            return None;
+        }
+        self.queue.lock().ok()?.take_mark()
     }
     fn stop(&mut self) -> Result<(), TtsError> {
         self.send(Message::Control(0))
@@ -385,7 +388,9 @@ impl TtsEngine for NativeSpeech {
     fn set_voice(&mut self, voice: &str) -> Result<(), TtsError> {
         if voice == "system-default" {
             self.voice = None;
-        } else if installed_voices().iter().any(|v| v.id == voice) {
+        } else if self.voice.as_deref() == Some(voice)
+            || installed_voices().iter().any(|v| v.id == voice)
+        {
             self.voice = Some(voice.into());
         } else {
             return Err(TtsError::VoiceNotFound(voice.into()));

@@ -22,7 +22,8 @@ esac
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/allaloud-fixture.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 ready="$scratch/ready"
-open -n "$app" --args --scenario --ready-file "$ready"
+effect="$scratch/effect"
+open -n "$app" --args --scenario --ready-file "$ready" --effect-file "$effect"
 for i in {1..50}; do
   if test -s "$ready"; then break; fi
   sleep 0.1
@@ -38,3 +39,9 @@ if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
 fi
 printf '%s\n' '{"event":"fixture_launch","ready":true}'
 "$probe" --fixture-pid "$pid" --require-scenario
+# Independent AppKit action handler, not merely the reader's AX receipt.
+if ! test -f "$effect" || test "$(cat "$effect")" != checkbox-on; then
+  printf '%s\n' '{"event":"fixture_action_journal","passed":false}'
+  exit 1
+fi
+printf '%s\n' '{"event":"fixture_action_journal","passed":true}'
