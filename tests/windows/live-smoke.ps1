@@ -1,4 +1,4 @@
-param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm','Profiles','OwnUi','Notification','Switch','Crash','Settings','Electron','Tauri','ChromeLandmarks','EdgeLandmarks')][string]$Suite='Desktop',[string]$FixtureExecutable='')
+param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm','Profiles','OwnUi','Notification','Switch','Crash','Settings','Electron','Tauri','ChromeLandmarks','EdgeLandmarks','ChromeAddress','EdgeAddress','Protected')][string]$Suite='Desktop',[string]$FixtureExecutable='')
 $ErrorActionPreference = 'Stop'
 $diag = (New-Item -ItemType Directory -Force "diagnostics/$Suite").FullName
 $root = (Get-Location).Path
@@ -7,6 +7,12 @@ $lab = Join-Path $root 'target/release/okur-lab.exe'
 $log = Join-Path $diag 'speech.jsonl'
 $debug = Join-Path $diag 'reader-debug.txt'
 $settings = Join-Path $env:RUNNER_TEMP ("allaloud-" + [guid]::NewGuid())
+$readerTraceDirectory = $diag
+if ($Suite -eq 'Protected') {
+    $readerTraceDirectory = Join-Path $settings 'non-exported-traces'
+    $log = Join-Path $readerTraceDirectory 'speech.jsonl'
+    $debug = Join-Path $readerTraceDirectory 'reader-debug.txt'
+}
 $results = [Collections.Generic.List[object]]::new()
 $readerProcess = $null
 $fixtureProcess = $null
@@ -18,6 +24,7 @@ $failed = $false
 $phase = 'runner-session'
 $fixtureShell = Join-Path $PSHOME 'pwsh.exe'
 . (Join-Path $PSScriptRoot 'runner-preflight.ps1')
+. (Join-Path $PSScriptRoot 'native-environment.ps1')
 $fixtureApp = [IO.Path]::GetFileNameWithoutExtension($fixtureShell)
 $clock = [Diagnostics.Stopwatch]::StartNew()
 function Record([string]$Name,[string]$Status,[string]$Detail,[hashtable]$Metrics=@{}) {
@@ -76,7 +83,9 @@ function Start-TestFixture([string]$Script,[string]$Suffix='fixture',[string]$Ti
     $path = Join-Path $root "tests/windows/$Script"
     $argsForFixture = @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $path + '"'),'-Journal',('"' + $journal + '"'))
     if ($Title) { $argsForFixture += @('-Title',('"' + $Title + '"')) }
-    Start-Process $fixtureShell -ArgumentList $argsForFixture -PassThru -RedirectStandardOutput (Join-Path $diag "$Suffix-stdout.txt") -RedirectStandardError (Join-Path $diag "$Suffix-stderr.txt")
+    $process = Start-Process $fixtureShell -ArgumentList $argsForFixture -PassThru -RedirectStandardOutput (Join-Path $diag "$Suffix-stdout.txt") -RedirectStandardError (Join-Path $diag "$Suffix-stderr.txt")
+    [void](Write-LabProcessArchitecture "fixture-$Suffix" $process.Id (Join-Path $diag 'process-architecture.jsonl'))
+    return $process
 }
 function Assert-Announcement([string]$Name,[string]$Pattern,[scriptblock]$Action) {
     $script:phase = $Name
@@ -157,12 +166,15 @@ function Start-LabReader([string]$Layout='desktop',[string]$Name='reader-startup
     if ($Suite -in @('LargeDocument','Electron','Tauri')) { $readerArgs += @('--set','read_page_on_load=false') }
     if ($Suite -in @('Chrome','Edge')) { $readerArgs += @('--set','web_verbosity=medium') }
     if ($Suite -in @('ChromeLandmarks','EdgeLandmarks')) { $readerArgs += @('--set','web_verbosity=high') }
-    $script:readerProcess = Start-Process $reader -ArgumentList $readerArgs -PassThru -RedirectStandardOutput (Join-Path $diag "$Name-stdout.txt") -RedirectStandardError (Join-Path $diag "$Name-stderr.txt")
+    New-Item -ItemType Directory -Force $readerTraceDirectory | Out-Null
+    $script:readerProcess = Start-Process $reader -ArgumentList $readerArgs -PassThru -RedirectStandardOutput (Join-Path $readerTraceDirectory "$Name-stdout.txt") -RedirectStandardError (Join-Path $readerTraceDirectory "$Name-stderr.txt")
     Wait-Condition {
         $readerProcess.Refresh()
         if ($readerProcess.HasExited) { throw "Reader exited: $($readerProcess.ExitCode)" }
         (Test-Path $debug) -and ((Get-Content -Raw $debug) -match 'keyboard hook installed successfully')
     } 'reader keyboard hook initialization'
+    $native = Write-LabProcessArchitecture 'reader' $readerProcess.Id (Join-Path $diag 'process-architecture.jsonl')
+    if ($native.emulated) { throw 'Reader is running under emulation' }
     Record $Name 'passed' 'Keyboard hook installed; not audible readiness' @{launch_to_hook_observed_ms=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$start)}
 }
 
@@ -173,6 +185,7 @@ try {
     $session = (Get-Process -Id $PID).SessionId
     Record 'runner-session' 'info' "Session=$session UserInteractive=$([Environment]::UserInteractive) Architecture=$env:PROCESSOR_ARCHITECTURE Image=$env:ImageVersion"
     if ($session -eq 0 -or ![Environment]::UserInteractive) { throw 'Runner lacks an interactive Windows session' }
+    Write-LabEnvironment (Join-Path $diag 'native-environment.json')
     [void](Invoke-LabDesktopPreflight (Join-Path $diag 'foreground.jsonl'))
     New-Item -ItemType Directory -Force $settings | Out-Null
     $layout = if ($Suite -eq 'Profiles') { 'laptop' } else { 'desktop' }
@@ -258,6 +271,47 @@ try {
             }
         }
         }
+    } elseif ($Suite -eq 'Protected') {
+        $phase = 'protected-fixture-ready'
+        $title = 'AllAloud Protected CI'
+        $fixtureProcess = Start-TestFixture 'protected-fixture.ps1'
+        Wait-Front $title
+        Wait-Condition { @(Read-FixtureEvents | Where-Object kind -eq 'ready').Count -eq 1 } 'independent fixture ready'
+        [void](Write-LabProcessArchitecture 'protected-fixture' $fixtureProcess.Id (Join-Path $diag 'process-architecture.jsonl'))
+        Record $phase 'passed' 'Synthetic fixture journal ready'
+        $phase = 'protected-ordinary-before'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'a' 'b' 'c'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object kind -eq 'ordinary-match').Count -eq 1 } 'exact ordinary text state'
+        Record $phase 'passed' 'Fixture confirmed ordinary text'
+        $phase = 'protected-focus'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'protected' }).Count -eq 1 } 'independent protected focus'
+        Record $phase 'passed' 'Fixture confirmed protected focus'
+        $phase = 'protected-input-delivered'
+        # Do not route protected input through generic command transcripts.
+        # Only this fixed synthetic fixture may receive this sequence.
+        $before = @(Read-Speech).Count
+        $guard = Get-LabForeground
+        if ($guard.pid -ne $fixtureProcess.Id -or $guard.title -ne $title) { throw 'Protected fixture foreground mismatch' }
+        & $lab keys --allow $fixtureApp --title $title 'q' 'x' '9' 'v' 'z' '7' 'k' 'm' *> $null
+        if ($LASTEXITCODE -ne 0) { throw 'Protected synthetic input injection refused' }
+        Wait-Condition { @(Read-FixtureEvents | Where-Object kind -eq 'protected-match').Count -eq 1 } 'exact protected state without text capture'
+        Record $phase 'passed' 'Fixture local equality oracle verified protected input'
+        $phase = 'protected-speech-redaction'
+        # Bounded observation, not proof against arbitrarily delayed leakage.
+        Start-Sleep -Milliseconds 1200
+        $fresh = @(Read-Speech | Select-Object -Skip $before)
+        $combined = ($fresh | ForEach-Object text) -join ''
+        $literal = 'qx9vz7km'
+        $single = @($fresh | Where-Object { $_.text.Trim() -match '^[qx9vz7km]$' })
+        if ($combined -match $literal -or $single.Count -gt 0) {
+            Record $phase 'failed' 'Synthetic protected canary leaked into speech history'
+            $failed = $true
+        } else { Record $phase 'passed' 'No contiguous or individual synthetic canary speech in bounded observation' }
+        $phase = 'protected-ordinary-after'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Shift+Tab' 'End' 'd' 'e'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object kind -eq 'ordinary-after-match').Count -eq 1 } 'ordinary text after protected transition'
+        Record $phase 'passed' 'Fixture verified ordinary editing resumed'
     } elseif ($Suite -in @('Advanced','Recovery')) {
         $phase = 'fixture-startup'
         $fixtureName = if ($Suite -eq 'Advanced') { 'advanced-fixture.ps1' } else { 'desktop-fixture.ps1' }
@@ -545,7 +599,7 @@ try {
         $phase = 'browser-startup'
         $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe","${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
         $edge = @("$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe","${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-        $browser = if ($Suite -in @('Chrome','ChromeModes','ChromeLandmarks','LargeDocument')) { $chrome } else { $edge }
+        $browser = if ($Suite -in @('Chrome','ChromeModes','ChromeLandmarks','ChromeAddress','LargeDocument')) { $chrome } else { $edge }
         if (!$browser) { throw "Required browser $Suite not installed" }
         $html = Join-Path $diag 'web-fixture.html'
         '<!doctype html><html lang="en"><title>AllAloud Web CI</title><h1>Orchard heading</h1><p>Test page</p><a href="#end">Silver link</a><h2 id="end">Meadow heading</h2><button>Amber button</button><section role="region" aria-label="Cedar landmark"><p>Region content</p></section><nav aria-label="Juniper navigation"><a href="#end">Go to meadow</a></nav><main><table><caption>Quartz table</caption><tr><th>Fruit</th><th>Count</th></tr><tr><td>Pear</td><td>3</td></tr></table><ul><li>Juniper item</li><li>Maple item</li></ul><label>Indigo field<input type="text" oninput="document.title=&quot;AllAloud Web CI typed &quot;+this.value;document.getElementById(&quot;status&quot;).textContent=&quot;Cobalt update &quot;+this.value"></label><div id="status" role="status" aria-live="polite"></div><label><input type="checkbox">Ruby checkbox</label></main></html>' | Set-Content -Encoding utf8 $html
@@ -561,7 +615,12 @@ try {
         $browserName = [IO.Path]::GetFileNameWithoutExtension($browser)
         Record 'browser-version' 'info' (Get-Item $browser).VersionInfo.FileVersion
         Wait-Front 'AllAloud Web CI'
-        Start-Sleep -Seconds 3
+        $front = Get-LabForeground
+        [void](Write-LabProcessArchitecture 'browser-foreground' $front.pid (Join-Path $diag 'process-architecture.jsonl'))
+        # Page readiness is observed before IA2 capture and input, not inferred from a sleep.
+        $phase = 'web-page-ready'
+        $expectedHeadings = if ($Suite -eq 'LargeDocument') { 'Page has\s+2\s*headings' } else { 'Page has.*2\s*headings' }
+        Wait-LabPage 'AllAloud Web CI' $browserName $expectedHeadings 60
         if ($Suite -eq 'LargeDocument') {
             $phase = 'large-document-ready'
             Wait-LabPage 'AllAloud Web CI' $browserName 'Page has\s+2\s*headings' 60
@@ -578,11 +637,60 @@ try {
         } elseif ($Suite -in @('ChromeLandmarks','EdgeLandmarks')) {
             $phase = 'web-snapshot'
             Invoke-Lab snapshot --api ia2 --out (Join-Path $diag 'synthetic-page.ia2.json') --fixture $html
+            $phase = 'web-landmark-reset'
             Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home'
             Assert-Announcement 'web-landmark-navigation' 'Cedar\s+landmark' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'r' }
             Assert-Announcement 'web-high-navigation-landmark' 'Juniper\s+navigation' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'r' }
             Assert-Announcement 'web-high-main-landmark' '\bmain region\b' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'r' }
             Assert-Announcement 'web-high-prior-landmark' 'Juniper\s+navigation' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Shift+r' }
+        } elseif ($Suite -in @('ChromeAddress','EdgeAddress')) {
+            $title = 'AllAloud Web CI'
+            $phase = 'address-document-ready'
+            Record $phase 'passed' 'Reader published fixture document in intended browser window'
+            foreach ($variant in @('settled','rapid','repeat')) {
+                $phase = "address-$variant"
+                $guard = Get-LabForeground
+                if ($guard.process -ne $browserName -or $guard.title -notlike "*$title*") { throw 'Browser foreground not established' }
+                if ($variant -eq 'settled') {
+                    Invoke-Lab keys --allow $browserName --title $title 'Ctrl+L'
+                    Wait-Condition {
+                        $f = & $lab focus | ConvertFrom-Json
+                        $f.control_type -eq 50004 -and !$f.in_document -and $f.name -match 'address|search'
+                    } 'native omnibox focus' 8
+                    Invoke-Lab keys --allow $browserName --title $title 'h' '1' '2' '3'
+                } else {
+                    # Same guarded injection process, no artificial focus-settling wait.
+                    Invoke-Lab keys --allow $browserName --title $title 'Ctrl+L' 'h' '1' '2' '3'
+                }
+                $focus = & $lab focus | ConvertFrom-Json
+                if ($focus.control_type -ne 50004 -or $focus.in_document -or $focus.name -notmatch 'address|search') {
+                    throw 'Native provider does not identify the focused browser address edit'
+                }
+                # Disposable hosted desktop only, with synthetic clipboard sentinel.
+                # Copy through the browser itself; never submit the string as a search.
+                Set-Clipboard -Value 'AllAloud synthetic clipboard sentinel'
+                Invoke-Lab keys --allow $browserName --title $title 'Ctrl+A' 'Ctrl+C'
+                Wait-Condition { (Get-Clipboard -Raw) -cne 'AllAloud synthetic clipboard sentinel' } 'browser copied selected text' 5
+                $actual = Get-Clipboard -Raw
+                if ($actual -cne 'h123') {
+                    Record $phase 'failed' 'Browser selected text differs from exact intended h123' @{copied_length=$actual.Length}
+                    $failed = $true
+                } else {
+                    Record $phase 'passed' 'Browser independently copied exactly h123; UIA identifies native edit outside document' @{copied_exact=$true;control_type=$focus.control_type;in_document=$focus.in_document}
+                }
+                Set-Clipboard -Value 'AllAloud synthetic clipboard cleared'
+                Invoke-Lab keys --allow $browserName --title $title 'Escape'
+                # Cycle native browser panes, using UIA rather than a fixed assumed F6 count.
+                for ($i=0; $i -lt 6; $i++) {
+                    Invoke-Lab keys --allow $browserName --title $title 'F6'
+                    $f = & $lab focus | ConvertFrom-Json
+                    if ($f.in_document -or $f.control_type -eq 50030) { break }
+                }
+                if (!$f.in_document -and $f.control_type -ne 50030) { throw 'Unable to return to fixture document via native pane navigation' }
+                Assert-Announcement "address-return-$variant" 'Orchard\s+heading|Meadow\s+heading' {
+                    Invoke-Lab keys --allow $browserName --title $title 'Ctrl+Home' 'h'
+                }
+            }
         } elseif ($Suite -in @('ChromeModes','EdgeModes')) {
             Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home'
             Assert-Announcement 'forms-edit-navigation' 'Indigo\s+field' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'e' }
@@ -633,7 +741,8 @@ try {
         }
     }
 } catch {
-    Record $phase 'failed' $_.Exception.Message
+    $status = if ($phase -eq 'runner-session' -and $_.Exception.Message -match 'interactive Windows session|Native input desktop readiness not established') { 'blocked' } else { 'failed' }
+    Record $phase $status $_.Exception.Message
     $failed = $true
 } finally {
     try { Stop-Reader } catch { Record 'graceful-stop' 'failed' $_.Exception.Message; $failed = $true }
@@ -651,52 +760,29 @@ try {
         try { $applicationProcess.Refresh(); if (!$applicationProcess.HasExited) { Stop-Process -Id $applicationProcess.Id -Force -ErrorAction Stop } }
         catch { Record 'framework-cleanup' 'failed' $_.Exception.Message; $failed=$true }
     }
-    if (Test-Path $debug) {
+    if ($Suite -eq 'Protected') {
+        $phase = 'protected-diagnostic-redaction'
+        $leak = $false
+        $complete = (Test-Path $log) -and (Test-Path $debug) -and (@($results | Where-Object { $_.name -eq 'protected-input-delivered' -and $_.status -eq 'passed' }).Count -eq 1)
+        foreach ($path in @($log,$debug,(Join-Path $readerTraceDirectory 'reader-startup-stdout.txt'),(Join-Path $readerTraceDirectory 'reader-startup-stderr.txt'))) {
+            if (Test-Path $path) {
+                if ((Get-Content -Raw $path) -match 'qx9vz7km') { $leak = $true }
+                Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+            }
+        }
+        if ($leak) { Record $phase 'failed' 'Synthetic canary present in a discarded reader diagnostic'; $failed = $true }
+        elseif (!$complete) { Record $phase 'blocked' 'Protected delivery or reader diagnostics missing'; $failed = $true }
+        else { Record $phase 'passed' 'No contiguous canary in inspected diagnostics; raw reader logs discarded' }
+    } elseif (Test-Path $debug) {
         & $lab latency $debug 2>&1 | Out-File (Join-Path $diag 'runtime-latency.txt')
         if ($LASTEXITCODE -ne 0) { Record 'runtime-latency-report' 'failed' 'Built-in analyzer failed'; $failed = $true }
     }
-    $expected = @('reader-startup','graceful-stop')
-    if ($Suite -in @('Desktop','Performance','Storm')) {
-        $expected += 'fixture-startup'
-        if ($Suite -eq 'Storm') { $expected += @('storm-initial-focus','storm-delivery','storm-input','storm-recovery-focus','storm-recovery-navigation') }
-        else {
-        $expected += @('fixture-initial-tab','fixture-initial-backtab','window-title-hotkey','focused-button','tab-navigation','native-dialog','edit-focus')
-        if ($Suite -eq 'Desktop') { $expected += @('checkbox-focus','checkbox-state','radio-focus','radio-selection','slider-focus','slider-value','slider-value-delivered','slider-paced-value','slider-paced-value-delivered','multiline-focus') }
-        else { $expected += @(0..29 | ForEach-Object { "focus-sample-{0:D3}" -f $_ }) }
-        }
-    } elseif ($Suite -eq 'Advanced') {
-        $expected += @('fixture-startup','native-text-focus','native-character','native-word','native-selection','typing-echo','native-multiline-focus','native-line','native-list-focus','native-list-next','native-tree-focus','native-tree-child','native-tree-child-delivered','native-grid-focus','native-grid-cell','native-menu','native-menu-nested','native-menu-leaf')
-    } elseif ($Suite -eq 'Recovery') {
-        $expected += @('fixture-startup','recovery-initial-tab','recovery-initial-backtab','recovery-initial-focus','fixture-close','fixture-restart','recovery-focus','recovery-navigation')
-    } elseif ($Suite -eq 'Profiles') {
-        $expected += @('fixture-startup','profile-initial-tab','profile-initial-backtab','laptop-title','laptop-insert-compatible','laptop-focus','typing-profile-cycle')
-    } elseif ($Suite -eq 'OwnUi') {
-        $expected += @('fixture-startup','settings-center','settings-center-keyboard','quick-settings','quick-settings-keyboard','voice-profile-dialog','voice-profile-dialog-keyboard')
-    } elseif ($Suite -eq 'Notification') {
-        $expected += @('fixture-startup','notification-button','uia-notification','uia-notification-delivered')
-    } elseif ($Suite -eq 'Switch') {
-        $expected += @('fixture-startup','second-fixture-startup','app-switch-first','app-switch-first-delivered','app-switch-second','app-switch-second-delivered')
-    } elseif ($Suite -eq 'Crash') {
-        $expected += @('fixture-startup','pre-crash-focus','forced-reader-crash','crash-keyboard-pass-through','reader-restart','restart-foreground','restart-focus')
-    } elseif ($Suite -in @('Electron','Tauri')) {
-        $expected += @('framework-startup','framework-page-ready','framework-title','framework-heading','framework-link','framework-button','framework-activation','framework-action-delivered')
-        if ($Suite -eq 'Tauri') { $expected += 'framework-updated-uia' }
-    } elseif ($Suite -eq 'Settings') {
-        $expected += @('settings-startup','windows-settings-title','windows-settings-focus')
-    } elseif ($Suite -eq 'Notepad') {
-        $expected += @('application-startup','application-title','notepad-line')
-    } elseif ($Suite -eq 'Explorer') {
-        $expected += @('application-startup','explorer-initial-focus','application-title','explorer-selection')
-    } elseif ($Suite -eq 'LargeDocument') {
-        $expected += 'large-document-ready'
-        $expected += @(0..9 | ForEach-Object { "large-start-{0:D2}" -f $_; "large-end-{0:D2}" -f $_ })
-    } elseif ($Suite -in @('ChromeLandmarks','EdgeLandmarks')) {
-        $expected += @('web-landmark-navigation','web-high-navigation-landmark','web-high-main-landmark','web-high-prior-landmark')
-    } elseif ($Suite -in @('ChromeModes','EdgeModes')) {
-        $expected += @('forms-edit-navigation','dynamic-live-region','forms-input-delivered','browse-mode-restored')
-    } else {
-        $expected += @('web-page-ready','web-heading-navigation','web-link-navigation','web-button-navigation','web-table-navigation','web-list-navigation','web-form-navigation','web-checkbox-navigation','web-medium-first-landmark','web-main-region','web-navigation-landmark')
+    if ($Suite -eq 'Protected' -and (Test-Path $settings)) {
+        Remove-Item -LiteralPath $settings -Recurse -Force -ErrorAction Stop
     }
+    $plan = Get-Content -Raw (Join-Path $PSScriptRoot 'qualification-plan.json') | ConvertFrom-Json -AsHashtable
+    $expected = $plan[$Suite]
+    if (!$expected) { throw "No qualification plan for suite $Suite" }
     foreach ($name in $expected) {
         if ($name -notin @($results | ForEach-Object { $_.name })) { Record $name 'not-reached' 'Prerequisite or earlier dependent step failed'; $failed = $true }
     }

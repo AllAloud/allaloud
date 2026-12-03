@@ -2,7 +2,7 @@ name: Experimental Windows builds and live accessibility
 
 on:
   push:
-    branches: [main, "openspec/establish-windows-validation-lab"]
+    branches: [main, "openspec/establish-windows-validation-lab", "openspec/implement-native-qualification-lab"]
     paths:
       - 'crates/**'
       - 'openspec/changes/establish-windows-validation-lab/**'
@@ -257,6 +257,9 @@ jobs:
       - name: Advanced live acceptance
         if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
         run: ./tests/windows/live-smoke.ps1 -Suite Advanced
+      - name: Protected input qualification
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
+        run: ./tests/windows/live-smoke.ps1 -Suite Protected
       - name: Notification live acceptance
         if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
         run: ./tests/windows/live-smoke.ps1 -Suite Notification
@@ -284,6 +287,9 @@ jobs:
       - name: Crash live acceptance
         if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'recovery'
         run: ./tests/windows/live-smoke.ps1 -Suite Crash
+      - name: Seal current-attempt qualification evidence
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -320,7 +326,17 @@ jobs:
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             machine: 34404
+            suite: ChromeAddress
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
             suite: EdgeModes
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: EdgeAddress
           - arch: x64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
@@ -350,7 +366,17 @@ jobs:
             runner: windows-11-vs2026-arm
             target: aarch64-pc-windows-msvc
             machine: 43620
+            suite: ChromeAddress
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
             suite: EdgeModes
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: EdgeAddress
           - arch: arm64
             runner: windows-11-vs2026-arm
             target: aarch64-pc-windows-msvc
@@ -376,6 +402,9 @@ jobs:
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - name: Synthetic browser interaction
         run: ./tests/windows/live-smoke.ps1 -Suite ${{ matrix.suite }}
+      - name: Seal current-attempt qualification evidence
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -415,6 +444,9 @@ jobs:
         shell: pwsh
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - run: ./tests/windows/speech-smoke.ps1
+      - name: Seal current-attempt qualification evidence
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -467,6 +499,9 @@ jobs:
       - name: Aggregate timing measurements
         if: always() && !cancelled()
         run: python tests/windows/performance_report.py diagnostics/Performance/live-results.json diagnostics/performance.json
+      - name: Seal current-attempt qualification evidence
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -516,6 +551,9 @@ jobs:
             dist/*.zip.sha256
           if-no-files-found: error
           retention-days: 30
+      - name: Seal current-attempt qualification evidence
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -560,12 +598,16 @@ jobs:
           name: native-binaries-${{ matrix.arch }}
           path: target/release
       - name: Verify same-input native reader
+        id: verify
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - name: Build and drive native framework fixture
         shell: pwsh
         env:
           npm_config_arch: ${{ matrix.arch }}
         run: ./tests/windows/framework-smoke.ps1 -Framework ${{ matrix.framework }} -Machine ${{ matrix.machine }}
+      - name: Seal current-attempt qualification evidence
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
