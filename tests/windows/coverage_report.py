@@ -1,18 +1,22 @@
 """Aggregate isolated Windows hosted checks without converting unknowns into passes."""
 from collections import Counter
 import json
+import hashlib
 import os
 from pathlib import Path
 import sys
+from parity_report import BASELINE_SHA256, evaluate as evaluate_parity
 from qualification_evidence import (validate_artifact, validate_rows, read_native_manifest,
-                                    validate_live_environment)
+                                    validate_live_environment, strict_json)
+
+REQUIRED_JOBS = {"build", "tests", "replay", "desktop", "browser", "speech", "performance", "package", "framework", "harness"}
 
 SUITES = {
-    "desktop-controls": ["Desktop", "Advanced", "Notification", "Protected", "Chess", "ChessHidden"],
-    "desktop-applications": ["Notepad", "Explorer", "Settings"],
+    "desktop-controls": ["Desktop", "Advanced", "Notification", "Protected", "Chess", "ChessHidden", "Keyboard"],
+    "desktop-applications": ["Notepad", "Explorer", "Settings", "Console"],
     "desktop-reader": ["Profiles", "OwnUi"],
     "desktop-recovery": ["Recovery", "Switch", "Crash", "Emergency"],
-    "browser": ["Chrome", "Edge", "ChromeModes", "EdgeModes", "ChromeLandmarks", "EdgeLandmarks", "ChromeAddress", "EdgeAddress"],
+    "browser": ["Chrome", "Edge", "ChromeModes", "EdgeModes", "ChromeLandmarks", "EdgeLandmarks", "ChromeAddress", "EdgeAddress", "FirefoxProviders"],
     "performance": ["Performance", "Storm", "LargeDocument"],
     "framework": ["Electron", "Tauri"],
 }
@@ -29,6 +33,7 @@ def expected_reports():
                 else:
                     artifact = f"{group}-{arch}"
                 yield arch, suite, Path(artifact) / suite / "live-results.json"
+        yield arch, "Parity", Path(f"parity-{arch}/parity-results.json")
         yield arch, "Speech", Path(f"speech-{arch}/speech-results.json")
         yield arch, "Package", Path(f"package-{arch}/package-results.json")
 
@@ -44,7 +49,7 @@ def summarize(root, needs, *, strict=False):
             artifact = path.parts[0]
             if artifact not in checked:
                 checked[artifact] = validate_artifact(root / artifact, arch,
-                    os.environ.get("GITHUB_SHA"), os.environ["GITHUB_RUN_ID"],
+                    os.environ.get("GITHUB_SHA"), os.environ.get("GITHUB_RUN_ID"),
                     os.environ.get("GITHUB_RUN_ATTEMPT"))
             if not checked[artifact] and artifact not in manifests:
                 manifests[artifact] = read_native_manifest(root / artifact)
@@ -56,7 +61,14 @@ def summarize(root, needs, *, strict=False):
             if suite in ("Electron", "Tauri"):
                 build = full.parent.parent / f"{suite}-build/build-results.json"
                 if build.is_file():
-                    data = json.loads(build.read_text(encoding="utf-8-sig"))
+                    try:
+                        data = strict_json(build.read_text(encoding="utf-8-sig"))
+                        if not isinstance(data, dict) or data.get("status") not in ("passed","failed"):
+                            raise ValueError("invalid framework build result")
+                    except (ValueError, OSError, TypeError) as exc:
+                        entries.append({"arch": arch, "suite": suite, "status": "blocked",
+                                        "detail": f"Invalid framework build evidence: {exc}", "scenarios": []})
+                        continue
                     if data.get("status") == "failed":
                         entries.append({"arch": arch, "suite": suite, "status": "failed",
                                         "counts": {"failed": 1}, "scenarios": [data]})
@@ -65,11 +77,23 @@ def summarize(root, needs, *, strict=False):
                             "detail": "Expected diagnostic report absent", "scenarios": []})
             continue
         try:
-            data = json.loads(full.read_text(encoding="utf-8-sig"))
-            if isinstance(data, dict):
+            data = strict_json(full.read_text(encoding="utf-8-sig"))
+            if suite == "Parity" and isinstance(data, dict):
                 data = [data]
             required = plan[suite] if strict else ()
             validate_rows(data, required)
+            if strict and suite == "Parity":
+                baseline_path = Path(__file__).resolve().parents[2] / "corpus/parity-baseline.json"
+                baseline_bytes = baseline_path.read_bytes()
+                digest = hashlib.sha256(baseline_bytes).hexdigest()
+                expected = evaluate_parity((full.parent / "parity.txt").read_text(encoding="utf-8-sig"),
+                                           json.loads(baseline_bytes))
+                expected["baseline_sha256"] = digest
+                if digest != BASELINE_SHA256:
+                    expected["errors"].append("inherited replay baseline digest changed; review required")
+                    expected["status"] = "failed"
+                if data != [expected]:
+                    raise ValueError("recorded parity report does not agree with sealed step inventory")
         except (ValueError, OSError, TypeError) as exc:
             entries.append({"arch": arch, "suite": suite, "status": "failed",
                             "detail": str(exc), "scenarios": []})
@@ -89,7 +113,8 @@ def summarize(root, needs, *, strict=False):
             manifest = manifests[path.parts[0]]
             entry["build"] = {k: manifest[k] for k in ("commit", "compiled_commit", "build_inputs",
                              "executable_hashes", "machine", "compiler", "os_build", "shell_architecture")}
-            if suite not in ("Speech", "Package") and status == "passed":
+            if suite not in ("Speech", "Package", "Parity") and (status == "passed" or
+                    (suite == "Console" and status == "not-run")):
                 blocker = validate_live_environment(full.parent, arch)
                 if blocker:
                     entry["status"], entry["detail"] = "blocked", blocker
@@ -102,8 +127,33 @@ def summarize(root, needs, *, strict=False):
             if len(identities) > 1:
                 for entry in entries:
                     if entry["arch"] == arch:
-                        entry["status"] = "blocked"
+                        entry["observed_status"] = entry["status"]
+                        # Preserve an observed failure, while invalidating all acceptance.
+                        if entry["status"] != "failed":
+                            entry["status"] = "blocked"
                         entry["detail"] = "Mixed native executable identities within one architecture/attempt"
+    layers = {
+        "recorded-parity":"recorded-replay",
+        "reader-startup":"reader-readiness", "graceful-stop":"process-exit",
+        "sapi-file-render":"pcm-file-render", "selected-sapi-voice-render":"pcm-file-render",
+        "sapi-queued-purge":"synthesizer-queue", "default-audio-endpoint":"endpoint-availability",
+        "active-audible-interruption":"acoustic-required",
+        "chess-board-navigation":"application-effect","chess-piece-selection":"application-effect",
+        "chess-move-delivered":"application-effect","chess-notification-sources":"provider-call-result",
+        "chess-move-announcement":"speech-history","chess-pane-navigation":"application-effect",
+        "emergency-external-stop":"process-exit","emergency-keyboard-restored":"application-effect",
+        "protected-ordinary-before":"application-effect","protected-focus":"application-effect",
+        "protected-input-delivered":"application-effect","protected-speech-redaction":"speech-history-privacy",
+        "protected-ordinary-after":"application-effect","protected-diagnostic-redaction":"diagnostic-privacy",
+        "console-input-delivered":"application-effect","console-independent-output":"application-effect",
+        "console-provenance":"causal-provenance-required",
+        "keyboard-uia-focus":"uia-provider-observation","keyboard-msaa-focus":"msaa-provider-observation",
+        "keyboard-reader-title-command":"speech-history","keyboard-reader-command-no-edit":"application-effect",
+        "firefox-uia-focus":"uia-provider-observation","firefox-ia2-interface":"ia2-interface-availability",
+        "firefox-dom-input":"application-effect","firefox-ia2-document":"ia2-document-required",
+        "notification-first-count":"speech-history","notification-independent-repeat":"provider-call-result",
+        "notification-repeat-announced":"speech-history",
+    }
     classifications = {"passed":"PASS", "failed":"FAIL", "blocked":"BLOCKED",
                        "unsupported":"UNSUPPORTED", "not-tested":"NOT RUN",
                        "not-run":"NOT RUN", "not-reached":"NOT REACHED"}
@@ -112,8 +162,15 @@ def summarize(root, needs, *, strict=False):
         for row in entry["scenarios"]:
             if row.get("status") in classifications:
                 row["classification"] = classifications[row["status"]]
+                name = row.get("name", "")
+                row["evidence_layer"] = layers.get(name,
+                    "application-effect-and-uia" if name in ("address-settled","address-rapid","address-repeat") else
+                    "speech-history-and-native-document-focus" if name.startswith("address-return-") else
+                    "application-effect" if name.startswith("keyboard-") and name not in ("keyboard-fixture-ready",) else
+                    "legacy-scenario-specific")
         optional = {"Speech":{"default-audio-endpoint","active-audible-interruption"},
-                    "Package":{"unc"}}.get(entry["suite"], set())
+                    "Package":{"unc"},
+                    "Console":{"console-provenance"}}.get(entry["suite"], set())
         entry["required_gate"] = (entry["status"] == "passed" or
             (entry["status"] in ("blocked","not-tested","not-run") and not entry.get("detail")
              and bool(entry["scenarios"])
@@ -122,15 +179,19 @@ def summarize(root, needs, *, strict=False):
                      for r in entry["scenarios"])))
     return {"schema": 2, "provenance_required": strict, "commit": os.environ.get("GITHUB_SHA"),
             "run_id": os.environ.get("GITHUB_RUN_ID"), "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
-            "complete_native_acceptance": strict and bool(needs) and all(v.get("result") == "success" for v in needs.values()) and all(r["status"] == "passed" for r in entries),
+            "configured_suites_complete": strict and set(needs) == REQUIRED_JOBS and all(v.get("result") == "success" for v in needs.values()) and all(r["status"] == "passed" for r in entries),
+            "complete_native_acceptance": False,
+            "acceptance_limitations": ["Hosted suite matrix is not the full canonical native catalog", "Physical audio and human acceptance require separate evidence"],
             "job_results": {k: v.get("result", "unknown") for k, v in needs.items()},
-            "suites": entries, "deferred_suites": [{"suite": "Console", "classification": "NOT RUN", "detail": "Interactive fixture exists; C1 provenance instrumentation and hosted qualification pending"}]}
+            "missing_job_results": sorted(REQUIRED_JOBS - set(needs)) if strict else [],
+            "suites": entries, "deferred_suites": [{"suite": "Console causal provenance", "classification": "NOT RUN", "detail": "Requires C1 provenance instrumentation"}, {"suite": "Firefox IA2 document navigation", "classification": "NOT RUN", "detail": "Current direct IA2 snapshot implementation is Chromium-specific; no Firefox substitution"}, {"suite": "Java access bridge", "classification": "NOT RUN", "detail": "Dedicated JVM/access bridge fixture not provisioned"}]}
 
 
 def render(report):
     lines = ["# Windows accessibility laboratory", "",
              f"Commit: {report['commit']}; run {report['run_id']}, attempt {report['run_attempt']}", "",
-             f"Complete native acceptance: {report['complete_native_acceptance']}", "",
+             f"Configured hosted suites complete: {report['configured_suites_complete']}", "",
+             "Full native qualification requires separate canonical and physical evidence.", "",
              "| Suite | Architecture | Status | Passed | Failed | Blocked | Not reached | Not run | Unsupported |",
              "|---|---|---|---:|---:|---:|---:|---:|---:|"]
     for row in report["suites"]:
@@ -157,5 +218,5 @@ if __name__ == "__main__":
     # A real capability block remains visible in reports. Required live suites
     # cannot be missing, failed, or blocked; Speech/Package have documented optional probes.
     failures = [r for r in report["suites"] if not r["required_gate"]]
-    if not report["provenance_required"] or failures or any(v != "success" for v in report["job_results"].values()):
+    if not report["provenance_required"] or report["missing_job_results"] or failures or any(v != "success" for v in report["job_results"].values()):
         sys.exit("Lab acceptance incomplete; see coverage.json")

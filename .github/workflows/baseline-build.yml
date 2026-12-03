@@ -179,8 +179,20 @@ jobs:
       - name: Recorded parity
         run: |
           New-Item -ItemType Directory -Force diagnostics | Out-Null
-          & target/release/okur-lab.exe parity 2>&1 | Tee-Object diagnostics/parity.txt
-          exit $LASTEXITCODE
+          # Export only step identities and aggregate counts, not recorded speech text.
+          & target/release/okur-lab.exe parity --all 2>&1 | ForEach-Object {
+            $line = [string]$_
+            if ($line -match '^\[(MATCH|DIFF |ACCEPTED)\] (\S+)  \(') {
+              "[$($Matches[1])] $($Matches[2])  (redacted)"
+            } elseif ($line -match '^JAWS (spoken )?parity') { $line }
+            elseif ($line -match '^\[ERROR\]') { '[ERROR] replay scenario failed' }
+          } | Set-Content -Encoding utf8 diagnostics/parity.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/windows/parity_report.py diagnostics/parity.txt corpus/parity-baseline.json diagnostics/parity-results.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Seal current-attempt qualification evidence
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -269,6 +281,12 @@ jobs:
       - name: Synthetic chess without notation
         if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
         run: ./tests/windows/live-smoke.ps1 -Suite ChessHidden
+      - name: Native keyboard ownership and separate provider focus probes
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
+        run: ./tests/windows/live-smoke.ps1 -Suite Keyboard
+      - name: Interactive synthetic console
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'applications'
+        run: ./tests/windows/live-smoke.ps1 -Suite Console
       - name: Notepad live acceptance
         if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'applications'
         run: ./tests/windows/live-smoke.ps1 -Suite Notepad
@@ -396,6 +414,16 @@ jobs:
             target: aarch64-pc-windows-msvc
             machine: 43620
             suite: EdgeLandmarks
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: FirefoxProviders
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: FirefoxProviders
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
@@ -657,30 +685,37 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: always() && !cancelled()
         with:
           pattern: desktop-*
           path: collected
       - uses: actions/download-artifact@v4
+        if: always() && !cancelled()
         with:
           pattern: browser-*
           path: collected
       - uses: actions/download-artifact@v4
+        if: always() && !cancelled()
         with:
           pattern: speech-*
           path: collected
       - uses: actions/download-artifact@v4
+        if: always() && !cancelled()
         with:
           pattern: performance-*
           path: collected
       - uses: actions/download-artifact@v4
+        if: always() && !cancelled()
         with:
           pattern: package-*
           path: collected
       - uses: actions/download-artifact@v4
+        if: always() && !cancelled()
         with:
           pattern: parity-*
           path: collected
       - uses: actions/download-artifact@v4
+        if: always() && !cancelled()
         with:
           pattern: framework-*
           path: collected

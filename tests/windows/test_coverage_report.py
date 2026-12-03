@@ -46,3 +46,31 @@ class CoverageReportTests(unittest.TestCase):
             self.assertTrue(strict["provenance_required"])
             self.assertTrue(all(row["status"] == "blocked" for row in strict["suites"]))
             self.assertTrue(all("evidence" in row["detail"] for row in strict["suites"]))
+
+    def test_malformed_framework_not_collector_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "framework-x64-Tauri/Tauri-build/build-results.json"
+            path.parent.mkdir(parents=True)
+            path.write_text('{"status": "failed", "status": "passed"}')
+            row = next(r for r in summarize(root,{})["suites"] if r["suite"]=="Tauri" and r["arch"]=="x64")
+            self.assertEqual(row["status"],"blocked")
+            self.assertFalse(row["required_gate"])
+
+    def test_unsupported_required_check_never_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, _, rel = next(expected_reports())
+            path = root / rel
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps([{"name":"required","status":"unsupported"}]))
+            row = summarize(root,{})["suites"][0]
+            self.assertEqual(row["classification"],"UNSUPPORTED")
+            self.assertFalse(row["required_gate"])
+
+    def test_strict_missing_job_results_and_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            result = summarize(Path(tmp), {}, strict=True)
+            self.assertIn("build",result["missing_job_results"])
+            self.assertFalse(result["configured_suites_complete"])
+            self.assertTrue(all(not row["required_gate"] for row in result["suites"]))

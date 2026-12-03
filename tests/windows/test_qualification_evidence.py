@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from qualification_evidence import validate_artifact, validate_rows, validate_live_environment
+from qualification_evidence import validate_artifact, validate_rows, validate_live_environment, strict_json
 
 class EvidenceTests(unittest.TestCase):
     def test_exact_attempt_and_inventory(self):
@@ -49,3 +49,14 @@ class EvidenceTests(unittest.TestCase):
             (p / "process-architecture.jsonl").write_text(json.dumps(proc))
             self.assertIn("execution architecture", validate_live_environment(p, "arm64"))
             self.assertIn("desktop or OS", validate_live_environment(p, "x64"))
+
+    def test_reject_ambiguous_json(self):
+        for text in ('{"status":"passed","status":"failed"}', '{"latency":NaN}', '{"nested":{"a":1,"a":2}}'):
+            with self.assertRaises(ValueError):
+                strict_json(text)
+
+    def test_required_info_cannot_shadow_failure(self):
+        for rows in ([{"name":"x","status":"info"}],
+                     [{"name":"x","status":"passed"},{"name":"x","status":"info"}]):
+            with self.assertRaises(ValueError):
+                validate_rows(rows, ["x"])

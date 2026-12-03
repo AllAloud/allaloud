@@ -1,4 +1,4 @@
-param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm','Profiles','OwnUi','Notification','Switch','Crash','Settings','Electron','Tauri','ChromeLandmarks','EdgeLandmarks','ChromeAddress','EdgeAddress','Protected','Chess','ChessHidden','Emergency','Console')][string]$Suite='Desktop',[string]$FixtureExecutable='')
+param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm','Profiles','OwnUi','Notification','Switch','Crash','Settings','Electron','Tauri','ChromeLandmarks','EdgeLandmarks','ChromeAddress','EdgeAddress','Protected','Chess','ChessHidden','Emergency','Console','Keyboard','FirefoxProviders')][string]$Suite='Desktop',[string]$FixtureExecutable='')
 $ErrorActionPreference = 'Stop'
 $diag = (New-Item -ItemType Directory -Force "diagnostics/$Suite").FullName
 $root = (Get-Location).Path
@@ -51,6 +51,12 @@ function Invoke-Lab {
                     Record 'runner-popup-recovery' 'info' "Before key delivery: $repair"
                 }
             }
+            if ($fixtureApp -in $allowed -and $allowed.Count -eq 1 -and $fixtureProcess) {
+                $ids=@($fixtureProcess.Id)
+                if ($secondFixture) {$ids+=@($secondFixture.Id)}
+                $actual=Get-LabForeground
+                if ($actual.pid -notin $ids) { throw 'Synthetic fixture process identity mismatch before input' }
+            }
         }
     }
     & $lab @args 2>&1 | Tee-Object -FilePath (Join-Path $diag 'lab-commands.txt') -Append | Out-Host
@@ -69,8 +75,8 @@ function Read-Speech {
     }
 }
 function Wait-Condition([scriptblock]$Condition,[string]$Description,[int]$Seconds=15) {
-    $end = [DateTime]::UtcNow.AddSeconds($Seconds)
-    do { if (& $Condition) { return }; Start-Sleep -Milliseconds 100 } while ([DateTime]::UtcNow -lt $end)
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do { if (& $Condition) { return }; Start-Sleep -Milliseconds 100 } while ($deadline.Elapsed.TotalSeconds -lt $Seconds)
     throw "Timed out: $Description"
 }
 function Read-FixtureEvents {
@@ -94,14 +100,37 @@ function Assert-Announcement([string]$Name,[string]$Pattern,[scriptblock]$Action
     $before = @(Read-Speech).Count
     $fixtureBefore = @(Read-FixtureEvents).Count
     $repairBefore = @($results | Where-Object name -eq 'runner-popup-recovery').Count
+    $initialForeground = Get-LabForeground
     $start = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    & $Action
-    Wait-Condition { ((@(Read-Speech) | Select-Object -Skip $before | Where-Object { $_.t_ms -ge $start } | ForEach-Object text) -join ' ') -match $Pattern } $Name
+    $observedForeground = [Collections.Generic.List[object]]::new()
+    $foregroundState = @{handle=$initialForeground.handle}
+    $observedForeground.Add(@{t_ms=$start; foreground=$initialForeground})
+    try {
+        & $Action
+        Wait-Condition {
+            $current = Get-LabForeground
+            if ($current.handle -ne $foregroundState.handle) {
+                $observedForeground.Add(@{t_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); foreground=$current})
+                # Avoid repeatedly journaling the same changed handle while polling.
+                $foregroundState.handle = $current.handle
+            }
+            ((@(Read-Speech) | Select-Object -Skip $before | Where-Object { $_.t_ms -ge $start } | ForEach-Object text) -join ' ') -match $Pattern
+        } $Name
+    } catch {
+        $finalForeground = Get-LabForeground
+        $observedForeground.Add(@{t_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();foreground=$finalForeground})
+        $delivered = @(Read-FixtureEvents | Select-Object -Skip $fixtureBefore | Where-Object { $_.kind -eq 'focus' -and $_.control -match $Pattern })
+        @{name=$Name;start_ms=$start;end_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+          foreground_observations=@($observedForeground.ToArray());matching_fixture_focus_count=$delivered.Count
+          matching_fixture_focus_ms=@($delivered | ForEach-Object t_ms);speech_count=@(Read-Speech | Select-Object -Skip $before).Count} |
+            ConvertTo-Json -Depth 7 -Compress | Add-Content -Encoding utf8 (Join-Path $diag 'announcement-failures.jsonl')
+        throw
+    }
     $fresh = @(Read-Speech | Select-Object -Skip $before | Where-Object { $_.t_ms -ge $start })
     $matching = @($fresh | Where-Object { $_.text -match $Pattern })
     $latency = if ($matching.Count -gt 0) { [long]$matching[0].t_ms - $start } else { $null }
     $readerProcess.Refresh()
-    if ($Name -like 'focus-sample-*') {
+    if ($Name -like 'focus-sample-*' -or $Name -eq 'fixture-initial-tab') {
         Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $fixtureBefore | Where-Object { $_.kind -eq 'focus' -and $_.control -match $Pattern }).Count -gt 0 } 'independent fixture focus'
     }
     $fixtureFocus = @(Read-FixtureEvents | Select-Object -Skip $fixtureBefore | Where-Object { $_.kind -eq 'focus' -and $_.control -match $Pattern })
@@ -116,6 +145,7 @@ function Assert-Announcement([string]$Name,[string]$Pattern,[scriptblock]$Action
     Record $Name 'passed' (($fresh | ForEach-Object text) -join ' | ') @{
         command_to_speech_log_ms=$latency; matching_entries=$matching.Count; runner_repair_during_action=$repairedDuringAction
         fixture_focus_to_speech_log_ms=$focusLatency; fixture_matching_focus_events=$fixtureFocus.Count
+        foreground_changed_during_observation=($observedForeground.Count -gt 1)
         speech_entries=$fresh.Count; working_set_bytes=$readerProcess.WorkingSet64
         cpu_seconds=$readerProcess.TotalProcessorTime.TotalSeconds; elapsed_ms=$clock.Elapsed.TotalMilliseconds
     }
@@ -172,12 +202,25 @@ function Start-LabReader([string]$Layout='desktop',[string]$Name='reader-startup
     if ($Suite -in @('ChromeLandmarks','EdgeLandmarks')) { $readerArgs += @('--set','web_verbosity=high') }
     New-Item -ItemType Directory -Force $readerTraceDirectory | Out-Null
     $script:readerProcess = Start-Process $reader -ArgumentList $readerArgs -PassThru -RedirectStandardOutput (Join-Path $readerTraceDirectory "$Name-stdout.txt") -RedirectStandardError (Join-Path $readerTraceDirectory "$Name-stderr.txt")
-    Wait-Condition {
-        $readerProcess.Refresh()
-        if ($readerProcess.HasExited) { throw "Reader exited: $($readerProcess.ExitCode)" }
-        (Test-Path $debug) -and ((Get-Content -Raw $debug) -match 'keyboard hook installed successfully')
-    } 'reader keyboard hook initialization'
     $native = Write-LabProcessArchitecture 'reader' $readerProcess.Id (Join-Path $diag 'process-architecture.jsonl')
+    try {
+        Wait-Condition {
+            $readerProcess.Refresh()
+            if ($readerProcess.HasExited) { throw "Reader exited: $($readerProcess.ExitCode)" }
+            (Test-Path $debug) -and ((Get-Content -Raw $debug) -match 'keyboard hook installed successfully')
+        } 'reader keyboard hook initialization'
+    } catch {
+        $readerProcess.Refresh()
+        $stage = if (Test-Path $debug) {
+            Get-Content $debug | Select-String 'Windows event registration stage=' | Select-Object -Last 1 -ExpandProperty Line
+        }
+        # Only registration stage, architecture and process status; never copy protected content.
+        @{phase=$Name;pid=$readerProcess.Id;elapsed_ms=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$start)
+          exited=$readerProcess.HasExited;exit_code=if ($readerProcess.HasExited) {$readerProcess.ExitCode} else {$null}
+          last_registration_stage=$stage;foreground=(Get-LabForeground)} |
+            ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $diag "$Name-failure.json")
+        throw
+    }
     if ($native.emulated) { throw 'Reader is running under emulation' }
     Record $Name 'passed' 'Keyboard hook installed; not audible readiness' @{launch_to_hook_observed_ms=([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-$start)}
 }
@@ -275,6 +318,169 @@ try {
             }
         }
         }
+    } elseif ($Suite -eq 'FirefoxProviders') {
+        $phase='firefox-installed'
+        $firefox=@("$env:ProgramFiles\Mozilla Firefox\firefox.exe","${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe") | Where-Object {Test-Path $_} | Select-Object -First 1
+        if (!$firefox) {
+            Record $phase 'blocked' 'Firefox executable not installed on this runner; no Chromium substitute'
+            throw 'Firefox environment unavailable'
+        }
+        $version=(Get-Item $firefox).VersionInfo.FileVersion
+        Record $phase 'passed' "Firefox $version installed"
+        $phase='firefox-foreground'
+        $profile=Join-Path $settings 'firefox-profile'
+        New-Item -ItemType Directory -Force $profile | Out-Null
+        # Isolated disposable profile; no persistent/global accessibility configuration.
+        'user_pref("accessibility.force_disabled", 0);' | Set-Content -Encoding ascii (Join-Path $profile 'user.js')
+        $html=Join-Path $diag 'firefox-fixture.html'
+        '<!doctype html><html lang="en"><title>AllAloud Firefox CI</title><h1>Firefox synthetic heading</h1><label>Firefox synthetic edit<input autofocus oninput="document.title=&quot;AllAloud Firefox CI typed &quot;+this.value"></label><button>Firefox synthetic button</button></html>' | Set-Content -Encoding utf8 $html
+        $browserProcess=Start-Process $firefox -ArgumentList @('-no-remote','-new-instance','-profile',('"' + $profile + '"'),('"' + ([uri]$html).AbsoluteUri + '"')) -PassThru
+        Wait-Front 'AllAloud Firefox CI'
+        $f=Get-LabForeground
+        if ($f.process -ne 'firefox' -or $f.title -notlike '*AllAloud Firefox CI*') {throw 'Unexpected Firefox foreground'}
+        [void](Write-LabProcessArchitecture 'browser-foreground' $f.pid (Join-Path $diag 'process-architecture.jsonl'))
+        Record $phase 'passed' 'Firefox synthetic local page foreground verified'
+        $phase='firefox-uia-focus'
+        $f=& $lab focus | ConvertFrom-Json
+        if ((Get-LabForeground).process -ne 'firefox') {throw 'Firefox target changed during UIA probe'}
+        $f | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $diag 'firefox-uia-focus.json')
+        if ($f.name -match 'Firefox synthetic edit' -and $f.control_type -eq 50004 -and $f.in_document) {
+            Record $phase 'passed' 'UIA independently reports synthetic document edit'
+        } else {
+            Record $phase 'blocked' 'Expected UIA document edit not observed; cannot infer missing provider support from one focused-object probe'
+        }
+        $phase='firefox-ia2-interface'
+        $probeOut=Join-Path $diag 'firefox-ia2-probe.jsonl'
+        $probe=Start-Process $lab -ArgumentList 'ia2-probe' -PassThru -RedirectStandardOutput $probeOut -RedirectStandardError (Join-Path $diag 'firefox-ia2-stderr.txt')
+        if (!$probe.WaitForExit(10000)) {
+            Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
+            Record $phase 'blocked' 'Direct IA2 interface probe exceeded bounded deadline'
+        } else {
+            if ((Get-LabForeground).process -ne 'firefox') {throw 'Firefox target changed during IA2 probe'}
+            if ($probe.ExitCode -ne 0) {throw 'IA2 probe execution failed'}
+            $facts=@(Get-Content $probeOut | ForEach-Object {ConvertFrom-Json $_})
+            if (@($facts | Where-Object {$_.probe.ia2 -eq $true}).Count) {
+                Record $phase 'passed' 'Actual IServiceProvider::QueryService yielded IAccessible2 on a Firefox HWND; only interface availability'
+            } else {
+                Record $phase 'blocked' 'IA2 not observed on directly probed window objects; descendants not qualified'
+            }
+        }
+        $phase='firefox-dom-input'
+        # No provider fallback can turn this into a Firefox reader-navigation pass.
+        Invoke-Lab keys --allow 'firefox' --title 'AllAloud Firefox CI' 'h' '1' '2' '3'
+        Wait-Condition { (Get-LabForeground).title -match '^AllAloud Firefox CI typed h123(?:\s+[-—].*)?$' } 'Firefox DOM input exact value'
+        Record $phase 'passed' 'Actual synthetic DOM input handler published exact h123'
+        Record 'firefox-ia2-document' 'not-run' 'Existing full IA2 document capture depends on Chromium render HWND; Firefox native adapter is W1-WINDOWS scope'
+        # Optional provider availability probes remain visibly blocked, not passed.
+    } elseif ($Suite -eq 'Keyboard') {
+        $phase='keyboard-fixture-ready'
+        $title='AllAloud Keyboard CI'
+        $fixtureProcess=Start-TestFixture 'keyboard-fixture.ps1'
+        Wait-Front $title
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'ready' -and $_.pid -eq $fixtureProcess.Id }).Count -eq 1 } 'keyboard fixture readiness'
+        Record $phase 'passed' 'Independent keyboard fixture starts in editable control'
+        $phase='keyboard-printable-pairs'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'a' 'b'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'text' -and $_.value -ceq 'ab' }).Count -eq 1 } 'actual printable text'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'key-up' -and $_.value -eq 'B' }).Count -eq 1 } 'last printable key released'
+        $keys=@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object kind -in @('key-down','key-up'))
+        $sequence=@($keys | ForEach-Object { "$($_.kind):$($_.value)" }) -join ','
+        if ($sequence -cne 'key-down:A,key-up:A,key-down:B,key-up:B') { throw 'Ordinary printable key delivery was not paired exactly' }
+        Record $phase 'passed' 'Exact native text and one down/up for each ordinary key'
+        $phase='keyboard-repeat-pairs'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'down:c' 'down:c' 'up:c'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'key-up' -and $_.value -eq 'C' }).Count -eq 1 } 'repeat key release'
+        $events=@(Read-FixtureEvents | Select-Object -Skip $before)
+        $sequence=@($events | Where-Object kind -in @('key-down','key-up') | ForEach-Object { "$($_.kind):$($_.value)" }) -join ','
+        if ($sequence -cne 'key-down:C,key-down:C,key-up:C' -or @($events | Where-Object { $_.kind -eq 'text' -and $_.value -ceq 'abcc' }).Count -ne 1) {
+            throw 'Repeated synthetic key did not produce exact text and two downs/one up'
+        }
+        Record $phase 'passed' 'Independent application observed abcc and paired repeat release'
+        $phase='keyboard-selection-effect'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Home' 'Shift+End'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'selection' -and $_.value -eq '0:4' }).Count -ge 1 } 'actual selection range'
+        Record $phase 'passed' 'Native text selection covers exactly four synthetic characters'
+        $phase='keyboard-selection-replacement'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'd'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'text' -and $_.value -ceq 'd' }).Count -eq 1 } 'actual selection replacement'
+        Record $phase 'passed' 'Exact selected text replaced by one ordinary key'
+        $phase='keyboard-shortcuts'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'F8' 'Escape'
+        Wait-Condition {
+            $actual=@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object kind -eq 'shortcut' | ForEach-Object value)
+            ($actual -join ',') -ceq 'F8,Escape'
+        } 'actual application shortcut effects'
+        Record $phase 'passed' 'Application F8 and Escape reached independent handler in order'
+        $phase='keyboard-native-action-focus'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'action' }).Count -eq 1 } 'actual native button focus'
+        Record $phase 'passed' 'Fixture confirms Tab moved to enabled button'
+        $phase='keyboard-uia-focus'
+        $foreground=Get-LabForeground
+        if ($foreground.pid -ne $fixtureProcess.Id -or $foreground.title -ne $title) { throw 'UIA probe target lost foreground' }
+        $f=& $lab focus | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $f.name -ne 'Ownership action' -or $f.control_type -ne 50000 -or $f.in_document -ne $false) {
+            throw 'UIA did not independently report the expected native button'
+        }
+        if ((Get-LabForeground).pid -ne $fixtureProcess.Id) { throw 'UIA probe target changed during acquisition' }
+        $f | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $diag 'keyboard-uia-focus.json')
+        Record $phase 'passed' 'UIA focus name and native button control type verified; not evidence of MSAA'
+        $phase='keyboard-msaa-focus'
+        $msaaOut=Join-Path $diag 'keyboard-msaa-focus.json'
+        $msaaErr=Join-Path $diag 'keyboard-msaa-stderr.txt'
+        if ((Get-LabForeground).pid -ne $fixtureProcess.Id) { throw 'MSAA probe target lost foreground' }
+        $probe=Start-Process $lab -ArgumentList 'msaa-focus' -PassThru -RedirectStandardOutput $msaaOut -RedirectStandardError $msaaErr
+        if (!$probe.WaitForExit(10000)) {
+            Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
+            Record $phase 'blocked' 'Bounded MSAA probe timed out; no fallback substituted'
+            $failed=$true
+        } else {
+            if ((Get-LabForeground).pid -ne $fixtureProcess.Id) { throw 'MSAA probe target changed during acquisition' }
+            if ($probe.ExitCode -ne 0) { throw 'MSAA probe execution failed' }
+            $data=Get-Content -Raw $msaaOut | ConvertFrom-Json
+            if ($null -eq $data.msaa.name -or $null -eq $data.msaa.role -or $null -eq $data.msaa.states) {
+                Record $phase 'blocked' 'Direct MSAA focus facts unavailable; UIA conversion does not count'
+                $failed=$true
+            } elseif ($data.msaa.name -cne 'Ownership action' -or $data.msaa.role -ne 43 -or (($data.msaa.states -band 4) -eq 0)) {
+                Record $phase 'failed' 'Direct MSAA name, pushbutton role or focused state disagreed with fixture'
+                $failed=$true
+            } else {
+                Record $phase 'passed' 'Direct IAccessible name, pushbutton role and focused state verified; not an MSAA-only production path claim'
+            }
+        }
+        $phase='keyboard-button-activation'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Space'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'activation' -and $_.control -eq 'action' }).Count -eq 1 } 'actual button activation'
+        Record $phase 'passed' 'Independent button handler activated once'
+        $phase='keyboard-disabled-skipped'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'readonly' }).Count -eq 1 } 'disabled control skipped'
+        Record $phase 'passed' 'Actual Tab skipped disabled button and focused readonly edit'
+        $phase='keyboard-readonly-unchanged'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'a' 'b'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Shift+Tab'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'action' }).Count -eq 1 } 'actual reverse focus'
+        if (@(Read-FixtureEvents | Where-Object kind -in @('unexpected-change','unexpected-activation')).Count) { throw 'Read-only or disabled control changed' }
+        Record $phase 'passed' 'No read-only text mutation or disabled activation; reverse Tab reached action'
+        $phase='keyboard-reverse-tab'
+        $before=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Shift+Tab'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'edit' }).Count -eq 1 } 'actual editable focus'
+        Record $phase 'passed' 'Actual reverse Tab returned to edit'
+        $before=@(Read-FixtureEvents).Count
+        Assert-Announcement 'keyboard-reader-title-command' 'AllAloud Keyboard CI' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+T' }
+        $phase='keyboard-reader-command-no-edit'
+        if (@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object kind -eq 'text').Count) { throw 'Reader title chord modified application text' }
+        Record $phase 'passed' 'Reader title feedback without synthetic application text mutation'
     } elseif ($Suite -in @('Chess','ChessHidden')) {
         $phase='chess-fixture-ready'
         $title='AllAloud Chess CI'
@@ -337,6 +543,7 @@ try {
         $consolePath=Join-Path $root 'tests/windows/console-fixture.ps1'
         # Start a separate interactive console, not redirected stdin or simulated shell output.
         $fixtureProcess=Start-Process $fixtureShell -ArgumentList @('-NoProfile','-File',('"' + $consolePath + '"'),'-Journal',('"' + $journal + '"')) -PassThru
+        [void](Write-LabProcessArchitecture 'fixture-console' $fixtureProcess.Id (Join-Path $diag 'process-architecture.jsonl'))
         try {
             Wait-Front $title
             Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'ready' -and $_.pid -eq $fixtureProcess.Id }).Count -eq 1 } 'console fixture ready'
@@ -357,6 +564,8 @@ try {
         Wait-Condition { @(Read-FixtureEvents | Where-Object kind -eq 'independent-output').Count -eq 2 } 'two independent application output records'
         Record $phase 'passed' 'Independent application emitted equal output for distinct input events'
         Record 'console-provenance' 'not-run' 'Reader-owned diagnostics versus independent output requires C1 provenance instrumentation'
+        # Capture observed matching log count, not an inference about output provenance.
+        Record 'console-log-observation' 'info' 'Matching synthetic output in speech history (not proof of causal provenance)' @{matching_entries=@(Read-Speech | Where-Object text -match 'Synthetic console update').Count}
     } elseif ($Suite -eq 'Protected') {
         $phase = 'protected-fixture-ready'
         $title = 'AllAloud Protected CI'
@@ -543,6 +752,22 @@ try {
                 $phase = 'uia-notification-delivered'
                 Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'notification' -and $_.value -eq 'True' }).Count -gt 0 } 'fixture successfully raised UIA notification'
                 Record 'uia-notification-delivered' 'passed' 'Independent native notification result'
+                $phase='notification-first-count'
+                Start-Sleep -Milliseconds 600
+                $firstMatches=@(Read-Speech | Where-Object text -match 'Synthetic\s+upload\s+completed')
+                if ($firstMatches.Count -ne 1) { throw 'Expected exactly one first notification in speech history' }
+                Record $phase 'passed' 'One first notification observed'
+                $before=@(Read-Speech).Count
+                $phase='notification-independent-repeat'
+                Invoke-Lab keys --allow $fixtureApp --title $title 'Space'
+                Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'notification' -and $_.value -eq 'True' }).Count -eq 2 } 'second independent notification result'
+                Record $phase 'passed' 'Two distinct native notification calls delivered by two actual button clicks'
+                $phase='notification-repeat-announced'
+                Wait-Condition { @(Read-Speech | Select-Object -Skip $before | Where-Object text -match 'Synthetic\s+upload\s+completed').Count -ge 1 } 'second independent equal-text announcement'
+                Start-Sleep -Milliseconds 600
+                $secondMatches=@(Read-Speech | Select-Object -Skip $before | Where-Object text -match 'Synthetic\s+upload\s+completed')
+                if ($secondMatches.Count -ne 1) { throw 'Expected exactly one second equal-text notification' }
+                Record $phase 'passed' 'Distinct equal text preserved in speech history; bounded observation only'
             }
             'Switch' {
                 $phase = 'second-fixture-startup'
@@ -769,6 +994,7 @@ try {
                     Record $phase 'passed' 'Browser independently copied exactly h123; UIA identifies native edit outside document' @{copied_exact=$true;control_type=$focus.control_type;in_document=$focus.in_document}
                 }
                 Set-Clipboard -Value 'AllAloud synthetic clipboard cleared'
+                $phase = "address-return-$variant"
                 Invoke-Lab keys --allow $browserName --title $title 'Escape'
                 # Cycle native browser panes, using UIA rather than a fixed assumed F6 count.
                 for ($i=0; $i -lt 6; $i++) {
@@ -832,7 +1058,18 @@ try {
     }
 } catch {
     $status = if ($phase -eq 'runner-session' -and $_.Exception.Message -match 'interactive Windows session|Native input desktop readiness not established') { 'blocked' } else { 'failed' }
-    if (!(@($results | Where-Object { $_.name -eq $phase -and $_.status -eq 'blocked' }).Count)) { Record $phase $status $_.Exception.Message }
+    if ($_.Exception.Message -match '^Timed out: foreground window ' -and $phase -match 'startup|fixture-ready') {
+        $frontFailure=Get-LabForeground
+        if ($frontFailure.process -in @('SearchHost','StartMenuExperienceHost','WWAHost','WindowsTerminal','wsl','SystemPropertiesPerformance')) {
+            $status='blocked'
+        }
+    }
+    $existing=@($results | Where-Object { $_.name -eq $phase -and $_.status -ne 'info' })
+    if (!$existing.Count) { Record $phase $status $_.Exception.Message }
+    elseif ($existing[0].status -eq 'passed') {
+        # Do not replace an observed pass with another outcome for the same ID.
+        Record "$phase-followup-error" 'failed' $_.Exception.Message
+    }
     $failed = $true
 } finally {
     try { Stop-Reader } catch { Record 'graceful-stop' 'failed' $_.Exception.Message; $failed = $true }

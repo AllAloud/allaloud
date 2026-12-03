@@ -23,7 +23,11 @@ class WorkloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "debug.log"
             path.write_text('x DEBUG engine: event read event="focus" us=100\n'
-                            'x DEBUG engine: key key=Tab waited_us=4 held_us=8\n')
+                            'x DEBUG engine: key key=Tab waited_us=4 held_us=8\n'
+                            'x DEBUG events: runtime event dequeued event="focus" queue_wait_us=25 depth=3 live=false\n')
             result = runtime_stages(path)
             self.assertEqual(result["event read"]["p95"], 100)
             self.assertEqual(result["key wait plus engine"]["p99"], 12)
+            self.assertEqual(result["runtime queue wait"]["max"], 25)
+            self.assertEqual(result["runtime queue depth observed"]["unit"], "items")
+            self.assertEqual(result["runtime queue depth observed"]["max"], 3)

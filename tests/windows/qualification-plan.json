@@ -147,7 +147,10 @@
     "fixture-startup",
     "notification-button",
     "uia-notification",
-    "uia-notification-delivered"
+    "uia-notification-delivered",
+    "notification-first-count",
+    "notification-independent-repeat",
+    "notification-repeat-announced"
   ],
   "Switch": [
     "reader-startup",
@@ -375,5 +378,37 @@
     "console-input-delivered",
     "console-independent-output",
     "console-provenance"
+  ],
+  "Parity": [
+    "recorded-parity"
+  ],
+  "Keyboard": [
+    "reader-startup",
+    "graceful-stop",
+    "keyboard-fixture-ready",
+    "keyboard-printable-pairs",
+    "keyboard-repeat-pairs",
+    "keyboard-selection-effect",
+    "keyboard-selection-replacement",
+    "keyboard-shortcuts",
+    "keyboard-native-action-focus",
+    "keyboard-uia-focus",
+    "keyboard-msaa-focus",
+    "keyboard-button-activation",
+    "keyboard-disabled-skipped",
+    "keyboard-readonly-unchanged",
+    "keyboard-reverse-tab",
+    "keyboard-reader-title-command",
+    "keyboard-reader-command-no-edit"
+  ],
+  "FirefoxProviders": [
+    "reader-startup",
+    "graceful-stop",
+    "firefox-installed",
+    "firefox-foreground",
+    "firefox-uia-focus",
+    "firefox-ia2-interface",
+    "firefox-dom-input",
+    "firefox-ia2-document"
   ]
 }
