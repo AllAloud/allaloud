@@ -197,3 +197,44 @@ compile. Portable adapter 17/17, strict portable Clippy passed. Native
 identity tests and synthetic fixture must pass before marking AppKit
 migration verified. No Swift or Vosh source added. AVSpeech and Carbon
 secure-input query remain in native.m.
+
+
+## Verified keyboard baseline and Rust speech pilot
+
+CI 47058117727 at beb7efad was fully green: 76 native unit tests passed,
+four ignored; 73/73 AX snapshots, 13 window controls, secure redaction,
+caret and selection passed; listen-only tap lifecycle passed without
+reading input; speech stop to reported idle 116 ms (not audible latency).
+AppKit CI 47058798389 compiled and linted but a unit test assumed a command
+line process had a LaunchServices PID. The API documents -1 for apps
+without a PID. e6fe24e6 corrects the test, while the bundled synthetic
+fixture remains the positive identity test. CI 47060178600 passed native
+lint and unit tests; live evidence pending at this checkpoint.
+
+The opt-in ALLALOUD_MAC_RUST_SPEECH=1 backend implements AVSpeechSynthesizer
+and its delegate in Rust through objc2-avf-audio 0.3.2 (AVSpeechSynthesis
+feature). Published crate provenance: objc2 commit
+7b1abfd750a2cacaea71d6a56ecfb83cb7de560b. No Swift, new engine semantics,
+or CoreAudio HAL dependency. The existing worker, queue, speech port,
+mark API, and stop/pause/resume contracts are shared by both backends.
+Existing Objective-C backend remains default.
+
+Native synthesizer and retained utterance objects live exclusively in a
+main-thread-local session. The Rust-defined AnyThread delegate holds a
+mutex of scalar identity/mark state only. Old callbacks cannot advance
+a different current utterance; native operations never execute under the
+delegate mutex. Main-thread dispatch uses dispatch2, explicit objc2
+exception::catch, and Rust panic containment. Worker response wait is
+bounded to two seconds; queued operations can be cancelled before start.
+Session ownership token prevents stale work or cleanup from targeting
+a different session. Already executing Apple APIs cannot be cancelled;
+a genuinely wedged main thread remains a recovery limitation. Cleanup
+is ordered on the main queue, plus explicit shutdown at main-loop exit.
+The pilot currently uses the system-default voice, as does the bridge.
+
+CI runs both backends with the same three ordered marks and interruption
+test. The added stale-callback regression is native-only. Native
+compilation and both speech runs are required before promotion; real
+audible, pause/resume, voice enumeration and coexistence acceptance
+remain separate. Dependency resolution for ARM64, 17 portable adapter
+tests and strict portable lint passed. No unrelated lockfile changes.

@@ -15,10 +15,13 @@ xa11y-core.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 xa11y-macos.workspace = true
 # Narrow, target-only public Apple bindings; avoid default framework feature sets.
-objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
+objc2 = { version = "0.6.4", default-features = false, features = ["std", "exception"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventTypes"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFMachPort", "CFRunLoop", "CFDate", "CFString"] }
 core-foundation = "0.10"
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["AVSpeechSynthesis"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString", "NSObject"] }
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGRemoteOperation"] }

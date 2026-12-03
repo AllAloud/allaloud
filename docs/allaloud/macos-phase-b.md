@@ -189,3 +189,14 @@ at this checkpoint. Rust AppKit identity consolidated in xa11y, with
 explicit objc2 exception helper, replacing four Objective-C wrappers.
 Portable tests 17/17, target-filtered locked metadata and strict portable
 lint passed. AppKit native evidence pending.
+
+
+## Rust speech pilot checkpoint
+CI 47058117727 fully green (76 native unit tests, 4 ignored; 73 AX
+snapshots; 13-node window walk; listen-only tap lifecycle; speech stop
+116 ms). AppKit test correction e6fe24e6 accounts for an unregistered
+CLI process (PID -1); CI 47060178600 native lint/unit tests passed.
+Rust AVFAudio pilot implemented behind ALLALOUD_MAC_RUST_SPEECH=1;
+default bridge retained and both native smoke gates configured. Portable
+17/17 and ARM64 locked dependency resolution passed. Native pilot and
+physical acceptance pending. See macos-rust-first.md.

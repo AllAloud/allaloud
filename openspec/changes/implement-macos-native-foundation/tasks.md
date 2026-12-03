@@ -29,12 +29,15 @@
 ## 5. Rust-first native migration (founder approved)
 - [x] 5.1 Adopt Rust-first design; investigate objc2 AppKit, Foundation, CoreGraphics, AVFAudio, CoreAudio and existing xa11y; document licensing and migration criteria.
 - [x] 5.2 Initial migration: direct objc2 CoreGraphics preflight and Rust main-run-loop ownership using CoreFoundation and objc2; portable tests.
-- [ ] 5.3 Validate 5.2 on native CI; preserve fully green AX, window and speech gates.
+- [x] 5.3 Validate 5.2 on native CI; preserve fully green AX, window and speech gates (47058117727).
 - [x] 5.4a Port event-tap lifecycle to Rust with direct C/objc2 CGEvent and CF ownership, portable policy tests and native lab coverage.
-- [ ] 5.4b Verify native callback, listen-only lifecycle, physical fail-open, secure input, pairing and teardown parity.
+- [x] 5.4b Verify native synthetic callback and listen-only lifecycle (47058117727).
+- [ ] 5.4c Verify physical fail-open, secure input, pairing and teardown parity.
 - [x] 5.5a Implement narrow Rust AppKit/Foundation identity adapter with explicit exception containment; remove duplicate wrappers.
 - [ ] 5.5b Verify native AppKit identity and synthetic fixture gates; retain AX exception boundaries.
-- [ ] 5.6 Spike Rust AVSpeech delegate, voice enumeration and native main-loop dispatch; replace proven bridge only after ordered callbacks, interruption, recovery and real audio pass.
+- [x] 5.6a Implement opt-in Rust AVSpeech delegate and main-thread dispatch using shared speech queue; add dual native speech smoke gates.
+- [ ] 5.6b Verify native pilot compile and ordered callbacks/interruption; add voice enumeration and pause/resume acceptance.
+- [ ] 5.6c Promote Rust speech only after recovery and real audio acceptance.
 - [ ] 5.7 Evaluate CoreAudio for output-device changes and measurement only when a concrete requirement warrants it; no unnecessary low-level TTS stack.
 - [ ] 5.8 Evaluate verified BSD-2-Clause Vosh parameterized text acquisition and observer lifetime components for Rust ports; record exact provenance and notices for actual adaptations.
 - [ ] 5.9 Review remaining native shims, deployment compatibility and dependency/exception safety; any Swift exception requires separate founder approval.

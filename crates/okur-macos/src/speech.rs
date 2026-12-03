@@ -26,8 +26,69 @@ extern "C" {
     fn aa_speech_control(handle: *mut c_void, action: i32) -> bool;
     fn aa_speech_status(handle: *mut c_void) -> i32;
     fn aa_speech_take_mark(handle: *mut c_void, out: *mut u64) -> bool;
-    fn aa_speech_pump();
     fn aa_speech_free(handle: *mut c_void);
+}
+
+enum Backend {
+    Bridge(*mut c_void),
+    Rust(crate::speech_rust::RustSpeech),
+}
+impl Backend {
+    fn new(rust: bool) -> Option<Self> {
+        if rust {
+            return crate::speech_rust::RustSpeech::new().map(Self::Rust);
+        }
+        let handle = unsafe { aa_speech_new() };
+        (!handle.is_null()).then_some(Self::Bridge(handle))
+    }
+    fn say(&self, utterance: Utterance) -> bool {
+        match self {
+            Self::Rust(s) => s.say(utterance),
+            Self::Bridge(handle) => unsafe {
+                aa_speech_say(
+                    *handle,
+                    utterance.text.as_ptr(),
+                    utterance.text.len(),
+                    utterance.rate,
+                    utterance.volume,
+                    utterance.pitch,
+                    utterance.interrupt,
+                    utterance.mark.is_some(),
+                    utterance.mark.unwrap_or_default(),
+                )
+            },
+        }
+    }
+    fn control(&self, action: i32) -> bool {
+        match self {
+            Self::Rust(s) => s.control(action),
+            Self::Bridge(handle) => unsafe { aa_speech_control(*handle, action) },
+        }
+    }
+    fn status(&self) -> i32 {
+        match self {
+            Self::Rust(s) => s.status(),
+            Self::Bridge(handle) => unsafe { aa_speech_status(*handle) },
+        }
+    }
+    fn take_mark(&self) -> Option<u64> {
+        match self {
+            Self::Rust(s) => s.take_mark(),
+            Self::Bridge(handle) => {
+                let mut mark = 0;
+                unsafe { aa_speech_take_mark(*handle, &mut mark) }.then_some(mark)
+            }
+        }
+    }
+}
+impl Drop for Backend {
+    fn drop(&mut self) {
+        if let Self::Bridge(handle) = self {
+            unsafe {
+                aa_speech_free(*handle);
+            }
+        }
+    }
 }
 
 struct NativeSpeech {
@@ -51,15 +112,15 @@ impl NativeSpeech {
         let reached = Arc::new(Mutex::new(None));
         let worker_reached = Arc::clone(&reached);
         std::thread::spawn(move || {
-            let handle = unsafe { aa_speech_new() };
-            if handle.is_null() {
+            let rust = std::env::var("ALLALOUD_MAC_RUST_SPEECH").as_deref() == Ok("1");
+            let Some(backend) = Backend::new(rust) else {
                 worker_alive.store(false, Ordering::Release);
                 let _ = ready.send(false);
                 if let Some(exit) = exit {
                     exit.send(ExitReason::Interrupted);
                 }
                 return;
-            }
+            };
             let _ = ready.send(true);
             let mut failed = false;
             let mut paused = false;
@@ -89,26 +150,14 @@ impl NativeSpeech {
                                 *reached = None;
                             }
                         }
-                        if !unsafe {
-                            aa_speech_say(
-                                handle,
-                                utterance.text.as_ptr(),
-                                utterance.text.len(),
-                                utterance.rate,
-                                utterance.volume,
-                                utterance.pitch,
-                                utterance.interrupt,
-                                utterance.mark.is_some(),
-                                utterance.mark.unwrap_or_default(),
-                            )
-                        } {
+                        if !backend.say(utterance) {
                             failed = true;
                             break;
                         }
                     }
                     Some(Message::Control(action)) => {
                         idle_pending_since = None;
-                        if !unsafe { aa_speech_control(handle, action) } {
+                        if !backend.control(action) {
                             failed = true;
                             break;
                         }
@@ -121,14 +170,13 @@ impl NativeSpeech {
                     }
                     None => std::thread::sleep(Duration::from_millis(5)),
                 }
-                unsafe { aa_speech_pump() };
-                let mut mark = 0;
-                if unsafe { aa_speech_take_mark(handle, &mut mark) } {
+                std::thread::sleep(Duration::from_millis(5));
+                if let Some(mark) = backend.take_mark() {
                     if let Ok(mut reached) = worker_reached.lock() {
                         *reached = Some(mark);
                     }
                 }
-                let status = unsafe { aa_speech_status(handle) };
+                let status = backend.status();
                 if status < 0 {
                     eprintln!("AllAloud: native speech status query failed.");
                     failed = true;
@@ -151,7 +199,7 @@ impl NativeSpeech {
                 native_busy = status > 0;
                 worker_busy.store(native_busy, Ordering::Release);
             }
-            unsafe { aa_speech_free(handle) };
+            drop(backend);
             worker_busy.store(false, Ordering::Release);
             worker_alive.store(false, Ordering::Release);
             if failed {

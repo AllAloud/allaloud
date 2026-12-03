@@ -136,10 +136,6 @@ static bool aa_speech_take_mark_main(void *handle, uint64_t *out) {
         } @catch (NSException *exception) { (void)exception; return false; }
     }
 }
-void aa_speech_pump(void) {
-    // The actual native run loop is serviced by the main executable thread.
-    [NSThread sleepForTimeInterval:0.005];
-}
 static void aa_speech_free_main(void *handle) {
     @autoreleasepool {
         @try {

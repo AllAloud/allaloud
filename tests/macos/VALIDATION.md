@@ -136,3 +136,19 @@ does not suppress or post keys, and reports status only. Exit 77 means
 permissions are blocked. This is not interactive acceptance: separately
 verify command chords, ordinary Tab and typing, secure input, key pairing,
 emergency exit, and VoiceOver coexistence on a physical Mac.
+
+
+## Opt-in Rust speech backend
+
+The default remains the proven native Objective-C synthesizer bridge.
+Compare it with the Rust AVFAudio pilot on identical synthetic text:
+```sh
+./macos-lab --speech-smoke
+ALLALOUD_MAC_RUST_SPEECH=1 ./macos-lab --speech-smoke
+```
+The pilot is opt-in and uses the same shared queue and marked speech API.
+Both runs must report ordered start markers 1, 2, 3 and successful
+interruption of marker 4. Callback timings are not acoustic measurements.
+Native errors stop the experimental reader rather than silently switching
+backends. Keep your normal reader available. Voice enumeration and real
+audible output, pause/resume and coexistence remain unverified.

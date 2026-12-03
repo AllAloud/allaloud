@@ -14,6 +14,8 @@ pub mod speech;
 #[cfg(any(target_os = "macos", test))]
 mod speech_queue;
 #[cfg(target_os = "macos")]
+mod speech_rust;
+#[cfg(target_os = "macos")]
 mod tap;
 #[cfg(any(target_os = "macos", test))]
 mod tap_policy;
@@ -70,10 +72,12 @@ pub fn on_main_run_loop(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
         match rx.try_recv() {
             Ok(code) => {
                 let _ = worker.join();
+                speech_rust::shutdown_on_main();
                 return code;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 let _ = worker.join();
+                speech_rust::shutdown_on_main();
                 return 1;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}

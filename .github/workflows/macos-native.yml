@@ -113,6 +113,19 @@ jobs:
           cat diagnostics/macos-speech.jsonl
           cat diagnostics/macos-speech-stderr.txt
           exit "$status"
+      - name: Rust AVFAudio pilot speech delegate smoke
+        if: always() && steps.package.outcome == 'success'
+        env:
+          ALLALOUD_MAC_RUST_SPEECH: '1'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          dist/allaloud-macos-arm64/macos-lab --speech-smoke > diagnostics/macos-rust-speech.jsonl 2> diagnostics/macos-rust-speech-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-rust-speech.jsonl
+          cat diagnostics/macos-rust-speech-stderr.txt
+          exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
