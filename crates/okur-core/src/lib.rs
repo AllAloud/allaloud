@@ -28,6 +28,7 @@ pub mod recognized_file;
 pub mod retire;
 pub mod screen_echo;
 pub mod screen_model;
+pub mod semantic_contract;
 pub mod settings;
 pub mod settings_layers;
 pub mod sound;

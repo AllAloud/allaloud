@@ -607,6 +607,18 @@ okur-ui/src/wizard.rs: "next"
 okur-ui/src/wizard.rs: "finish"
 okur-ui/src/win32.rs: "{folder}\shell32.dll"
 
+# C0 structural Debug labels only; never speech or UI, payload always redacted.
+okur-core/src/semantic_contract/mod.rs: "Known([redacted])"
+okur-core/src/semantic_contract/mod.rs: "Absent"
+okur-core/src/semantic_contract/mod.rs: "Unknown"
+okur-core/src/semantic_contract/mod.rs: "Unsupported"
+okur-core/src/semantic_contract/mod.rs: "Denied"
+okur-core/src/semantic_contract/mod.rs: "Protected"
+okur-core/src/semantic_contract/mod.rs: "Unavailable"
+okur-core/src/semantic_contract/request.rs: "Complete([redacted])"
+okur-core/src/semantic_contract/request.rs: "Partial([redacted])"
+okur-core/src/semantic_contract/request.rs: "Error"
+
 [locale-data]
 # The English locale clock.rs falls back to when the system gives none (tests): month and day
 # names, patterns and day periods come from the platform's locale, not from the catalog.

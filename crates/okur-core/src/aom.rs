@@ -411,6 +411,37 @@ impl AomNode {
     }
 }
 
+/// Borrowed facts for migration; the AOM buffer index is not a native identity.
+/// Provider adapters supply an owner-resolved object reference separately.
+#[derive(Debug)]
+pub struct LegacyAomFacts<'a> {
+    pub role: crate::semantic_contract::Fact<&'a Role>,
+    pub name: crate::semantic_contract::Fact<&'a str>,
+    pub value: crate::semantic_contract::Fact<&'a str>,
+    pub selected: crate::semantic_contract::Fact<bool>,
+    pub disabled: crate::semantic_contract::Fact<bool>,
+    pub checked: crate::semantic_contract::Fact<bool>,
+    pub mixed: crate::semantic_contract::Fact<bool>,
+}
+
+impl AomNode {
+    pub fn semantic_facts(
+        &self,
+        sensitivity: crate::semantic_contract::Sensitivity,
+    ) -> LegacyAomFacts<'_> {
+        use crate::semantic_contract::Fact;
+        LegacyAomFacts {
+            role: Fact::from_legacy(Some(&self.role), sensitivity),
+            name: Fact::from_legacy(self.name.as_deref(), sensitivity),
+            value: Fact::from_legacy(self.value.as_deref(), sensitivity),
+            selected: Fact::from_legacy(self.states.selected, sensitivity),
+            disabled: Fact::from_legacy_flag(self.states.disabled, sensitivity),
+            checked: Fact::from_legacy(self.states.checked, sensitivity),
+            mixed: Fact::from_legacy_flag(self.states.mixed, sensitivity),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::NodeStates;

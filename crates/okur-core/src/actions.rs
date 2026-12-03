@@ -140,6 +140,16 @@ impl CellRange {
 
 /// Platform actions on the live element a buffer node was captured from.
 pub trait ApplicationActions: Send {
+    /// Legacy implementations do not establish native capability or permission.
+    /// Override only with current owner-provided evidence. C0 does not dispatch
+    /// scoped requests through a buffer ID or infer an observed effect from bool.
+    fn semantic_capability(
+        &self,
+        _capability: crate::semantic_contract::Capability,
+    ) -> crate::semantic_contract::CapabilityState {
+        crate::semantic_contract::CapabilityState::Unknown
+    }
+
     /// Bind subsequent page actions to the live source that supplied the
     /// accepted buffer. Replay/standalone adapters need not implement this.
     fn bind_live_page(&self, _epoch: u64) {}

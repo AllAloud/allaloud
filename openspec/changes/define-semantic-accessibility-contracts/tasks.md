@@ -23,3 +23,7 @@
 - [ ] Implement only assigned scope using contract-implementation.md; preserve legacy adapters and corpus.
 - [ ] Run every applicable concrete case and distinct source obligation in acceptance.md; record exact result per provider.
 - [ ] Verify rollback, performance and privacy gates; no unsupported feature counts as pass.
+
+## C0 implementation evidence (W0-CONTRACT)
+
+The additive C0 Rust contract, adapters, synthetic tests and platform migration reference are implemented on the dedicated branch. See [implementation evidence](implementation-evidence.md) and the shared-semantic-contracts.md architecture reference for exact checks, limits, rollback and C1 handoff. The canonical checkboxes above cover wider multi-owner/native obligations and require integration-owner review; do not treat portable assertions as full acceptance.

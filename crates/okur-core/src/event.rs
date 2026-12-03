@@ -1590,3 +1590,41 @@ pub enum AccessibilityEvent {
         root: crate::aom::AomNode,
     },
 }
+
+impl TextContext {
+    /// Historical offsets are scalar offsets. This borrows, never normalizes or
+    /// copies text, and makes no claim about legacy selection direction/absence.
+    pub fn semantic_text_view(
+        &self,
+        revision: crate::semantic_contract::TextRevisionRef,
+        sensitivity: crate::semantic_contract::Sensitivity,
+    ) -> Result<crate::semantic_contract::LegacyTextView<'_>, crate::semantic_contract::ErrorCode>
+    {
+        use crate::semantic_contract::*;
+        if matches!(sensitivity, Sensitivity::Protected | Sensitivity::Unknown) {
+            return Err(ErrorCode::Protected);
+        }
+        let range = |start: usize, end: usize| {
+            let r = TextRange::numeric(
+                revision,
+                OffsetUnit::UnicodeScalar,
+                start as u64,
+                end as u64,
+            )?;
+            r.byte_range(revision, &self.text, sensitivity)?;
+            Ok(r)
+        };
+        Ok(LegacyTextView {
+            revision,
+            text: &self.text,
+            caret: range(self.caret, self.caret)?,
+            selection: match self.selection {
+                Some((start, end)) => Selection::Range {
+                    range: range(start, end)?,
+                    direction: Fact::Unknown,
+                },
+                None => Selection::Unavailable,
+            },
+        })
+    }
+}
