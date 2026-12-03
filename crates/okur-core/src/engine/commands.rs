@@ -923,7 +923,11 @@ impl ScreenReaderEngine {
             return Some(String::new());
         }
         // What was typed in it, which the captured page does not have.
-        if let Some(text) = self.field_texts.get(&node.id) {
+        let protected = self.page_field_protected(node.id);
+        if protected {
+            self.field_texts.remove(&node.id);
+            node.value = None;
+        } else if let Some(text) = self.field_texts.get(&node.id) {
             node.value = Some(text.clone());
         }
         // The field as its focus is said, but for its description, which the next arrow reads
@@ -974,7 +978,7 @@ impl ScreenReaderEngine {
         if let Some(actions) = &self.actions {
             // The caret put in the field the focus was given to: not given, the field focused
             // before would have taken it (the code review of 2026-11-09, fifth pass, 9).
-            if actions.focus(&node) {
+            if actions.focus(&node) && !protected {
                 actions.move_caret(&context, caret);
             }
         }
@@ -982,7 +986,7 @@ impl ScreenReaderEngine {
         self.arrow_focus = Some(node.id);
         self.last_page_focus = Some(node.id);
         self.page_focus_is_field = true;
-        self.last_text = Some(context);
+        self.last_text = (!protected).then_some(context);
         self.forms_mode = true;
         self.cursor.forms_mode_active = true;
         Some(said)
@@ -993,6 +997,10 @@ impl ScreenReaderEngine {
         let Some(id) = self.last_page_focus else {
             return;
         };
+        if self.page_field_protected(id) {
+            self.field_texts.remove(&id);
+            return;
+        }
         let is_field = self
             .cursor
             .buffer
@@ -1033,11 +1041,17 @@ impl ScreenReaderEngine {
             "an arrow in a page's field: its caret's edge?"
         );
         let field = field?;
-        let context = self.last_text.as_ref()?;
-        let at_edge = if down {
-            context.caret >= context.text.chars().count()
+        // Password edits are single-line inputs. Vertical navigation can leave
+        // them without acquiring or retaining any password text or caret offset.
+        let at_edge = if self.page_field_protected(field) {
+            true
         } else {
-            context.caret == 0
+            let context = self.last_text.as_ref()?;
+            if down {
+                context.caret >= context.text.chars().count()
+            } else {
+                context.caret == 0
+            }
         };
         if !at_edge {
             return None;

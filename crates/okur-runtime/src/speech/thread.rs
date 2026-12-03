@@ -339,9 +339,9 @@ impl SpeechThread {
                     };
                     if let Some(first) = next {
                         let _native_work = NativeWork::begin(&worker_busy);
-                        // A panic in the synthesizer's work is logged and speech goes on: a dead
-                        // speech thread would leave Okur running and silent for the session
-                        // (performance review 2026-10-24, 5). Its locks are freed of the panic.
+                        // A provider panic or exhausted recovery faults the session.
+                        // Continuing with a poisoned provider could leave keys intercepted
+                        // but no speech.
                         let batch = Request::batch(first, &received);
                         let count = batch.len();
                         let spoke = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -357,17 +357,13 @@ impl SpeechThread {
                         // Counted out whatever happened in it: a batch that panicked left Okur
                         // speaking forever, its live regions and its exit waiting on it
                         // (performance review 2026-10-25, finding 5).
-                        if spoke.is_err() {
-                            tracing::error!("speech work panicked; speech goes on");
-                            worker_tts.clear_poison();
-                            worker_voices.clear_poison();
-                            worker_report.clear_poison();
-                        }
-                        if matches!(spoke, Ok(false)) {
+                        if !matches!(spoke, Ok(true)) {
                             worker_health.store(false, Ordering::Release);
                             worker_interruptions.fetch_add(1, Ordering::SeqCst);
                             worker_pending.fetch_sub(count, Ordering::SeqCst);
-                            tracing::error!("speech recovery failed; reader must release keyboard");
+                            tracing::error!(
+                                "speech work or recovery failed; reader must release keyboard"
+                            );
                             break;
                         }
                         let speaking = worker_tts.lock().is_ok_and(|tts| tts.is_speaking());
@@ -1505,6 +1501,7 @@ mod panic_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!speech.is_speaking());
+        assert!(!speech.is_healthy());
     }
 
     /// The synthesizer is made on the speech thread, which calls it, and is speaking once the

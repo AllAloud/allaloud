@@ -5656,6 +5656,54 @@ fn auto_forms_mode_arrows_into_and_out_of_fields() {
     );
 }
 
+#[test]
+fn protected_page_field_allows_vertical_navigation_without_text() {
+    let mut password = AomNode::new(2, Role::Edit).with_name("Password");
+    password.attributes.insert("password".into(), "true".into());
+    password.value = Some("synthetic-secret".into());
+    let page = AomNode::new(0, Role::Document).with_children(vec![
+        AomNode::new(1, Role::Paragraph).with_text("Above"),
+        password,
+        AomNode::new(3, Role::Paragraph).with_text("Below"),
+    ]);
+    let speech = SharedSpeech::default();
+    let mut engine = ScreenReaderEngine::new(
+        VirtualCursor::new(VirtualBuffer::from_aom(&page)),
+        Box::new(speech.clone()),
+    );
+    let actions = crate::actions::RecordingActions::default();
+    engine.set_actions(Box::new(actions.clone()));
+    engine.handle_focus_event(&page_document());
+    engine.cursor.move_to_node_id(1);
+    speech.take();
+    engine.handle_key_event(&key(Key::DownArrow));
+    assert!(engine.forms_mode);
+    assert!(engine.last_text.is_none());
+    assert!(!actions
+        .requests()
+        .iter()
+        .any(|(action, _)| action == "caret to"));
+    let mut focus = FocusEvent::new(Role::Edit)
+        .with_node_id(2)
+        .with_name("Password");
+    focus.in_document = true;
+    focus.value = Some("synthetic-secret".into());
+    engine.handle_focus_event(&focus);
+    assert!(engine.last_text.is_none());
+    assert!(engine.protected_edit());
+    assert!(speech
+        .take()
+        .iter()
+        .all(|s| !s.contains("synthetic-secret")));
+    assert_eq!(
+        engine.handle_key_event(&key(Key::DownArrow)),
+        KeyAction::Consume
+    );
+    assert!(!engine.forms_mode);
+    assert_eq!(norm(&speech.take().join(" ")), "Below");
+    assert!(!engine.field_texts.contains_key(&2));
+}
+
 /// Up onto a text area puts its caret at the end, on its last line, and asks the platform to
 /// put it there: the next Up is the field's, which reads the line above [obs, 285/s1, s2]. Up
 /// onto a field of one line leaves its caret at the start [obs, 284/s6].

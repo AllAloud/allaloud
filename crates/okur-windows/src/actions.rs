@@ -534,9 +534,6 @@ mod windows_actions {
                     }
                     let _work = watch.as_ref().map(|watch| watch.begin());
                     let kind = request.kind();
-                    // Each sheet place asked for is answered, in turn: the engine pairs the
-                    // answers with its asks by their order.
-                    let answers_sheet = matches!(request, Request::SheetPlace(_));
                     let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         match request {
                             Request::Keys(keys) => {
@@ -1208,10 +1205,11 @@ mod windows_actions {
                         }
                     }));
                     if served.is_err() {
-                        tracing::error!(kind, "an action's work panicked; the next goes on");
-                        if let Some(events) = events.filter(|_| answers_sheet) {
-                            let _ = events.send(AccessibilityEvent::SheetPlace(None));
+                        if let Some(events) = events {
+                            events.fault("Windows application action panic");
                         }
+                        tracing::error!(kind, "application action panicked; worker stops");
+                        return;
                     }
                 }
             }
