@@ -165,7 +165,7 @@ and peak charged bytes, without changing the workload.
 
 Source: https://github.com/AllAloud/allaloud/actions/runs/47214079090/job/144638823906
 
-### Corrected production source — evidence in progress
+### Corrected production source — all automated gates completed
 
 Final implementation commit:
 ac28210b147f4567906691b49921ba8010dccf70.
@@ -175,19 +175,92 @@ and okur-runtime rlibs; all examples type-check.
 
 Full CI including extended soak:
 https://github.com/AllAloud/allaloud/actions/runs/47219580284
-(exact SHA ac28210b). At inspection format/reference and RustSec
-succeeded; Linux portable/native, macOS portable and Windows
-were running, macOS native queued, extended soak running.
-Corrected OpenSpec CI 47219584793 SUCCESS:
+(exact SHA ac28210b): SUCCESS, all eight jobs. Corrected OpenSpec
+CI 47219584793: SUCCESS:
 https://github.com/AllAloud/allaloud/actions/runs/47219584793
 
-The final local core/runtime unit and lint results above apply to
-the corrected production source; final full workspace/corpus/soak
-results are still pending. This evidence-only follow-up does not
-change any production code or test workload. The implementation SHA
-is the source identity under test, not the later documentation-only
-evidence commit. D0 must inspect the completed corrected run before
-accepting integration. No claim of full final CI success until then.
+| Job | Result | Tests passed / failed / ignored |
+| --- | --- | --- |
+| Windows workspace, source gates, strict Clippy | success | 1988 / 0 / 204 |
+| macOS portable and historical replay | success | 1434 / 0 / 9 |
+| Ubuntu portable and historical replay | success | 1434 / 0 / 9 |
+| macOS experimental native workspace check | success | compile check |
+| Ubuntu experimental native workspace check | success | compile check |
+| Format and reference data | success | integrity gate |
+| RustSec | success | advisory gate |
+| Controlled synthetic ingress soak | success | 1 / 0 / 0 |
+| Separate OpenSpec validation | success | validation gate |
+
+Counts are sums of completed cargo test-result lines (including
+doctests) in the respective jobs, not distinct tests across OSes.
+The Windows ignored set includes native/interactive tests; it is
+not evidence that they were physically exercised. In each of the
+three test jobs, core 783/0/3, runtime 102/0/1 and corpus 64/0/0
+passed. The 30-minute runtime test ignored in the normal suite
+passed independently in the soak job.
+
+Historical replay checks (JAWS/IA2, AT-SPI, Linux live/replay, buffer
+invariants and written divergence inventory) passed on all three
+platforms. Compared against the actual unchanged committed JSON
+baselines; parity::check_baseline requires exact regenerated
+baseline equality (normalizing CRLF). C0-to-final production diff
+contains no corpus files. IA2 speech-history baseline 12,818/13,414;
+AT-SPI 12,549/13,414; each 392 accepted divergences and zero scenario
+errors. No new divergence allowance or regenerated baseline.
+These are existing parity metrics, not new acoustic measurements.
+
+### Final corrected 30-minute soak evidence
+
+Job 144658523346 started 2026-12-03T22:40:03Z, completed
+23:12:35Z. SUCCESS. Actual completed log (23:12:33.9832614Z):
+
+    mixed ingress: elapsed=1800.000174518s rounds=84333 critical=1349328 mouse_delivered=18890592 mouse_shed=8095968 max_depth=242 retained_bytes_peak=542710 stale_pages_discarded=84333 current_pages_delivered=84333 queue_wait_us_upper_p50/p95/p99=255/255/255
+
+Test result: 1 passed, 0 failed, 0 ignored, 102 filtered out;
+finished in 1800.00s. GNU time: user 22.72 s, system 1.61 s,
+wall clock 30:00.12, maximum resident set size 52,584 KiB,
+exit status 0.
+
+| Metric | Reviewed baseline 16b37a93 | Corrected ac28210b |
+| --- | ---: | ---: |
+| Measured seconds | 1800.016449642 | 1800.000174518 |
+| Completed rounds | 84673 | 84333 |
+| Mouse offers | 27095360 | 26986560 |
+| Mouse delivered | 18966752 | 18890592 |
+| Mouse intentionally shed | 8128608 | 8095968 |
+| Essential focus events in order | 1354768 | 1349328 |
+| Retired pages discarded | 84673 | 84333 |
+| Current pages delivered | 84673 | 84333 |
+| Queue high-water / capacity | 242/256 | 242/256 |
+| Retained charged bytes peak | not logged | 542710 |
+| Retained charged bytes after every drain | not asserted | 0 |
+| Queue wait histogram upper p50/p95/p99 (us) | 127/127/127 | 255/255/255 |
+| GNU time peak RSS (KiB) | 52968 | 52584 |
+| Faults / ordering failures / test failures | 0/0/0 | 0/0/0 |
+
+Both runs used the same controlled compatibility-ingress workload:
+320 mouse offers, 16 essential focus events and two page results
+per round, one retired. Final code adds per-round byte-release
+assertions. Baseline page counts are derived from the passed
+round assertions; final counts are explicitly logged. Final mouse
+offer count is delivered + shed. All essential focus events were
+verified in sequence; stale page results were not delivered and
+current page results followed the focus sequence. Zero fault count
+and zero remaining queue depth were asserted. These are bounded
+synthetic results, not a native workload benchmark. The coarser
+latency histogram landed one bucket higher in the corrected run;
+do not claim a latency improvement or a statistically isolated
+regression from a single hosted run. Peak RSS is the measured
+Cargo test command's maximum, not a memory time series. Typed
+arbitration and deterministic races have separate unit fixtures.
+
+Source: https://github.com/AllAloud/allaloud/actions/runs/47219580284/job/144658523346
+
+Final full cross-platform CI, corpus and extended synthetic soak
+evidence gates are complete. The later evidence-only commits
+change no production code or workload; ac28210b is the exact
+source identity under test. D0 must run integrated-candidate
+qualification after W1/W2 and native adapters are connected.
 
 ## D0 integration and rollback
 
@@ -218,8 +291,11 @@ or discard another agent's work. Rebuild and run required CI; verify
 physical keyboard restored and no stale native worker remains.
 Rollback is versioned/restart-based, not in-process resurrection.
 
-Recommendation: ACCEPT C1 interface handoff for W1-COMMAND development;
-HOLD final production/integration acceptance pending corrected SHA CI,
-final soak evidence, W1 command ownership and W2 final output
-fences, actual native adapters and physical safety/availability tests.
-No archive and no merge into main.
+Recommendation: ACCEPT C1 shared implementation and its automated
+qualification for D0 integration and W1-COMMAND development. All
+assigned source corrections, interface documentation and automated
+evidence are complete. HOLD production/native activation acceptance
+pending integrated-candidate CI, W1 command ownership, W2 final
+output fences, actual native adapters and physical safety/availability
+tests. Do not mark physical acceptance checkboxes complete. No archive
+and no merge into main. End C1 expansion here.

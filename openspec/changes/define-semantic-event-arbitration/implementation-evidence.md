@@ -412,3 +412,17 @@ Dedicated frozen interface reference with concrete Rust examples:
 docs/allaloud/architecture/w1-command-runtime-handoff.md.
 No acceptance checkboxes closed; corrected SHA GitHub verification and
 native physical qualification remain explicit gates.
+
+### Final automated qualification completed
+
+Production SHA ac28210b147f4567906691b49921ba8010dccf70:
+GitHub CI 47219580284 succeeded in all eight jobs, including the
+30-minute corrected soak (84,333 rounds; 1,349,328 essential focus
+events ordered; 18,890,592 mouse delivered; 8,095,968 deliberately
+shed; queue max 242/256; charge peak 542,710 bytes and zero after each
+drain; peak command RSS 52,584 KiB; no faults or failures).
+OpenSpec 47219584793 succeeded. Full replay baseline checks passed on
+Windows, macOS and Linux without changing reference files. Exact
+evidence, limitations and D0 recommendation in final-acceptance-review.md.
+C1 is ready for shared integration; native physical acceptance is
+not claimed. Documentation-only follow-up; no source changes.
