@@ -49,3 +49,9 @@ The non-native stubs (`WindowsProvider` off Windows, the macOS and Linux provide
 ## Open items
 
 - The facade's 299 unit tests occasionally take 20–40 s instead of under 1 s (observed 2026-10-14; not reproduced on demand). This is unexplained so far: the slow time is measured inside the test harness, so it isn't binary startup.
+
+
+Stabilization follow-up: `uia_element::selected_tree_item` verifies a single
+selected native tree item against independent MSAA focus/name evidence and
+a bounded ancestor walk. Returns none on provider failure or ambiguity;
+does not synthesize an item or extend the live UIA layering ratchet.

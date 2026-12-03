@@ -878,23 +878,27 @@ fn msaa_object(hwnd: HWND, id_object: i32, id_child: i32) -> Option<TraceObject>
         )
         .ok()?;
         let acc = acc?;
+        let states = acc
+            .get_accState(&child)
+            .ok()
+            .and_then(|v| i32::try_from(&v).ok())
+            .map(|s| s as u32)
+            .unwrap_or(0);
         Some(TraceObject {
             role: acc
                 .get_accRole(&child)
                 .ok()
                 .and_then(|v| i32::try_from(&v).ok()),
             name: acc.get_accName(&child).ok().map(|b| b.to_string()),
-            value: acc
-                .get_accValue(&child)
-                .ok()
-                .map(|b| b.to_string())
-                .filter(|s| !s.is_empty()),
-            states: acc
-                .get_accState(&child)
-                .ok()
-                .and_then(|v| i32::try_from(&v).ok())
-                .map(|s| s as u32)
-                .unwrap_or(0),
+            value: (states & xa11y_windows::ia2::msaa_states::STATE_SYSTEM_PROTECTED == 0)
+                .then(|| {
+                    acc.get_accValue(&child)
+                        .ok()
+                        .map(|b| b.to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .flatten(),
+            states,
             shortcut: acc
                 .get_accKeyboardShortcut(&child)
                 .ok()
@@ -1302,13 +1306,18 @@ unsafe fn on_page_change_guarded(
     }
     let mut class = [0u16; 32];
     // SAFETY: plain Win32 queries on the event's window, with a valid buffer.
-    let in_page_in_front = unsafe {
+    let (in_page_in_front, foreground) = unsafe {
+        let foreground = GetForegroundWindow();
         let length = GetClassNameW(hwnd, &mut class);
-        class
-            .get(..length as usize)
-            .is_some_and(|class| CHROME_PAGE_WINDOW.encode_utf16().eq(class.iter().copied()))
-            && IsWindowVisible(hwnd).as_bool()
-            && GetAncestor(hwnd, GA_ROOT) == GetForegroundWindow()
+        (
+            class
+                .get(..length as usize)
+                .is_some_and(|class| CHROME_PAGE_WINDOW.encode_utf16().eq(class.iter().copied()))
+                && IsWindowVisible(hwnd).as_bool()
+                && !foreground.is_invalid()
+                && GetAncestor(hwnd, GA_ROOT) == foreground,
+            foreground.0 as isize,
+        )
     };
     if !in_page_in_front {
         return;
@@ -1398,6 +1407,7 @@ unsafe fn on_page_change_guarded(
             page_changed(PageChange {
                 event: win_event,
                 object: id_child,
+                foreground,
                 notify,
             });
         }
@@ -1419,6 +1429,7 @@ pub const IA2_EVENT_TEXT_REMOVED: u32 = 0x011F;
 pub struct PageChange {
     pub event: u32,
     pub object: i32,
+    pub foreground: isize,
     pub notify: bool,
 }
 
@@ -2557,12 +2568,45 @@ fn record_at(
                     && unsafe { element.CurrentControlType() }.is_ok_and(|kind| {
                         kind == windows::Win32::UI::Accessibility::UIA_SliderControlTypeId
                     });
-                if echo && !slider_change {
+                let tree_child = echo
+                    && name == "selection"
+                    && id_child > 0
+                    && class.contains("SysTreeView32")
+                    && object_read
+                        .as_ref()
+                        .and_then(|o| o.as_ref())
+                        .is_some_and(|o| o.role == Some(0x24) && o.states & 0x4 != 0);
+                if echo && !slider_change && !tree_child {
                     tracing::debug!(event = name, "focus echo not read");
                     return;
                 }
             }
         }
+        let verified_tree_item = if state.live
+            && (focused || name == "selection")
+            && !uia_named
+            && id_child > 0
+            && class.contains("SysTreeView32")
+        {
+            let object = object_read.get_or_insert_with(|| msaa_object(hwnd, id_object, id_child));
+            match (state.uia.as_ref(), element, object.as_ref()) {
+                (Some(uia), Some(tree), Some(object))
+                    if object.role == Some(0x24) && object.states & 0x4 != 0 =>
+                {
+                    object
+                        .name
+                        .as_deref()
+                        .filter(|name| !name.trim().is_empty())
+                        .and_then(|name| {
+                            xa11y_windows::uia_element::selected_tree_item(uia, tree, name)
+                        })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let element = verified_tree_item.as_ref().or(element);
         stages.push(("element", clock.elapsed().as_millis()));
         // The focused element's properties are fetched once, for the chain and the context.
         let element = match (state.uia.as_ref(), element) {
@@ -2799,7 +2843,14 @@ fn record_at(
         if name == "value_change" {
             crate::text_context::forget_form_fields_of(hwnd.0 as isize);
         }
+        // Explicit MSAA protection is authoritative even when the UIA proxy
+        // omits IsPassword. Never ask that field for its actual text.
+        let protected = object.as_ref().is_some_and(|object| {
+            object.role == Some(0x2a)
+                && object.states & xa11y_windows::ia2::msaa_states::STATE_SYSTEM_PROTECTED != 0
+        }) || focus.last().is_some_and(|node| node.is_password);
         let text_context = if (focused || changes_focus_context || caret_moved)
+            && !protected
             && !uia_named
             && !(state.live && caret_moved)
             && !(caret_moved && newer_caret_waiting(hwnd))
@@ -3294,7 +3345,13 @@ fn run_hooks(
         let _work = watch.as_ref().map(|watch| watch.begin());
         // SAFETY: standard message pump; waits at most 50 ms between stop checks.
         unsafe {
-            let _ = MsgWaitForMultipleObjects(None, false, 50, QS_ALLINPUT);
+            if MsgWaitForMultipleObjects(None, false, 50, QS_ALLINPUT)
+                == windows::Win32::Foundation::WAIT_FAILED
+            {
+                fault_live("Windows accessibility message wait");
+                break;
+            }
+            let mut quit = false;
             let mut uia_focused = false;
             let mut uia_selected_queued = false;
             let mut uia_notified = false;
@@ -3307,6 +3364,10 @@ fn run_hooks(
                 && !live_failed()
                 && PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool()
             {
+                if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_QUIT {
+                    quit = true;
+                    break;
+                }
                 processed += 1;
                 last_message = std::time::Instant::now();
                 if msg.hwnd.is_invalid() && msg.message == WM_UIA_FOCUS {
@@ -3332,6 +3393,12 @@ fn run_hooks(
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+            }
+            if quit {
+                if live && keep_running() {
+                    fault_live("Windows accessibility message pump quit");
+                }
+                break;
             }
             if live_failed() {
                 break;

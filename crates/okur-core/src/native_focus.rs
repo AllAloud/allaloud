@@ -1327,6 +1327,18 @@ pub fn change_speech(before: &FocusEvent, after: &FocusEvent) -> Option<Announce
             }));
             Some(Announcement::new(vec![Line::new(parts)]))
         }
+        Role::Slider if before.value != after.value => {
+            let value = after
+                .value
+                .as_deref()
+                .map(named)
+                .filter(|v| !v.is_empty())?;
+            let line = match value.strip_suffix('%') {
+                Some(number) => Line::of(PartKind::Value, msg::value_percent(number.trim_end())),
+                None => Line::of(PartKind::Value, value),
+            };
+            Some(Announcement::new(vec![line]))
+        }
         Role::ComboBox if before.value != after.value => {
             let mut lines: Vec<Line> = after
                 .value

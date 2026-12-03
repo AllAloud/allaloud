@@ -251,6 +251,14 @@ pub trait ApplicationActions: Send {
         false
     }
 
+    /// A verified foreground caption from a different window than the last
+    /// delivered focus, without a provider round trip. None when unsupported,
+    /// the identity is unchanged, or the caption cannot safely be obtained.
+    fn foreground_title_if_changed(&self, known_window: Option<&str>) -> Option<String> {
+        let _ = known_window;
+        None
+    }
+
     /// Asks for the view Word's window in front shows its document in, which arrives later
     /// as [`crate::event::AccessibilityEvent::DocumentView`], always. Returns false when
     /// unsupported.

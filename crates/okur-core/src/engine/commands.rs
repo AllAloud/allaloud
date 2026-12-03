@@ -266,6 +266,29 @@ impl ScreenReaderEngine {
                     self.speech.speak(&speech, true);
                     return Some(speech);
                 }
+                // A foreground switch can precede its accessibility focus.
+                // Say the verified new caption without adding stale page context
+                // or changing the focus state that subsequent events need.
+                // Page focus also updates this key; last_native_focus can
+                // still refer to the browser chrome or a previous application.
+                let known_window = self.last_window_kind.as_deref();
+                if let Some(title) = self
+                    .actions
+                    .as_ref()
+                    .and_then(|actions| actions.foreground_title_if_changed(known_window))
+                {
+                    let speech = crate::announcement::Announcement::new(vec![
+                        crate::announcement::Line::of(
+                            crate::announcement::PartKind::Message,
+                            msg::window_title_is(),
+                        )
+                        .short(""),
+                        crate::announcement::Line::of(crate::announcement::PartKind::Name, title),
+                    ]);
+                    let speech = self.said(speech).render();
+                    self.speech.speak(&speech, true);
+                    return Some(speech);
+                }
                 // Word's document adds the view it is shown in, which the platform reads first:
                 // "Title is | sr-word-fixture.docx - Word | Print View" [obs, 519/s1].
                 if let Some(title) = self.last_window_title.clone().filter(|_| {

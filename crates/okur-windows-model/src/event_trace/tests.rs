@@ -844,6 +844,67 @@ fn a_focus_from_a_window_gone_is_in_the_focus_window() {
     );
 }
 
+#[test]
+fn a_focused_winforms_tree_child_is_not_the_tree_container() {
+    let mut event = focus_event(Vec::new());
+    event.window_class = Some("WindowsForms10.SysTreeView32.app.0.fixture".into());
+    event.id_child = 42;
+    event.focus_chain = vec![node(UIA_TREE, "Planet tree", true)];
+    event.object = Some(TraceObject {
+        role: Some(0x24),
+        name: Some("Titan child".into()),
+        states: 0x6,
+        ..TraceObject::default()
+    });
+    let focus = focus_event_from_trace(&event);
+    assert!(focus.is_some_and(|f| f.role == okur_core::Role::TreeItem
+        && f.name.as_deref() == Some("Titan child")
+        && f.container_name.as_deref() == Some("Planet tree")
+        && f.item_index.is_none()
+        && f.item_count.is_none()));
+    let mut converter = EventConverter::default();
+    event.event = "selection".into();
+    assert!(converter.convert(&event).iter().any(|e| matches!(e,
+        okur_core::AccessibilityEvent::Focus(f) if f.name.as_deref() == Some("Titan child"))));
+    if let Some(object) = event.object.as_mut() {
+        object.states = 0x2;
+    }
+    assert!(focused_tree_child(&event).is_none());
+    event.event = "focus".into();
+    assert!(focus_event_from_trace(&event).is_some_and(|f| f.role == okur_core::Role::Tree));
+}
+
+#[test]
+fn msaa_protected_edit_cannot_import_a_stale_provider_value_or_text() {
+    let mut event = focus_event(Vec::new());
+    let mut edit = node(50004, "Password field", true);
+    edit.value = Some("synthetic-secret".into());
+    event.focus_chain = vec![edit];
+    event.object = Some(TraceObject {
+        role: Some(0x2a),
+        name: Some("Password field".into()),
+        value: Some("synthetic-secret".into()),
+        states: 0x20000004,
+        ..TraceObject::default()
+    });
+    event.text_context = Some(okur_core::TextContext {
+        text: "synthetic-secret".into(),
+        caret: 0,
+        selection: None,
+        font: None,
+        word: None,
+        misspelled: Vec::new(),
+        structure: None,
+        line: None,
+    });
+    let mut converter = EventConverter::default();
+    let converted = converter.convert(&event);
+    assert!(
+        matches!(converted.as_slice(), [okur_core::AccessibilityEvent::Focus(f)]
+        if f.password && f.value.is_none() && f.text.is_none())
+    );
+}
+
 fn focus_event(siblings: Vec<UiaNode>) -> TraceEvent {
     TraceEvent {
         t_ms: 0,

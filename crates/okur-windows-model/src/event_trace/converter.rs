@@ -190,6 +190,17 @@ pub fn live_change_kept(
     window_class: &str,
     in_focus_window: bool,
 ) -> bool {
+    // A focused native tree child can be a new item, not a change of the
+    // previously focused tree container. Keep the evidence for conversion.
+    if event == "selection"
+        && id_object == OBJID_CLIENT
+        && id_child > 0
+        && window_class.starts_with("WindowsForms")
+        && window_class.contains(".SysTreeView32.")
+        && object.is_some_and(|o| o.role == Some(0x24) && o.states & 0x4 != 0)
+    {
+        return true;
+    }
     CONVERTER_FOCUS.with(|focus| {
         let focus = focus.borrow();
         let Some((focused, control)) = focus.as_ref() else {
@@ -381,6 +392,13 @@ impl EventConverter {
                 .clone()
                 .map(AccessibilityEvent::WindowRenamed);
         }
+        // A verified native tree child selection may be the only focus
+        // transition the provider reports. Use the normal focus path.
+        if event.event == "selection" && focused_tree_child(event).is_some() {
+            let mut selected = event.clone();
+            selected.event = "focus".into();
+            return self.convert_one(&selected);
+        }
         // UI Automation's keyboard focus moved within the focused window with no focus event:
         // Excel's cell emptied by Delete leaves it on the grid, which reports only the change
         // of its value [obs, 1123/s7]. The focus chain read after the change is the new focus.
@@ -460,7 +478,9 @@ impl EventConverter {
                 {
                     apply_msaa_states(&mut focus, object.states);
                 }
-                focus.text = event.text_context.clone();
+                focus.text = (!focus.password)
+                    .then(|| event.text_context.clone())
+                    .flatten();
                 let name = event.object.as_ref().and_then(|o| o.name.clone());
                 self.focused = Some((event.hwnd, event.id_object, event.id_child, name));
                 self.focused_control = focus.name.clone();

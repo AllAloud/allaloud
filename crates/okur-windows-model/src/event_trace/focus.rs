@@ -551,6 +551,30 @@ pub(super) fn nested_groups(chain: &[UiaNode]) -> (Vec<okur_core::GroupEntry>, b
 ///
 /// Without a provider PositionInSet (WinForms and most Win32 controls report none), the
 /// position is counted among the focused element's siblings of the same control type.
+/// A WinForms native tree's MSAA child is a focus only when the provider
+/// identifies a real, named, focused outline item. Its child id is opaque,
+/// not a sibling index. A background selection is not a focus.
+pub(super) fn focused_tree_child(event: &TraceEvent) -> Option<&TraceObject> {
+    if !matches!(event.event.as_str(), "focus" | "selection")
+        || event.id_object != OBJID_CLIENT
+        || event.id_child <= 0
+        || event.focus_elsewhere
+        || !event.window_class.as_deref().is_some_and(|class| {
+            class.starts_with("WindowsForms") && class.contains(".SysTreeView32.")
+        })
+    {
+        return None;
+    }
+    event.object.as_ref().filter(|object| {
+        object.role == Some(0x24)
+            && object.states & 0x4 != 0
+            && object
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+    })
+}
+
 pub fn focus_event_from_trace(event: &TraceEvent) -> Option<okur_core::FocusEvent> {
     // A page's menu item (an ARIA menu): Chrome reports the focus on the menu item and on its
     // document, both with the item focused through UIA, which gives its place: on the menu
@@ -932,11 +956,22 @@ pub fn focus_event_from_trace(event: &TraceEvent) -> Option<okur_core::FocusEven
         }
     }
     focus.spin_box = event.spin_box && focus.role == okur_core::Role::Edit;
+    const STATE_SYSTEM_PROTECTED: u32 = 0x20000000;
     focus.password = focus.role == okur_core::Role::Edit
-        && event
+        && (event
             .focus_chain
             .last()
-            .is_some_and(|node| node.is_password);
+            .is_some_and(|node| node.is_password)
+            || event.object.as_ref().is_some_and(|object| {
+                object.role == Some(MSAA_TEXT)
+                    && object.states & STATE_SYSTEM_PROTECTED != 0
+                    && !event.focus_elsewhere
+                    && (object.states & 0x4 != 0 || object.name == focus.name)
+            }));
+    if focus.password {
+        focus.value = None;
+        focus.text = None;
+    }
     focus.menu_bar = event
         .menu_bar
         .iter()
@@ -1388,6 +1423,37 @@ pub fn focus_event_from_trace(event: &TraceEvent) -> Option<okur_core::FocusEven
         focus.item_count = focused
             .grid_row_count
             .and_then(|count| usize::try_from(count).ok());
+    }
+    // Some WinForms providers return the tree itself as UIA focus even when
+    // MSAA explicitly identifies its focused child. Prefer a real UIA child
+    // (the live capture resolves it when possible); otherwise report only
+    // what MSAA actually establishes, without inventing level or position.
+    if focused.control_type == UIA_TREE {
+        if let Some(object) = focused_tree_child(event) {
+            focus.container_name = focus.name.take();
+            focus.container_role = Some(okur_core::Role::Tree);
+            focus.role = okur_core::Role::TreeItem;
+            focus.name = object.name.clone();
+            focus.value = None;
+            focus.text = None;
+            focus.item_index = None;
+            focus.item_count = None;
+            focus.tree_level = None;
+            focus.item_parent = None;
+            focus.child_count = None;
+            focus.states = okur_core::aom::NodeStates {
+                focused: true,
+                disabled: object.states & 1 != 0,
+                selected: Some(object.states & 2 != 0),
+                ..Default::default()
+            };
+            apply_msaa_states(&mut focus, object.states);
+            focus.platform.container_class = focus.platform.element_class.clone();
+        }
+    }
+    if focus.password {
+        focus.value = None;
+        focus.text = None;
     }
     Some(focus)
 }

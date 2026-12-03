@@ -193,6 +193,43 @@ pub fn focus_in_window(
     }
 }
 
+/// Resolve a tree's single selected item when MSAA independently identifies
+/// the focused child. Never guess an item by its index or name alone.
+pub fn selected_tree_item(
+    uia: &IUIAutomation,
+    tree: &IUIAutomationElement,
+    expected: &str,
+) -> Option<IUIAutomationElement> {
+    // SAFETY: read-only provider queries on valid automation elements.
+    unsafe {
+        if tree.CurrentControlType().ok()? != UIA_TreeControlTypeId {
+            return None;
+        }
+        let pattern: IUIAutomationSelectionPattern =
+            tree.GetCurrentPatternAs(UIA_SelectionPatternId).ok()?;
+        let selected = pattern.GetCurrentSelection().ok()?;
+        if selected.Length().ok()? != 1 {
+            return None;
+        }
+        let item = selected.GetElement(0).ok()?;
+        if item.CurrentControlType().ok()? != UIA_TreeItemControlTypeId
+            || item.CurrentName().ok()?.to_string() != expected
+        {
+            return None;
+        }
+        // Verify that the item is a descendant of the same tree.
+        let walker = uia.RawViewWalker().ok()?;
+        let mut parent = item.clone();
+        for _ in 0..32 {
+            parent = walker.GetParentElement(&parent).ok()?;
+            if uia.CompareElements(tree, &parent).ok()?.as_bool() {
+                return Some(item);
+            }
+        }
+        None
+    }
+}
+
 /// UI Automation's annotation types over the focused element's whole text, then over each of
 /// its first `max_words` words, as lines to print: research for `okur-lab focus-text`, where a
 /// page field's spelling marks are (a spelling error is AnnotationType_SpellingError, 60001).

@@ -716,6 +716,76 @@ fn say_window_title_in_a_page_says_where_the_cursor_is() {
     assert!(said.ends_with("article\n3\nWhat changes"), "{said:?}");
 }
 
+#[test]
+fn title_request_does_not_use_previous_windows_page_context() {
+    struct ForegroundCaption;
+    impl crate::actions::ApplicationActions for ForegroundCaption {
+        fn focus(&self, _: &AomNode) -> bool {
+            false
+        }
+        fn activate(&self, _: &AomNode) -> bool {
+            false
+        }
+        fn foreground_title_if_changed(&self, known: Option<&str>) -> Option<String> {
+            assert_eq!(known, Some("old-window"));
+            Some("Current window".into())
+        }
+    }
+    let page = AomNode::new(0, Role::Document)
+        .with_name("Previous page")
+        .with_children(vec![
+            AomNode::new(1, Role::Heading { level: 1 }).with_text("Old heading")
+        ]);
+    let mut engine = ScreenReaderEngine::new(
+        VirtualCursor::new(VirtualBuffer::from_aom(&page)),
+        Box::new(MockSpeechOutput::new()),
+    );
+    // Page focus owns the current window key, not the most recent native
+    // control. Keep an unrelated native focus to catch this distinction.
+    engine.last_native_focus = Some(FocusEvent::new(Role::Document));
+    if let Some(focus) = engine.last_native_focus.as_mut() {
+        focus.platform.window_id = Some("older-native-window".into());
+    }
+    engine.last_window_kind = Some("old-window".into());
+    engine.last_window_title = Some("Old title".into());
+    engine.cursor.move_to_node_id(1);
+    engine.set_actions(Box::new(ForegroundCaption));
+    assert_eq!(
+        engine.execute_command("SayWindowTitle").as_deref(),
+        Some("Title is\nCurrent window")
+    );
+    assert_eq!(engine.last_window_title.as_deref(), Some("Old title"));
+}
+
+#[test]
+fn a_native_slider_announces_only_its_changed_value() {
+    let (mut engine, speech) = engine_with_speech();
+    engine.app_mode = AppMode::NativeControl;
+    let mut slider = FocusEvent::new(Role::Slider).with_name("Eta slider");
+    slider.value = Some("0".into());
+    engine.handle_focus_event(&slider);
+    speech.take();
+    slider.value = Some("1".into());
+    let change = AccessibilityEvent::Change {
+        kind: crate::event::ChangeKind::Value,
+        control: slider.clone(),
+    };
+    assert_eq!(
+        engine.handle_accessibility_event(&change).as_deref(),
+        Some("1")
+    );
+    assert!(engine.handle_accessibility_event(&change).is_none());
+    slider.value = Some("50%".into());
+    let change = AccessibilityEvent::Change {
+        kind: crate::event::ChangeKind::Value,
+        control: slider,
+    };
+    assert_eq!(
+        engine.handle_accessibility_event(&change).as_deref(),
+        Some("50 percent")
+    );
+}
+
 /// A selection of up to 1000 characters is read whole; a longer one is said by its size and its
 /// last 20 characters, a line break counting one: 13 lines of 80 are 1052, "1032 characters up
 /// to | d of all of it here." [obs, 617/s21, s24].

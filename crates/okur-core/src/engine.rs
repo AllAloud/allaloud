@@ -1179,7 +1179,6 @@ impl ScreenReaderEngine {
         let moved = self.app_mode == AppMode::VirtualBuffer && self.cursor.offset != offset;
         if moved {
             tracing::debug!(
-                key = ?event.key,
                 from = offset,
                 to = self.cursor.offset,
                 "the virtual cursor moved by a key"
@@ -1329,7 +1328,6 @@ impl ScreenReaderEngine {
         let stopped = started.elapsed();
         if stopped > std::time::Duration::from_millis(50) {
             tracing::warn!(
-                key = ?event.key,
                 page_ms = page_applied.as_millis(),
                 stop_ms = (stopped - page_applied).as_millis(),
                 "slow start of a key"
@@ -1598,7 +1596,6 @@ impl ScreenReaderEngine {
             if self.web_application.is_some() {
                 tracing::debug!(
                     application = ?self.web_application,
-                    key = ?event.key,
                     "forms mode in a page's application region: the page's key"
                 );
                 // Typing and caret keys are read in its text fields only: on its buttons and

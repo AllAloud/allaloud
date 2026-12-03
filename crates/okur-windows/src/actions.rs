@@ -410,6 +410,7 @@ mod windows_actions {
     struct QueuedRequest {
         request: Request,
         text_origin: Option<TextOrigin>,
+        key_origin: Option<isize>,
     }
 
     #[derive(Clone, Copy)]
@@ -525,6 +526,7 @@ mod windows_actions {
                 for QueuedRequest {
                     request,
                     text_origin,
+                    key_origin,
                 } in batch
                 {
                     if events.is_some_and(EventSink::is_closed) {
@@ -539,11 +541,33 @@ mod windows_actions {
                         match request {
                             Request::Keys(keys) => {
                                 use crate::hook::windows::INJECTED_MARK;
-                                for &vk in &keys {
-                                    crate::key_input::send_key(vk, false, INJECTED_MARK);
+                                // Never send a queued chord to another application.
+                                // SAFETY: read-only foreground identity query.
+                                let window = unsafe { GetForegroundWindow() };
+                                if window.is_invalid() || key_origin != Some(window.0 as isize) {
+                                    tracing::warn!(
+                                        "queued chord cancelled after foreground changed"
+                                    );
+                                    return;
                                 }
-                                for &vk in keys.iter().rev() {
-                                    crate::key_input::send_key(vk, true, INJECTED_MARK);
+                                let strokes: Vec<Stroke> = keys
+                                    .iter()
+                                    .map(|&vk| Stroke::Key {
+                                        vk,
+                                        scan: None,
+                                        up: false,
+                                    })
+                                    .chain(keys.iter().rev().map(|&vk| Stroke::Key {
+                                        vk,
+                                        scan: None,
+                                        up: true,
+                                    }))
+                                    .collect();
+                                if !crate::key_input::send_strokes(&strokes, INJECTED_MARK) {
+                                    // Do not retry a potentially partially injected chord.
+                                    if let Some(events) = events {
+                                        events.fault("Windows injected chord incomplete");
+                                    }
                                 }
                             }
                             Request::Object(id, action) => {
@@ -580,8 +604,6 @@ mod windows_actions {
                                     chars = context.as_ref().map(|c| c.text.chars().count()),
                                     caret = context.as_ref().map(|c| c.caret),
                                     selection = ?context.as_ref().and_then(|c| c.selection),
-                                    word = ?context.as_ref().and_then(|c| c.word),
-                                    misspelled = ?context.as_ref().map(|c| &c.misspelled),
                                     ms = started.elapsed().as_millis(),
                                     "text context read"
                                 );
@@ -1209,9 +1231,13 @@ mod windows_actions {
             } else {
                 None
             };
+            // SAFETY: read-only foreground query, never a provider call.
+            let key_origin = matches!(request, Request::Keys(..))
+                .then(|| unsafe { GetForegroundWindow() }.0 as isize);
             match lane.try_send(QueuedRequest {
                 request,
                 text_origin,
+                key_origin,
             }) {
                 Ok(()) => true,
                 Err(_) => {
@@ -1436,6 +1462,42 @@ mod windows_actions {
     }
 
     impl okur_core::actions::ApplicationActions for WindowsActions {
+        fn foreground_title_if_changed(&self, known_window: Option<&str>) -> Option<String> {
+            use windows::Win32::System::Threading::GetCurrentProcessId;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
+            };
+            // SAFETY: local Win32 identity/caption queries. For another process,
+            // GetWindowTextW reads the system caption rather than sending WM_GETTEXT.
+            unsafe {
+                let window = GetForegroundWindow();
+                if window.is_invalid() {
+                    return None;
+                }
+                let identity = (window.0 as isize).to_string();
+                if known_window == Some(identity.as_str()) {
+                    return None;
+                }
+                let mut pid = 0u32;
+                if GetWindowThreadProcessId(window, Some(&mut pid)) == 0
+                    || pid == 0
+                    || pid == GetCurrentProcessId()
+                {
+                    return None;
+                }
+                let mut class = [0u16; 128];
+                let count = usize::try_from(GetClassNameW(window, &mut class)).ok()?;
+                let class = String::from_utf16_lossy(class.get(..count)?);
+                if matches!(class.as_str(), "Progman" | "WorkerW" | "#32768") {
+                    return None;
+                }
+                let mut caption = [0u16; 512];
+                let count = usize::try_from(GetWindowTextW(window, &mut caption)).ok()?;
+                let title = String::from_utf16_lossy(caption.get(..count)?);
+                (!title.trim().is_empty() && window == GetForegroundWindow()).then_some(title)
+            }
+        }
+
         fn focus(&self, node: &okur_core::AomNode) -> bool {
             self.act(node, Ia2Action::Focus)
         }

@@ -262,3 +262,49 @@ prohibited-pattern scan, and the UIA layering ratchet (250) passed.
 Full final revision tests and native CI are separate acceptance gates.
 Reference corpus and expected replay outputs unchanged. Do not archive
 or merge; the remaining native and manual acceptance gates still apply.
+
+
+## Fourth implementation batch
+
+The 4494cf48 checkpoint built on both native architectures. CI 46996445319
+failed the existing localization audit in the core on Windows/Linux/macOS;
+the private AOM attribute key was missing from the literal allowlist.
+Native run 46996449989 passed the x64 unit and live suite; ARM64 unit tests
+failed the same audit and the hosted live fixture did not become visible.
+OpenSpec 46996454407 passed. No changes to the catalog's enforcement.
+
+- Slider: retain real value-change events despite a recent focus; announce
+  the changed value alone (including localized percent), not its label.
+  The lab independently implemented the announcement in b3df0dc3.
+- WinForms native tree: a named, focused MSAA outline child in OBJID_CLIENT
+  can correct a UIA tree-container focus; resolve the single selected UIA
+  item only when its name and ancestry corroborate that evidence. If no
+  child can be resolved, announce confirmed MSAA facts only; never treat
+  an MSAA child ID as an index. Preserve focused child selections through
+  ingress and conversion. Lab commit 91f72af6 independently implements the
+  container fallback; reconcile in an isolated integration branch.
+- Insert+T reads the new foreground window's system caption when it differs
+  from the last delivered window identity. Use the page/native window key,
+  not the previous native control. Same-window semantic titles and viewer
+  behavior remain unchanged. Skip same-process window-text calls on the
+  hook path and desktop/menu captions. Foreground changes during the query
+  invalidate it.
+- Queued reader chords retain foreground HWND; reject if it differs at
+  delivery. Use one marked SendInput batch and do not retry partial
+  injection. This is not an atomic Windows target guarantee; a focus
+  switch between validation and SendInput is still possible. Explicit
+  target binding for page/UIA actions remains outstanding.
+- Scope change notifications to the observed foreground HWND and stop on
+  failed message-pump wait or unexpected WM_QUIT. MSAA protected fields
+  omit actual values/text; the model honors protected edit flags and does
+  not restore text from the recorded context. Remove raw keyboard labels
+  from generic key timings and content from edit-echo diagnostics. This
+  is defense in depth; the opt-in speech/trace logs are still sensitive,
+  and native/provider transition privacy needs acceptance.
+
+Local portable checkpoint before final native/privacy/title refinements:
+746 core + 60 runtime + 83 Windows-model + 7 localization tests passed
+(896 total, three ignored), strict Clippy passed for all three libraries.
+Subsequent refinements require fresh CI. Formatting, strict OpenSpec and
+catalog checks pass. Reference data and expected replay output remain
+unchanged. Keep the OpenSpec acceptance tasks open.

@@ -79,7 +79,7 @@ fn note_page_change(change: crate::event_capture::PageChange) {
         return;
     }
     if let Ok(mut parts) = CHANGED_PARTS.lock() {
-        let window = ForegroundWindow::now();
+        let window = ForegroundWindow(change.foreground);
         if parts.window != Some(window) {
             *parts = ChangedParts {
                 window: Some(window),
@@ -335,6 +335,10 @@ impl EventSource for WindowsAccessibilityEventListener {
                 let changes = sender.clone();
                 let health = sender.clone();
                 let page_changed = move |change: crate::event_capture::PageChange| {
+                    // Do not attach a late object id to the new foreground page.
+                    if change.foreground != ForegroundWindow::now().0 {
+                        return;
+                    }
                     note_page_change(change);
                     if change.notify {
                         let _ = changes.send(AccessibilityEvent::PageChanged);
@@ -656,11 +660,24 @@ fn start_page_worker(
 
 fn deliver_one(
     event: &TraceEvent,
-    converted: AccessibilityEvent,
+    mut converted: AccessibilityEvent,
     page: &mut Option<(ForegroundWindow, String)>,
     sender: &EventSink,
     pages: &PageRequests,
 ) {
+    if let AccessibilityEvent::Focus(focus) | AccessibilityEvent::Change { control: focus, .. } =
+        &mut converted
+    {
+        // Bind the focus or change to its actual top-level window, not a later
+        // foreground read. Only stamp a window confirmed in front.
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+        // SAFETY: read-only Win32 queries on a potentially stale handle.
+        let root = unsafe { GetAncestor(HWND(event.hwnd as *mut core::ffi::c_void), GA_ROOT) };
+        if !root.is_invalid() && root.0 as isize == ForegroundWindow::now().0 {
+            focus.platform.window_id = Some((root.0 as isize).to_string());
+        }
+    }
     match &converted {
         AccessibilityEvent::Focus(focus) => {
             tracing::debug!(

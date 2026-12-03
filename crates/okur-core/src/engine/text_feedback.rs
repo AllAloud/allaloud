@@ -376,7 +376,7 @@ impl ScreenReaderEngine {
     }
 
     fn speak_echo(&mut self, echo: &str) {
-        tracing::debug!(%echo, "typing echo");
+        tracing::debug!(chars = echo.chars().count(), "typing echo");
         self.speech.speak_echo(echo);
     }
 
@@ -570,7 +570,7 @@ impl ScreenReaderEngine {
                 speech = format!("{speech}\n{}", msg::position(index, count));
             }
         }
-        tracing::debug!(?key, %speech, "edit speech");
+        tracing::debug!(chars = speech.chars().count(), "edit speech");
         self.edit_read_in_console = self
             .last_native_focus
             .as_ref()
