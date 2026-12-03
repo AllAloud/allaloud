@@ -123,6 +123,7 @@ static int aa_speech_status_main(void *handle) {
         @try {
             AASpeechSession *session = (__bridge AASpeechSession *)handle;
             if (!session) return -1;
+            if (session.synth.isPaused) return 3;
             if (session.synth.isSpeaking) return 1;
             // A submitted utterance without active audio may be starting or
             // awaiting its completion callback. The Rust worker bounds this state.

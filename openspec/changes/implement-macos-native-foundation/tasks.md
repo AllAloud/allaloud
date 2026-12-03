@@ -44,3 +44,6 @@
 
 ## W0 pilot evidence
 - [ ] Review W0 native safety, voice catalog and Unicode fixture changes with D0; see docs/allaloud/macos-pilot-handoff.md. Native and physical acceptance remain separate.
+
+- [x] W0 named voice selection, Unicode and scoped checkbox action qualification on Apple Silicon: run 47176779195 at 2458aad181696e5bbe623c883cf4b5651da0a591; actual diagnostic artifact inspected. This is a native synthetic gate only.
+- [ ] W0 follow-up: independently qualify parameterized text, AppKit wrapped-line oracle, oversized-document refusal and bounded fragment, observer retirement, native pause/resume, and development bundle at the new exact SHA.

@@ -105,6 +105,18 @@ impl EventSource for MacEvents {
                         None
                     };
                     let text = text.filter(|_| crate::lab_text_allowed(sample.application_pid));
+                    // Text sampling may span several native IPC calls. Recheck
+                    // foreground before publishing the sample, not just before
+                    // the original focus acquisition.
+                    if session.focused_pid() != Some(sample.application_pid) {
+                        window.publish(0);
+                        last = None;
+                        last_text = None;
+                        pending = None;
+                        epoch.store(0, Ordering::Release);
+                        session.wait(Duration::from_millis(20));
+                        continue;
+                    }
                     if !active.load(Ordering::Acquire) {
                         break;
                     }

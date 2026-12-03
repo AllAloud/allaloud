@@ -4,6 +4,7 @@
 @interface FixtureDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic,strong) NSWindow *window;
 @property(nonatomic,copy) NSString *effectFile;
+@property(nonatomic,copy) NSString *lineFile;
 @end
 @implementation FixtureDelegate
 - (void)recordCheckboxAction:(NSButton *)sender {
@@ -34,6 +35,10 @@
     text.string = @"Alpha beta.\nSecond line: A😀e\u0301.\nאבג שלום\n\nFinal paragraph.";
     text.accessibilityLabel = @"Synthetic text document";
     text.verticallyResizable = YES;
+    text.horizontallyResizable = NO;
+    text.textContainer.widthTracksTextView = YES;
+    [text.textStorage appendAttributedString:[[NSAttributedString alloc] initWithString:
+        @"\nA long synthetic paragraph for native visual wrapping. Words before the anchor provide enough content to fill a line. More synthetic words keep the paragraph wrapped in the narrow validation window. The wrap-anchor marker is in the middle of the paragraph, followed by additional words for a further visual line. Nothing here is personal."]];
     scroll.documentView = text; [view addSubview:scroll];
     button.nextKeyView = check; check.nextKeyView = field; field.nextKeyView = secure;
     secure.nextKeyView = text; text.nextKeyView = button;
@@ -44,6 +49,10 @@
     NSUInteger effectIndex = [arguments indexOfObject:@"--effect-file"];
     if (effectIndex != NSNotFound && effectIndex + 1 < arguments.count) {
         self.effectFile = arguments[effectIndex + 1];
+    }
+    NSUInteger lineIndex = [arguments indexOfObject:@"--line-file"];
+    if (lineIndex != NSNotFound && lineIndex + 1 < arguments.count) {
+        self.lineFile = arguments[lineIndex + 1];
     }
     NSUInteger readyIndex = [arguments indexOfObject:@"--ready-file"];
     if (readyIndex != NSNotFound && readyIndex + 1 < arguments.count) {
@@ -73,7 +82,43 @@
                 case 6: [text setSelectedRange:NSMakeRange(6,4)]; break;
                 case 7: [text setSelectedRange:[text.string rangeOfString:@"\U0001F600"]]; break;
                 case 8: [text setSelectedRange:[text.string rangeOfString:@"\u05d0\u05d1\u05d2"]]; break;
-                case 9: check.state = NSControlStateValueOff; [self.window makeFirstResponder:check]; break;
+                case 9: {
+                    NSUInteger anchor = [text.string rangeOfString:@"wrap-anchor"].location;
+                    if (anchor == NSNotFound) break;
+                    NSUInteger caret = anchor + 2;
+                    [text setSelectedRange:NSMakeRange(caret, 0)];
+                    [text scrollRangeToVisible:NSMakeRange(caret, 0)];
+                    NSLayoutManager *layout = text.layoutManager;
+                    [layout ensureLayoutForTextContainer:text.textContainer];
+                    NSUInteger glyph = [layout glyphIndexForCharacterAtIndex:caret];
+                    NSRange glyphRange;
+                    (void)[layout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:&glyphRange];
+                    NSRange line = [layout characterRangeForGlyphRange:glyphRange actualGlyphRange:NULL];
+                    NSRange logical = [text.string lineRangeForRange:NSMakeRange(caret, 0)];
+                    if (self.lineFile && line.length < logical.length) {
+                        NSString *record = [NSString stringWithFormat:
+                          @"{\"event\":\"wrapped_line\",\"caret_utf16\":%lu,\"start_utf16\":%lu,\"length_utf16\":%lu}",
+                          (unsigned long)caret, (unsigned long)line.location, (unsigned long)line.length];
+                        NSString *logicalRecord = [NSString stringWithFormat:
+                          @"{\"event\":\"wrapped_line\",\"caret_utf16\":%lu,\"start_utf16\":%lu,\"length_utf16\":%lu}",
+                          (unsigned long)caret, (unsigned long)logical.location, (unsigned long)logical.length];
+                        NSString *oracle = [NSString stringWithFormat:@"%@\n%@\n", record, logicalRecord];
+                        [oracle writeToFile:self.lineFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                    }
+                    break;
+                }
+                case 10: {
+                    NSString *padding = [@"" stringByPaddingToLength:24000 withString:@"Synthetic filler line.\n" startingAtIndex:0];
+                    text.string = [padding stringByAppendingString:@"\nAllAloud bounded large document line.\n"];
+                    NSRange marker = [text.string rangeOfString:@"AllAloud bounded large document line."];
+                    if (marker.location != NSNotFound) {
+                        NSRange caret = NSMakeRange(marker.location + 3, 0);
+                        [text setSelectedRange:caret];
+                        [text scrollRangeToVisible:caret];
+                    }
+                    break;
+                }
+                case 11: check.state = NSControlStateValueOff; [self.window makeFirstResponder:check]; break;
                 default: [timer invalidate]; break;
             }
         }];

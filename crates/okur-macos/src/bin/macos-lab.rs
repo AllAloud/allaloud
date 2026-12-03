@@ -12,12 +12,19 @@ fn main() {
 #[cfg(target_os = "macos")]
 fn run() -> i32 {
     use std::time::{Duration, Instant};
-    use xa11y_macos::ReaderSession;
+    use xa11y_macos::{ReaderSession, ReaderTextError};
     let mut args = std::env::args().skip(1);
     let command = args.next();
     if command.as_deref() == Some("--tap-smoke") {
         return if args.next().is_none() {
             okur_macos::lab_tap_smoke()
+        } else {
+            2
+        };
+    }
+    if command.as_deref() == Some("--speech-controls") {
+        return if args.next().is_none() {
+            okur_macos::speech::lab_speech_controls()
         } else {
             2
         };
@@ -35,7 +42,7 @@ fn run() -> i32 {
         return if granted { 0 } else { 77 };
     }
     if command.as_deref() != Some("--fixture-pid") {
-        eprintln!("Usage: macos-lab --preflight | --tap-smoke | --speech-smoke | --fixture-pid PID [--require-scenario] (synthetic fixture only)");
+        eprintln!("Usage: macos-lab --preflight | --tap-smoke | --speech-smoke | --speech-controls | --fixture-pid PID [--require-scenario] (synthetic fixture only)");
         return 2;
     }
     let Some(pid) = args
@@ -72,6 +79,12 @@ fn run() -> i32 {
     let mut action_observed = false;
     let mut native_line_samples = 0usize;
     let mut collapsed_samples = 0usize;
+    let mut wrap_samples = 0usize;
+    let mut text_samples = Vec::new();
+    let mut text_failures = 0usize;
+    let mut large_rejected = false;
+    let mut large_fragment: Option<Result<bool, ReaderTextError>> = None;
+    let mut native_snapshot_samples = Vec::new();
     let mut foreground_matches = 0;
     let mut foreground_unavailable = 0;
     let mut system_unavailable = 0;
@@ -81,7 +94,7 @@ fn run() -> i32 {
     let mut snapshot_failures = 0;
     let mut iterations = 0u32;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(if require_scenario { 22 } else { 15 }) {
+    while start.elapsed() < Duration::from_secs(if require_scenario { 27 } else { 15 }) {
         if !okur_macos::lab_fixture_allowed(pid) {
             break;
         }
@@ -99,7 +112,9 @@ fn run() -> i32 {
         iterations = iterations.saturating_add(1);
         if focused_pid == Some(pid) {
             foreground_matches += 1;
+            let snapshot_started = Instant::now();
             if let Some(sample) = session.snapshot_for_pid(pid) {
+                native_snapshot_samples.push(snapshot_started.elapsed().as_micros());
                 if sample.application_pid != pid {
                     continue;
                 }
@@ -161,9 +176,26 @@ fn run() -> i32 {
                     }
                 }
                 if !sample.password && okur_macos::lab_text_allowed(pid) {
-                    if let Some(raw) =
-                        session.read_text(generation, okur_macos::text::MAX_TEXT_UNITS)
-                    {
+                    let text_started = Instant::now();
+                    let acquired =
+                        session.read_text_checked(generation, okur_macos::text::MAX_TEXT_UNITS);
+                    if let Ok(raw) = acquired {
+                        text_samples.push(text_started.elapsed().as_micros());
+                        if require_scenario
+                            && raw.length == 0
+                            && raw
+                                .text
+                                .find("wrap-anchor")
+                                .and_then(|byte| raw.text.get(..byte))
+                                .is_some_and(|prefix| {
+                                    prefix.encode_utf16().count().saturating_add(2) == raw.start
+                                })
+                        {
+                            wrap_samples += 1;
+                            if let Some((start, length)) = raw.line {
+                                println!("{{\"event\":\"wrapped_line\",\"caret_utf16\":{},\"start_utf16\":{start},\"length_utf16\":{length}}}", raw.start);
+                            }
+                        }
                         if let Some(context) = okur_macos::text::context_with_line(
                             raw.text, raw.start, raw.length, raw.line,
                         ) {
@@ -174,6 +206,18 @@ fn run() -> i32 {
                             evidence.observe_caret(context.caret, context.selection);
                             evidence.observe_selected_text(&context.text, context.selection);
                             println!("{{\"event\":\"caret\",\"generation\":{},\"scalar_offset\":{},\"selection\":{}}}", generation, context.caret, context.selection.is_some());
+                        }
+                    } else if let Err(error) = acquired {
+                        if sample.element.role == xa11y_core::Role::TextArea {
+                            text_failures += 1;
+                            println!("{{\"event\":\"text_status\",\"status\":\"{error:?}\"}}");
+                            if require_scenario && error == ReaderTextError::Oversize {
+                                large_rejected = true;
+                                if !matches!(large_fragment, Some(Ok(true))) {
+                                    large_fragment =
+                                        Some(session.probe_fixture_large_line(pid, generation));
+                                }
+                            }
                         }
                     }
                 }
@@ -188,6 +232,24 @@ fn run() -> i32 {
     }
     println!("{{\"event\":\"scope_diagnostics\",\"iterations\":{iterations},\"foreground_matches\":{foreground_matches},\"foreground_unavailable\":{foreground_unavailable},\"system_unavailable\":{system_unavailable},\"workspace_matches\":{workspace_matches},\"direct_window_available\":{direct_window_available},\"direct_focus_available\":{direct_focus_available},\"snapshot_failures\":{snapshot_failures}}}");
     println!("{{\"event\":\"native_visual_line\",\"collapsed_samples\":{collapsed_samples},\"provider_line_samples\":{native_line_samples}}}");
+    println!("{{\"event\":\"wrapped_line_samples\",\"samples\":{wrap_samples}}}");
+    fn timing(name: &str, samples: &mut [u128], failures: usize) {
+        samples.sort_unstable();
+        let n = samples.len();
+        let pct = |p: usize| {
+            samples
+                .get(n.saturating_mul(p).div_ceil(100).saturating_sub(1))
+                .copied()
+                .unwrap_or_default()
+        };
+        println!("{{\"event\":\"latency\",\"stage\":\"{name}\",\"samples\":{n},\"failures\":{failures},\"p50_us\":{},\"p95_us\":{},\"p99_us\":{},\"max_us\":{}}}", pct(50), pct(95), pct(99), samples.last().copied().unwrap_or_default());
+    }
+    timing(
+        "native_snapshot",
+        &mut native_snapshot_samples,
+        snapshot_failures,
+    );
+    timing("native_text_acquisition", &mut text_samples, text_failures);
     samples.sort_unstable();
     let maximum = samples.last().copied().unwrap_or_default();
     let n = samples.len();
@@ -206,7 +268,20 @@ fn run() -> i32 {
             evidence.selected_emoji, evidence.selected_rtl
         );
         println!("{{\"event\":\"fixture_action_observed\",\"passed\":{action_observed}}}");
-        return if evidence.passed() && window_passed && action_observed {
+        let (fragment_status, fragment_ok) = match large_fragment {
+            Some(Ok(true)) => ("PASS", true),
+            Some(Err(ReaderTextError::Unsupported | ReaderTextError::Missing)) => {
+                ("UNSUPPORTED", true)
+            }
+            _ => ("FAIL", false),
+        };
+        println!("{{\"event\":\"large_document\",\"full_context_rejected\":{large_rejected},\"bounded_fragment_status\":\"{fragment_status}\"}}");
+        return if evidence.passed()
+            && window_passed
+            && action_observed
+            && large_rejected
+            && fragment_ok
+        {
             0
         } else {
             1

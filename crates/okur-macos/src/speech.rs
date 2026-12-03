@@ -5,7 +5,7 @@ use okur_runtime::host::{ExitReason, ExitSender};
 use okur_runtime::{NoSpeechEngine, SynthesizerFactory, TtsEngine, TtsError, VoiceInfo};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicI32, Ordering},
     mpsc, Arc, Mutex,
 };
 use std::time::{Duration, Instant};
@@ -150,6 +150,7 @@ struct NativeSpeech {
     queue: Arc<Mutex<Queue>>,
     busy: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
+    native_state: Arc<AtomicI32>,
     rate: i32,
     volume: u16,
     voice: Option<String>,
@@ -164,6 +165,8 @@ impl NativeSpeech {
         let alive = Arc::new(AtomicBool::new(true));
         let worker_busy = Arc::clone(&busy);
         let worker_alive = Arc::clone(&alive);
+        let native_state = Arc::new(AtomicI32::new(0));
+        let worker_state = Arc::clone(&native_state);
         std::thread::spawn(move || {
             let rust = std::env::var("ALLALOUD_MAC_RUST_SPEECH").as_deref() == Ok("1");
             let Some(backend) = Backend::new(rust) else {
@@ -222,6 +225,7 @@ impl NativeSpeech {
                 }
                 std::thread::sleep(Duration::from_millis(5));
                 let status = backend.status();
+                worker_state.store(status, Ordering::Release);
                 if status < 0 {
                     eprintln!("AllAloud: native speech status query failed.");
                     failed = true;
@@ -240,7 +244,7 @@ impl NativeSpeech {
                     }
                 }
                 // A lost start/finish callback must not leave the reader silently wedged.
-                if status == 2 && !paused {
+                if matches!(status, 2 | 3) && !paused {
                     if idle_pending_since
                         .get_or_insert_with(Instant::now)
                         .elapsed()
@@ -256,6 +260,7 @@ impl NativeSpeech {
                 native_busy = status > 0;
                 worker_busy.store(native_busy, Ordering::Release);
             }
+            worker_state.store(-1, Ordering::Release);
             drop(backend);
             worker_busy.store(false, Ordering::Release);
             worker_alive.store(false, Ordering::Release);
@@ -278,6 +283,7 @@ impl NativeSpeech {
             queue,
             busy,
             alive,
+            native_state,
             rate: 0,
             volume: 100,
             voice: None,
@@ -414,6 +420,103 @@ impl TtsEngine for NativeSpeech {
             return Err(TtsError::SynthesisFailed("Speech wait timed out".into()));
         }
         Ok(())
+    }
+}
+
+/// Synthetic lab only: verify actual native pause state, ordered start
+/// marks, resume and cancellation. Native state is not acoustic evidence.
+pub fn lab_speech_controls() -> i32 {
+    fn wait_mark(engine: &mut NativeSpeech, expected: u64) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Some(mark) = engine.reached() {
+                return mark == expected;
+            }
+            if !engine.alive.load(Ordering::Acquire) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+    fn wait_state(engine: &NativeSpeech, matches: impl Fn(i32) -> bool) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            if matches(engine.native_state.load(Ordering::Acquire)) {
+                return true;
+            }
+            if !engine.alive.load(Ordering::Acquire) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+    let Ok(mut engine) = NativeSpeech::new(None) else {
+        return 1;
+    };
+    let result = (|| -> Result<bool, TtsError> {
+        let long = "This is synthetic speech for checking native pause and resume. ".repeat(8);
+        engine.speak_marked(&long, 10, 0, true)?;
+        if !wait_mark(&mut engine, 10) {
+            return Ok(false);
+        }
+        let pause_at = Instant::now();
+        engine.pause()?;
+        let paused = wait_state(&engine, |state| state == 3);
+        println!(
+            "{{\"event\":\"native_pause\",\"passed\":{paused},\"elapsed_ms\":{}}}",
+            pause_at.elapsed().as_millis()
+        );
+        if !paused {
+            return Ok(false);
+        }
+        engine.speak_marked(
+            "This queued line must not start during pause.",
+            11,
+            0,
+            false,
+        )?;
+        let hold = Instant::now();
+        while hold.elapsed() < Duration::from_millis(300) {
+            if engine.reached().is_some() || engine.native_state.load(Ordering::Acquire) != 3 {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let resume_at = Instant::now();
+        engine.resume()?;
+        let resumed = wait_state(&engine, |state| state == 1);
+        println!(
+            "{{\"event\":\"native_resume\",\"passed\":{resumed},\"elapsed_ms\":{}}}",
+            resume_at.elapsed().as_millis()
+        );
+        if !resumed {
+            return Ok(false);
+        }
+        engine.stop()?;
+        engine.wait_until_done(2000)?;
+        if engine.reached().is_some() || !wait_state(&engine, |state| state == 0) {
+            return Ok(false);
+        }
+        // Replace an utterance immediately, before its start mark is observed.
+        engine.speak_marked(&long, 12, 0, true)?;
+        engine.speak_marked("Recovery sample.", 13, 0, true)?;
+        if !wait_mark(&mut engine, 13) {
+            return Ok(false);
+        }
+        engine.wait_until_done(5000)?;
+        let clean = engine.reached().is_none();
+        println!("{{\"event\":\"native_mark_recovery\",\"passed\":{clean}}}");
+        Ok(clean)
+    })();
+    let _ = engine.stop();
+    let passed = matches!(result, Ok(true));
+    println!("{{\"event\":\"native_controls_acceptance\",\"passed\":{passed},\"audible_verified\":false}}");
+    if passed {
+        0
+    } else {
+        1
     }
 }
 

@@ -56,6 +56,8 @@ jobs:
         run: |
           mkdir -p diagnostics
           { git rev-parse HEAD; sw_vers; uname -m; xcodebuild -version; rustc -vV; } > diagnostics/build-environment.txt
+          dist/allaloud-macos-arm64/AllAloudPilot.app/Contents/MacOS/allaloud --help
+          bash -n dist/allaloud-macos-arm64/START-PILOT.command
           target/release/okur --help
           target/release/okur voices --engine no-speech
           target/release/okur voices --engine auto
@@ -126,6 +128,30 @@ jobs:
           set -e
           cat diagnostics/macos-rust-speech.jsonl
           cat diagnostics/macos-rust-speech-stderr.txt
+          exit "$status"
+      - name: Native pause, resume and cancellation
+        if: always() && steps.package.outcome == 'success'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          dist/allaloud-macos-arm64/macos-lab --speech-controls > diagnostics/macos-speech-controls.jsonl 2> diagnostics/macos-speech-controls-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-speech-controls.jsonl
+          cat diagnostics/macos-speech-controls-stderr.txt
+          exit "$status"
+      - name: Rust AVFAudio pause, resume and cancellation
+        if: always() && steps.package.outcome == 'success'
+        env:
+          ALLALOUD_MAC_RUST_SPEECH: '1'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          dist/allaloud-macos-arm64/macos-lab --speech-controls > diagnostics/macos-rust-controls.jsonl 2> diagnostics/macos-rust-controls-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-rust-controls.jsonl
+          cat diagnostics/macos-rust-controls-stderr.txt
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()

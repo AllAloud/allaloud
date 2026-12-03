@@ -23,7 +23,8 @@ scratch="$(mktemp -d "${TMPDIR:-/tmp}/allaloud-fixture.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 ready="$scratch/ready"
 effect="$scratch/effect"
-open -n "$app" --args --scenario --ready-file "$ready" --effect-file "$effect"
+line="$scratch/line"
+open -n "$app" --args --scenario --ready-file "$ready" --effect-file "$effect" --line-file "$line"
 for i in {1..50}; do
   if test -s "$ready"; then break; fi
   sleep 0.1
@@ -38,10 +39,28 @@ if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 printf '%s\n' '{"event":"fixture_launch","ready":true}'
-"$probe" --fixture-pid "$pid" --require-scenario
+"$probe" --fixture-pid "$pid" --require-scenario | tee "$scratch/probe.jsonl"
 # Independent AppKit action handler, not merely the reader's AX receipt.
 if ! test -f "$effect" || test "$(cat "$effect")" != checkbox-on; then
   printf '%s\n' '{"event":"fixture_action_journal","passed":false}'
   exit 1
 fi
 printf '%s\n' '{"event":"fixture_action_journal","passed":true}'
+# The oracle is independently computed by AppKit layout, not by the reader.
+if ! test -s "$line"; then
+  printf '%s\n' '{"event":"wrapped_line_oracle","status":"FAIL","reason":"fixture-no-wrapped-range"}'
+  exit 1
+fi
+if grep -Fxq "$(sed -n '1p' "$line")" "$scratch/probe.jsonl"; then
+  printf '%s\n' '{"event":"wrapped_line_oracle","status":"PASS"}'
+elif grep -Fxq '{"event":"wrapped_line_samples","samples":0}' "$scratch/probe.jsonl"; then
+  printf '%s\n' '{"event":"wrapped_line_oracle","status":"FAIL","reason":"fixture-caret-not-observed"}'
+  exit 1
+elif grep -Fxq "$(sed -n '2p' "$line")" "$scratch/probe.jsonl"; then
+  printf '%s\n' '{"event":"wrapped_line_oracle","status":"UNSUPPORTED","reason":"provider-returned-logical-line"}'
+elif ! grep -q '"event":"wrapped_line",' "$scratch/probe.jsonl"; then
+  printf '%s\n' '{"event":"wrapped_line_oracle","status":"UNSUPPORTED","reason":"provider-no-visual-range"}'
+else
+  printf '%s\n' '{"event":"wrapped_line_oracle","status":"FAIL","reason":"range-did-not-match-layout-or-logical-line"}'
+  exit 1
+fi

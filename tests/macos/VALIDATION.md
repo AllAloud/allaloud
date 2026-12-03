@@ -170,3 +170,28 @@ must be rejected. Report actual sound, pause/resume, stop and recovery separatel
 Keep VoiceOver available throughout. Record OS/build, layout, app version, output
 route, SHA and exact task outcome; the native callback timings are not acoustic
 measurements. See docs/allaloud/macos-pilot-handoff.md in the source branch.
+
+## Subsequent native pilot package and regression procedure
+
+The development archive also contains AllAloudPilot.app and START-PILOT.command.
+The bundle has the provisional identifier org.allaloud.reader.pilot and an
+ad-hoc signature; it is not Developer ID signed or notarized. The bundle's
+CLI requires explicit arguments. Launch the command script in Terminal, run
+read-only diagnostics, and type START only when ready. Keep VoiceOver available
+and use Control+C in that Terminal as an independent stop. If macOS blocks
+launch, do not disable security protections; build from source or stop.
+
+The fixture includes a wrapped synthetic line with an independent AppKit
+layout oracle, and an oversized synthetic document. Full TextContext acquisition
+must refuse the oversized document before AXValue or full AXStringForRange.
+The lab separately probes a bounded native line via parameterized AX APIs.
+An unsupported optional provider capability is reported separately, not as a
+PASS. The package does not claim runtime large-document text navigation.
+
+For both speech backends run the synthetic controls acceptance:
+    ./macos-lab --speech-controls
+    ALLALOUD_MAC_RUST_SPEECH=1 ./macos-lab --speech-controls
+
+These verify actual native pause/resume state and ordered marks, not acoustics.
+Run only with synthetic speech and an independent recovery reader available.
+Record audio onset/cessation and coexistence separately on the physical Mac.

@@ -132,7 +132,6 @@ impl ReaderSession {
             return; // polling remains available
         }
         let observer = AXElement::from_owned(ptr);
-        let mut registered = false;
         // Support is application-specific. Do not discard supported notifications merely
         // because another notification is unsupported.
         for name in [
@@ -143,7 +142,7 @@ impl ReaderSession {
             "AXSelectedTextChanged",
         ] {
             let notification = CFString::new(name);
-            let status = unsafe {
+            let _ = unsafe {
                 safe_ax_observer_add_notification(
                     observer.as_ptr(),
                     app.as_ptr(),
@@ -151,18 +150,14 @@ impl ReaderSession {
                     std::ptr::null_mut(),
                 )
             };
-            registered |= status == AX_ERROR_SUCCESS;
         }
-        // Even if application-level notifications are all unsupported,
-        // the focused element may support value/selection notifications.
-        // Preserve the observer if it can supply a run-loop source.
-        if registered || !observer.is_null() {
-            let source = unsafe { safe_ax_observer_get_run_loop_source(observer.as_ptr()) };
-            if !source.is_null() {
-                unsafe { safe_cf_run_loop_add_source(source) };
-                self.observer_source = Some(AXElement::from_borrowed(source));
-                self.observer = Some(observer);
-            }
+        // Even if app notifications are unsupported, an individual element
+        // may support them. Keep the single owner source.
+        let source = unsafe { safe_ax_observer_get_run_loop_source(observer.as_ptr()) };
+        if !source.is_null() {
+            unsafe { safe_cf_run_loop_add_source(source) };
+            self.observer_source = Some(AXElement::from_borrowed(source));
+            self.observer = Some(observer);
         }
     }
 
@@ -205,6 +200,7 @@ impl ReaderSession {
         let old = self.observed_focus.take();
         let registered = std::mem::take(&mut self.focus_notifications);
         self.focus_retry_after = None;
+        let mut removal_failed = false;
         if let (Some(observer), Some(old)) = (self.observer.as_ref(), old) {
             for (index, name) in ["AXValueChanged", "AXSelectedTextChanged", "AXTitleChanged"]
                 .into_iter()
@@ -214,15 +210,23 @@ impl ReaderSession {
                     let notification = CFString::new(name);
                     // The element may have disappeared; removing the local
                     // observer source on app switch/drop is still mandatory.
-                    let _ = unsafe {
+                    let status = unsafe {
                         safe_ax_observer_remove_notification(
                             observer.as_ptr(),
                             old.as_ptr(),
                             notification.as_concrete_TypeRef() as CFTypeRef,
                         )
                     };
+                    removal_failed |= status != AX_ERROR_SUCCESS;
                 }
             }
+        }
+        if removal_failed {
+            // Failed native removal cannot be treated as proof of cleanup.
+            // Drop the entire source and observer rather than adding more
+            // registrations on an owner with uncertain remote subscriptions.
+            self.release_observer();
+            self.observer_retry_after = Some(Instant::now() + Duration::from_secs(2));
         }
     }
 
@@ -498,16 +502,83 @@ pub struct ReaderText {
     pub line: Option<(usize, usize)>,
 }
 
+/// Native acquisition status for the legacy pilot. No raw provider values
+/// escape through diagnostics; C3 will map these into the shared Fact model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReaderTextError {
+    PermissionDenied,
+    Stale,
+    Unsupported,
+    Missing,
+    Protected,
+    Oversize,
+    Malformed,
+    Unavailable,
+}
+
+fn text_error(status: i32) -> ReaderTextError {
+    match status {
+        -25211 => ReaderTextError::PermissionDenied,
+        AX_ERROR_ATTRIBUTE_UNSUPPORTED | AX_ERROR_NOT_IMPLEMENTED | -25213 => {
+            ReaderTextError::Unsupported
+        }
+        AX_ERROR_NO_VALUE => ReaderTextError::Missing,
+        AX_ERROR_INVALID_UI_ELEMENT => ReaderTextError::Stale,
+        // kAXErrorCannotComplete includes timeouts and other transient
+        // provider errors. Do not claim an exact timeout from this status.
+        _ => ReaderTextError::Unavailable,
+    }
+}
+
+fn checked_attribute(
+    element: &AXElement,
+    name: &str,
+) -> std::result::Result<AXElement, ReaderTextError> {
+    let name = CFString::new(name);
+    let mut raw: CFTypeRef = std::ptr::null();
+    let status = unsafe {
+        ffi_copy_attribute_value(
+            element.as_ptr(),
+            name.as_concrete_TypeRef() as CFTypeRef,
+            &mut raw,
+        )
+    };
+    let value = AXElement::from_owned(raw);
+    if status != AX_ERROR_SUCCESS {
+        return Err(text_error(status));
+    }
+    if value.is_null() {
+        return Err(ReaderTextError::Missing);
+    }
+    Ok(value)
+}
+
+fn checked_count(element: &AXElement) -> std::result::Result<usize, ReaderTextError> {
+    let value = checked_attribute(element, "AXNumberOfCharacters")?;
+    let mut count = 0i64;
+    if unsafe {
+        safe_cf_get_type_id(value.as_ptr()) != safe_cf_number_get_type_id()
+            || !safe_cf_number_get_value(
+                value.as_ptr(),
+                CF_NUMBER_SINT64,
+                (&mut count as *mut i64).cast(),
+            )
+    } {
+        return Err(ReaderTextError::Malformed);
+    }
+    usize::try_from(count).map_err(|_| ReaderTextError::Malformed)
+}
+
+fn checked_range(element: &AXElement) -> std::result::Result<NativeRange, ReaderTextError> {
+    extract_range(&checked_attribute(element, "AXSelectedTextRange")?)
+        .ok_or(ReaderTextError::Malformed)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct NativeRange {
     location: isize,
     length: isize,
-}
-
-fn selected_range(element: &AXElement) -> Option<NativeRange> {
-    let value = AXElement::from_owned(ax_attr(element.as_ptr(), "AXSelectedTextRange")?);
-    extract_range(&value)
 }
 
 fn extract_range(value: &AXElement) -> Option<NativeRange> {
@@ -553,36 +624,47 @@ fn bounded_string(value: &AXElement, count: usize) -> Option<String> {
     (string.encode_utf16().count() == count).then_some(string)
 }
 
-fn read_bounded_text(focus: &AXElement, count: usize) -> Option<String> {
+fn read_bounded_text(
+    focus: &AXElement,
+    count: usize,
+) -> std::result::Result<String, ReaderTextError> {
+    use ReaderTextError::*;
     if count == 0 {
-        return Some(String::new());
+        return Ok(String::new());
     }
     let range = AXElement::from_owned(unsafe {
-        safe_ax_value_create_cf_range(0, isize::try_from(count).ok()?)
+        safe_ax_value_create_cf_range(0, isize::try_from(count).map_err(|_| Malformed)?)
     });
     if range.is_null() {
-        return None;
+        return Err(Unavailable);
     }
     match parameterized(focus, "AXStringForRange", range.as_ptr()) {
-        Ok(value) => bounded_string(&value, count),
+        Ok(value) => bounded_string(&value, count).ok_or(Malformed),
         // Only missing/unsupported parameterized API permits fallback, never
         // transient errors or denied permission. Caller already bounds count.
-        Err(AX_ERROR_ATTRIBUTE_UNSUPPORTED | AX_ERROR_NO_VALUE | -25213) => {
-            let value = AXElement::from_owned(ax_attr(focus.as_ptr(), "AXValue")?);
-            bounded_string(&value, count)
+        Err(
+            AX_ERROR_ATTRIBUTE_UNSUPPORTED | AX_ERROR_NOT_IMPLEMENTED | AX_ERROR_NO_VALUE | -25213,
+        ) => {
+            let value = checked_attribute(focus, "AXValue")?;
+            bounded_string(&value, count).ok_or(Malformed)
         }
-        Err(_) => None,
+        Err(status) => Err(text_error(status)),
     }
 }
 
-fn visual_line(focus: &AXElement, caret: usize, count: usize) -> Option<(usize, usize)> {
-    let index = CFNumber::from(i64::try_from(caret).ok()?);
+fn visual_line_checked(
+    focus: &AXElement,
+    caret: usize,
+    count: usize,
+) -> std::result::Result<(usize, usize), ReaderTextError> {
+    use ReaderTextError::*;
+    let index = CFNumber::from(i64::try_from(caret).map_err(|_| Malformed)?);
     let line = parameterized(
         focus,
         "AXLineForIndex",
         index.as_concrete_TypeRef() as CFTypeRef,
     )
-    .ok()?;
+    .map_err(text_error)?;
     let mut number = 0i64;
     if unsafe {
         safe_cf_get_type_id(line.as_ptr()) != safe_cf_number_get_type_id()
@@ -593,19 +675,27 @@ fn visual_line(focus: &AXElement, caret: usize, count: usize) -> Option<(usize, 
             )
     } || number < 0
     {
-        return None;
+        return Err(Malformed);
     }
-    let value = parameterized(focus, "AXRangeForLine", line.as_ptr()).ok()?;
-    let range = extract_range(&value)?;
-    let start = usize::try_from(range.location).ok()?;
-    let len = usize::try_from(range.length).ok()?;
-    let end = start.checked_add(len)?;
-    (start <= caret && caret <= end && end <= count).then_some((start, len))
+    let value = parameterized(focus, "AXRangeForLine", line.as_ptr()).map_err(text_error)?;
+    let range = extract_range(&value).ok_or(Malformed)?;
+    let start = usize::try_from(range.location).map_err(|_| Malformed)?;
+    let len = usize::try_from(range.length).map_err(|_| Malformed)?;
+    let end = start.checked_add(len).ok_or(Malformed)?;
+    if start <= caret && caret <= end && end <= count {
+        Ok((start, len))
+    } else {
+        Err(Malformed)
+    }
 }
 
 impl ReaderSession {
     fn remove_observer(&mut self) {
         self.remove_focus_observer();
+        self.release_observer();
+    }
+
+    fn release_observer(&mut self) {
         if let Some(source) = self.observer_source.take() {
             unsafe { safe_cf_run_loop_remove_source(source.as_ptr()) };
         }
@@ -667,72 +757,151 @@ impl ReaderSession {
         ))
     }
 
-    /// Explicitly scoped by the caller to a trusted test app, never a generic UI dump.
-    /// Reads only AXTextArea, bounds the document before requesting AXValue and rejects
-    /// changed selection/focus. A provider that does not supply a range is unsupported.
+    /// Explicitly scoped to the controlled text pilot. Legacy consumers
+    /// receive None on failure; native qualification retains the reason.
     pub fn read_text(&self, generation: u64, max_units: usize) -> Option<ReaderText> {
-        if generation == 0 || generation != self.focus_generation || !reader_accessibility_trusted()
-        {
-            return None;
+        self.read_text_checked(generation, max_units).ok()
+    }
+
+    pub fn read_text_checked(
+        &self,
+        generation: u64,
+        max_units: usize,
+    ) -> std::result::Result<ReaderText, ReaderTextError> {
+        use ReaderTextError::*;
+        if !reader_accessibility_trusted() {
+            return Err(PermissionDenied);
         }
-        let old = self.previous_focus.as_ref()?;
-        let (pid, app) = self.focused_application()?;
+        if generation == 0 || generation != self.focus_generation {
+            return Err(Stale);
+        }
+        let old = self.previous_focus.as_ref().ok_or(Stale)?;
+        let (pid, app) = self.focused_application().ok_or(Stale)?;
         if pid != self.previous_pid {
-            return None;
+            return Err(Stale);
         }
-        let focus = object_attr(&app, "AXFocusedUIElement")?;
+        if !crate::reader_application_matches(
+            pid,
+            &["com.apple.TextEdit", "org.allaloud.validation"],
+        ) {
+            return Err(Unsupported);
+        }
+        let focus = object_attr(&app, "AXFocusedUIElement").ok_or(Unavailable)?;
         if !same(Some(old), Some(&focus)) {
-            return None;
+            return Err(Stale);
         }
-        if ax_string(focus.as_ptr(), "AXRole")?.as_str() != "AXTextArea" {
-            return None;
+        let role = ax_string(focus.as_ptr(), "AXRole").ok_or(Unavailable)?;
+        if role == "AXSecureTextField"
+            || ax_string(focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField")
+        {
+            return Err(Protected);
         }
-        if ax_string(focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField") {
-            return None;
+        if role != "AXTextArea" {
+            return Err(Unsupported);
         }
-        let count = usize::try_from(ax_number_i64(focus.as_ptr(), "AXNumberOfCharacters")?).ok()?;
-        if count > max_units {
-            return None;
+        let count = checked_count(&focus)?;
+        // This check must precede AXValue and AXStringForRange.
+        if count > max_units.min(16_384) {
+            return Err(Oversize);
         }
-        let before = selected_range(&focus)?;
-        let end = usize::try_from(before.location.checked_add(before.length)?).ok()?;
+        let before = checked_range(&focus)?;
+        let end = usize::try_from(
+            before
+                .location
+                .checked_add(before.length)
+                .ok_or(Malformed)?,
+        )
+        .map_err(|_| Malformed)?;
         if end > count {
-            return None;
+            return Err(Malformed);
         }
         let text = read_bounded_text(&focus, count)?;
         let line = if before.length == 0 {
-            visual_line(&focus, usize::try_from(before.location).ok()?, count)
+            visual_line_checked(
+                &focus,
+                usize::try_from(before.location).map_err(|_| Malformed)?,
+                count,
+            )
+            .ok()
         } else {
             None
         };
-        let after = selected_range(&focus)?;
-        // Recheck length; this detects size-changing mutations, not an atomic
-        // revision or all equal-length edits. C3/C5 own revision semantics.
-        if usize::try_from(ax_number_i64(focus.as_ptr(), "AXNumberOfCharacters")?).ok()? != count {
-            return None;
+        let after = checked_range(&focus)?;
+        if checked_count(&focus)? != count {
+            return Err(Stale);
         }
-        let (now_pid, now_app) = self.focused_application()?;
+        let (now_pid, now_app) = self.focused_application().ok_or(Stale)?;
         if now_pid != pid {
-            return None;
+            return Err(Stale);
         }
-        let now_focus = object_attr(&now_app, "AXFocusedUIElement")?;
-        if !reader_accessibility_trusted()
-            || before != after
-            || !same(Some(&focus), Some(&now_focus))
-        {
-            return None;
+        let now_focus = object_attr(&now_app, "AXFocusedUIElement").ok_or(Unavailable)?;
+        if !reader_accessibility_trusted() {
+            return Err(PermissionDenied);
         }
-        let start = usize::try_from(after.location).ok()?;
-        let length = usize::try_from(after.length).ok()?;
-        if start.checked_add(length)? > count {
-            return None;
+        if before != after || !same(Some(&focus), Some(&now_focus)) {
+            return Err(Stale);
         }
-        Some(ReaderText {
+        let start = usize::try_from(after.location).map_err(|_| Malformed)?;
+        let length = usize::try_from(after.length).map_err(|_| Malformed)?;
+        if start.checked_add(length).ok_or(Malformed)? > count {
+            return Err(Malformed);
+        }
+        Ok(ReaderText {
             text,
             start,
             length,
             line,
         })
+    }
+
+    /// Qualification only: read a bounded native line in the independently
+    /// authored large synthetic document, without fetching its full AXValue.
+    /// This is not a shared TextContext or a production document cursor.
+    pub fn probe_fixture_large_line(
+        &self,
+        pid: i32,
+        generation: u64,
+    ) -> std::result::Result<bool, ReaderTextError> {
+        use ReaderTextError::*;
+        let focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        if ax_string(focus.as_ptr(), "AXRole").as_deref() != Some("AXTextArea")
+            || ax_string(focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField")
+        {
+            return Err(Unsupported);
+        }
+        let count = checked_count(&focus)?;
+        if count <= 16_384 {
+            return Err(Stale);
+        }
+        let caret = checked_range(&focus)?;
+        if caret.length != 0 {
+            return Err(Stale);
+        }
+        let caret_index = usize::try_from(caret.location).map_err(|_| Malformed)?;
+        let (start, length) = visual_line_checked(&focus, caret_index, count)?;
+        if length == 0 || length > 1024 {
+            return Err(Oversize);
+        }
+        let range = AXElement::from_owned(unsafe {
+            safe_ax_value_create_cf_range(
+                isize::try_from(start).map_err(|_| Malformed)?,
+                isize::try_from(length).map_err(|_| Malformed)?,
+            )
+        });
+        if range.is_null() {
+            return Err(Unavailable);
+        }
+        let value =
+            parameterized(&focus, "AXStringForRange", range.as_ptr()).map_err(text_error)?;
+        let fragment = bounded_string(&value, length).ok_or(Malformed)?;
+        let current = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        if !same(Some(&focus), Some(&current))
+            || checked_range(&current)? != caret
+            || checked_count(&current)? != count
+        {
+            return Err(Stale);
+        }
+        Ok(fragment.trim_end_matches(['\r', '\n']) == "AllAloud bounded large document line.")
     }
 }
 
@@ -754,6 +923,16 @@ fn reconcile_foreground(ax: Option<i32>, workspace: Option<i32>) -> Option<i32> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_cf_values_are_not_reader_objects_or_ranges() {
+        let number = CFNumber::from(42i64);
+        let ptr = number.as_concrete_TypeRef() as CFTypeRef;
+        assert!(!unsafe { safe_reader_is_element(ptr) });
+        assert_eq!(unsafe { safe_reader_string_length(ptr) }, -1);
+        let mut range = NativeRange::default();
+        assert!(!unsafe { safe_reader_extract_range(ptr, &mut range) });
+    }
+
     #[test]
     fn foreground_identity_fallback_and_conflict() {
         assert_eq!(reconcile_foreground(None, Some(42)), Some(42));

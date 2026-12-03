@@ -154,6 +154,9 @@ impl Session {
         Some(())
     }
     fn status(&mut self) -> Option<i32> {
+        if unsafe { self.synth.isPaused() } {
+            return Some(3);
+        }
         if unsafe { self.synth.isSpeaking() } {
             return Some(1);
         }

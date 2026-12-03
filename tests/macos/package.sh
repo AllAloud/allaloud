@@ -6,6 +6,17 @@ binary=target/release/okur
 test -x "$binary"
 test "$(lipo -archs "$binary")" = arm64
 mkdir -p dist/allaloud-macos-arm64
+bundle=dist/allaloud-macos-arm64/AllAloudPilot.app
+mkdir -p "$bundle/Contents/MacOS"
+cp "$binary" "$bundle/Contents/MacOS/allaloud"
+cp tests/macos/Pilot-Info.plist "$bundle/Contents/Info.plist"
+plutil -lint "$bundle/Contents/Info.plist"
+codesign --force --sign - "$bundle"
+codesign --verify --strict "$bundle"
+test "$(lipo -archs "$bundle/Contents/MacOS/allaloud")" = arm64
+cp tests/macos/START-PILOT.command dist/allaloud-macos-arm64/
+chmod 755 dist/allaloud-macos-arm64/START-PILOT.command
+codesign -dv "$bundle" 2> dist/allaloud-macos-arm64/BUNDLE-IDENTITY.txt
 cp "$binary" dist/allaloud-macos-arm64/allaloud
 { git rev-parse HEAD; sw_vers; uname -m; xcrun vtool -show-build "$binary"; } > dist/allaloud-macos-arm64/BUILD-INFO.txt
 cp tests/macos/VALIDATION.md dist/allaloud-macos-arm64/README.md

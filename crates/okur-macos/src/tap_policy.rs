@@ -35,10 +35,15 @@ impl TapPolicy {
             self.consumed &= !mask;
             return consumed;
         }
-        if repeat || consumed {
-            // The first accepted down owns its pair until up or explicit
-            // secure/disabled transition. A duplicate down never redispatches.
+        if repeat {
             return consumed;
+        }
+        if consumed {
+            // Another non-repeat down with the same code is ambiguous (e.g.
+            // two physical keyboards). Prefer passing it and retiring the
+            // old pair rather than swallowing another user's ordinary key.
+            self.consumed &= !mask;
+            return false;
         }
         let accepted = dispatch();
         if accepted {
@@ -69,11 +74,12 @@ mod tests {
         assert!(!p.handle(48, false, false, || panic!("second up")));
     }
     #[test]
-    fn duplicate_down_preserves_original_pair() {
+    fn ambiguous_duplicate_down_fails_open_without_redispatch() {
         let mut p = TapPolicy::default();
         assert!(p.handle(48, true, false, || true));
-        assert!(p.handle(48, true, false, || panic!("duplicate down")));
-        assert!(p.handle(48, false, false, || panic!("up")));
+        assert!(!p.handle(48, true, false, || panic!("duplicate down")));
+        assert!(!p.handle(48, true, true, || panic!("repeat")));
+        assert!(!p.handle(48, false, false, || panic!("up")));
         assert!(!p.handle(48, false, false, || panic!("duplicate up")));
     }
 
