@@ -254,9 +254,6 @@ mod windows_actions {
         /// A page object scrolled into view by its IA2 uniqueID, then its place on the screen
         /// sent for the reading highlight, with the buffer node it frames.
         Track(i32, usize),
-        /// A drag with the left button. Not done in the keyboard hook: it moves the pointer in
-        /// steps a hand would take, 120 ms in all (performance review 2026-10-23, T3).
-        Drag((i32, i32), (i32, i32)),
         /// The text the window in front shows, each piece where it is drawn (the Okur cursor's
         /// model), answered even when nothing could be read.
         Screen,
@@ -287,7 +284,6 @@ mod windows_actions {
                     | Request::Point(..)
                     | Request::ListWindows
                     | Request::ListTray
-                    | Request::Drag(..)
                     | Request::Track(..)
                     | Request::DocumentParagraphs
                     | Request::DocumentHeadings
@@ -337,7 +333,6 @@ mod windows_actions {
                 Request::MouseToText(..)
                 | Request::MouseToObject(_)
                 | Request::MouseToUiaObject(_) => "mouse move",
-                Request::Drag(..) => "drag",
                 Request::Track(..) => "reading highlight",
                 Request::Screen => "screen read",
                 Request::Controls => "window controls",
@@ -502,9 +497,12 @@ mod windows_actions {
         /// for.
         requests: SyncSender<QueuedRequest>,
         /// The long reads (the window's text, recognition, the viewer's, the mouse's point,
-        /// window and tray lists, drags), on a lane of their own, so that none of them comes
+        /// window and tray lists), on a lane of their own, so that none of them comes
         /// before an edit key's text read (performance review 2026-10-24, 2).
         bulk: SyncSender<QueuedRequest>,
+        mouse: SyncSender<super::MouseRequest>,
+        mouse_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        mouse_thread: Option<std::thread::JoinHandle<()>>,
         events: Option<EventSink>,
         page_target: std::sync::Mutex<Option<PageTarget>>,
     }
@@ -514,6 +512,19 @@ mod windows_actions {
         pub fn start(events: Option<EventSink>) -> Self {
             let (tx, rx) = sync_channel::<QueuedRequest>(128);
             let (bulk_tx, bulk_rx) = sync_channel::<QueuedRequest>(32);
+            let (mouse, mouse_rx) = sync_channel::<super::MouseRequest>(32);
+            let mouse_events = events.clone();
+            let mouse_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let worker_stop = mouse_stop.clone();
+            let mouse_thread = std::thread::Builder::new()
+                .name("okur-mouse-actions".into())
+                .spawn(move || super::serve_mouse(mouse_rx, mouse_events.as_ref(), &worker_stop))
+                .ok();
+            if mouse_thread.is_none() {
+                if let Some(events) = &events {
+                    events.fault("Windows mouse action worker start");
+                }
+            }
             let own_events = events.clone();
             let bulk_events = events.clone();
             std::thread::spawn(move || Self::serve(&bulk_rx, bulk_events.as_ref(), true));
@@ -521,9 +532,25 @@ mod windows_actions {
             Self {
                 requests: tx,
                 bulk: bulk_tx,
+                mouse,
+                mouse_stop,
+                mouse_thread,
                 events: own_events,
                 page_target: std::sync::Mutex::new(None),
             }
+        }
+
+        fn queue_mouse(&self, request: super::MouseRequest) -> bool {
+            if self.events.as_ref().is_some_and(EventSink::is_closed) {
+                return false;
+            }
+            if self.mouse.try_send(request).is_ok() {
+                return true;
+            }
+            if let Some(events) = self.events.as_ref() {
+                events.fault("Windows mouse action queue unavailable");
+            }
+            false
         }
 
         /// One lane of the worker: its requests in order, each in a panic guard, so one that
@@ -1055,7 +1082,6 @@ mod windows_actions {
                                 // Answered even when none was found: the engine waits for it.
                                 let _ = events.send(AccessibilityEvent::PageElements(elements));
                             }
-                            Request::Drag(from, to) => super::drag(from, to),
                             Request::Screen => {
                                 let Some(events) = events.as_ref() else {
                                     tracing::warn!("screen read impossible: no event channel");
@@ -1634,6 +1660,16 @@ mod windows_actions {
         now.and_then(|_| read_focused_outside_page(uia))
     }
 
+    impl Drop for WindowsActions {
+        fn drop(&mut self) {
+            self.mouse_stop
+                .store(true, std::sync::atomic::Ordering::Release);
+            if let Some(thread) = self.mouse_thread.take() {
+                crate::join_within(thread, Duration::from_millis(500));
+            }
+        }
+    }
+
     impl okur_core::actions::ApplicationActions for WindowsActions {
         fn bind_live_page(&self, epoch: u64) {
             let target = crate::events::windows::source_window(epoch).and_then(|window| {
@@ -1864,14 +1900,18 @@ mod windows_actions {
             crate::file_text::cancel();
         }
 
-        /// On a thread of its own, once Okur's dialog has had time to close: a click while it
-        /// still had the focus would close the menu the click opens.
         fn click_mouse(&self, x: i32, y: i32, click: okur_core::actions::MouseClick) -> bool {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                super::click_at(x, y, click);
-            });
-            true
+            // SAFETY: read-only window identity. Delay only for our own closing UI.
+            let front = unsafe { GetForegroundWindow() };
+            let helper = crate::ui_spawner::helper_pid();
+            let own_dialog = helper != 0 && window_pid(front) == helper;
+            self.queue_mouse(super::MouseRequest::Click {
+                x,
+                y,
+                click,
+                front: front.0 as isize,
+                own_dialog,
+            })
         }
 
         fn read_element_information(&self, unique_id: &str) -> bool {
@@ -1924,7 +1964,13 @@ mod windows_actions {
         }
 
         fn drag_mouse(&self, from: (i32, i32), to: (i32, i32)) -> bool {
-            self.send(Request::Drag(from, to))
+            // SAFETY: read-only window identity.
+            let front = unsafe { GetForegroundWindow() };
+            self.queue_mouse(super::MouseRequest::Drag {
+                from,
+                to,
+                front: front.0 as isize,
+            })
         }
 
         fn move_mouse(&self, x: i32, y: i32) -> bool {
@@ -2083,69 +2129,236 @@ fn read_clipboard_text() -> Option<String> {
     }
 }
 
-/// Clicks the mouse at `x`, `y` (real pixels, the process being DPI aware): the pointer moves
-/// there, then the buttons are pressed and released in one `SendInput` call, twice for a
-/// double click.
-fn click_at(x: i32, y: i32, click: okur_core::actions::MouseClick) {
-    use okur_core::actions::MouseClick;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, MOUSE_EVENT_FLAGS,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
-    let button = |flags: MOUSE_EVENT_FLAGS| INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: 0,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    };
-    let inputs = match click {
-        MouseClick::RightSingle => vec![button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)],
-        MouseClick::LeftSingle => vec![button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)],
-        MouseClick::LeftDouble => vec![
-            button(MOUSEEVENTF_LEFTDOWN),
-            button(MOUSEEVENTF_LEFTUP),
-            button(MOUSEEVENTF_LEFTDOWN),
-            button(MOUSEEVENTF_LEFTUP),
-        ],
-        MouseClick::LeftDown => vec![button(MOUSEEVENTF_LEFTDOWN)],
-        MouseClick::LeftUp => vec![button(MOUSEEVENTF_LEFTUP)],
-        MouseClick::RightDown => vec![button(MOUSEEVENTF_RIGHTDOWN)],
-        MouseClick::RightUp => vec![button(MOUSEEVENTF_RIGHTUP)],
-    };
-    let size = i32::try_from(std::mem::size_of::<INPUT>()).unwrap_or(0);
-    // SAFETY: plain Win32 calls: the pointer moves, then well-formed mouse button inputs.
-    unsafe {
-        if SetCursorPos(x, y).is_err() {
-            tracing::warn!(x, y, "the mouse could not be moved to click");
-            return;
+/// Serialized mouse requests. Ordinary delayed actions never cross to a
+/// different foreground application. The reader's own closing dialog is the
+/// existing exception for tray actions; there is no further unbounded wait.
+enum MouseRequest {
+    Click {
+        x: i32,
+        y: i32,
+        click: okur_core::actions::MouseClick,
+        front: isize,
+        own_dialog: bool,
+    },
+    Drag {
+        from: (i32, i32),
+        to: (i32, i32),
+        front: isize,
+    },
+}
+
+#[derive(Default)]
+struct MouseButtons {
+    left: bool,
+    right: bool,
+}
+
+impl MouseButtons {
+    fn transition(&mut self, right: bool, down: bool) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, VK_LBUTTON,
+            VK_RBUTTON,
+        };
+        let held = if right {
+            &mut self.right
+        } else {
+            &mut self.left
+        };
+        if *held == down {
+            return true;
         }
-        SendInput(&inputs, size);
+        // Never release a button we did not press, or claim a physically held button.
+        let key = if right { VK_RBUTTON } else { VK_LBUTTON };
+        // SAFETY: read-only async key state.
+        if down && unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0 {
+            return false;
+        }
+        let flags = match (right, down) {
+            (false, true) => MOUSEEVENTF_LEFTDOWN,
+            (false, false) => MOUSEEVENTF_LEFTUP,
+            (true, true) => MOUSEEVENTF_RIGHTDOWN,
+            (true, false) => MOUSEEVENTF_RIGHTUP,
+        };
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: one initialized mouse transition, so there is no ambiguous partial prefix.
+        let sent = unsafe {
+            SendInput(
+                &[input],
+                i32::try_from(std::mem::size_of::<INPUT>()).unwrap_or(0),
+            )
+        };
+        if sent == 1 {
+            *held = down;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn release_all(&mut self) {
+        // Best effort at shutdown. Never issue blanket releases of physical keys.
+        for _ in 0..3 {
+            let left = self.transition(false, false);
+            let right = self.transition(true, false);
+            if left && right {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if self.left || self.right {
+            tracing::error!("synthetic mouse release failed");
+        }
     }
 }
 
-/// A drag with the left button: pressed at `from`, moved to `to` in steps, as a hand would,
-/// let go there.
-fn drag(from: (i32, i32), to: (i32, i32)) {
-    use okur_core::actions::MouseClick;
-    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
-    const STEPS: i32 = 8;
-    click_at(from.0, from.1, MouseClick::LeftDown);
-    for step in 1..=STEPS {
-        let x = from.0 + (to.0 - from.0) * step / STEPS;
-        let y = from.1 + (to.1 - from.1) * step / STEPS;
-        // SAFETY: a plain Win32 call moving the pointer.
-        let _ = unsafe { SetCursorPos(x, y) };
-        std::thread::sleep(std::time::Duration::from_millis(15));
+impl Drop for MouseButtons {
+    fn drop(&mut self) {
+        self.release_all();
     }
-    click_at(to.0, to.1, MouseClick::LeftUp);
+}
+
+fn drag_coordinate(start: i32, end: i32, step: i64) -> i32 {
+    let start = i64::from(start);
+    let end = i64::from(end);
+    i32::try_from(start + (end - start) * step.clamp(0, 8) / 8).unwrap_or_default()
+}
+
+fn serve_mouse(
+    rx: std::sync::mpsc::Receiver<MouseRequest>,
+    events: Option<&okur_runtime::EventSink>,
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    use okur_core::actions::MouseClick;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetCursorPos};
+    let closed = || {
+        stop.load(std::sync::atomic::Ordering::Acquire)
+            || events.is_some_and(okur_runtime::EventSink::is_closed)
+    };
+    // SAFETY: read-only foreground identity.
+    let front = || unsafe { GetForegroundWindow() }.0 as isize;
+    // SAFETY: ordinary pointer movement.
+    let move_to = |x, y| unsafe { SetCursorPos(x, y) }.is_ok();
+    let mut buttons = MouseButtons::default();
+    while !closed() {
+        let request = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(request) => request,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if closed() {
+            break;
+        }
+        let ok = match request {
+            MouseRequest::Click {
+                x,
+                y,
+                click,
+                front: origin,
+                own_dialog,
+            } => {
+                // Release an owned button regardless of stale coordinates or foreground.
+                if matches!(click, MouseClick::LeftUp | MouseClick::RightUp) {
+                    buttons.transition(click == MouseClick::RightUp, false)
+                } else {
+                    if own_dialog {
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    if closed()
+                        || (!own_dialog && (origin == 0 || front() != origin))
+                        || (own_dialog && front() == origin)
+                    {
+                        continue;
+                    }
+                    if !move_to(x, y) {
+                        false
+                    } else {
+                        let right =
+                            matches!(click, MouseClick::RightSingle | MouseClick::RightDown);
+                        let down_only =
+                            matches!(click, MouseClick::LeftDown | MouseClick::RightDown);
+                        if !down_only && if right { buttons.right } else { buttons.left } {
+                            continue;
+                        }
+                        let count = if click == MouseClick::LeftDouble {
+                            2
+                        } else {
+                            1
+                        };
+                        let mut ok = true;
+                        for _ in 0..count {
+                            if !buttons.transition(right, true) {
+                                ok = false;
+                                break;
+                            }
+                            if !down_only && !buttons.transition(right, false) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        ok
+                    }
+                }
+            }
+            MouseRequest::Drag {
+                from,
+                to,
+                front: origin,
+            } => {
+                if origin == 0 || front() != origin || buttons.left {
+                    continue;
+                }
+                if !move_to(from.0, from.1) || !buttons.transition(false, true) {
+                    false
+                } else {
+                    let mut ok = true;
+                    for step in 1..=8 {
+                        if closed()
+                            || !move_to(
+                                drag_coordinate(from.0, to.0, step),
+                                drag_coordinate(from.1, to.1, step),
+                            )
+                        {
+                            ok = false;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    // Release even if moving the pointer failed or shutdown started.
+                    buttons.transition(false, false) && ok
+                }
+            }
+        };
+        if !ok {
+            buttons.release_all();
+            if let Some(events) = events {
+                events.fault("Windows mouse action incomplete");
+            }
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod mouse_safety_tests {
+    use super::drag_coordinate;
+    #[test]
+    fn drag_interpolation_handles_full_coordinate_range() {
+        assert_eq!(drag_coordinate(i32::MIN, i32::MAX, 0), i32::MIN);
+        assert_eq!(drag_coordinate(i32::MIN, i32::MAX, 8), i32::MAX);
+        assert_eq!(drag_coordinate(i32::MAX, i32::MIN, 8), i32::MIN);
+        assert_eq!(drag_coordinate(-100, 100, 4), 0);
+    }
 }
 
 /// Puts `text` on the clipboard as Unicode text (CF_UNICODETEXT).

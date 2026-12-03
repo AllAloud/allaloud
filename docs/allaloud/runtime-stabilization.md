@@ -643,3 +643,27 @@ on x64 and ARM64 with Microsoft David. Both emitted 176856 PCM bytes
 (24 kHz mono) and identical SHA256, and rejected unknown IDs.
 Render elapsed time 86 ms x64 / 108 ms ARM64 (not audible latency).
 No Narrator natural voices were installed on these runners.
+
+## Twelfth batch: bounded mouse input and shutdown
+
+Combined native CI 47063646531 at eefe628a passed all 38 jobs.
+Combined strict CI 47064946338 at 1dddd01d passed all seven applicable
+jobs, including Windows lint/tests; optional synthetic soak skipped.
+The later native 47064941803 failed ARM64 Electron activation and
+Storm input at guarded keyboard injection, before dependent checks.
+Electron foreground journal identifies the Microsoft account popup
+and SearchHost; Storm identifies hosted-compute-agent console.
+Keep these failures visible; they do not establish the new recovery
+change passes the exact stress workload.
+
+96608263 / 9623ba1a replace per-click detached threads and bulk drags
+with one bounded 32-request mouse lane. Ordinary clicks are bound
+to foreground identity; own-dialog dismissal preserves the existing
+tray-click path. Each injected button transition is checked; only
+synthetically owned buttons are released on failures and shutdown.
+Drag interpolation uses widened arithmetic; release is attempted
+even after cursor movement fails. Runtime explicitly drops actions
+after removing its hook, with bounded mouse-worker join. This is
+best-effort cleanup, not a guarantee after forced process termination,
+a secure-desktop switch, or failed native SendInput. Manual mouse
+lock/drag and coexistence testing remains required.
