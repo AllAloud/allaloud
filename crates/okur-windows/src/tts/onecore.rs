@@ -21,31 +21,67 @@ pub fn parse_wav(bytes: &[u8]) -> Option<(WavFormat, &[u8])> {
     if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
         return None;
     }
-    let u16_at = |at: usize| Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
-    let u32_at = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    let u16_at = |at: usize| {
+        Some(u16::from_le_bytes(
+            bytes.get(at..at.checked_add(2)?)?.try_into().ok()?,
+        ))
+    };
+    let u32_at = |at: usize| {
+        Some(u32::from_le_bytes(
+            bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
+        ))
+    };
     let mut format = None;
-    let mut at = 12;
-    while let (Some(id), Some(len)) = (bytes.get(at..at + 4), u32_at(at + 4)) {
-        let body = at + 8;
+    let mut at = 12usize;
+    while let (Some(id), Some(len)) = (
+        bytes.get(at..at.checked_add(4)?),
+        u32_at(at.checked_add(4)?),
+    ) {
+        let body = at.checked_add(8)?;
         let len = usize::try_from(len).ok()?;
+        let end = body.checked_add(len)?;
         match id {
             b"fmt " => {
+                // WASAPI below opens PCM, not float/compressed WAV. Validate
+                // the format before constructing native format/size arguments.
+                if len < 16 || end > bytes.len() || u16_at(body)? != 1 {
+                    return None;
+                }
+                let channels = u16_at(body + 2)?;
+                let sample_rate = u32_at(body + 4)?;
+                let average_bytes = u32_at(body + 8)?;
+                let block_align = u16_at(body + 12)?;
+                let bits_per_sample = u16_at(body + 14)?;
+                if !(1..=8).contains(&channels)
+                    || !(8_000..=192_000).contains(&sample_rate)
+                    || !matches!(bits_per_sample, 8 | 16 | 24 | 32)
+                    || channels.checked_mul(bits_per_sample / 8)? != block_align
+                    || sample_rate.checked_mul(u32::from(block_align))? != average_bytes
+                {
+                    return None;
+                }
                 format = Some(WavFormat {
-                    channels: u16_at(body + 2)?,
-                    sample_rate: u32_at(body + 4)?,
-                    block_align: u16_at(body + 12)?,
-                    bits_per_sample: u16_at(body + 14)?,
+                    channels,
+                    sample_rate,
+                    bits_per_sample,
+                    block_align,
                 });
             }
             b"data" => {
-                // A streaming writer may leave the size unset; take what is there.
-                let end = body.saturating_add(len).min(bytes.len());
-                return Some((format?, bytes.get(body..end)?));
+                let format: WavFormat = format?;
+                // Streaming writers may leave the size unset or larger than
+                // the received bytes. Keep only complete PCM frames.
+                let data = bytes.get(body..end.min(bytes.len()))?;
+                let frame = usize::from(format.block_align);
+                if data.is_empty() || data.len() % frame != 0 {
+                    return None;
+                }
+                return Some((format, data));
             }
             _ => {}
         }
-        // Chunks are padded to an even size.
-        at = body + len + (len & 1);
+        // Chunks are padded to an even size. Refuse overflowing/truncated headers.
+        at = end.checked_add(len & 1)?;
     }
     None
 }
@@ -440,7 +476,29 @@ mod engine {
             }
             let size = size as u32;
             let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
-            let loaded = reader.LoadAsync(size)?.join()?;
+            let load = reader.LoadAsync(size)?;
+            // DataReader's async load is a separate operation. Do not join
+            // an obsolete stream indefinitely after synthesis completed.
+            let loaded = loop {
+                if cancelled() {
+                    let _ = load.Cancel();
+                    return Ok(Vec::new());
+                }
+                match load.Status()? {
+                    AsyncStatus::Started => std::thread::sleep(SYNTHESIS_POLL),
+                    AsyncStatus::Completed => break load.GetResults()?,
+                    _ => {
+                        return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                            0x80004005u32 as i32,
+                        )))
+                    }
+                }
+            };
+            if loaded > size {
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                    0x80070057u32 as i32,
+                )));
+            }
             let mut bytes = vec![0u8; usize::try_from(loaded).unwrap_or(0)];
             reader.ReadBytes(&mut bytes)?;
             Ok(bytes)
@@ -1000,6 +1058,33 @@ mod tests {
         assert_eq!(pcm.len(), 8);
         assert_eq!(trim_leading_silence(pcm, format, 256).len(), 4);
         assert!(parse_wav(b"RIFF\0\0\0\0WAVX").is_none());
+    }
+
+    #[test]
+    fn wav_rejects_invalid_pcm_layouts() {
+        let original = wav(&[0, 1, -1, 10]);
+        // Format tag, channels, sample rate, byte rate, frame size, bit depth.
+        for (offset, replacement) in [
+            (20, &[3, 0][..]),
+            (22, &[0, 0][..]),
+            (24, &[255, 255, 255, 255][..]),
+            (28, &[0, 0, 0, 0][..]),
+            (32, &[0, 0][..]),
+            (34, &[15, 0][..]),
+            (16, &[2, 0, 0, 0][..]),
+        ] {
+            let mut bytes = original.clone();
+            if let Some(target) = bytes.get_mut(offset..offset + replacement.len()) {
+                target.copy_from_slice(replacement);
+            }
+            assert!(parse_wav(&bytes).is_none(), "invalid field at {offset}");
+        }
+        let mut partial = original.clone();
+        partial.pop();
+        assert!(parse_wav(&partial).is_none());
+        for len in 0..original.len() {
+            let _ = parse_wav(original.get(..len).unwrap_or_default());
+        }
     }
 
     #[test]

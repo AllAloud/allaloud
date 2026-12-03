@@ -3198,6 +3198,17 @@ fn run_hooks(
     keep_running: impl Fn() -> bool,
 ) -> usize {
     let live = page_changed.is_some();
+    let registration_started = std::time::Instant::now();
+    let stage = |name: &str| {
+        if live {
+            tracing::debug!(
+                stage = name,
+                elapsed_ms = registration_started.elapsed().as_millis(),
+                "Windows event registration"
+            );
+        }
+    };
+    stage("COM initialization");
     let watch = health.as_ref().and_then(|health| {
         health.watch_worker(
             "Windows accessibility capture deadline",
@@ -3222,6 +3233,7 @@ fn run_hooks(
     unsafe {
         let _ = PeekMessageW(&mut first_message, None, 0, 0, PM_NOREMOVE);
     }
+    stage("UIA client creation");
     STATE.with(|s| {
         *s.borrow_mut() = Some(TraceState {
             sink,
@@ -3242,6 +3254,7 @@ fn run_hooks(
         })
     });
 
+    stage("WinEvent hooks");
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
     // SAFETY: out-of-context hooks with a valid callback; unhooked before returning.
     let hooks = unsafe {
@@ -3298,6 +3311,7 @@ fn run_hooks(
     }
     .into();
     let uia = STATE.with(|s| s.borrow().as_ref().and_then(|s| s.uia.clone()));
+    stage("UIA focus registration");
     let uia_focus_added = uia.as_ref().is_some_and(|uia| {
         // SAFETY: a system-wide UIA handler, removed before this thread stops pumping.
         unsafe { uia.AddFocusChangedEventHandler(None, &uia_focus) }
@@ -3310,9 +3324,11 @@ fn run_hooks(
     }
     .into();
     // SAFETY: UIA client query on a valid automation object.
+    stage("UIA root");
     let root = uia
         .as_ref()
         .and_then(|uia| unsafe { uia.GetRootElement() }.ok());
+    stage("UIA selection registration");
     let uia_selected_added = match (uia.as_ref(), root.as_ref()) {
         // SAFETY: a desktop-wide UIA handler, removed before this thread stops pumping.
         (Some(uia), Some(root)) => unsafe {
@@ -3333,6 +3349,7 @@ fn run_hooks(
         health: health.clone(),
     }
     .into();
+    stage("UIA live-region registration");
     let uia_live_region_added = match (uia.as_ref(), root.as_ref()) {
         // SAFETY: a desktop-wide UIA handler, removed before this thread stops pumping.
         (Some(uia), Some(root)) => unsafe {
@@ -3361,6 +3378,7 @@ fn run_hooks(
     // On old-pc this handler heard none of the notifications a WinForms window raised, which
     // JAWS spoke (820, rounds 247 to 249), nor did any registration `okur-lab
     // probe-notifications` tries; why is open (the plan of round 21).
+    stage("UIA notification registration");
     let uia_notification_added = match (uia5.as_ref(), root.as_ref()) {
         // SAFETY: a desktop-wide UIA handler, removed before this thread stops pumping.
         (Some(uia5), Some(root)) => unsafe {
@@ -3380,6 +3398,7 @@ fn run_hooks(
         health: health.clone(),
     }
     .into();
+    stage("UIA window-opened registration");
     let uia_window_opened_added = match (uia.as_ref(), root.as_ref()) {
         // SAFETY: a desktop-wide UIA handler, removed before this thread stops pumping.
         (Some(uia), Some(root)) => unsafe {
@@ -3398,6 +3417,7 @@ fn run_hooks(
     // The live host must not install its keyboard hook when the mandatory
     // foreground/focus registrations failed. Optional UIA handlers retain their
     // existing diagnostic behavior; recording semantics are unchanged.
+    stage("required registrations ready");
     let initialized = if let Some(ready) = ready {
         let foreground = hooks.first().is_some_and(|hook| !hook.is_invalid());
         let focus = hooks.get(1).is_some_and(|hook| !hook.is_invalid());
