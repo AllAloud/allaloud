@@ -3210,10 +3210,16 @@ impl ScreenReaderEngine {
                 send(self, messages);
             }
             Outcome::Sample(voice) => {
-                self.speech.configure(&voice);
-                self.speech
-                    .speak(msg::voice_adjustment_sample_text().as_str(), true);
-                self.configure_voice();
+                let mut restore = self.settings.voice.clone();
+                restore.rate = restore.rate.saturating_add(self.rate_change).clamp(-10, 10);
+                if self.dictionary_manager.is_some() {
+                    restore.text.use_dictionary = false;
+                }
+                self.speech.preview_voice(
+                    &voice,
+                    msg::voice_adjustment_sample_text().as_str(),
+                    &restore,
+                );
             }
             Outcome::Closed => self.close_voice_adjustment(),
         }

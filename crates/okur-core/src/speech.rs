@@ -1519,6 +1519,19 @@ pub trait SpeechOutput: Send + Sync {
         let _ = voice;
     }
 
+    /// Audition a draft voice without changing the saved configuration.
+    /// Legacy synchronous/replay outputs keep their historical behavior.
+    fn preview_voice(
+        &mut self,
+        voice: &crate::settings::VoiceSettings,
+        text: &str,
+        restore: &crate::settings::VoiceSettings,
+    ) {
+        self.configure(voice);
+        self.speak(text, true);
+        self.configure(restore);
+    }
+
     /// Gives the synthesizer from now on a rule's replacement for its word, while the voice's
     /// Use Dictionary is on; the speech history keeps the text ([`crate::dictionary`]).
     fn set_dictionary(&mut self, entries: &[crate::dictionary::DictionaryEntry]) {

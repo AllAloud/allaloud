@@ -256,7 +256,9 @@ impl TtsEngine for Sapi5Engine {
         let empty: [u16; 1] = [0];
         let flags = (SPF_PURGEBEFORESPEAK.0 | SPF_ASYNC.0) as u32;
         unsafe {
-            let _ = self.voice.Speak(PCWSTR(empty.as_ptr()), flags, None);
+            self.voice
+                .Speak(PCWSTR(empty.as_ptr()), flags, None)
+                .map_err(|e| TtsError::SynthesisFailed(format!("SAPI 5 purge failed: {e}")))?;
         }
         Ok(())
     }
@@ -342,14 +344,17 @@ impl TtsEngine for Sapi5Engine {
 
     /// The voice whose token id or name is `voice_id`.
     fn set_voice(&mut self, voice_id: &str) -> Result<(), TtsError> {
-        let found = voice_tokens()
-            .into_iter()
-            .find(|(id, name, _)| id == voice_id || name == voice_id);
+        let tokens = voice_tokens();
+        let found = tokens.iter().find(|(id, _, _)| id == voice_id).or_else(|| {
+            let mut names = tokens.iter().filter(|(_, name, _)| name == voice_id);
+            let first = names.next()?;
+            names.next().is_none().then_some(first)
+        });
         let Some((_, _, token)) = found else {
             return Err(TtsError::VoiceNotFound(voice_id.to_string()));
         };
         // SAFETY: a voice token SAPI enumerated, handed to the voice that uses it.
-        unsafe { self.voice.SetVoice(&token) }
+        unsafe { self.voice.SetVoice(token) }
             .map_err(|e| TtsError::SynthesisFailed(format!("SAPI 5 SetVoice failed: {}", e)))
     }
 
@@ -370,13 +375,40 @@ pub(super) fn installed_voices() -> Option<Vec<VoiceInfo>> {
         voice_tokens()
             .into_iter()
             .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
-            .map(|(id, name, _)| VoiceInfo {
+            .map(|(id, name, token)| VoiceInfo {
                 id,
-                name,
+                name: catalog_name(name, natural_voice_type(&token).as_deref()),
                 language: None,
             })
             .collect(),
     )
+}
+
+/// Optional metadata exposed by NaturalVoiceSAPIAdapter's public SAPI tokens.
+/// This is a provider assertion, not proof that the installed engine is offline.
+fn natural_voice_type(token: &windows::Win32::Media::Speech::ISpObjectToken) -> Option<String> {
+    use windows::core::w;
+    // SAFETY: query a valid enumerated SAPI token's attributes; no activation.
+    unsafe {
+        let attrs = token.OpenKey(w!("Attributes")).ok()?;
+        attrs.GetStringValue(w!("NaturalVoiceType")).ok().map(owned)
+    }
+}
+
+fn catalog_name(name: String, kind: Option<&str>) -> String {
+    let has = |word: &str| {
+        kind.is_some_and(|k| {
+            k.split(';')
+                .any(|part| part.trim().eq_ignore_ascii_case(word))
+        })
+    };
+    if has("Cloud") {
+        format!("{name} (online, provider-reported)")
+    } else if has("Local") {
+        format!("{name} (local, provider-reported)")
+    } else {
+        name
+    }
 }
 
 /// SAPI's voice tokens: id, description and the token, in SAPI's order.
@@ -455,4 +487,25 @@ fn pitched_xml(text: &str, pitch: i32) -> String {
         "<pitch middle=\"{}\">{escaped}</pitch>",
         pitch.clamp(-10, 10)
     )
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::catalog_name;
+    #[test]
+    fn natural_voice_labels_distinguish_local_cloud_and_unknown() {
+        assert_eq!(
+            catalog_name("Aria".into(), Some("Narrator;Local")),
+            "Aria (local, provider-reported)"
+        );
+        assert_eq!(
+            catalog_name("Aria".into(), Some("Edge;Cloud")),
+            "Aria (online, provider-reported)"
+        );
+        assert_eq!(
+            catalog_name("Aria".into(), Some("Local;Cloud")),
+            "Aria (online, provider-reported)"
+        );
+        assert_eq!(catalog_name("David".into(), None), "David");
+    }
 }

@@ -26,6 +26,9 @@ pub struct TtsManager {
     /// Where its synthesizers come from: the platform's.
     synthesizers: Arc<dyn SynthesizerFactory>,
     engine: Box<dyn TtsEngine>,
+    // A temporary audition owns a separate engine; restoring the configured
+    // voice must not destroy the sample while it is still rendering.
+    preview: Option<(Box<dyn TtsEngine>, std::time::Instant)>,
     /// The synthesizer asked for, and the voice chosen by name (the synthesizer's default
     /// when none), as the settings last set them.
     kind: Synthesizer,
@@ -57,8 +60,8 @@ pub struct TtsManager {
     /// anew.
     pub(crate) failed_in_a_row: u32,
     pub(crate) recovery_attempts: u8,
-    /// The synthesizer chosen that did not start, another speaking instead ([`Self::starting`]):
-    /// the settings applied next do not try it again at once.
+    /// A requested provider replaced by another after failure. Do not
+    /// re-enter it on every context change; explicit new voice settings may retry.
     not_started: Option<Synthesizer>,
 }
 
@@ -122,6 +125,7 @@ impl TtsManager {
         Self {
             synthesizers,
             engine,
+            preview: None,
             kind: engine_type,
             voice: None,
             punctuation: okur_core::settings::Punctuation::default(),
@@ -145,7 +149,10 @@ impl TtsManager {
     /// Never silently recover to No Speech unless it was explicitly selected.
     pub(crate) fn restart(&mut self) -> bool {
         self.failed_in_a_row = 0;
-        if self.recovery_attempts >= 2 {
+        if self.cancel_preview().is_err() {
+            return false;
+        }
+        if self.recovery_attempts >= 2 || self.not_started.is_some() {
             tracing::error!("speech recovery exhausted");
             return false;
         }
@@ -161,6 +168,7 @@ impl TtsManager {
         } else {
             None
         };
+        let used_alternate = replacement.is_none();
         let replacement = replacement.or_else(|| {
             self.recovery_attempts = 2;
             self.synthesizers
@@ -177,12 +185,11 @@ impl TtsManager {
         self.voice_list = None;
         self.voice = None;
         self.applied = None;
+        self.not_started = used_alternate.then_some(requested);
         if let Some(settings) = self.settings.clone() {
-            // Keep the requested kind so that applying its settings does not
-            // immediately replace the recovered driver with the failed one.
-            self.not_started = Some(requested);
             self.apply(&settings.in_context(self.context));
         }
+
         true
     }
 
@@ -226,6 +233,7 @@ impl TtsManager {
 
     /// Immediately stops speech.
     pub fn stop(&mut self) -> Result<(), TtsError> {
+        self.cancel_preview()?;
         self.engine.stop()
     }
 
@@ -261,7 +269,10 @@ impl TtsManager {
 
     /// Returns whether the synthesizer is currently outputting speech.
     pub fn is_speaking(&self) -> bool {
-        self.engine.is_speaking()
+        self.preview
+            .as_ref()
+            .is_some_and(|(preview, _)| preview.is_speaking())
+            || self.engine.is_speaking()
     }
 
     /// Returns the name of the currently active TTS driver.
@@ -282,6 +293,69 @@ impl TtsManager {
     /// Blocks until ongoing speech finishes rendering or until timeout.
     pub fn wait_until_done(&mut self, timeout_ms: u32) -> Result<(), TtsError> {
         self.engine.wait_until_done(timeout_ms)
+    }
+
+    /// Resolve an exact ID first; a display name must be unambiguous.
+    fn resolve_voice(voices: &[VoiceInfo], wanted: &str) -> Option<String> {
+        voices
+            .iter()
+            .find(|voice| voice.id == wanted)
+            .or_else(|| {
+                let mut names = voices.iter().filter(|voice| voice.name == wanted);
+                let first = names.next()?;
+                names.next().is_none().then_some(first)
+            })
+            .map(|voice| voice.id.clone())
+    }
+
+    pub(crate) fn cancel_preview(&mut self) -> Result<(), TtsError> {
+        if let Some((mut preview, _)) = self.preview.take() {
+            preview.stop()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start_preview(
+        &mut self,
+        voice: &okur_core::settings::VoiceSettings,
+        text: &str,
+    ) -> Result<(), TtsError> {
+        self.cancel_preview()?;
+        self.engine.stop()?;
+        let mut preview = self.synthesizers.make(voice.synthesizer)?;
+        if voice.synthesizer != Synthesizer::NoSpeech && preview.name() == "No Speech" {
+            return Err(TtsError::InitFailed(
+                "preview provider has no speech".into(),
+            ));
+        }
+        if let Some(wanted) = &voice.voice {
+            let exact = Self::resolve_voice(&preview.get_voices(), wanted)
+                .ok_or_else(|| TtsError::VoiceNotFound(wanted.clone()))?;
+            preview.set_voice(&exact)?;
+        }
+        preview.set_rate(voice.rate)?;
+        preview.set_volume(voice.volume)?;
+        let sample =
+            okur_core::pronounce::spoken_in(text, voice.punctuation, voice.text, &self.dictionary);
+        preview.speak_pitched(&sample, voice.pitch, true)?;
+        self.preview = Some((preview, std::time::Instant::now()));
+        Ok(())
+    }
+
+    /// Native calls stay on the guarded speech worker. A failed preview is
+    /// not a reason to replace a healthy primary provider.
+    pub(crate) fn poll_preview(&mut self) -> Result<(), TtsError> {
+        let Some((preview, started)) = self.preview.as_ref() else {
+            return Ok(());
+        };
+        if !preview.worker_healthy() || started.elapsed() >= std::time::Duration::from_secs(30) {
+            self.cancel_preview()?;
+            return self.engine.speak("Voice preview unavailable.", true);
+        }
+        if !preview.is_speaking() {
+            self.preview = None;
+        }
+        Ok(())
     }
 
     /// Replaces the active engine; the next voice settings are applied to it in full.
@@ -371,6 +445,37 @@ impl okur_core::speech::SpeechOutput for TtsManager {
     /// the voice; only another synthesizer or voice starts or chooses it, which on SAPI
     /// enumerates its voices and can reload one (responsiveness review, 2026-10-19).
     fn configure(&mut self, voice: &okur_core::settings::VoiceSettings) {
+        let changed_identity = self.settings.as_ref().is_some_and(|old| {
+            old.synthesizer != voice.synthesizer
+                || old.voice != voice.voice
+                || okur_core::settings::VoiceContext::ALL
+                    .iter()
+                    .any(|&context| {
+                        old.contexts.get(context).voice != voice.contexts.get(context).voice
+                    })
+        });
+        if changed_identity {
+            self.applied = None;
+            self.recovery_attempts = 0;
+            if self.not_started.is_some() && voice.synthesizer == self.kind {
+                // The logical kind can still name the provider that failed.
+                // Reopen it only on a real user voice identity change.
+                match self.synthesizers.make(voice.synthesizer) {
+                    Ok(engine)
+                        if engine.name() != "No Speech"
+                            || voice.synthesizer == Synthesizer::NoSpeech =>
+                    {
+                        self.engine = engine;
+                        self.voice_list = None;
+                        self.voice = None;
+                        self.not_started = None;
+                    }
+                    _ => tracing::warn!("requested speech provider is still unavailable"),
+                }
+            } else {
+                self.not_started = None;
+            }
+        }
         self.settings = Some(voice.clone());
         self.apply(&voice.in_context(self.context));
     }
@@ -409,16 +514,32 @@ impl TtsManager {
         let back_to_default = voice.voice.is_none() && self.voice.is_some();
         let default = self.engine.default_voice().filter(|_| back_to_default);
         let mut started = false;
-        let not_started = self.not_started.take() == Some(kind);
-        if !not_started && (kind != self.kind || (back_to_default && default.is_none())) {
+        if self.not_started == Some(kind) {
+            // Never search the alternate provider for a failed provider's ID.
+            let _ = self.set_rate(voice.rate);
+            let _ = self.set_volume(voice.volume);
+            return;
+        }
+        if kind != self.kind || (back_to_default && default.is_none()) {
             match self.synthesizers.make(kind) {
                 Ok(engine) => {
                     self.engine = engine;
                     self.kind = kind;
                     self.voice_list = None;
+                    self.voice = None;
                     started = true;
                 }
-                Err(e) => tracing::warn!(error = %e, ?kind, "synthesizer did not start"),
+                Err(e) => {
+                    tracing::warn!(error = %e, ?kind, "synthesizer did not start; retaining available provider");
+                    self.not_started = Some(kind);
+                    let _ = self.engine.speak(
+                        "Selected speech provider unavailable. Using available speech.",
+                        true,
+                    );
+                    let _ = self.set_rate(voice.rate);
+                    let _ = self.set_volume(voice.volume);
+                    return;
+                }
             }
         }
         let wanted = voice.voice.clone().or_else(|| default.filter(|_| !started));
@@ -426,28 +547,42 @@ impl TtsManager {
             if self.voice_list.is_none() {
                 self.voice_list = Some(self.engine.get_voices());
             }
-            // By name, as the settings keep it, or by id (`okur run --voice`).
-            match self
+            let found = self
                 .voice_list
-                .iter()
-                .flatten()
-                .find(|v| &v.id == name)
-                .or_else(|| {
-                    let mut matches = self.voice_list.iter().flatten().filter(|v| &v.name == name);
-                    let first = matches.next()?;
-                    matches.next().is_none().then_some(first)
-                })
-                .map(|v| v.id.clone())
-            {
-                Some(found) => {
-                    if let Err(e) = self.set_voice(&found) {
-                        tracing::warn!(error = %e, %name, "voice not set");
+                .as_deref()
+                .and_then(|voices| Self::resolve_voice(voices, name));
+            match found {
+                Some(found) => match self.set_voice(&found) {
+                    Ok(()) => self.voice = voice.voice.clone(),
+                    Err(error) => {
+                        tracing::warn!(%error, %name, "voice not set; using available speech");
+                        if let Ok(replacement) = self.synthesizers.recover(self.engine.name()) {
+                            if replacement.name() != "No Speech" {
+                                self.engine = replacement;
+                                self.not_started = Some(kind);
+                                self.voice_list = None;
+                                self.voice = None;
+                            }
+                        }
+                        let _ = self
+                            .engine
+                            .speak("Selected voice unavailable. Using available speech.", true);
                     }
+                },
+                None => {
+                    tracing::warn!(%name, "no such voice; using available speech");
+                    if let Some(default) = self.engine.default_voice() {
+                        let _ = self.engine.set_voice(&default);
+                    }
+                    self.voice = None;
+                    let _ = self
+                        .engine
+                        .speak("Selected voice unavailable. Using available speech.", true);
                 }
-                None => tracing::warn!(%name, "no such voice"),
             }
+        } else {
+            self.voice = None;
         }
-        self.voice = voice.voice.clone();
         self.punctuation = voice.punctuation;
         let _ = self.set_rate(voice.rate);
         let _ = self.set_volume(voice.volume);
@@ -555,6 +690,59 @@ mod tests {
         let tts = TtsManager::starting(trying, Synthesizer::Sapi5);
         assert_eq!(tts.kind, Synthesizer::Sapi5);
         assert_eq!(tts.not_started, None);
+    }
+
+    #[test]
+    fn exact_voice_id_wins_and_ambiguous_name_is_rejected() {
+        let voices = vec![
+            VoiceInfo {
+                id: "local".into(),
+                name: "Natural".into(),
+                language: None,
+            },
+            VoiceInfo {
+                id: "cloud".into(),
+                name: "Natural".into(),
+                language: None,
+            },
+            VoiceInfo {
+                id: "other".into(),
+                name: "local".into(),
+                language: None,
+            },
+        ];
+        assert_eq!(
+            TtsManager::resolve_voice(&voices, "local").as_deref(),
+            Some("local")
+        );
+        assert_eq!(TtsManager::resolve_voice(&voices, "Natural"), None);
+        assert_eq!(TtsManager::resolve_voice(&voices, "absent"), None);
+    }
+
+    #[test]
+    fn unavailable_provider_does_not_reload_on_context_changes() {
+        use okur_core::settings::{VoiceContext, VoiceSettings};
+        use okur_core::speech::SpeechOutput;
+        let factory = Arc::new(Trying {
+            failing: Synthesizer::Sapi5,
+            tries: Mutex::default(),
+        });
+        let mut tts = TtsManager::starting(factory.clone(), Synthesizer::Sapi5);
+        let mut settings = VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            voice: Some("missing".into()),
+            ..Default::default()
+        };
+        settings.contexts.keyboard.voice = Some("another".into());
+        tts.configure(&settings);
+        tts.use_context(VoiceContext::Keyboard);
+        tts.use_context(VoiceContext::PcCursor);
+        assert_eq!(
+            factory.tries.lock().map(|v| v.clone()).ok(),
+            Some(vec![Synthesizer::Sapi5, Synthesizer::Auto])
+        );
+        assert_eq!(tts.not_started, Some(Synthesizer::Sapi5));
+        assert!(!tts.restart());
     }
 
     #[test]

@@ -33,6 +33,7 @@ enum Request {
     Marked(String, u64, bool),
     Stop,
     Configure(Box<okur_core::settings::VoiceSettings>),
+    Preview(Box<okur_core::settings::VoiceSettings>, String),
     /// The speech dictionary's rules from now on.
     Dictionary(std::sync::Arc<[okur_core::dictionary::DictionaryEntry]>),
 }
@@ -98,7 +99,7 @@ impl Request {
 
     fn interrupts(&self) -> bool {
         match self {
-            Request::Stop | Request::Echo(_) => true,
+            Request::Stop | Request::Echo(_) | Request::Preview(..) => true,
             Request::Speak(_, interrupt)
             | Request::Message(_, interrupt)
             | Request::Symbols(_, interrupt)
@@ -165,7 +166,10 @@ impl KeyLabelHold {
 
     /// `request` as it is to be sent at `now`.
     fn pass(&mut self, request: Request, now: std::time::Instant) -> Request {
-        if matches!(request, Request::Stop | Request::Echo(_)) {
+        if matches!(
+            request,
+            Request::Stop | Request::Echo(_) | Request::Preview(..)
+        ) {
             self.said_at = None;
             return request;
         }
@@ -574,6 +578,9 @@ fn poll_provider(
     let Ok(mut tts) = worker_tts.lock() else {
         return false;
     };
+    if tts.poll_preview().is_err() {
+        return false;
+    }
     if tts.engine.worker_healthy() {
         return true;
     }
@@ -605,12 +612,17 @@ fn carry_out(
             continue;
         };
         let tts = &mut *guard;
+        if (request.speaks() || matches!(request, Request::Stop | Request::Configure(_)))
+            && tts.cancel_preview().is_err()
+        {
+            return false;
+        }
         // Speech that interrupts ends the Say All before it.
         if request.interrupts() {
             *following = false;
         }
         // Typing echo in the keyboard's voice, all else in the cursor's.
-        if request.speaks() {
+        if request.speaks() && !matches!(request, Request::Preview(..)) {
             let context = match request {
                 Request::Echo(_) => okur_core::settings::VoiceContext::Keyboard,
                 Request::Message(..) => okur_core::settings::VoiceContext::Message,
@@ -626,8 +638,18 @@ fn carry_out(
                 .saturating_add(okur_core::pronounce::character_pitch(text, indicate_caps))
                 .clamp(-10, 10)
         };
-        let speaks = request.speaks();
+        let speaks = request.speaks() && !matches!(request, Request::Preview(..));
         match request {
+            Request::Preview(voice, text) => {
+                if let Err(error) = tts.start_preview(&voice, &text) {
+                    tracing::warn!(%error, "voice preview failed");
+                    logged(
+                        &mut tts.failed_in_a_row,
+                        tts.engine.speak("Voice preview unavailable.", true),
+                        "preview fallback",
+                    );
+                }
+            }
             Request::Marked(text, mark, interrupt) => {
                 let spoken = okur_core::pronounce::spoken_in(
                     &text,
@@ -1014,6 +1036,16 @@ impl SpeechOutput for SpeechThread {
             .find(|(known, _)| *known == kind)?
             .1
             .clone()
+    }
+
+    fn preview_voice(
+        &mut self,
+        voice: &okur_core::settings::VoiceSettings,
+        text: &str,
+        _restore: &okur_core::settings::VoiceSettings,
+    ) {
+        self.record(SpeechLogKind::Speak, text, true);
+        self.send(Request::Preview(Box::new(voice.clone()), text.to_owned()));
     }
 
     fn configure(&mut self, voice: &okur_core::settings::VoiceSettings) {
@@ -1910,6 +1942,54 @@ mod context_tests {
         fn wait_until_done(&mut self, _timeout_ms: u32) -> Result<(), TtsError> {
             Ok(())
         }
+    }
+
+    struct PreviewFactory(std::sync::Arc<Mutex<Asked>>);
+    impl crate::SynthesizerFactory for PreviewFactory {
+        fn make(&self, _: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError> {
+            Ok(Box::new(Voices(self.0.clone())))
+        }
+    }
+
+    #[test]
+    fn preview_selects_separate_engine_and_keeps_saved_provider() {
+        let asked = Arc::new(Mutex::new(Asked::default()));
+        let original = Arc::new(Mutex::new(Asked::default()));
+        let mut manager = TtsManager::with_engine(
+            Arc::new(PreviewFactory(asked.clone())),
+            Box::new(Voices(original.clone())),
+            Synthesizer::OneCore,
+        );
+        let saved = VoiceSettings {
+            synthesizer: Synthesizer::OneCore,
+            ..Default::default()
+        };
+        SpeechOutput::configure(&mut manager, &saved);
+        let draft = VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            voice: Some("david-id".into()),
+            ..Default::default()
+        };
+        assert!(manager.start_preview(&draft, "A synthetic sample").is_ok());
+        assert!(manager.preview.is_some());
+        assert_eq!(manager.kind, Synthesizer::OneCore);
+        assert_eq!(manager.settings.as_ref(), Some(&saved));
+        assert_eq!(
+            asked.lock().ok().map(|a| a.set.clone()),
+            Some(vec!["david-id".into()])
+        );
+        assert!(original.lock().is_ok_and(|a| a.set.is_empty()));
+        assert!(manager.cancel_preview().is_ok());
+        assert!(manager.preview.is_none());
+        let missing = VoiceSettings {
+            voice: Some("missing".into()),
+            ..draft
+        };
+        assert!(manager
+            .start_preview(&missing, "Not the wrong voice")
+            .is_err());
+        assert!(manager.preview.is_none());
+        assert_eq!(manager.settings.as_ref(), Some(&saved));
     }
 
     /// A voice of the keyboard's own, the cursor's the synthesizer's default: each switch sets
