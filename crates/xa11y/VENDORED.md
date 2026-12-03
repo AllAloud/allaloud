@@ -61,3 +61,10 @@ IA2 object ID from the event's exact render HWND and verifies unique ID
 before reading its subtree. The existing document lookup now retains the
 direct child fast path and searches bounded visible descendants for
 embedded WebView2. Native acceptance is required; no corpus update.
+
+Eighth stabilization batch: checked IA2 object identity and optional
+caller revalidation immediately before page actions/scrolls; reject
+protected MSAA text-boundary reads. UIA runtime IDs and text rectangles
+now validate scalar SAFEARRAY type/dimensions/bounds before bounded
+copies, with RAII ownership and access locks. Native regression tests
+and exact-source acceptance required.

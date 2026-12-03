@@ -59,3 +59,13 @@ soundness entries, three unmaintained D-Bus dependency warnings.
 CI 47006528845 includes the 30-minute synthetic ingress soak. See
 runtime-stabilization.md for measured latencies and limitations;
 manual acceptance and latest native validation remain open.
+
+Eighth batch: latest full platform quality gates and advisory scan green
+in 47006528845; soak pending. Combined native 47006712507 36/38, only
+ARM64 paced-performance setup failed (independent Beta delivery followed
+by WSL foreground takeover), which also failed aggregate acceptance.
+Both Tauri architectures and other native suites passed. e5236e5d adds
+buffer-source-bound page actions, guarded native caret work, IA2
+protected-boundary checks and SAFEARRAY validation. Keep exact failure
+evidence and retest the latest source. No claim of atomic side-effect
+binding or completed manual privacy/coexistence acceptance.
