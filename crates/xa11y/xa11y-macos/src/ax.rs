@@ -2641,9 +2641,8 @@ fn matches_ax_with_role(
                     }
                 })
             }
-            // Unreachable: we bailed to the full-snapshot path above for any
-            // filter whose attr isn't in FAST_PATH_ATTRS.
-            _ => unreachable!("non-fast-path attr should have taken the fallback above"),
+            // Fail closed if the fast-path allowlist and dispatch ever diverge.
+            _ => return false,
         };
 
         if !match_op(&filter.op, &filter.value, attr_value.as_deref()) {
