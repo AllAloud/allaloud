@@ -108,3 +108,11 @@ It stops if it loses focus. The probe must observe the button, both checkbox
 states, a redacted secure field, caret offsets 0 and 6, and selection 6..10.
 A single AX response is not sufficient for a pass. Exit 77 is a permission
 block, not acceptance. This is not a speech, real keyboard or user trial.
+
+## Native speech callback smoke (manual, synthetic audio)
+From the extracted package run `./macos-lab --speech-smoke`.
+It speaks three short synthetic lines, requires start callbacks in order,
+then starts a fourth utterance and requests immediate stop. It records
+delegate-start and native-idle timing, not microphone-measured audio latency.
+Listen to verify the sound; the tool never claims audible acceptance.
+No permission request or global keyboard tap is used.

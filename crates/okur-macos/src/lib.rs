@@ -33,3 +33,11 @@ pub fn lab_text_allowed(pid: i32) -> bool {
     }
     unsafe { aa_text_pilot_allowed(pid) }
 }
+
+#[cfg(target_os = "macos")]
+pub fn lab_fixture_frontmost(pid: i32) -> bool {
+    extern "C" {
+        fn aa_lab_fixture_frontmost(pid: i32) -> bool;
+    }
+    unsafe { aa_lab_fixture_frontmost(pid) }
+}

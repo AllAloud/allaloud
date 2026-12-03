@@ -15,13 +15,20 @@ fn run() -> i32 {
     use xa11y_macos::ReaderSession;
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("--speech-smoke") {
+        return if args.next().is_none() {
+            speech_smoke()
+        } else {
+            2
+        };
+    }
     if command.as_deref() == Some("--preflight") && args.next().is_none() {
         let granted = xa11y_macos::reader_accessibility_trusted();
         println!("{{\"event\":\"preflight\",\"accessibility\":{}}}", granted);
         return if granted { 0 } else { 77 };
     }
     if command.as_deref() != Some("--fixture-pid") {
-        eprintln!("Usage: macos-lab --preflight | --fixture-pid PID [--require-scenario] (synthetic fixture only)");
+        eprintln!("Usage: macos-lab --preflight | --speech-smoke | --fixture-pid PID [--require-scenario] (synthetic fixture only)");
         return 2;
     }
     let Some(pid) = args
@@ -52,14 +59,31 @@ fn run() -> i32 {
     let mut samples = Vec::new();
     let mut last = None;
     let mut focus_changes = 0;
+    let mut foreground_matches = 0;
+    let mut foreground_unavailable = 0;
+    let mut workspace_matches = 0;
+    let mut direct_focus_available = false;
+    let mut direct_window_available = false;
+    let mut snapshot_failures = 0;
+    let mut iterations = 0u32;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(15) {
+    while start.elapsed() < Duration::from_secs(if require_scenario { 22 } else { 15 }) {
         if !okur_macos::lab_fixture_allowed(pid) {
             break;
         }
         let began = Instant::now();
         // Never query another application's attributes, even if it becomes active.
-        if session.focused_pid() == Some(pid) {
+        let focused_pid = session.focused_pid();
+        foreground_unavailable += usize::from(focused_pid.is_none());
+        workspace_matches += usize::from(okur_macos::lab_fixture_frontmost(pid));
+        if iterations.is_multiple_of(8) {
+            let (window, focus) = session.application_focus_available(pid);
+            direct_window_available |= window;
+            direct_focus_available |= focus;
+        }
+        iterations = iterations.saturating_add(1);
+        if focused_pid == Some(pid) {
+            foreground_matches += 1;
             if let Some(sample) = session.snapshot_for_pid(pid) {
                 if sample.application_pid != pid {
                     continue;
@@ -94,10 +118,16 @@ fn run() -> i32 {
                         }
                     }
                 }
+            } else {
+                snapshot_failures += 1;
             }
+        }
+        if require_scenario && evidence.passed() {
+            break;
         }
         session.wait(Duration::from_millis(120));
     }
+    println!("{{\"event\":\"scope_diagnostics\",\"iterations\":{iterations},\"foreground_matches\":{foreground_matches},\"foreground_unavailable\":{foreground_unavailable},\"workspace_matches\":{workspace_matches},\"direct_window_available\":{direct_window_available},\"direct_focus_available\":{direct_focus_available},\"snapshot_failures\":{snapshot_failures}}}");
     samples.sort_unstable();
     let n = samples.len();
     let percentile = |p: usize| {
@@ -116,5 +146,71 @@ fn run() -> i32 {
         1
     } else {
         0
+    }
+}
+
+/// Explicit local test with synthetic utterances. Delegate starts are not acoustic timestamps.
+#[cfg(target_os = "macos")]
+fn speech_smoke() -> i32 {
+    use okur_core::settings::Synthesizer;
+    use okur_runtime::SynthesizerFactory;
+    use std::time::{Duration, Instant};
+    let factory = okur_macos::speech::MacSynthesizers::default();
+    let Ok(mut engine) = factory.make(Synthesizer::Auto) else {
+        eprintln!("Native speech initialization failed");
+        return 1;
+    };
+    let began = Instant::now();
+    let run = (|| -> Result<bool, okur_runtime::TtsError> {
+        engine.speak_marked("AllAloud speech test, first line.", 1, 0, true)?;
+        engine.speak_marked("Second line.", 2, 0, false)?;
+        engine.speak_marked("Third line.", 3, 4, false)?;
+        let mut marks = Vec::new();
+        while began.elapsed() < Duration::from_secs(15) {
+            if let Some(mark) = engine.reached() {
+                println!(
+                    "{{\"event\":\"speech_started\",\"mark\":{},\"elapsed_ms\":{}}}",
+                    mark,
+                    began.elapsed().as_millis()
+                );
+                marks.push(mark);
+            }
+            if marks.last() == Some(&3) && !engine.is_speaking() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if marks != [1, 2, 3] || engine.is_speaking() {
+            return Ok(false);
+        }
+        engine.speak_marked(
+            "This test utterance should be interrupted before all of its words have been spoken.",
+            4,
+            0,
+            true,
+        )?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if engine.reached() == Some(4) {
+                engine.stop()?;
+                let stop = Instant::now();
+                engine.wait_until_done(2000)?;
+                println!(
+                    "{{\"event\":\"speech_stopped\",\"elapsed_ms\":{}}}",
+                    stop.elapsed().as_millis()
+                );
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(false)
+    })();
+    let _ = engine.stop();
+    let passed = matches!(run, Ok(true));
+    println!("{{\"event\":\"speech_acceptance\",\"passed\":{passed},\"audible_verified\":false}}");
+    if passed {
+        0
+    } else {
+        1
     }
 }

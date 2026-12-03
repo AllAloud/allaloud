@@ -1,5 +1,5 @@
 //! Native AVSpeechSynthesizer, kept on a single worker with its own run loop.
-use crate::speech_queue::{Message, Queue};
+use crate::speech_queue::{Message, Queue, Utterance};
 use okur_core::settings::Synthesizer;
 use okur_runtime::host::{ExitReason, ExitSender};
 use okur_runtime::{NoSpeechEngine, SynthesizerFactory, TtsEngine, TtsError, VoiceInfo};
@@ -18,9 +18,14 @@ extern "C" {
         len: usize,
         rate: i32,
         volume: u16,
+        pitch: i32,
         interrupt: bool,
+        has_mark: bool,
+        mark: u64,
     ) -> bool;
     fn aa_speech_control(handle: *mut c_void, action: i32) -> bool;
+    fn aa_speech_status(handle: *mut c_void) -> i32;
+    fn aa_speech_take_mark(handle: *mut c_void, out: *mut u64) -> bool;
     fn aa_speech_pump();
     fn aa_speech_free(handle: *mut c_void);
 }
@@ -29,6 +34,7 @@ struct NativeSpeech {
     queue: Arc<Mutex<Queue>>,
     busy: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
+    reached: Arc<Mutex<Option<u64>>>,
     rate: i32,
     volume: u16,
 }
@@ -42,6 +48,8 @@ impl NativeSpeech {
         let alive = Arc::new(AtomicBool::new(true));
         let worker_busy = Arc::clone(&busy);
         let worker_alive = Arc::clone(&alive);
+        let reached = Arc::new(Mutex::new(None));
+        let worker_reached = Arc::clone(&reached);
         std::thread::spawn(move || {
             let handle = unsafe { aa_speech_new() };
             if handle.is_null() {
@@ -54,13 +62,18 @@ impl NativeSpeech {
             }
             let _ = ready.send(true);
             let mut failed = false;
+            let mut paused = false;
+            let mut native_busy = false;
+            let mut idle_pending_since: Option<Instant> = None;
             while worker_alive.load(Ordering::Acquire) {
                 let message = match worker_queue.lock() {
                     Ok(mut queue) => {
-                        if !queue.is_empty() {
-                            worker_busy.store(true, Ordering::Release);
-                        }
-                        queue.pop()
+                        let message = queue.pop_ready(native_busy || paused);
+                        worker_busy.store(
+                            native_busy || paused || message.is_some(),
+                            Ordering::Release,
+                        );
+                        message
                     }
                     Err(_) => {
                         failed = true;
@@ -68,15 +81,25 @@ impl NativeSpeech {
                     }
                 };
                 match message {
-                    Some(Message::Speak(text, rate, volume, interrupt)) => {
+                    Some(Message::Speak(utterance)) => {
+                        idle_pending_since = None;
+                        if utterance.interrupt {
+                            paused = false;
+                            if let Ok(mut reached) = worker_reached.lock() {
+                                *reached = None;
+                            }
+                        }
                         if !unsafe {
                             aa_speech_say(
                                 handle,
-                                text.as_ptr(),
-                                text.len(),
-                                rate,
-                                volume,
-                                interrupt,
+                                utterance.text.as_ptr(),
+                                utterance.text.len(),
+                                utterance.rate,
+                                utterance.volume,
+                                utterance.pitch,
+                                utterance.interrupt,
+                                utterance.mark.is_some(),
+                                utterance.mark.unwrap_or_default(),
                             )
                         } {
                             failed = true;
@@ -84,12 +107,47 @@ impl NativeSpeech {
                         }
                     }
                     Some(Message::Control(action)) => {
-                        unsafe { aa_speech_control(handle, action) };
+                        idle_pending_since = None;
+                        if !unsafe { aa_speech_control(handle, action) } {
+                            failed = true;
+                            break;
+                        }
+                        paused = action == 1;
+                        if action == 0 {
+                            if let Ok(mut reached) = worker_reached.lock() {
+                                *reached = None;
+                            }
+                        }
                     }
                     None => std::thread::sleep(Duration::from_millis(5)),
                 }
                 unsafe { aa_speech_pump() };
-                worker_busy.store(unsafe { aa_speech_control(handle, 3) }, Ordering::Release);
+                let mut mark = 0;
+                if unsafe { aa_speech_take_mark(handle, &mut mark) } {
+                    if let Ok(mut reached) = worker_reached.lock() {
+                        *reached = Some(mark);
+                    }
+                }
+                let status = unsafe { aa_speech_status(handle) };
+                if status < 0 {
+                    failed = true;
+                    break;
+                }
+                // A lost start/finish callback must not leave the reader silently wedged.
+                if status == 2 && !paused {
+                    if idle_pending_since
+                        .get_or_insert_with(Instant::now)
+                        .elapsed()
+                        >= Duration::from_secs(5)
+                    {
+                        failed = true;
+                        break;
+                    }
+                } else {
+                    idle_pending_since = None;
+                }
+                native_busy = status > 0;
+                worker_busy.store(native_busy, Ordering::Release);
             }
             unsafe { aa_speech_free(handle) };
             worker_busy.store(false, Ordering::Release);
@@ -113,9 +171,26 @@ impl NativeSpeech {
             queue,
             busy,
             alive,
+            reached,
             rate: 0,
             volume: 100,
         })
+    }
+    fn utterance(
+        &self,
+        text: &str,
+        pitch: i32,
+        interrupt: bool,
+        mark: Option<u64>,
+    ) -> Result<(), TtsError> {
+        self.send(Message::Speak(Utterance {
+            text: text.replace(['\u{001d}', '\u{001e}'], ""),
+            rate: self.rate,
+            volume: self.volume,
+            pitch: pitch.clamp(-10, 10),
+            interrupt,
+            mark,
+        }))
     }
     fn send(&self, message: Message) -> Result<(), TtsError> {
         if !self.alive.load(Ordering::Acquire) {
@@ -146,12 +221,25 @@ impl TtsEngine for NativeSpeech {
         "macOS AVSpeechSynthesizer"
     }
     fn speak(&mut self, text: &str, interrupt: bool) -> Result<(), TtsError> {
-        self.send(Message::Speak(
-            text.replace(['\u{001d}', '\u{001e}'], ""),
-            self.rate,
-            self.volume,
-            interrupt,
-        ))
+        self.utterance(text, 0, interrupt, None)
+    }
+    fn speak_pitched(&mut self, text: &str, pitch: i32, interrupt: bool) -> Result<(), TtsError> {
+        self.utterance(text, pitch, interrupt, None)
+    }
+    fn speak_marked(
+        &mut self,
+        text: &str,
+        mark: u64,
+        pitch: i32,
+        interrupt: bool,
+    ) -> Result<(), TtsError> {
+        self.utterance(text, pitch, interrupt, Some(mark))
+    }
+    fn follows_marks(&self) -> bool {
+        true
+    }
+    fn reached(&mut self) -> Option<u64> {
+        self.reached.lock().ok()?.take()
     }
     fn stop(&mut self) -> Result<(), TtsError> {
         self.send(Message::Control(0))
@@ -178,8 +266,10 @@ impl TtsEngine for NativeSpeech {
     }
     fn is_speaking(&self) -> bool {
         self.alive.load(Ordering::Acquire)
-            && (self.busy.load(Ordering::Acquire)
-                || self.queue.lock().is_ok_and(|queue| !queue.is_empty()))
+            && self
+                .queue
+                .lock()
+                .is_ok_and(|queue| !queue.is_empty() || self.busy.load(Ordering::Acquire))
     }
     fn get_voices(&self) -> Vec<VoiceInfo> {
         vec![VoiceInfo {

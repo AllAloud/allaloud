@@ -33,11 +33,25 @@
     [self.window center]; [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:button];
     [NSApp activateIgnoringOtherApps:YES];
+    NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+    NSUInteger readyIndex = [arguments indexOfObject:@"--ready-file"];
+    if (readyIndex != NSNotFound && readyIndex + 1 < arguments.count) {
+        NSString *pid = [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier];
+        if (![pid writeToFile:arguments[readyIndex + 1] atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
+            [NSApp terminate:nil];
+            return;
+        }
+    }
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--scenario"]) {
         // Only change this synthetic app's own controls; never steal focus back.
         __block NSUInteger step = 0;
+        // Allow the initial LaunchServices activation to settle, but do not
+        // reactivate after the user leaves the scenario.
         [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *timer) {
-            if (!NSApp.isActive || !self.window.isKeyWindow) { [timer invalidate]; return; }
+            if (!NSApp.isActive || !self.window.isKeyWindow) {
+                if (step > 0) [timer invalidate];
+                return;
+            }
             switch (step++) {
                 case 0: [self.window makeFirstResponder:button]; break;
                 case 1: check.state = NSControlStateValueOff; [self.window makeFirstResponder:check]; break;
@@ -48,6 +62,11 @@
                 case 6: [text setSelectedRange:NSMakeRange(6,4)]; break;
                 default: [timer invalidate]; break;
             }
+        }];
+        // Autonomous cleanup even if the harness is interrupted or no desktop is active.
+        [NSTimer scheduledTimerWithTimeInterval:32.0 repeats:NO block:^(NSTimer *timer) {
+            (void)timer;
+            [NSApp terminate:nil];
         }];
     }
 }
@@ -60,7 +79,7 @@ int main(void) {
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-        FixtureDelegate *delegate = [[FixtureDelegate alloc] init];
+        __attribute__((objc_precise_lifetime)) FixtureDelegate *delegate = [[FixtureDelegate alloc] init];
         app.delegate = delegate;
         [app run];
     }

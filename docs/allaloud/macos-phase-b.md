@@ -72,3 +72,37 @@ compilation remain unverified. No full-workspace or parity claim.
   strict Clippy passed. Native fixture execution has not yet been verified.
 - CI now attempts the scenario only when the probe has AX authorization,
   writes structural diagnostics and distinguishes permission blocks.
+
+## First native ARM64 build — 2026-12-03
+Run 47001092373, commit 7ff6750bfcd77c78a01dbc396404428392a92349:
+- Native strict Clippy passed; 65 tests passed, 4 ignored.
+- Release binaries and AppKit fixture compiled, Mach-O checked and ad-hoc
+  signed, executable help/voice listing/doctor smoke passed.
+- Artifact 15670023946 (allaloud-experimental-macos-arm64), archive inspected
+  after downloading: allaloud, macos-lab, signed validation app, scenario
+  script, browser fixture, notices. Archive SHA-256:
+  e36ab6e476ef94a15165e488b0e2d7a839377eeb45dbc5623404fd3109246042.
+- Overall run FAILED: preflight reported AX/Input Monitoring granted but the
+  fixture returned zero focus samples. Do not treat permission as live AX
+  acceptance, and do not claim the physical reader works.
+- Follow-up: stable per-process AX application roots, LaunchServices fixture
+  startup with private PID readiness handshake, delayed initial activation
+  check and explicit ARC delegate lifetime. Add structural diagnostics for
+  global AX focus, Workspace foreground and direct application focus.
+  Root cause not yet confirmed; new native run required.
+
+## Speech progress and bounded native output follow-up
+- One outstanding native utterance at a time, with bounded Rust backlog;
+  Stop and interruption clear stale speech, pause/resume bypass backlog.
+- AVSpeechSynthesizerDelegate tracks native utterance starts by identity,
+  returns shared-engine Say All marks, and ignores obsolete utterance
+  callbacks. Empty formatted parts progress explicitly without audio.
+- Pitch is mapped to AVSpeechUtterance pitchMultiplier. Detect an idle
+  synthesizer with a pending callback for five seconds and fail safely.
+- Synthetic --speech-smoke requires three ordered start markers, then
+  interruption and native idle. It does not measure or verify audible audio.
+- Latest Linux-target adapter/queue/replay tests 11 passed, 0 failed and
+  strict Clippy passed; native validation of this follow-up is outstanding.
+- Decisions: no automatic permission changes, no raw input capture, no
+  private document or arbitrary app diagnostic content. Native voice
+  enumeration and real keyboard/audio/AX verification remain outstanding.

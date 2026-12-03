@@ -159,6 +159,30 @@ impl ReaderSession {
             .then_some(pid)
     }
 
+    // The system's focused-application proxy is sufficient to identify the PID,
+    // but some providers expose app-level attributes only on a freshly created root.
+    fn focused_application(&self) -> Option<(i32, AXElement)> {
+        let pid = self.focused_pid()?;
+        let app = AXElement::from_owned(unsafe { safe_ax_create_application(pid) });
+        (!app.is_null()).then_some((pid, app))
+    }
+
+    /// Lab-only structural diagnostics for a caller-authorized synthetic fixture.
+    /// No text, names, window titles, tree dumps, or activation is performed.
+    pub fn application_focus_available(&self, pid: i32) -> (bool, bool) {
+        if pid <= 0 {
+            return (false, false);
+        }
+        let app = AXElement::from_owned(unsafe { safe_ax_create_application(pid) });
+        if app.is_null() {
+            return (false, false);
+        }
+        (
+            object_attr(&app, "AXFocusedWindow").is_some(),
+            object_attr(&app, "AXFocusedUIElement").is_some(),
+        )
+    }
+
     pub fn snapshot(&mut self) -> Option<ReaderFocus> {
         self.snapshot_scoped(None)
     }
@@ -169,11 +193,7 @@ impl ReaderSession {
     }
 
     fn snapshot_scoped(&mut self, expected_pid: Option<i32>) -> Option<ReaderFocus> {
-        let app = object_attr(&self.system, "AXFocusedApplication")?;
-        let mut pid = 0;
-        if unsafe { safe_ax_get_pid(app.as_ptr(), &mut pid) } != AX_ERROR_SUCCESS || pid <= 0 {
-            return None;
-        }
+        let (pid, app) = self.focused_application()?;
         if expected_pid.is_some_and(|expected| expected != pid) {
             return None;
         }
@@ -216,10 +236,10 @@ impl ReaderSession {
         let window_title = window
             .as_ref()
             .and_then(|w| ax_string(w.as_ptr(), "AXTitle"));
-        let current_app = object_attr(&self.system, "AXFocusedApplication")?;
+        let (current_pid, current_app) = self.focused_application()?;
         let current_focus = object_attr(&current_app, "AXFocusedUIElement")?;
         let current_window = object_attr(&current_app, "AXFocusedWindow");
-        if !same(Some(&app), Some(&current_app))
+        if current_pid != pid
             || !same(Some(&focus), Some(&current_focus))
             || !same(window.as_ref(), current_window.as_ref())
         {
@@ -290,9 +310,9 @@ impl ReaderSession {
             return None;
         }
         let old = self.previous_focus.as_ref()?;
-        let app = object_attr(&self.system, "AXFocusedApplication")?;
+        let (pid, app) = self.focused_application()?;
         let focus = object_attr(&app, "AXFocusedUIElement")?;
-        if !same(Some(old), Some(&focus)) {
+        if pid != self.previous_pid || !same(Some(old), Some(&focus)) {
             return None;
         }
         if ax_string(focus.as_ptr(), "AXRole")?.as_str() != "AXTextArea" {
@@ -311,12 +331,9 @@ impl ReaderSession {
             return None;
         }
         let after = selected_range(&focus)?;
-        let now_app = object_attr(&self.system, "AXFocusedApplication")?;
+        let (now_pid, now_app) = self.focused_application()?;
         let now_focus = object_attr(&now_app, "AXFocusedUIElement")?;
-        if before != after
-            || !same(Some(&app), Some(&now_app))
-            || !same(Some(&focus), Some(&now_focus))
-        {
+        if before != after || pid != now_pid || !same(Some(&focus), Some(&now_focus)) {
             return None;
         }
         let start = usize::try_from(after.location).ok()?;

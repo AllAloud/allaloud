@@ -17,10 +17,24 @@ case "$status" in
   77) printf '%s\n' '{"status":"permission-blocked","permission":"accessibility"}'; exit 77 ;;
   *) exit "$status" ;;
 esac
-# Direct child PID avoids identifying or killing any pre-existing fixture.
-"$app/Contents/MacOS/AllAloudValidation" --scenario >&2 &
-pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
-sleep 0.8
-kill -0 "$pid"
+# Launch via LaunchServices, not a bare executable. Use a private PID
+# handshake from the new fixture instance and never kill by name.
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/allaloud-fixture.XXXXXX")"
+trap 'rm -rf "$scratch"' EXIT
+ready="$scratch/ready"
+open -n "$app" --args --scenario --ready-file "$ready"
+for i in {1..50}; do
+  if test -s "$ready"; then break; fi
+  sleep 0.1
+done
+if ! test -s "$ready"; then
+  printf '%s\n' '{"event":"fixture_launch","ready":false}'
+  exit 1
+fi
+pid="$(cat "$ready")"
+if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+  echo 'Invalid fixture PID handshake' >&2
+  exit 1
+fi
+printf '%s\n' '{"event":"fixture_launch","ready":true}'
 "$probe" --fixture-pid "$pid" --require-scenario
