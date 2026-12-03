@@ -189,6 +189,11 @@ impl LiveMetadata {
         {
             return Err(ErrorCode::Stale);
         }
+        // A revision-bearing observation must identify its object explicitly.
+        // Do not infer a target from the current foreground or the revision.
+        if self.target.is_none() && (self.revision.is_some() || self.text_revision.is_some()) {
+            return Err(ErrorCode::Stale);
+        }
         let target = self
             .target
             .map_or(RequestTarget::Session, RequestTarget::Object);

@@ -215,21 +215,28 @@ impl ScopeState {
         if !target_ok {
             return false;
         }
+        // ScopeMatch is a minimum, not permission to discard explicit constraints.
+        // A root-scoped traversal may bind its independently resolved anchor; other
+        // broad targets cannot carry ambiguous object revision metadata.
+        let revision_target_ok = |object: ObjectRef| {
+            matches!(target, RequestTarget::Object(o) if o == object)
+                || (target == RequestTarget::Root && expected.root.is_some())
+        };
+        let resolves = |object: ObjectRef| {
+            revision_target_ok(object)
+                && object.belongs_to(expected)
+                && object.belongs_to(self.scope)
+                && self.object == Some(object)
+                && expected.document == self.scope.document
+        };
+        if !revision.is_none_or(|r| resolves(r.object) && self.revision == Some(r))
+            || !text_revision.is_none_or(|r| resolves(r.object) && self.text_revision == Some(r))
+        {
+            return false;
+        }
         match matching {
-            ScopeMatch::ObjectRevision => revision.is_some_and(|r| {
-                r.object.belongs_to(expected)
-                    && r.object.belongs_to(self.scope)
-                    && self.object == Some(r.object)
-                    && self.revision == Some(r)
-                    && expected.document == self.scope.document
-            }),
-            ScopeMatch::TextRevision => text_revision.is_some_and(|r| {
-                r.object.belongs_to(expected)
-                    && r.object.belongs_to(self.scope)
-                    && self.object == Some(r.object)
-                    && self.text_revision == Some(r)
-                    && expected.document == self.scope.document
-            }),
+            ScopeMatch::ObjectRevision => revision.is_some(),
+            ScopeMatch::TextRevision => text_revision.is_some(),
             _ => expected.matches(self.scope, matching),
         }
     }

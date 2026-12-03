@@ -84,3 +84,42 @@ Repeat after the final lint refinements: **1393 passed, 0 failed, 9 ignored**, e
 | Native lab, physical macOS/Windows, braille hardware, real user, ignored long-duration soak | NOT RUN; remain separately owned. |
 
 Logs on aiserver: /tmp/allaloud-c0-portable-baseline.log, /tmp/allaloud-c0-portable-release.log, /tmp/allaloud-c0-clippy-strict.log, /tmp/allaloud-c0-spec-final.log, /tmp/allaloud-c0-reconciliation-final.json. Temporary logs are supplementary; results retained here. Rust/Cargo 1.99.0, no manifest/lockfile/corpus differences. Available disk after verification approximately 7.5 GiB. D0 review still required before integration, native migrations or archive.
+
+## Independent architecture review correction — 2026-12-03
+
+Reviewed parent: 52e9834c425f65df4d713ab50e32b5f57dca2c63. Correction in the same dedicated worktree and branch. The prior implementation allowed weaker ScopeMatch policies to ignore explicit revision metadata. ScopeState::matches now conjunctively validates the target, selected minimum policy, every supplied object/text revision, the independently resolved object and document lifetime. Missing required revision kinds, stale supplied revisions, mismatched objects and contradictory references fail closed. Object identity remains independent of focus where focus matching was not requested. RequestMeta validation, dispatch, live metadata and query completion inherit this check. Revision-bearing live metadata must identify its object explicitly.
+
+Explicit request revisions are accepted for Object targets or Root traversal with a resolved anchor inside the exact root/document, not ambiguous Session/Provider/Window targets. Continuations require Object/Root, bind both supplied revision domains to the anchor, preserve policy, and require the exact continuation object revision on the next request even under a weak policy, so dispatch rechecks it after resume. Edit requires text revision; Select requires at least one revision (object or text); actual text selection/routing/structural/provider-specific operation policy remains C1. Action completion requires independent current postcondition evidence for each supplied revision domain, permitting a same-target nonregressing revision advance. These pre-migration API constraints are documented for D0 acceptance.
+
+Eight new portable regression tests (all PASS):
+- explicit_revisions_are_conjunctive_under_every_matching_policy (all nine policies; missing, stale, and changed current revisions)
+- contradictory_revision_metadata_and_wrong_targets_fail_closed (foreign object and inconsistent snapshot; root anchor and broad target constraints)
+- request_validation_and_dispatch_reject_stale_explicit_constraints
+- live_metadata_rejects_stale_or_unbound_revisions_under_all_policies
+- continuation_cannot_drop_or_weaken_revision_anchor_at_dispatch (object/root traversal, stale revision after resume, missing or contradictory metadata)
+- weak_policy_query_completion_still_fences_both_explicit_revisions
+- revision_sensitive_actions_require_minimum_evidence_before_dispatch
+- action_effect_cannot_omit_supplied_revisions_but_may_advance_them
+
+| Gate | Correction result |
+|---|---|
+| Portable locked/offline regression (same eight packages; existing target cache) | PASS: 1401 passed, 0 failed, 9 ignored; +8 vs reviewed parent, +30 vs integrated starting baseline |
+| Strict Clippy, same eight packages, all targets/features, warnings and indexing/string-slicing denied | PASS, exit 0 |
+| Formatting | PASS |
+| OpenSpec strict | PASS, 29/29 |
+| Architecture reconciliation | PASS |
+| Changed-file source safety scan | PASS, 4 Rust files; no forbidden panic/unwrap calls |
+| Whitespace and reference separation | PASS |
+| Corpus and manifest/lockfile diffs | None |
+| Full workspace and PowerShell-only gates | Not rerun; prior environment blockers (GTK4 development package and pwsh absence) remain outside C0 |
+| Native/physical/ignored soak | Not run; no qualification claim |
+
+Direct corrected-build replay report:
+| API | Speech history | Synthesizer input | Accepted divergences | Scenario errors |
+|---|---:|---:|---:|---:|
+| IA2 | 12818/13414 | 12487/13480 | 392 | 0 |
+| AT-SPI | 12549/13414 | 12238/13480 | 392 | 0 |
+
+Both inherited parity tests and the corpus manifest check passed without changing the corpus or fixtures. No new dependencies, native code changes, or other worktree changes. Existing cache reused; no additional build directory. Logs: /tmp/allaloud-c0-correction-test.log, /tmp/allaloud-c0-correction-clippy.log, /tmp/allaloud-c0-correction-parity.log, /tmp/allaloud-c0-correction-openspec.log, /tmp/allaloud-c0-correction-reconciliation.json.
+
+The shared-interface reference now includes mandatory C1 acceptance requirements for sanitized protected lifecycle/control messages (prioritized invalidation/fail-open and canary checks), actual native owner/broker enforcement (permit non-Send/non-Sync is not owner authentication, no duplicate dispatch or query-as-mutation, one terminal status, in-flight charge retained), and real pre-allocation count/byte budgeting (checked reservation/release and high-water evidence). These are deliberately not represented as implemented C1 behavior. C0 does not implement a native cursor registry, authenticate an owner snapshot, or prove native effects; C1/native owners must enforce these requirements. No change to canonical composite acceptance checkboxes or archive; D0 review remains required.

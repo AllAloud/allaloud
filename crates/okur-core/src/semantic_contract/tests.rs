@@ -973,3 +973,597 @@ fn typed_action_port_effect_and_retirement() -> Result<(), Box<dyn std::error::E
     assert_eq!(provider.count, 1);
     Ok(())
 }
+
+const ALL_MATCH_POLICIES: [ScopeMatch; 9] = [
+    ScopeMatch::Session,
+    ScopeMatch::Provider,
+    ScopeMatch::Process,
+    ScopeMatch::Window,
+    ScopeMatch::Root,
+    ScopeMatch::Document,
+    ScopeMatch::Focus,
+    ScopeMatch::ObjectRevision,
+    ScopeMatch::TextRevision,
+];
+
+#[test]
+fn explicit_revisions_are_conjunctive_under_every_matching_policy() -> Result<(), ErrorCode> {
+    let (scope, object, revision, text, current) = fixture();
+    let newer_object = RevisionRef {
+        revision: revision.revision.checked_next().ok_or(ErrorCode::Fault)?,
+        ..revision
+    };
+    let newer_text = TextRevisionRef {
+        revision: text.revision.checked_next().ok_or(ErrorCode::Fault)?,
+        ..text
+    };
+    let target = RequestTarget::Object(object);
+    for policy in ALL_MATCH_POLICIES {
+        assert!(
+            current.matches(scope, target, policy, Some(revision), Some(text)),
+            "{policy:?}"
+        );
+        assert!(
+            !current.matches(scope, target, policy, Some(newer_object), Some(text)),
+            "{policy:?}"
+        );
+        assert!(
+            !current.matches(scope, target, policy, Some(revision), Some(newer_text)),
+            "{policy:?}"
+        );
+        for state in [
+            ScopeState {
+                revision: None,
+                ..current
+            },
+            ScopeState {
+                text_revision: None,
+                ..current
+            },
+            ScopeState {
+                object: None,
+                ..current
+            },
+            ScopeState {
+                revision: Some(newer_object),
+                ..current
+            },
+            ScopeState {
+                text_revision: Some(newer_text),
+                ..current
+            },
+        ] {
+            assert!(
+                !state.matches(scope, target, policy, Some(revision), Some(text)),
+                "{policy:?}"
+            );
+        }
+    }
+    // Independent revision domains: missing a required kind is not compensated
+    // by a different valid revision.
+    assert!(!current.matches(scope, target, ScopeMatch::ObjectRevision, None, Some(text)));
+    assert!(!current.matches(
+        scope,
+        target,
+        ScopeMatch::TextRevision,
+        Some(revision),
+        None
+    ));
+    // Stable non-revision-bound review remains legal under a window policy.
+    assert!(current.matches(scope, target, ScopeMatch::Window, None, None));
+    Ok(())
+}
+
+#[test]
+fn contradictory_revision_metadata_and_wrong_targets_fail_closed() -> Result<(), ErrorCode> {
+    let (scope, object, revision, text, current) = fixture();
+    let other = ObjectRef {
+        token: object.token.checked_next().ok_or(ErrorCode::Fault)?,
+        ..object
+    };
+    let other_revision = RevisionRef {
+        object: other,
+        ..revision
+    };
+    let other_text = TextRevisionRef {
+        object: other,
+        ..text
+    };
+    for policy in ALL_MATCH_POLICIES {
+        assert!(!current.matches(
+            scope,
+            RequestTarget::Object(other),
+            policy,
+            Some(revision),
+            Some(text)
+        ));
+        assert!(!current.matches(
+            scope,
+            RequestTarget::Object(object),
+            policy,
+            Some(other_revision),
+            Some(text)
+        ));
+        assert!(!current.matches(
+            scope,
+            RequestTarget::Object(object),
+            policy,
+            Some(revision),
+            Some(other_text)
+        ));
+        // A provider snapshot echoing a foreign revision must not be sufficient.
+        let contradictory = ScopeState {
+            text_revision: Some(other_text),
+            ..current
+        };
+        assert!(!contradictory.matches(
+            scope,
+            RequestTarget::Object(object),
+            policy,
+            Some(revision),
+            Some(other_text)
+        ));
+        let contradictory = ScopeState {
+            revision: Some(other_revision),
+            ..current
+        };
+        assert!(!contradictory.matches(
+            scope,
+            RequestTarget::Object(object),
+            policy,
+            Some(other_revision),
+            Some(text)
+        ));
+    }
+    for target in [
+        RequestTarget::Session,
+        RequestTarget::Provider,
+        RequestTarget::Window,
+    ] {
+        assert!(!current.matches(scope, target, ScopeMatch::Session, Some(revision), None));
+        assert!(!current.matches(scope, target, ScopeMatch::Session, None, Some(text)));
+    }
+    // Root traversal may bind an explicit independently resolved object anchor.
+    assert!(current.matches(
+        scope,
+        RequestTarget::Root,
+        ScopeMatch::Root,
+        Some(revision),
+        Some(text)
+    ));
+    assert!(!current.matches(
+        scope,
+        RequestTarget::Root,
+        ScopeMatch::Root,
+        Some(other_revision),
+        Some(text)
+    ));
+    assert!(!current.matches(
+        scope,
+        RequestTarget::Root,
+        ScopeMatch::Root,
+        Some(revision),
+        Some(other_text)
+    ));
+    Ok(())
+}
+
+#[test]
+fn request_validation_and_dispatch_reject_stale_explicit_constraints() -> Result<(), ErrorCode> {
+    let (req, current) = request();
+    let object = current.object.ok_or(ErrorCode::Fault)?;
+    let revision = current.revision.ok_or(ErrorCode::Fault)?;
+    let text_revision = current.text_revision.ok_or(ErrorCode::Fault)?;
+    let other = ObjectRef {
+        token: object.token.checked_next().ok_or(ErrorCode::Fault)?,
+        ..object
+    };
+    let stale_revision = RevisionRef {
+        revision: revision.revision.checked_next().ok_or(ErrorCode::Fault)?,
+        ..revision
+    };
+    let stale_text = TextRevisionRef {
+        revision: text_revision
+            .revision
+            .checked_next()
+            .ok_or(ErrorCode::Fault)?,
+        ..text_revision
+    };
+    for policy in ALL_MATCH_POLICIES {
+        let valid = RequestMeta {
+            required_match: policy,
+            ..req.clone()
+        };
+        assert_eq!(
+            valid.validate(&current, tick(2), CapabilityState::Supported),
+            Ok(())
+        );
+        for invalid in [
+            RequestMeta {
+                revision: Some(stale_revision),
+                ..valid.clone()
+            },
+            RequestMeta {
+                text_revision: Some(stale_text),
+                ..valid.clone()
+            },
+            RequestMeta {
+                target: RequestTarget::Object(other),
+                ..valid.clone()
+            },
+            RequestMeta {
+                text_revision: Some(TextRevisionRef {
+                    object: other,
+                    ..text_revision
+                }),
+                ..valid.clone()
+            },
+        ] {
+            assert_eq!(
+                invalid.validate(&current, tick(2), CapabilityState::Supported),
+                Err(ErrorCode::Stale)
+            );
+            assert!(matches!(
+                invalid.begin_dispatch(&current, tick(2), CapabilityState::Supported),
+                Err(ErrorCode::Stale)
+            ));
+        }
+    }
+    // Rejected validation must leave the shared token pending.
+    assert!(req
+        .begin_dispatch(&current, tick(3), CapabilityState::Supported)
+        .is_ok());
+    Ok(())
+}
+
+#[test]
+fn live_metadata_rejects_stale_or_unbound_revisions_under_all_policies() -> Result<(), ErrorCode> {
+    let (scope, object, revision, text_revision, current) = fixture();
+    let other = ObjectRef {
+        token: object.token.checked_next().ok_or(ErrorCode::Fault)?,
+        ..object
+    };
+    let meta = LiveMetadata {
+        schema: LIVE_VERSION,
+        source: SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        },
+        source_seq: SourceSequence::FIRST,
+        scope,
+        matching: ScopeMatch::Session,
+        observed_at: tick(1),
+        enqueued_at: tick(2),
+        causal: None,
+        target: Some(object),
+        revision: Some(revision),
+        text_revision: Some(text_revision),
+        sensitivity: Sensitivity::Ordinary,
+    };
+    let stale_revision = RevisionRef {
+        revision: revision.revision.checked_next().ok_or(ErrorCode::Fault)?,
+        ..revision
+    };
+    let stale_text = TextRevisionRef {
+        revision: text_revision
+            .revision
+            .checked_next()
+            .ok_or(ErrorCode::Fault)?,
+        ..text_revision
+    };
+    for policy in ALL_MATCH_POLICIES {
+        let valid = LiveMetadata {
+            matching: policy,
+            ..meta
+        };
+        assert_eq!(valid.validate(&current), Ok(()));
+        for invalid in [
+            LiveMetadata {
+                revision: Some(stale_revision),
+                ..valid
+            },
+            LiveMetadata {
+                text_revision: Some(stale_text),
+                ..valid
+            },
+            LiveMetadata {
+                target: None,
+                ..valid
+            },
+            LiveMetadata {
+                target: Some(other),
+                ..valid
+            },
+            LiveMetadata {
+                text_revision: Some(TextRevisionRef {
+                    object: other,
+                    ..text_revision
+                }),
+                ..valid
+            },
+        ] {
+            assert_eq!(
+                invalid.validate(&current),
+                Err(ErrorCode::Stale),
+                "{policy:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn continuation_cannot_drop_or_weaken_revision_anchor_at_dispatch() -> Result<(), ErrorCode> {
+    let (req, current) = request();
+    let revision = current.revision.ok_or(ErrorCode::Fault)?;
+    let text_revision = current.text_revision.ok_or(ErrorCode::Fault)?;
+    let other = ObjectRef {
+        token: revision
+            .object
+            .token
+            .checked_next()
+            .ok_or(ErrorCode::Fault)?,
+        ..revision.object
+    };
+    let stale_text = TextRevisionRef {
+        revision: text_revision
+            .revision
+            .checked_next()
+            .ok_or(ErrorCode::Fault)?,
+        ..text_revision
+    };
+    for target in [req.target, RequestTarget::Root] {
+        let initial = RequestMeta {
+            target,
+            required_match: ScopeMatch::Window,
+            capability: Capability::Relations,
+            revision: None,
+            cancellation: CancellationToken::new(),
+            ..req.clone()
+        };
+        let remaining = Budget {
+            max_items: 5,
+            max_bytes: 100,
+            max_depth: 2,
+        };
+        let c = Continuation::new(&initial, ContinuationId::FIRST, revision, remaining)?;
+        let permit = initial.begin_dispatch(&current, tick(2), CapabilityState::Supported)?;
+        assert!(matches!(
+            permit.complete_query(
+                &current,
+                tick(3),
+                Usage {
+                    items: 1,
+                    bytes: 1,
+                    depth: 1
+                },
+                QueryResult::Partial {
+                    facts: (),
+                    revision,
+                    continuation: c.clone()
+                }
+            ),
+            QueryResult::Partial { .. }
+        ));
+        let next = RequestMeta {
+            id: initial.id.checked_next().ok_or(ErrorCode::Fault)?,
+            revision: Some(revision),
+            budget: remaining,
+            cancellation: CancellationToken::new(),
+            ..initial.clone()
+        };
+        assert_eq!(
+            c.resume(&next, &current, tick(4)),
+            Ok(ContinuationId::FIRST)
+        );
+        for invalid in [
+            RequestMeta {
+                revision: None,
+                ..next.clone()
+            },
+            RequestMeta {
+                text_revision: None,
+                ..next.clone()
+            },
+            RequestMeta {
+                text_revision: Some(stale_text),
+                ..next.clone()
+            },
+            RequestMeta {
+                required_match: ScopeMatch::Session,
+                ..next.clone()
+            },
+            RequestMeta {
+                target: RequestTarget::Object(other),
+                ..next.clone()
+            },
+        ] {
+            assert_eq!(c.resume(&invalid, &current, tick(4)), Err(ErrorCode::Stale));
+        }
+        let stale = ScopeState {
+            text_revision: Some(stale_text),
+            ..current
+        };
+        assert_eq!(c.resume(&next, &stale, tick(4)), Err(ErrorCode::Stale));
+        assert_eq!(
+            next.validate(&stale, tick(4), CapabilityState::Supported),
+            Err(ErrorCode::Stale)
+        );
+        let stale = ScopeState {
+            revision: Some(RevisionRef {
+                revision: revision.revision.checked_next().ok_or(ErrorCode::Fault)?,
+                ..revision
+            }),
+            ..current
+        };
+        assert_eq!(c.resume(&next, &stale, tick(4)), Err(ErrorCode::Stale));
+        assert_eq!(
+            next.validate(&stale, tick(4), CapabilityState::Supported),
+            Err(ErrorCode::Stale)
+        );
+        let contradictory = RequestMeta {
+            text_revision: Some(TextRevisionRef {
+                object: other,
+                ..text_revision
+            }),
+            ..initial.clone()
+        };
+        assert!(matches!(
+            Continuation::new(&contradictory, ContinuationId::FIRST, revision, remaining),
+            Err(ErrorCode::Stale)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn weak_policy_query_completion_still_fences_both_explicit_revisions() -> Result<(), ErrorCode> {
+    for object_changes in [true, false] {
+        let (mut req, current) = request();
+        req.required_match = ScopeMatch::Window;
+        let permit = req.begin_dispatch(&current, tick(2), CapabilityState::Supported)?;
+        let mut changed = current;
+        if object_changes {
+            let rev = current.revision.ok_or(ErrorCode::Fault)?;
+            changed.revision = Some(RevisionRef {
+                revision: rev.revision.checked_next().ok_or(ErrorCode::Fault)?,
+                ..rev
+            });
+        } else {
+            let rev = current.text_revision.ok_or(ErrorCode::Fault)?;
+            changed.text_revision = Some(TextRevisionRef {
+                revision: rev.revision.checked_next().ok_or(ErrorCode::Fault)?,
+                ..rev
+            });
+        }
+        let result = permit.complete_query(
+            &changed,
+            tick(3),
+            Usage {
+                items: 1,
+                bytes: 1,
+                depth: 1,
+            },
+            QueryResult::Complete {
+                facts: (),
+                revision: changed.revision,
+            },
+        );
+        assert!(matches!(
+            result,
+            QueryResult::Error {
+                code: ErrorCode::Stale
+            }
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn revision_sensitive_actions_require_minimum_evidence_before_dispatch() -> Result<(), ErrorCode> {
+    let (req, current) = request();
+    let req = RequestMeta {
+        required_match: ScopeMatch::Window,
+        ..req
+    };
+    for (capability, revision, text_revision) in [
+        (Capability::Edit, None, None),
+        (Capability::Edit, req.revision, None),
+        (Capability::Select, None, None),
+    ] {
+        let invalid = RequestMeta {
+            capability,
+            revision,
+            text_revision,
+            ..req.clone()
+        };
+        assert!(matches!(
+            invalid.begin_action(
+                &current,
+                tick(2),
+                CapabilityState::Supported,
+                Permission::Granted,
+                Sensitivity::Ordinary,
+                ActionAuthorization::Ordinary
+            ),
+            Err(ErrorCode::Stale)
+        ));
+    }
+    for (capability, revision, text_revision) in [
+        (Capability::Edit, None, req.text_revision),
+        (Capability::Select, req.revision, None),
+        (Capability::Select, None, req.text_revision),
+        (Capability::Activate, None, None),
+    ] {
+        let valid = RequestMeta {
+            capability,
+            revision,
+            text_revision,
+            cancellation: CancellationToken::new(),
+            ..req.clone()
+        };
+        assert!(valid
+            .begin_action(
+                &current,
+                tick(2),
+                CapabilityState::Supported,
+                Permission::Granted,
+                Sensitivity::Ordinary,
+                ActionAuthorization::Ordinary
+            )
+            .is_ok());
+    }
+    Ok(())
+}
+
+#[test]
+fn action_effect_cannot_omit_supplied_revisions_but_may_advance_them() -> Result<(), ErrorCode> {
+    for (omit_object, omit_text) in [(true, false), (false, true), (false, false)] {
+        let (mut req, current) = request();
+        req.required_match = ScopeMatch::Window;
+        req.capability = Capability::Edit;
+        let dispatch = req.begin_action(
+            &current,
+            tick(2),
+            CapabilityState::Supported,
+            Permission::Granted,
+            Sensitivity::Ordinary,
+            ActionAuthorization::Ordinary,
+        )?;
+        let revision = current.revision.ok_or(ErrorCode::Fault)?;
+        let text = current.text_revision.ok_or(ErrorCode::Fault)?;
+        let advanced = ScopeState {
+            revision: Some(RevisionRef {
+                revision: revision.revision.checked_next().ok_or(ErrorCode::Fault)?,
+                ..revision
+            }),
+            text_revision: Some(TextRevisionRef {
+                revision: text.revision.checked_next().ok_or(ErrorCode::Fault)?,
+                ..text
+            }),
+            ..current
+        };
+        let evidence = EffectEvidence {
+            request: req.id,
+            target: revision.object,
+            observed_at: tick(3),
+            revision: if omit_object { None } else { advanced.revision },
+            text_revision: if omit_text {
+                None
+            } else {
+                advanced.text_revision
+            },
+        };
+        let outcome = dispatch.finish(&advanced, tick(4), Some(evidence));
+        if omit_object || omit_text {
+            assert_eq!(
+                outcome,
+                ActionOutcome::OutcomeUnknown(ErrorCode::OutcomeUnknown)
+            );
+        } else {
+            assert_eq!(outcome, ActionOutcome::Observed(evidence));
+        }
+    }
+    Ok(())
+}

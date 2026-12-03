@@ -332,9 +332,22 @@ impl Continuation {
         revision: RevisionRef,
         remaining: Budget,
     ) -> Result<Self, ErrorCode> {
-        if !revision.object.belongs_to(request.scope)
-            || matches!(request.target, RequestTarget::Object(o) if o != revision.object)
+        // The eventual owner snapshot must validate these revisions again.
+        // Reject contradictory metadata before issuing even an opaque cursor.
+        let anchor_matches = match request.target {
+            RequestTarget::Object(object) => object == revision.object,
+            RequestTarget::Root => request.scope.root.is_some(),
+            _ => false,
+        };
+        if !anchor_matches
+            || !revision.object.belongs_to(request.scope)
             || request.revision.is_some_and(|r| r != revision)
+            || request
+                .text_revision
+                .is_some_and(|r| r.object != revision.object)
+            || (request.required_match == ScopeMatch::ObjectRevision && request.revision.is_none())
+            || (request.required_match == ScopeMatch::TextRevision
+                && request.text_revision.is_none())
         {
             return Err(ErrorCode::Stale);
         }
@@ -373,8 +386,8 @@ impl Continuation {
             || next.required_match != self.matching
             || next.capability != self.capability
             || next.text_revision != self.text_revision
-            || next.revision.is_some_and(|r| r != self.revision)
-            || (self.matching == ScopeMatch::ObjectRevision && next.revision != Some(self.revision))
+            // Carry the anchor into actual dispatch, even under a weaker minimum.
+            || next.revision != Some(self.revision)
             || next.scope.root != self.scope.root
             || next.scope.document != self.scope.document
             || !current.matches(
@@ -388,7 +401,7 @@ impl Continuation {
                 next.scope,
                 next.target,
                 next.required_match,
-                Some(self.revision),
+                next.revision,
                 next.text_revision,
             )
             || !current.matches(
@@ -556,6 +569,17 @@ impl RequestMeta {
         let RequestTarget::Object(target) = self.target else {
             return Err(ErrorCode::Stale);
         };
+        // C0 minimum for intrinsically revision-sensitive actions. Select may
+        // mean object selection (e.g. list item) or a native text selection.
+        // C1 must require text revision for the latter and for routing/range
+        // commands, including provider-specific operations.
+        if (self.capability == Capability::Edit && self.text_revision.is_none())
+            || (self.capability == Capability::Select
+                && self.revision.is_none()
+                && self.text_revision.is_none())
+        {
+            return Err(ErrorCode::Stale);
+        }
         if let ActionAuthorization::ConsentRequired { binding, grant } = authorization {
             let grant = grant.ok_or(ErrorCode::PermissionDenied)?;
             if grant.binding != binding
@@ -626,10 +650,14 @@ impl ActionDispatch {
                         .is_none_or(|r| r.object == self.target && current.revision == Some(r))
                     && e.text_revision
                         .is_none_or(|r| r.object == self.target && current.text_revision == Some(r))
-                    && (request.required_match != ScopeMatch::ObjectRevision
-                        || e.revision.is_some())
-                    && (request.required_match != ScopeMatch::TextRevision
-                        || e.text_revision.is_some())
+                    && request.revision.is_none_or(|before| {
+                        e.revision
+                            .is_some_and(|after| after.revision.get() >= before.revision.get())
+                    })
+                    && request.text_revision.is_none_or(|before| {
+                        e.text_revision
+                            .is_some_and(|after| after.revision.get() >= before.revision.get())
+                    })
                     && request.cancellation.complete()
                 {
                     return ActionOutcome::Observed(e);
