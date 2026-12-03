@@ -183,6 +183,7 @@ impl LiveEnvelope {
 // A queued slot has one charged fixed-size cell, not a second unbounded queue.
 #[derive(Clone, Copy)]
 struct MouseUpdate {
+    slot: Sequence,
     sequence: Sequence,
     metadata: LiveMetadata,
     generation: u64,
@@ -389,15 +390,41 @@ impl EventSink {
         crate::native_requests::NativeBroker::new(self.clone(), self.requests.clone())
     }
 
-    pub(crate) fn current_live_generation(&self) -> Option<u64> {
+    /// Busy is not a retired generation: a concurrent healthy lease renewal
+    /// must not cancel unrelated requests. The supervisor retries next tick.
+    pub(crate) fn current_live_generation(&self) -> Result<Option<u64>, ErrorCode> {
         if self.is_closed() {
-            return None;
+            return Ok(None);
         }
-        self.live
-            .try_read()
-            .ok()
-            .filter(|state| state.fresh(std::time::Instant::now()))
-            .map(|state| state.generation)
+        let state = self.live.try_read().map_err(|_| ErrorCode::Busy)?;
+        Ok(state
+            .fresh(std::time::Instant::now())
+            .then_some(state.generation))
+    }
+
+    /// Logical dispatch fence, not an OS effect guarantee. Only bounded C0
+    /// validation/permit creation runs under the lifecycle read lock. Stop
+    /// can fault independently of this lock; the final health read is the
+    /// decision point. Native invocation happens after the guard is released.
+    pub(crate) fn fence_dispatch<T>(
+        &self,
+        generation: u64,
+        context: LiveContext,
+        begin: impl FnOnce() -> Result<T, ErrorCode>,
+    ) -> Result<T, ErrorCode> {
+        let state = self.live.try_read().map_err(|_| ErrorCode::Busy)?;
+        if self.is_closed()
+            || state.generation != generation
+            || !state.fresh(std::time::Instant::now())
+            || state.context(context.resolved.scope.provider) != Some(context)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let permit = begin()?;
+        if self.is_closed() || !state.fresh(std::time::Instant::now()) {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(permit)
     }
 
     /// Read a lifecycle ticket before independently resolving foreground state.
@@ -482,10 +509,12 @@ impl EventSink {
         if self.is_closed() {
             return None;
         }
-        self.live
+        let lease = self
+            .live
             .try_read()
             .ok()?
-            .lease(provider, std::time::Instant::now())
+            .lease(provider, std::time::Instant::now())?;
+        (!self.is_closed()).then_some(lease)
     }
 
     pub fn live_source_gaps(&self) -> Option<u64> {
@@ -614,6 +643,14 @@ impl EventSink {
         let Some(order) = state.source(envelope.metadata.source) else {
             return Admission::Stale;
         };
+        let Ok(_publication) = order.publication.try_lock() else {
+            drop(state);
+            if matches!(&envelope.event, AccessibilityEvent::MouseMoved { .. }) {
+                return Admission::Shed(ShedReason::ReplaceableObservation);
+            }
+            self.fault("concurrent critical source publication");
+            return Admission::FullFault;
+        };
         if !order.offer(envelope.metadata.source_seq) {
             return Admission::Stale;
         }
@@ -685,6 +722,7 @@ impl EventSink {
                         if metadata.causal.is_none() =>
                     {
                         Some(MouseUpdate {
+                            slot: sequence,
                             sequence,
                             metadata,
                             generation,
@@ -703,9 +741,12 @@ impl EventSink {
                     if let Some(cell) = tail.upgrade() {
                         if let Ok(mut cell) = cell.try_lock() {
                             if cell.is_some_and(|old| old.can_replace(update)) {
-                                let old = cell.replace(update);
-                                if let Some(old) = old {
-                                    return Admission::Coalesced(old.sequence);
+                                if let Some(old) = *cell {
+                                    *cell = Some(MouseUpdate {
+                                        slot: old.slot,
+                                        ..update
+                                    });
+                                    return Admission::Coalesced(old.slot);
                                 }
                             }
                         }
@@ -747,6 +788,7 @@ impl EventSink {
                         if !failed.swap(true, Ordering::AcqRel) {
                             self.document.advance();
                             on_overflow();
+                            self.requests.reconcile(|| Ok(None));
                             tracing::error!(
                                 capacity = sender.max_capacity(),
                                 "runtime event queue exhausted; stopping reader"
@@ -766,6 +808,7 @@ impl EventSink {
                     if !failed.swap(true, Ordering::AcqRel) {
                         self.document.advance();
                         on_overflow();
+                        self.requests.reconcile(|| Ok(None));
                         tracing::error!("runtime event byte budget exhausted; stopping reader");
                     }
                     return Admission::FullFault;
@@ -824,6 +867,10 @@ impl EventSink {
         let sink = self.clone();
         crate::watchdog::Supervisor::start(move || {
             sink.requests.reconcile(|| sink.current_live_generation());
+            if sink.requests.stalled() {
+                sink.fault("native request deadline exceeded");
+                return false;
+            }
             if sink.is_closed() {
                 return false;
             }
@@ -847,6 +894,16 @@ impl EventSink {
         })
     }
 
+    /// Close typed authority on normal host shutdown without inventing a
+    /// runtime fault or replacing the already selected exit reason.
+    pub(crate) fn retire_on_shutdown(&self) {
+        if let EventSender::Bounded { failed, .. } = &self.sender {
+            failed.store(true, Ordering::Release);
+            self.document.advance();
+            self.requests.reconcile(|| Ok(None));
+        }
+    }
+
     /// Report loss of a required native processing boundary. The live host
     /// releases keyboard interception instead of continuing with missing actions.
     pub fn fault(&self, boundary: &'static str) {
@@ -859,7 +916,7 @@ impl EventSink {
             if !failed.swap(true, Ordering::AcqRel) {
                 self.document.advance();
                 on_overflow();
-                self.requests.reconcile(|| None);
+                self.requests.reconcile(|| Ok(None));
                 tracing::error!(boundary, "required native processing boundary failed");
             }
         } else {
@@ -1233,6 +1290,7 @@ mod tests {
             Ok(sink.send_live(LiveEnvelope::new(metadata, event)?, &state, None))
         };
         let mut samples = Vec::with_capacity(10_000);
+        let mut original_slot = None;
         for x in 0..10_000 {
             // Renew unchanged authoritative state, not the generation.
             if x % 1000 == 0 {
@@ -1242,9 +1300,12 @@ mod tests {
             let outcome = send(AccessibilityEvent::MouseMoved { x, y: 0 }, None)?;
             samples.push(start.elapsed().as_nanos());
             if x == 0 {
-                assert!(matches!(outcome, Admission::Accepted(_)));
+                if let Admission::Accepted(slot) = outcome {
+                    original_slot = Some(slot);
+                }
+                assert!(original_slot.is_some());
             } else {
-                assert!(matches!(outcome, Admission::Coalesced(_)));
+                assert_eq!(Some(outcome), original_slot.map(Admission::Coalesced));
             }
         }
         assert_eq!(rx.len(), 1);
@@ -1305,6 +1366,47 @@ mod tests {
             .is_some_and(|(used, peak)| used > 3 * 1024 * 1024 && peak <= 4 * 1024 * 1024));
         drop(rx);
         assert!(sink.ingress_bytes().is_some_and(|(used, _)| used == 0));
+    }
+
+    #[test]
+    fn fault_during_logical_dispatch_fence_rejects_permit() -> Result<(), ErrorCode> {
+        use okur_core::semantic_contract::*;
+        let (sink, _receiver) = EventSink::bounded(8, || {});
+        let scope = Scope {
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            focus: Some(FocusGeneration::FIRST),
+            ..Scope::session(SessionId::FIRST)
+        };
+        let context = LiveContext {
+            resolved: ScopeState {
+                scope,
+                object: None,
+                revision: None,
+                text_revision: None,
+            },
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable: Fact::Known(false),
+            health: ProviderHealth::Healthy,
+        };
+        let generation = sink.publish_live_contexts(0, &[context])?;
+        let result = sink.fence_dispatch(generation, context, || {
+            sink.invalidate_live(LiveInvalidation::EmergencyStop);
+            Ok(7_u32)
+        });
+        assert_eq!(result, Err(ErrorCode::Stale));
+        let called = std::cell::Cell::new(false);
+        assert_eq!(
+            sink.fence_dispatch(generation, context, || {
+                called.set(true);
+                Ok(())
+            }),
+            Err(ErrorCode::Stale)
+        );
+        assert!(!called.get());
+        Ok(())
     }
 
     #[test]

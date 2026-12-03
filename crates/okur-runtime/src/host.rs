@@ -957,7 +957,9 @@ pub async fn run(
                     let started = std::time::Instant::now();
                     let spoken = guard_live(&event_fault, event_kind(event.as_ref()), || {
                         eng.sync_source_document_epoch(source_document.current());
-                        if !source_document.accepts(scope) {
+                        if !source_document.accepts(scope)
+                            || !event_fault.live_is_current(live_generation)
+                        {
                             return None;
                         }
                         match (&event, page) {
@@ -1088,6 +1090,7 @@ pub async fn run(
         }
     };
     healthy.store(false, std::sync::atomic::Ordering::Release);
+    event_tx.retire_on_shutdown();
     tracing::info!(?reason, "Okur stops");
     if console {
         println!("\nShutting down Okur...");

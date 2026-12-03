@@ -6,7 +6,7 @@ use okur_core::semantic_contract::{
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 
@@ -53,6 +53,7 @@ pub(crate) struct LiveState {
 }
 
 pub(crate) struct SourceOrder {
+    pub(crate) publication: Mutex<()>,
     source: SourceRef,
     offered: AtomicU64,
     reduced: AtomicU64,
@@ -61,6 +62,7 @@ pub(crate) struct SourceOrder {
 impl SourceOrder {
     fn new(source: SourceRef) -> Self {
         Self {
+            publication: Mutex::new(()),
             source,
             offered: AtomicU64::new(0),
             reduced: AtomicU64::new(0),
@@ -151,6 +153,11 @@ impl LiveState {
     ) -> Result<bool, ErrorCode> {
         if expected != self.generation {
             return Err(ErrorCode::Stale);
+        }
+        // An expired authority cannot be revived by a delayed heartbeat.
+        // Native recovery must establish a new session/incarnation.
+        if self.expired(now) {
+            return Err(ErrorCode::ProviderLost);
         }
         if contexts.is_empty() || contexts.len() > MAX_ACTIVE_PROVIDERS {
             return Err(ErrorCode::InvalidBudget);
@@ -381,6 +388,22 @@ mod tests {
                 b.resolved.scope.provider.ok_or(ErrorCode::Fault)?,
                 now + HEALTH_LEASE
             )
+            .is_none());
+        Ok(())
+    }
+    #[test]
+    fn expired_lease_cannot_be_revived_by_delayed_renewal() -> Result<(), ErrorCode> {
+        let mut live = LiveState::default();
+        let now = Instant::now();
+        let current = context(ProviderInstanceId::FIRST);
+        assert!(live.publish(0, &[current], now)?);
+        assert!(!live.publish(1, &[current], now + HEALTH_LEASE / 2)?);
+        assert_eq!(
+            live.publish(1, &[current], now + HEALTH_LEASE + HEALTH_LEASE / 2),
+            Err(ErrorCode::ProviderLost)
+        );
+        assert!(live
+            .lease(ProviderInstanceId::FIRST, now + HEALTH_LEASE * 2)
             .is_none());
         Ok(())
     }

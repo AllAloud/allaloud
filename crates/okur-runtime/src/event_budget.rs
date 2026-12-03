@@ -64,6 +64,7 @@ macro_rules! fixed {
     )+};
 }
 fixed!(
+    (),
     bool,
     usize,
     u32,
@@ -715,6 +716,27 @@ impl Retained for AccessibilityEvent {
             | Self::PageChanged
             | Self::FileRecognitionStarted => Some(()),
         }
+    }
+}
+
+// Sealed: a provider cannot supply a custom measurement which understates
+// retained heap storage. Extend this allowlist alongside shared payload types.
+mod measured {
+    pub trait Sealed {}
+    impl<T: super::Retained> Sealed for T {}
+}
+/// Result types whose retained owned storage can be checked by the broker.
+/// The measurement covers the facts value, not provider-private allocations.
+pub trait MeasuredQueryFacts: measured::Sealed {
+    #[doc(hidden)]
+    fn retained_bytes(&self) -> Option<usize>;
+}
+impl<T: Retained> MeasuredQueryFacts for T {
+    fn retained_bytes(&self) -> Option<usize> {
+        let mut counter = Counter { bytes: 0, depth: 0 };
+        counter.add(size_of::<T>())?;
+        self.retained(&mut counter)?;
+        Some(counter.bytes)
     }
 }
 

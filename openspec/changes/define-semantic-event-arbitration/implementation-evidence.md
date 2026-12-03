@@ -154,3 +154,60 @@ gate. Roll back by reverting the implementation commit on its dedicated
 branch, or retain the accepted C0 integration head. Native migration is
 blocked pending independent review and the remaining gates. Server free
 space at end of verification was 6.3 GiB.
+
+## Follow-up checkpoint — dispatch, ordering and native budget hardening
+
+Parent 0804809a45a64096ff073030b67c6cdfe9295efc, same dedicated worktree.
+The follow-up commit adds a bounded logical dispatch fence against the
+current authoritative context, with a final health/expiry read after
+permit creation, without holding a lifecycle lock across native calls.
+Terminal success is checked again against deadline and generation while
+the ledger is locked; cancellation/stop which already won is not replaced.
+Normal host shutdown retires typed authority and outstanding requests.
+A contended lease read no longer masquerades as a retired generation in
+request reconciliation. Expired leases cannot be renewed in place.
+
+Source publication is serialized per producer with a nonblocking lock;
+concurrent critical offers fault explicitly rather than permitting
+silent out-of-order delivery. Coalesced mouse offers now consistently
+identify the original accepted slot. Unrelated producers retain their
+independent ordering.
+
+The broker reserves declared result bytes plus inline ledger entry cost:
+4 MiB/provider and 32 MiB/session, in addition to 16 outstanding entries per
+provider. The reservation lasts until both native return and terminal
+consumption. A sealed measured-facts trait independently checks retained
+owned result bytes for supported payload types against declared usage and
+request budget; providers cannot override this measurement. This is not
+pre-acquisition allocation enforcement or process RSS accounting. Provider
+private storage, external result lifetimes, item/depth semantics and
+additional payload types still require native adapter qualification.
+An overdue running call faults/disarms the session without reclaiming its
+slot, and an owner cannot be replaced within its retired incarnation.
+The watchdog also detects overdue calls without a new input event.
+
+Verification: targeted pinned-rustc runtime build against unchanged C0
+rlibs, 87 passed, 0 failed, one ignored existing soak. Targeted strict
+clippy-driver, cargo fmt, OpenSpec strict (29/29), reconciliation and
+whitespace checks pass. The combined verification shell exceeded its
+30-second wall-clock guard after the tests; lint and specification gates
+were then invoked separately. No new full Cargo/workspace or native build.
+Core/corpus source remains unchanged.
+
+New fixtures exercise underreported string capacity, aggregate reservation
+release, pre-dispatch deadline, shutdown during in-flight query, overdue
+call retaining charge, rejection when emergency stop occurs inside the
+logical fence, and delayed lease renewal. The mouse stress fixture now
+asserts the same accepted slot ID across every replacement.
+
+Causal speech arbitration is deliberately not implemented in this
+checkpoint. Review of engine/page.rs and engine/notifications.rs confirms
+that live regions and application notifications have different state,
+history and rule side effects. Suppressing a whole event solely because
+text, timing or even a causal ID matches would lose behavior. A positive
+proof plus separate speech-presentation arbitration preserving both
+state paths is still required. Action post-state revision advancement,
+native acquisition caps, authenticated native dispatch/consent, physical
+pass-through, and final speech commit fencing remain open. The logical
+dispatch boundary cannot guarantee OS-level atomic effects or revoke
+already executing native work. No acceptance checkbox closed.
