@@ -229,20 +229,20 @@ try {
             Assert-Announcement 'radio-focus' 'Zeta\s+radio' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Tab' }
             Assert-Announcement 'radio-selection' 'Zeta\s+alternate' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Right' }
             Assert-Announcement 'slider-focus' 'Eta\s+slider' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Tab' }
-            try { Assert-Announcement 'slider-value' '(?<!\d)1(?!\d)' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Right' } }
+            try { Assert-Announcement 'slider-value' '(?<!\d)10(?!\d)' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Right' } }
             catch {
                 Record 'slider-value' 'failed' $_.Exception.Message; $failed = $true
                 & $lab focus 2>&1 | Out-File (Join-Path $diag 'slider-focus-after-change.json')
             }
             $phase = 'slider-value-delivered'
-            Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'value' -and $_.control -eq 'Eta slider' -and $_.value -eq '1' }).Count -gt 0 } 'slider value 1'
-            Record 'slider-value-delivered' 'passed' 'Fixture independently observed value 1'
+            Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'value' -and $_.control -eq 'Eta slider' -and $_.value -eq '10' }).Count -gt 0 } 'slider value 10'
+            Record 'slider-value-delivered' 'passed' 'Fixture independently observed value 10'
             Start-Sleep -Milliseconds 500
-            try { Assert-Announcement 'slider-paced-value' '(?<!\d)2(?!\d)' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Right' } }
+            try { Assert-Announcement 'slider-paced-value' '(?<!\d)20(?!\d)' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Right' } }
             catch { Record 'slider-paced-value' 'failed' $_.Exception.Message; $failed = $true }
             $phase = 'slider-paced-value-delivered'
-            Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'value' -and $_.control -eq 'Eta slider' -and $_.value -eq '2' }).Count -gt 0 } 'slider value 2'
-            Record 'slider-paced-value-delivered' 'passed' 'Fixture independently observed value 2'
+            Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'value' -and $_.control -eq 'Eta slider' -and $_.value -eq '20' }).Count -gt 0 } 'slider value 20'
+            Record 'slider-paced-value-delivered' 'passed' 'Fixture independently observed value 20'
             Assert-Announcement 'multiline-focus' 'Theta\s+document' { Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Tab' }
         } else {
             Invoke-Lab keys --allow $fixtureApp --title 'AllAloud CI Window' 'Shift+Tab' 'Shift+Tab'
@@ -285,9 +285,9 @@ try {
                     $debugBefore = @(Get-Content $debug).Count
                     $eventBefore = @(Read-FixtureEvents).Count
                     Invoke-Lab keys --allow $fixtureApp --title $title 'z'
-                    Wait-Condition { ((Get-Content $debug | Select-Object -Skip $debugBefore) -join ' ') -match 'typing echo echo="?z"?(?:\s|$)' } 'typing echo dispatch'
+                    Wait-Condition { ((Get-Content $debug | Select-Object -Skip $debugBefore) -join ' ') -match 'typing echo chars=1(?:\s|$)' } 'typing echo dispatch'
                     Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $eventBefore | Where-Object { $_.kind -eq 'text' -and $_.value -eq 'Xq Bravo Cedarz' }).Count -gt 0 } 'typed character delivered to native field'
-                    Record 'typing-echo' 'passed' 'Engine echo dispatch and independent native text mutation; not audible synthesis'
+                    Record 'typing-echo' 'passed' 'Content-free one-character echo dispatch and exact independent native text mutation; not proof of the echoed character or audible synthesis'
                 },
                 {
                     Invoke-Lab keys --allow $fixtureApp --title $title 'F3'
@@ -602,6 +602,9 @@ try {
         } else {
         $phase = 'web-snapshot'
         Invoke-Lab snapshot --api ia2 --out (Join-Path $diag 'synthetic-page.ia2.json') --fixture $html
+        $phase = 'web-page-ready'
+        Wait-LabPage 'AllAloud Web CI' $browserName 'Page has.*2\s*headings' 60
+        Record 'web-page-ready' 'passed' 'Reader published the virtual buffer in the intended browser window'
         foreach ($case in @(
             @('web-heading-navigation','Orchard\s+heading|Meadow\s+heading','h'),
             @('web-link-navigation','Silver\s+link','u'),
@@ -692,7 +695,7 @@ try {
     } elseif ($Suite -in @('ChromeModes','EdgeModes')) {
         $expected += @('forms-edit-navigation','dynamic-live-region','forms-input-delivered','browse-mode-restored')
     } else {
-        $expected += @('web-heading-navigation','web-link-navigation','web-button-navigation','web-table-navigation','web-list-navigation','web-form-navigation','web-checkbox-navigation','web-medium-first-landmark','web-main-region','web-navigation-landmark')
+        $expected += @('web-page-ready','web-heading-navigation','web-link-navigation','web-button-navigation','web-table-navigation','web-list-navigation','web-form-navigation','web-checkbox-navigation','web-medium-first-landmark','web-main-region','web-navigation-landmark')
     }
     foreach ($name in $expected) {
         if ($name -notin @($results | ForEach-Object { $_.name })) { Record $name 'not-reached' 'Prerequisite or earlier dependent step failed'; $failed = $true }

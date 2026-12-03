@@ -50,6 +50,12 @@ $slider = [Windows.Forms.TrackBar]::new()
 $slider.AccessibleName = 'Eta slider'
 $slider.Location = [Drawing.Point]::new(20,235)
 $slider.TabIndex = 6
+# Explicit percentage units: raw and provider-normalized values agree.
+$slider.Minimum = 0
+$slider.Maximum = 100
+$slider.SmallChange = 10
+$slider.LargeChange = 20
+$slider.TickFrequency = 10
 $doc = [Windows.Forms.TextBox]::new()
 $doc.Multiline = $true
 $doc.AccessibleName = 'Theta document'
