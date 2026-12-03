@@ -211,3 +211,55 @@ native acquisition caps, authenticated native dispatch/consent, physical
 pass-through, and final speech commit fencing remain open. The logical
 dispatch boundary cannot guarantee OS-level atomic effects or revoke
 already executing native work. No acceptance checkbox closed.
+
+## Third checkpoint — same-object action completion and proven atomic pair
+
+Parent 839c3c4cdb220c5fbd690e82c8d4c9a62acd2785. The native owner can now
+complete a same-object revision-advancing action and retire the pre-action
+generation atomically under the portable lifecycle/ledger commit fences.
+This path requires the identical session/provider/process/window/root/
+document/focus/object and unchanged permission, sensitivity, editability
+and health. Nonregressing revisions are mandatory; required revision
+evidence may not be omitted. A single active provider is required to
+publish a revision change; another active provider requires independent
+whole-group resolution. Action completion never renews the health lease.
+A cancellation remains terminal even if the action's observed post-state
+changes; pending requests for the previous generation become stale.
+An overdue returned action faults even if the watchdog did not poll during
+its invocation. Inability to publish a changed post-state faults if the
+old generation remains active. Native receipts are still not proof.
+
+Narrow positive causal path: NativeOwner::pair_atomic_presentation accepts
+two observations only on the owner lane after the adapter has independently
+proven one native transition. The two reports must be an atomic identified
+live region without extra container label and a matching application
+notification, with matching scope/source/object/revision/causal identity,
+ordinary sensitivity, identical urgency and content consistency, and
+consecutive source sequences. Text and time are consistency checks, not
+proof. Rejected pairing returns both original envelopes for ordinary
+delivery. A successful pair consumes one queue slot, charges both retained
+payloads, and consumes both source sequences in publication and reduction
+order. The existing state-only live-region reducer updates the region;
+the application notification alone owns speech, urgency, history and
+user rules. No global text cache or time-based deduplication is introduced.
+Both input orders, repeated independent equal-text chess notifications,
+mismatched causal identities, region state update and muted rules have
+portable regression coverage. The proof producer must already have both
+reports; asynchronous cross-provider pairing and adapter-native
+attestation remain open. Legacy notification echo heuristics are not
+changed; reader-console native provenance is not yet qualified.
+
+Validation: 91 targeted runtime tests pass, zero failures, one ignored
+existing soak; strict targeted Clippy, formatting, OpenSpec 29/29,
+reconciliation and whitespace gates pass. Same pinned C0 extern artifacts
+as previous checkpoints; core/corpus source unchanged. GitHub public
+implementation branch published at previous checkpoint. CI run
+47204750838 against 839c3c4c: format/reference, Windows workspace tests and
+strict Clippy, Linux portable tests, Linux native workspace check and
+RustSec passed as observed during this work. macOS portable running and
+native workspace queued at last observation. OpenSpec run 47204757082
+passed. These runs are not evidence for this later commit; dispatch
+fresh CI on the new head. The shared CI Mac workspace check is not the
+separate macOS native pilot qualification or a physical acceptance test.
+No native hook, speech-owner files or other agent worktree modified.
+No acceptance checkbox closed.

@@ -291,6 +291,20 @@ pub fn log_panics() {
     }));
 }
 
+/// Reduce an independently owner-attested pair without dropping state effects.
+fn reduce_observation(
+    engine: &mut ScreenReaderEngine,
+    event: &AccessibilityEvent,
+    paired: Option<&crate::events::PairedRegion>,
+) -> Option<String> {
+    if let Some(pair) = paired {
+        // Both reducer effects execute. Only the app notification owns
+        // presentation, including history, user notification rules and urgency.
+        engine.handle_live_region_event(&pair.region);
+    }
+    engine.handle_accessibility_event(event)
+}
+
 /// Catch an unwind at a live processing boundary. Continuing with a partially
 /// updated engine is not a recovery strategy: disable interception before
 /// reporting the failure, and do not run further work on the faulted session.
@@ -805,11 +819,16 @@ pub async fn run(
                         received
                     }
                 };
-                let (event, scope, live_generation) = match received {
-                    Ok(Some(item)) => (Some(item.event), item.scope, item.live_generation),
+                let (event, scope, live_generation, paired_region) = match received {
+                    Ok(Some(item)) => (
+                        Some(item.event),
+                        item.scope,
+                        item.live_generation,
+                        item.paired_region,
+                    ),
                     Ok(None) => break,
                     // Quiet for a moment: speech JAWS defers until no event supersedes it.
-                    Err(_) => (None, None, None),
+                    Err(_) => (None, None, None, None),
                 };
                 if !source_document.accepts(scope) || !event_fault.live_is_current(live_generation)
                 {
@@ -967,7 +986,9 @@ pub async fn run(
                                 document_scope = scope;
                                 eng.handle_document_loaded(&title, buffer)
                             }
-                            (Some(event), None) => eng.handle_accessibility_event(event),
+                            (Some(event), None) => {
+                                reduce_observation(&mut eng, event, paired_region.as_deref())
+                            }
                             (None, None) => eng.on_idle(),
                         }
                     })
@@ -1146,6 +1167,229 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn proven_atomic_pairs_preserve_rules_and_independent_repeats(
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        use crate::events::{LiveContext, LiveEnvelope, ProviderHealth};
+        use okur_core::event::{LiveRegionEvent, Politeness};
+        use okur_core::semantic_contract::*;
+        use okur_core::speech::SpeechOutput;
+        use okur_core::ui::notifications::{NotificationRules, Rule, RuleType, SpeechAction};
+
+        struct Recording(Arc<Mutex<Vec<String>>>);
+        impl SpeechOutput for Recording {
+            fn speak(&mut self, text: &str, _: bool) {
+                if let Ok(mut history) = self.0.lock() {
+                    history.push(text.to_owned());
+                }
+            }
+            fn stop(&mut self) {}
+        }
+
+        let (sink, mut rx) = EventSink::bounded(8, || {});
+        let provider = ProviderInstanceId::FIRST;
+        let scope = Scope {
+            provider: Some(provider),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            focus: Some(FocusGeneration::FIRST),
+            ..Scope::session(SessionId::FIRST)
+        };
+        let target = ObjectRef {
+            scope: ObjectScope {
+                session: scope.session,
+                provider,
+                process: ProcessIncarnation::FIRST,
+                window: WindowIncarnation::FIRST,
+                root: None,
+                generation: ObjectGeneration::FIRST,
+            },
+            token: ObjectToken::FIRST,
+        };
+        let revision = RevisionRef {
+            object: target,
+            revision: Revision::FIRST,
+        };
+        let current = ScopeState {
+            scope,
+            object: Some(target),
+            revision: Some(revision),
+            text_revision: None,
+        };
+        let context = LiveContext {
+            resolved: current,
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable: Fact::Known(false),
+            health: ProviderHealth::Healthy,
+        };
+        let generation = sink.publish_live_contexts(0, &[context])?;
+        let source = SourceRef {
+            session: scope.session,
+            provider: Some(provider),
+            source: SourceId::FIRST,
+        };
+        sink.register_live_source(generation, source)?;
+        let broker = sink.native_broker();
+        let owner = broker.register_owner(provider)?;
+        let mut sequence = SourceSequence::FIRST;
+        let mut envelope = |event, causal| {
+            let timestamp = MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: sequence.get(),
+            };
+            let metadata = LiveMetadata {
+                schema: LIVE_VERSION,
+                source,
+                source_seq: sequence,
+                scope,
+                matching: ScopeMatch::ObjectRevision,
+                observed_at: timestamp,
+                enqueued_at: timestamp,
+                causal: Some(causal),
+                target: Some(target),
+                revision: Some(revision),
+                text_revision: None,
+                sensitivity: Sensitivity::Ordinary,
+            };
+            sequence = sequence.checked_next().ok_or(ErrorCode::Fault)?;
+            LiveEnvelope::new(metadata, event)
+        };
+        let text = "Knight f3";
+        let mut region = LiveRegionEvent::new(text, Politeness::Assertive);
+        region.atomic = true;
+        region.region_id = Some("synthetic-blindbase-notation".into());
+        let alert = AccessibilityEvent::AppNotification {
+            text: text.into(),
+            politeness: Politeness::Assertive,
+            app: Some("BlindBase synthetic".into()),
+        };
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let mut engine = ScreenReaderEngine::new(
+            okur_core::VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(
+                0,
+                okur_core::Role::Document,
+            ))),
+            Box::new(Recording(history.clone())),
+        );
+        let mut causal = CausalId::FIRST;
+        // Both orders, with the same content but distinct semantic transitions.
+        for reversed in [false, true] {
+            let events = if reversed {
+                (
+                    alert.clone(),
+                    AccessibilityEvent::LiveRegion(region.clone()),
+                )
+            } else {
+                (
+                    AccessibilityEvent::LiveRegion(region.clone()),
+                    alert.clone(),
+                )
+            };
+            let pair = owner
+                .pair_atomic_presentation(envelope(events.0, causal)?, envelope(events.1, causal)?)
+                .map_err(|_| ErrorCode::Fault)?;
+            assert!(matches!(
+                sink.send_live(pair, &current, None),
+                Admission::Accepted(_)
+            ));
+            let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+            assert!(item.paired_region.is_some());
+            assert_eq!(
+                reduce_observation(&mut engine, &item.event, item.paired_region.as_deref())
+                    .as_deref(),
+                Some(text)
+            );
+            causal = causal.checked_next().ok_or(ErrorCode::Fault)?;
+        }
+        assert_eq!(
+            history.lock().map_err(|_| ErrorCode::Fault)?.as_slice(),
+            &[text, text]
+        );
+        // A later non-atomic unchanged region must not repeat the text:
+        // both state-only region reductions were actually applied.
+        let mut unchanged = region.clone();
+        unchanged.atomic = false;
+        assert_eq!(engine.handle_live_region_event(&unchanged), None);
+
+        // Equal strings without explicit proven pairing remain independent.
+        for _ in 0..2 {
+            assert!(matches!(
+                sink.send_live(envelope(alert.clone(), causal)?, &current, None),
+                Admission::Accepted(_)
+            ));
+            let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+            assert!(item.paired_region.is_none());
+            assert_eq!(
+                reduce_observation(&mut engine, &item.event, None).as_deref(),
+                Some(text)
+            );
+            causal = causal.checked_next().ok_or(ErrorCode::Fault)?;
+        }
+        assert_eq!(history.lock().map_err(|_| ErrorCode::Fault)?.len(), 4);
+
+        // Mismatched causal anchors cannot be bundled and retain both payloads.
+        let wrong = causal.checked_next().ok_or(ErrorCode::Fault)?;
+        let originals = owner.pair_atomic_presentation(
+            envelope(alert.clone(), causal)?,
+            envelope(AccessibilityEvent::LiveRegion(region.clone()), wrong)?,
+        );
+        assert!(originals.is_err());
+        let (first, second) = *originals.err().ok_or(ErrorCode::Fault)?;
+        assert_eq!(first.metadata().causal, Some(causal));
+        assert_eq!(second.metadata().causal, Some(wrong));
+        // An adapter can offer both independently rather than dropping either.
+        for original in [first, second] {
+            assert!(matches!(
+                sink.send_live(original, &current, None),
+                Admission::Accepted(_)
+            ));
+            let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+            assert!(item.paired_region.is_none());
+        }
+        causal = wrong.checked_next().ok_or(ErrorCode::Fault)?;
+
+        // Notification rules apply to the canonical presentation; the live
+        // region cannot circumvent a user's mute rule.
+        engine.set_notification_rules(
+            NotificationRules {
+                enabled: true,
+                rules: vec![Rule {
+                    name: "synthetic mute".into(),
+                    kind: RuleType::Contains,
+                    text: text.into(),
+                    sender: None,
+                    speech: SpeechAction::Mute,
+                    braille: 0,
+                    hidden: false,
+                    shortened: String::new(),
+                    sound: String::new(),
+                    enabled: true,
+                }],
+            },
+            None,
+        );
+        let pair = owner
+            .pair_atomic_presentation(
+                envelope(alert, causal)?,
+                envelope(AccessibilityEvent::LiveRegion(region), causal)?,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        assert!(matches!(
+            sink.send_live(pair, &current, None),
+            Admission::Accepted(_)
+        ));
+        let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+        assert_eq!(
+            reduce_observation(&mut engine, &item.event, item.paired_region.as_deref()),
+            None
+        );
+        assert_eq!(history.lock().map_err(|_| ErrorCode::Fault)?.len(), 4);
+        drop(item);
+        assert_eq!(sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0, 0);
+        Ok(())
+    }
 
     #[derive(Clone, Default)]
     struct TestHook {

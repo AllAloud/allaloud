@@ -249,6 +249,47 @@ impl LiveState {
         self.expires_at = Some(deadline);
         Ok(changed)
     }
+    /// Owner-observed same-object revision transition after an action.
+    /// Never infer that another active provider's snapshot is still current.
+    /// Multi-provider changes require a separately resolved whole group.
+    pub(crate) fn publish_action_revision(
+        &mut self,
+        expected: u64,
+        before: LiveContext,
+        after: LiveContext,
+        now: Instant,
+    ) -> Result<bool, ErrorCode> {
+        if self.generation != expected
+            || !self.fresh(now)
+            || self.context(before.resolved.scope.provider) != Some(before)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        if after == before {
+            return Ok(false);
+        }
+        if self.active.len() != 1
+            || after.resolved.scope != before.resolved.scope
+            || before.resolved.object.is_none()
+            || after.resolved.object != before.resolved.object
+            || before.resolved.revision.is_some() && after.resolved.revision.is_none()
+            || before.resolved.text_revision.is_some() && after.resolved.text_revision.is_none()
+            || (LiveContext {
+                resolved: before.resolved,
+                ..after
+            }) != before
+            || regresses(before.resolved, after.resolved)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        // A result does not renew health authority: preserve the previous
+        // heartbeat deadline even when advancing the revision.
+        let expiry = self.expires_at;
+        let changed = self.publish(expected, &[after], now)?;
+        self.expires_at = expiry;
+        Ok(changed)
+    }
+
     pub(crate) fn register_source(
         &mut self,
         expected: u64,

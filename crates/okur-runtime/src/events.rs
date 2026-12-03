@@ -1,10 +1,10 @@
 //! A system's accessibility events: the focus, menus, text and values, as the engine takes them.
 
-use crate::event_budget::{event_bytes, QueueBudget, Reservation};
+use crate::event_budget::{event_bytes, MeasuredQueryFacts, QueueBudget, Reservation};
 use crate::live_state::LiveState;
 pub use crate::live_state::{LiveContext, LiveLease, ProviderHealth, HEALTH_LEASE};
 use crate::RuntimeError;
-use okur_core::event::AccessibilityEvent;
+use okur_core::event::{AccessibilityEvent, LiveRegionEvent, Politeness};
 use okur_core::semantic_contract::{
     Admission, ErrorCode, LiveMetadata, ProviderInstanceId, Scope, ScopeMatch, ScopeState,
     Sensitivity, Sequence, ShedReason, SourceRef, SourceSequence,
@@ -157,6 +157,22 @@ enum EventSender {
 pub struct LiveEnvelope {
     metadata: LiveMetadata,
     event: AccessibilityEvent,
+    paired_region: Option<Box<PairedRegion>>,
+}
+
+/// A native-owner attested atomic presentation. It keeps both semantic
+/// effects, with the application's notification owning presentation/rules.
+pub(crate) struct PairedRegion {
+    first: LiveMetadata,
+    pub(crate) region: LiveRegionEvent,
+}
+
+impl PairedRegion {
+    fn bytes(&self) -> Option<usize> {
+        self.region
+            .retained_bytes()?
+            .checked_add(std::mem::size_of::<LiveMetadata>() + 64)
+    }
 }
 
 impl LiveEnvelope {
@@ -171,7 +187,107 @@ impl LiveEnvelope {
         {
             return Err(ErrorCode::Protected);
         }
-        Ok(Self { metadata, event })
+        Ok(Self {
+            metadata,
+            event,
+            paired_region: None,
+        })
+    }
+
+    /// Called ONLY after the native owner has independently established
+    /// that these two observations are reports of one actual transition.
+    /// Equal strings and a causal ID alone are not authority. Both original
+    /// observations are returned on a failed consistency check.
+    pub(crate) fn owner_attested_pair(
+        first: Self,
+        second: Self,
+    ) -> Result<Self, Box<(Self, Self)>> {
+        let (first, second) = if first.metadata.source_seq.get() < second.metadata.source_seq.get()
+        {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let a = first.metadata;
+        let b = second.metadata;
+        let same_anchor = a
+            == (LiveMetadata {
+                source_seq: a.source_seq,
+                observed_at: a.observed_at,
+                enqueued_at: a.enqueued_at,
+                ..b
+            });
+        let eligible = |live: &LiveRegionEvent, text: &str, politeness: Politeness| {
+            live.atomic
+                && live.region_id.as_ref().is_some_and(|id| !id.is_empty())
+                && live.container_name.is_none()
+                && live.politeness == politeness
+                && politeness != Politeness::Off
+                && !text.trim().is_empty()
+                && live.text == text
+        };
+        if first.paired_region.is_some()
+            || second.paired_region.is_some()
+            || !same_anchor
+            || a.causal.is_none()
+            || a.target.is_none()
+            || a.revision.is_none()
+            || a.sensitivity != Sensitivity::Ordinary
+            || a.source_seq.checked_next() != Some(b.source_seq)
+            || a.observed_at.clock != b.observed_at.clock
+            || a.enqueued_at.clock != b.enqueued_at.clock
+            || !a.enqueued_at.at_or_after(a.observed_at)
+            || !b.enqueued_at.at_or_after(b.observed_at)
+            || !match (&first.event, &second.event) {
+                (
+                    AccessibilityEvent::LiveRegion(live),
+                    AccessibilityEvent::AppNotification {
+                        text, politeness, ..
+                    },
+                )
+                | (
+                    AccessibilityEvent::AppNotification {
+                        text, politeness, ..
+                    },
+                    AccessibilityEvent::LiveRegion(live),
+                ) => eligible(live, text, *politeness),
+                _ => false,
+            }
+        {
+            return Err(Box::new((first, second)));
+        }
+        let (mut region, event) = match (first.event, second.event) {
+            (
+                AccessibilityEvent::LiveRegion(region),
+                event @ AccessibilityEvent::AppNotification { .. },
+            )
+            | (
+                event @ AccessibilityEvent::AppNotification { .. },
+                AccessibilityEvent::LiveRegion(region),
+            ) => (region, event),
+            // Eligibility above checks these exact variants before moving.
+            (event_a, event_b) => {
+                return Err(Box::new((
+                    Self {
+                        metadata: a,
+                        event: event_a,
+                        paired_region: None,
+                    },
+                    Self {
+                        metadata: b,
+                        event: event_b,
+                        paired_region: None,
+                    },
+                )))
+            }
+        };
+        // Off is the existing state-only region path, not a replay change.
+        region.politeness = Politeness::Off;
+        Ok(Self {
+            metadata: b,
+            event,
+            paired_region: Some(Box::new(PairedRegion { first: a, region })),
+        })
     }
 
     pub fn metadata(&self) -> &LiveMetadata {
@@ -220,6 +336,7 @@ pub(crate) struct QueuedEvent {
     queued_at: std::time::Instant,
     pub(crate) live_metadata: Option<LiveMetadata>,
     pub(crate) live_generation: Option<u64>,
+    pub(crate) paired_region: Option<Box<PairedRegion>>,
     _reservation: Reservation,
     mouse: Option<MouseCell>,
 }
@@ -261,8 +378,14 @@ impl EventReceiver {
                                                 metadata,
                                                 &item.event,
                                                 &context.resolved,
-                                            ) && state.source(metadata.source).is_some_and(
-                                                |order| order.reduce(metadata.source_seq),
+                                            ) && item.paired_region.as_ref().is_none_or(|pair| {
+                                                pair.first.validate(&context.resolved).is_ok()
+                                            }) && state.source(metadata.source).is_some_and(
+                                                |order| {
+                                                    item.paired_region.as_ref().is_none_or(|pair| {
+                                                        order.reduce(pair.first.source_seq)
+                                                    }) && order.reduce(metadata.source_seq)
+                                                },
                                             )
                                         })
                                 })
@@ -383,7 +506,7 @@ impl EventSink {
         } else {
             None
         };
-        self.admit(event, scope, None, None, bytes)
+        self.admit(event, scope, None, None, bytes, None)
     }
 
     pub fn native_broker(&self) -> crate::native_requests::NativeBroker {
@@ -425,6 +548,32 @@ impl EventSink {
             return Err(ErrorCode::Stale);
         }
         Ok(permit)
+    }
+
+    /// Complete an owner action under the lifecycle write fence. Only
+    /// portable effect validation and ledger publication may run here.
+    pub(crate) fn fence_action_result<T>(
+        &self,
+        generation: u64,
+        before: LiveContext,
+        after: LiveContext,
+        commit: impl FnOnce(&ScopeState, u64) -> T,
+    ) -> Result<T, ErrorCode> {
+        let mut state = self.live.try_write().map_err(|_| ErrorCode::Busy)?;
+        if self.is_closed() {
+            return Err(ErrorCode::Stale);
+        }
+        let changed =
+            state.publish_action_revision(generation, before, after, std::time::Instant::now())?;
+        if changed && self.document.try_advance().is_none() {
+            drop(state);
+            self.fault("document epoch exhausted");
+            return Err(ErrorCode::Fault);
+        }
+        if self.is_closed() || !state.fresh(std::time::Instant::now()) {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(commit(&after.resolved, state.generation))
     }
 
     /// Read a lifecycle ticket before independently resolving foreground state.
@@ -620,7 +769,13 @@ impl EventSink {
         {
             return Admission::Stale;
         }
-        let bytes = event_bytes(&envelope.event, std::mem::size_of::<QueuedEvent>());
+        let bytes =
+            event_bytes(&envelope.event, std::mem::size_of::<QueuedEvent>()).and_then(|bytes| {
+                match envelope.paired_region.as_ref() {
+                    Some(pair) => bytes.checked_add(pair.bytes()?),
+                    None => Some(bytes),
+                }
+            });
         let Ok(state) = self.live.try_read() else {
             if matches!(&envelope.event, AccessibilityEvent::MouseMoved { .. }) {
                 return Admission::Shed(ShedReason::ReplaceableObservation);
@@ -636,6 +791,10 @@ impl EventSink {
                         || context.sensitivity != envelope.metadata.sensitivity
                 })
             || !validates_observation(envelope.metadata, &envelope.event, current)
+            || envelope
+                .paired_region
+                .as_ref()
+                .is_some_and(|pair| pair.first.validate(current).is_err())
             || !self.document.accepts(legacy_document_epoch)
         {
             return Admission::Stale;
@@ -651,7 +810,12 @@ impl EventSink {
             self.fault("concurrent critical source publication");
             return Admission::FullFault;
         };
-        if !order.offer(envelope.metadata.source_seq) {
+        if envelope
+            .paired_region
+            .as_ref()
+            .is_some_and(|pair| !order.offer(pair.first.source_seq))
+            || !order.offer(envelope.metadata.source_seq)
+        {
             return Admission::Stale;
         }
         let generation = state.generation;
@@ -665,6 +829,7 @@ impl EventSink {
             Some(envelope.metadata),
             Some(generation),
             bytes,
+            envelope.paired_region,
         )
     }
 
@@ -675,6 +840,7 @@ impl EventSink {
         live_metadata: Option<LiveMetadata>,
         live_generation: Option<u64>,
         bytes: Option<usize>,
+        paired_region: Option<Box<PairedRegion>>,
     ) -> Admission {
         if self.is_closed() {
             return Admission::Closed;
@@ -826,6 +992,7 @@ impl EventSink {
                     queued_at: std::time::Instant::now(),
                     live_metadata,
                     live_generation,
+                    paired_region,
                     _reservation: reservation,
                     mouse,
                 });

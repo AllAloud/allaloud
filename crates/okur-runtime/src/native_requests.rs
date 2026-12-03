@@ -1,7 +1,7 @@
 //! Bounded shared request ledger. Native calls remain synchronous on the
 //! registered native owner thread; the ledger never holds a lock across them.
 pub use crate::event_budget::MeasuredQueryFacts;
-use crate::events::{EventSink, LiveContext};
+use crate::events::{EventSink, LiveContext, LiveEnvelope};
 use okur_core::semantic_contract::*;
 use std::{
     marker::PhantomData,
@@ -401,6 +401,26 @@ pub struct NativeOwner {
     _local: PhantomData<Rc<()>>,
 }
 impl NativeOwner {
+    /// Opt-in adapter path for an independently proven pair of reports of
+    /// the same native atomic transition. Call on the actual owner, only
+    /// when native evidence (not matching text/timestamps) establishes it.
+    /// No asynchronous pairing or cross-provider identity is inferred.
+    /// On failure both original observations remain available for delivery.
+    pub fn pair_atomic_presentation(
+        &self,
+        first: LiveEnvelope,
+        second: LiveEnvelope,
+    ) -> Result<LiveEnvelope, Box<(LiveEnvelope, LiveEnvelope)>> {
+        if self.thread != thread::current().id()
+            || first.metadata().source.provider != Some(self.provider)
+            || second.metadata().source.provider != Some(self.provider)
+            || self.broker.sink.live_lease(self.provider).is_none()
+        {
+            return Err(Box::new((first, second)));
+        }
+        LiveEnvelope::owner_attested_pair(first, second)
+    }
+
     fn claim(
         &self,
         id: RequestId,
@@ -549,23 +569,11 @@ impl NativeOwner {
             }
         };
         let (after, _receipt, evidence) = invoke(&dispatch);
+        // The owner may have independently observed a legitimate new revision.
+        // Do not preemptively reconcile this request against its own transition.
+        let terminal = flight.finish_action(current, after, dispatch, evidence);
         self.broker.reconcile();
-        let outcome = if self
-            .broker
-            .sink
-            .live_lease(self.provider)
-            .is_some_and(|lease| lease.generation == flight.generation && lease.context == after)
-        {
-            dispatch.finish(&after.resolved, self.broker.now(), evidence)
-        } else {
-            ActionOutcome::OutcomeUnknown(ErrorCode::Stale)
-        };
-        let terminal = match outcome {
-            ActionOutcome::Observed(evidence) => RequestTerminal::ActionObserved(evidence),
-            ActionOutcome::OutcomeUnknown(code) => RequestTerminal::OutcomeUnknown(code),
-            _ => RequestTerminal::OutcomeUnknown(ErrorCode::OutcomeUnknown),
-        };
-        Ok(flight.finish(terminal))
+        Ok(terminal)
     }
 }
 impl Drop for NativeOwner {
@@ -586,6 +594,76 @@ struct Running<'a> {
     generation: u64,
 }
 impl Running<'_> {
+    fn finish_action(
+        &self,
+        before: LiveContext,
+        after: LiveContext,
+        dispatch: ActionDispatch,
+        evidence: Option<EffectEvidence>,
+    ) -> RequestTerminal {
+        let broker = &self.owner.broker;
+        let Ok(mut ledger) = broker.registry.ledger.lock() else {
+            return RequestTerminal::OutcomeUnknown(ErrorCode::Fault);
+        };
+        let Ok(lane) = ledger.lane(self.owner.provider) else {
+            return RequestTerminal::OutcomeUnknown(ErrorCode::ProviderLost);
+        };
+        let Ok(entry) = find(lane, self.id) else {
+            return RequestTerminal::OutcomeUnknown(ErrorCode::Stale);
+        };
+        let mut overdue = !broker.now().before(entry.meta.deadline);
+        if overdue {
+            cancel_entry(entry, ErrorCode::Deadline);
+        }
+        // Even cancelled native effects may have changed actual state. Retire
+        // the old revision when the independently resolved snapshot permits it,
+        // but never replace a terminal cancellation with reported success.
+        let result = broker.sink.fence_action_result(
+            self.generation,
+            before,
+            after,
+            |resolved, generation| {
+                entry.generation = generation;
+                let now = broker.now();
+                if !now.before(entry.meta.deadline) {
+                    overdue = true;
+                    cancel_entry(entry, ErrorCode::Deadline);
+                }
+                let outcome = dispatch.finish(resolved, now, evidence);
+                let terminal = match outcome {
+                    ActionOutcome::Observed(evidence) => RequestTerminal::ActionObserved(evidence),
+                    ActionOutcome::OutcomeUnknown(code) => RequestTerminal::OutcomeUnknown(code),
+                    _ => RequestTerminal::OutcomeUnknown(ErrorCode::OutcomeUnknown),
+                };
+                *entry.terminal.get_or_insert(terminal)
+            },
+        );
+        let terminal = match result {
+            Ok(terminal) => terminal,
+            Err(code) => *entry
+                .terminal
+                .get_or_insert(RequestTerminal::OutcomeUnknown(code)),
+        };
+        entry.running = false;
+        lane.entries
+            .retain(|entry| entry.running || !entry.consumed);
+        drop(ledger);
+        // A changed post-state that could not be published must not leave old
+        // authority armed. If another publication already won, leave it alone.
+        if overdue {
+            broker.sink.fault("native action deadline exceeded");
+        } else if result.is_err()
+            && before != after
+            && broker
+                .sink
+                .live_generation()
+                .is_none_or(|generation| generation == self.generation)
+        {
+            broker.sink.fault("unresolved native action post-state");
+        }
+        terminal
+    }
+
     fn finish(&self, terminal: RequestTerminal) -> RequestTerminal {
         let Ok(mut ledger) = self.owner.broker.registry.ledger.lock() else {
             return RequestTerminal::OutcomeUnknown(ErrorCode::Fault);
@@ -1024,6 +1102,172 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(broker.outstanding(provider)?, 0);
         assert_eq!(broker.reserved_bytes(provider)?, 0);
+        Ok(())
+    }
+    fn editable_context() -> LiveContext {
+        let mut current = context();
+        let object = ObjectRef {
+            scope: ObjectScope {
+                session: SessionId::FIRST,
+                provider: ProviderInstanceId::FIRST,
+                process: ProcessIncarnation::FIRST,
+                window: WindowIncarnation::FIRST,
+                root: None,
+                generation: ObjectGeneration::FIRST,
+            },
+            token: ObjectToken::FIRST,
+        };
+        current.resolved.object = Some(object);
+        current.resolved.revision = Some(RevisionRef {
+            object,
+            revision: Revision::FIRST,
+        });
+        current.resolved.text_revision = Some(TextRevisionRef {
+            object,
+            revision: TextRevision::FIRST,
+        });
+        current.editable = Fact::Known(true);
+        current
+    }
+
+    #[test]
+    fn action_revision_advance_preserves_effect_and_retires_old_queries() -> Result<(), ErrorCode> {
+        for cancelled in [false, true] {
+            let (sink, _receiver) = EventSink::bounded(8, || {});
+            let before = editable_context();
+            let generation = sink.publish_live_contexts(0, &[before])?;
+            let broker = sink.native_broker();
+            let provider = ProviderInstanceId::FIRST;
+            let owner = broker.register_owner(provider)?;
+            let id = RequestId::FIRST;
+            let next_id = id.checked_next().ok_or(ErrorCode::Fault)?;
+            let target = before.resolved.object.ok_or(ErrorCode::Fault)?;
+            let mut request = meta(&broker, before, id)?;
+            request.capability = Capability::Edit;
+            request.target = RequestTarget::Object(target);
+            request.required_match = ScopeMatch::TextRevision;
+            request.revision = before.resolved.revision;
+            request.text_revision = before.resolved.text_revision;
+            broker.submit(request, NativeOperation::TextAction)?;
+            broker.submit(meta(&broker, before, next_id)?, NativeOperation::Query)?;
+            let mut after = before;
+            after.resolved.revision = Some(RevisionRef {
+                object: target,
+                revision: Revision::FIRST.checked_next().ok_or(ErrorCode::Fault)?,
+            });
+            after.resolved.text_revision = Some(TextRevisionRef {
+                object: target,
+                revision: TextRevision::FIRST.checked_next().ok_or(ErrorCode::Fault)?,
+            });
+            let result = owner.action(
+                id,
+                NativeOperation::TextAction,
+                before,
+                CapabilityState::Supported,
+                ActionAuthorization::Ordinary,
+                |_| {
+                    if cancelled {
+                        assert_eq!(broker.cancel(provider, id), Ok(()));
+                    }
+                    (
+                        after,
+                        NativeReceipt::ReportedSuccess,
+                        Some(EffectEvidence {
+                            request: id,
+                            target,
+                            observed_at: broker.now(),
+                            revision: after.resolved.revision,
+                            text_revision: after.resolved.text_revision,
+                        }),
+                    )
+                },
+            )?;
+            if cancelled {
+                assert_eq!(
+                    result,
+                    RequestTerminal::OutcomeUnknown(ErrorCode::Cancelled)
+                );
+            } else {
+                assert!(matches!(result, RequestTerminal::ActionObserved(_)));
+            }
+            let lease = sink.live_lease(provider).ok_or(ErrorCode::Fault)?;
+            assert_eq!(lease.context, after);
+            assert_eq!(lease.generation, generation + 1);
+            assert_eq!(
+                broker.take_terminal(provider, next_id)?,
+                Some(RequestTerminal::Rejected(ErrorCode::Stale))
+            );
+            assert_eq!(broker.take_terminal(provider, id)?, Some(result));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn action_revision_cannot_publish_foreign_focus() -> Result<(), ErrorCode> {
+        let (sink, _receiver) = EventSink::bounded(8, || {});
+        let before = editable_context();
+        let generation = sink.publish_live_contexts(0, &[before])?;
+        let mut after = before;
+        after.resolved.scope.focus = FocusGeneration::FIRST.checked_next();
+        assert_eq!(
+            sink.fence_action_result(generation, before, after, |_, _| ()),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            sink.live_lease(ProviderInstanceId::FIRST)
+                .ok_or(ErrorCode::Fault)?
+                .context,
+            before
+        );
+        Ok(())
+    }
+    #[test]
+    fn late_action_return_without_watchdog_poll_cannot_report_success() -> Result<(), ErrorCode> {
+        let (sink, _receiver) = EventSink::bounded(8, || {});
+        let before = editable_context();
+        sink.publish_live_contexts(0, &[before])?;
+        let broker = sink.native_broker();
+        let provider = ProviderInstanceId::FIRST;
+        let owner = broker.register_owner(provider)?;
+        let id = RequestId::FIRST;
+        let target = before.resolved.object.ok_or(ErrorCode::Fault)?;
+        let mut request = meta(&broker, before, id)?;
+        request.capability = Capability::Edit;
+        request.target = RequestTarget::Object(target);
+        request.required_match = ScopeMatch::TextRevision;
+        request.revision = before.resolved.revision;
+        request.text_revision = before.resolved.text_revision;
+        request.deadline = broker
+            .deadline_after(Duration::from_millis(35))
+            .ok_or(ErrorCode::Fault)?;
+        broker.submit(request, NativeOperation::TextAction)?;
+        let terminal = owner.action(
+            id,
+            NativeOperation::TextAction,
+            before,
+            CapabilityState::Supported,
+            ActionAuthorization::Ordinary,
+            |_| {
+                thread::sleep(Duration::from_millis(45));
+                (
+                    before,
+                    NativeReceipt::ReportedSuccess,
+                    Some(EffectEvidence {
+                        request: id,
+                        target,
+                        observed_at: broker.now(),
+                        revision: before.resolved.revision,
+                        text_revision: before.resolved.text_revision,
+                    }),
+                )
+            },
+        )?;
+        assert_eq!(
+            terminal,
+            RequestTerminal::OutcomeUnknown(ErrorCode::Deadline)
+        );
+        assert!(sink.is_closed());
+        assert_eq!(broker.take_terminal(provider, id)?, Some(terminal));
         Ok(())
     }
 }
