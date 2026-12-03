@@ -123,6 +123,15 @@ pub trait SynthesizerFactory: Send + Sync {
     /// A synthesizer of `kind`; `Auto` is the system's first that starts.
     fn make(&self, kind: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError>;
 
+    /// Optional discovery without starting the active playback engine. Called
+    /// only from a separate catalog worker, after an explicit UI request.
+    fn supports_voice_catalog(&self) -> bool {
+        false
+    }
+    fn voice_catalog(&self, _kind: Synthesizer) -> Option<Vec<VoiceInfo>> {
+        None
+    }
+
     /// Alternate provider after a failed restart. Platforms may choose a
     /// different backend; the default is the platform's automatic choice.
     fn recover(&self, _failed: &str) -> Result<Box<dyn TtsEngine>, TtsError> {

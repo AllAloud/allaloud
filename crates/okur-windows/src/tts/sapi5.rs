@@ -31,6 +31,75 @@ unsafe impl Send for Sapi5Engine {}
 unsafe impl Sync for Sapi5Engine {}
 
 impl Sapi5Engine {
+    /// Diagnostic only: render one explicitly selected installed voice through
+    /// the same SAPI driver as live speech, without requiring an audio endpoint.
+    /// Run in a disposable lab process with an external process deadline.
+    pub fn render_sample(
+        voice_id: &str,
+        text: &str,
+        path: &std::path::Path,
+    ) -> Result<(), TtsError> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Media::Audio::WAVEFORMATEX;
+        use windows::Win32::Media::Speech::{ISpStream, SpStream, SPFM_CREATE_ALWAYS};
+        let error =
+            |e: windows::core::Error| TtsError::SynthesisFailed(format!("SAPI sample: {e}"));
+        if path.exists() {
+            return Err(TtsError::SynthesisFailed(
+                "sample output already exists".into(),
+            ));
+        }
+        let _apartment = crate::com::Mta::enter().map_err(error)?;
+        let mut engine = Self::new()?;
+        engine.set_voice(voice_id)?;
+        let filename: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SPDFID_WaveFormatEx, defined in the Windows SDK's sapi.h.
+        let wave_id = windows::core::GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
+        let wave = WAVEFORMATEX {
+            wFormatTag: 1,
+            nChannels: 1,
+            nSamplesPerSec: 24_000,
+            nAvgBytesPerSec: 48_000,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        // SAFETY: valid COM apartment, initialized wave format and GUID, and
+        // null-terminated filename. The stream stays alive through rendering.
+        unsafe {
+            let stream: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_ALL).map_err(error)?;
+            stream
+                .BindToFile(
+                    PCWSTR(filename.as_ptr()),
+                    SPFM_CREATE_ALWAYS,
+                    Some(&wave_id),
+                    Some(&wave),
+                    0,
+                )
+                .map_err(error)?;
+            let rendered = (|| {
+                engine.voice.SetOutput(&stream, false).map_err(error)?;
+                engine.speak(text, true)?;
+                engine.wait_until_done(30_000)?;
+                if engine.is_speaking() {
+                    let _ = engine.stop();
+                    return Err(TtsError::SynthesisFailed(
+                        "sample synthesis did not finish".into(),
+                    ));
+                }
+                Ok(())
+            })();
+            // Drop the voice before closing its output stream.
+            drop(engine);
+            let closed = stream.Close().map_err(error);
+            rendered.and(closed)
+        }
+    }
+
     /// Creates and initializes a new Windows SAPI 5 voice instance.
     pub fn new() -> Result<Self, TtsError> {
         unsafe {
@@ -294,6 +363,22 @@ impl TtsEngine for Sapi5Engine {
     }
 }
 
+/// Discover registered tokens without selecting or synthesizing a voice.
+pub(super) fn installed_voices() -> Option<Vec<VoiceInfo>> {
+    let _apartment = crate::com::Mta::enter().ok()?;
+    Some(
+        voice_tokens()
+            .into_iter()
+            .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
+            .map(|(id, name, _)| VoiceInfo {
+                id,
+                name,
+                language: None,
+            })
+            .collect(),
+    )
+}
+
 /// SAPI's voice tokens: id, description and the token, in SAPI's order.
 fn voice_tokens() -> Vec<(
     String,
@@ -317,7 +402,7 @@ fn voice_tokens() -> Vec<(
         let Ok(tokens) = category.EnumTokens(PCWSTR::null(), PCWSTR::null()) else {
             return voices;
         };
-        loop {
+        for _ in 0..4096 {
             let mut token: [Option<ISpObjectToken>; 1] = [None];
             let mut fetched = 0u32;
             if tokens
