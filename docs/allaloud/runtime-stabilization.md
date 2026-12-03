@@ -410,3 +410,74 @@ real password and input-transition privacy tests; actual speech fallback
 and audio-onset measurements; controlled load/soak and advisory audit;
 target-scoped side effects, manual JAWS coexistence and Office. Main and
 reference evidence unchanged; no archive or release claim.
+
+## Seventh batch: first fully green native laboratory, core scope and assurance
+
+The combined integration checkpoint 0bd7b777 passed **38/38 jobs** in native
+run 47004629774, including x64 and ARM64 compilation, workspace tests, replay,
+portable packages, speech synthesis, desktop reader/controls/applications/
+recovery, Chrome and Edge modes and landmarks, Electron, Tauri, and
+performance laboratory. The Tauri embedded render fix and foreground
+recovery were included; later OneCore supervision was not. This validates
+that exact combined checkpoint, not the latest stabilization tip.
+
+Native performance artifacts from that run (30/30 paced alternating
+native button focus transitions on each architecture; no repair-interrupted
+samples or duplicate matching speech-log entries):
+
+| Metric | x64 | ARM64 |
+|---|---:|---:|
+| Fixture focus callback to matching speech log p50 / p95 / p99, ms | 46 / 59 / 63 | 54 / 58 / 81 |
+| Harness invocation to matching speech log p50 / p95 / p99, ms | 65 / 83 / 83 | 71 / 78 / 102 |
+| Peak sampled working set, bytes | 28798976 | 38518784 |
+| Average sampled CPU, percent of one core | 9.22 | 11.40 |
+| Launch to hook observed, ms | 652 | 3623 |
+
+These timings are not audible onset, a controlled before/after speedup,
+continuous CPU utilization, or complete process RSS profiles. Startup
+on the hosted ARM64 runner remains variable. Storm and large-document
+suites passed separately.
+
+63ee845f records first successful WASAPI buffer submission and advances
+the busy deadline only when native playback makes progress; a long valid
+utterance does not itself imply a stalled device. 89c6b2b2 synchronizes
+source epochs at the live core boundary and invalidates already deferred
+page refreshes and rebuild generations when the source changes. It
+retains the held buffer for ordinary focus return. It does not make
+arbitrary native provider calls interruptible or fully bind every action
+to a document. Added a regression covering queued refresh and stale
+rebuild rejection. Fixed native test-module ordering after strict
+Clippy caught it; no lint exemptions.
+
+RustSec cargo-audit v0.23.0, release archive SHA-256
+b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59,
+database commit 95ffa3a6ea9f8b8b614bc6c85eff2937f9cc758b, 279 locked
+dependencies scanned. Initial report: 0 vulnerability entries, two
+soundness warnings and three unmaintained warnings. Updated only
+rustix 1.1.5 -> 1.1.6 (RUSTSEC-2026-0486) and tokio 1.53.2 -> 1.53.3
+(RUSTSEC-2026-0386). Repeat report: zero vulnerabilities and no
+remaining soundness warning; three unmaintained Linux D-Bus transitive
+dependencies (zvariant, zvariant_derive, zbus_names; RUSTSEC-2026-0370,
+0372, 0371) remain. No patched versions listed for those warnings.
+Linux adapter work must track replacement/upstream resolution; no
+advisory suppressions. The CI advisory gate denies unsound warnings and
+vulnerability findings, reports maintenance warnings, and checks the
+audit binary digest before execution.
+
+90f01f26 adds a deterministic 1,000-round mixed ingress test: each
+round attempts 320 mouse events, preserves sixteen exact ordered focus
+events, rejects an old scoped page and delivers the current page. Fixed
+histogram reports upper-bound p50/p95/p99 queue-wait latency, no
+per-event accumulation. A separately invoked 30-minute test repeats
+the same load at 20 ms pacing; CI captures elapsed time and process
+peak RSS via time -v. This is synthetic ingress, not full application
+or audible performance. d54f7c4b puts assurance in the registered CI
+workflow (a standalone workflow on a non-default branch cannot be
+dispatched yet); CI 47006528845 launched with soak=true. Results pending.
+
+Remaining acceptance: repeat native build and live lab on latest combined
+source including nested speech health, core epoch checks and updated
+lockfile; manual Windows/Office and JAWS coexistence, real protected-field
+transition privacy, deliberate speech provider loss, extended stress,
+and tighter target identity for queued native side effects. Do not
+archive the change or merge main merely on the earlier green run.
