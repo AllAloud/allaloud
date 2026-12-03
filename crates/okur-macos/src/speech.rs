@@ -3,7 +3,7 @@ use crate::speech_queue::{Message, Queue, Utterance};
 use okur_core::settings::Synthesizer;
 use okur_runtime::host::{ExitReason, ExitSender};
 use okur_runtime::{NoSpeechEngine, SynthesizerFactory, TtsEngine, TtsError, VoiceInfo};
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc, Mutex,
@@ -16,6 +16,8 @@ extern "C" {
         handle: *mut c_void,
         bytes: *const u8,
         len: usize,
+        voice: *const u8,
+        voice_len: usize,
         rate: i32,
         volume: u16,
         pitch: i32,
@@ -27,6 +29,10 @@ extern "C" {
     fn aa_speech_status(handle: *mut c_void) -> i32;
     fn aa_speech_take_mark(handle: *mut c_void, out: *mut u64) -> bool;
     fn aa_speech_free(handle: *mut c_void);
+    fn aa_speech_voices(
+        context: *mut c_void,
+        callback: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, *const c_char),
+    ) -> bool;
 }
 
 enum Backend {
@@ -49,6 +55,8 @@ impl Backend {
                     *handle,
                     utterance.text.as_ptr(),
                     utterance.text.len(),
+                    utterance.voice.as_deref().unwrap_or_default().as_ptr(),
+                    utterance.voice.as_deref().unwrap_or_default().len(),
                     utterance.rate,
                     utterance.volume,
                     utterance.pitch,
@@ -91,6 +99,53 @@ impl Drop for Backend {
     }
 }
 
+// The existing exception-contained Objective-C bridge enumerates the public
+// AVSpeech voice catalog for both backends. The synchronous callback copies
+// metadata only; no Objective-C object or borrowed string escapes the call.
+fn installed_voices() -> Vec<VoiceInfo> {
+    unsafe extern "C" fn append(
+        context: *mut c_void,
+        id: *const c_char,
+        name: *const c_char,
+        language: *const c_char,
+    ) {
+        if context.is_null() || id.is_null() || name.is_null() || language.is_null() {
+            return;
+        }
+        // SAFETY: aa_speech_voices invokes synchronously with live UTF-8 strings
+        // and the exclusive Vec pointer supplied by this function.
+        let voices = unsafe { &mut *context.cast::<Vec<VoiceInfo>>() };
+        let (Ok(id), Ok(name), Ok(language)) = (
+            unsafe { CStr::from_ptr(id) }.to_str(),
+            unsafe { CStr::from_ptr(name) }.to_str(),
+            unsafe { CStr::from_ptr(language) }.to_str(),
+        ) else {
+            return;
+        };
+        if !id.is_empty() && !voices.iter().any(|v| v.id == id) {
+            voices.push(VoiceInfo {
+                id: id.into(),
+                name: name.into(),
+                language: Some(language.into()),
+            });
+        }
+    }
+    let mut voices = Vec::new();
+    if !unsafe { aa_speech_voices((&mut voices as *mut Vec<VoiceInfo>).cast(), append) } {
+        voices.clear();
+    }
+    voices.sort_by(|a, b| a.id.cmp(&b.id));
+    voices.insert(
+        0,
+        VoiceInfo {
+            id: "system-default".into(),
+            name: "System default".into(),
+            language: None,
+        },
+    );
+    voices
+}
+
 struct NativeSpeech {
     queue: Arc<Mutex<Queue>>,
     busy: Arc<AtomicBool>,
@@ -98,6 +153,7 @@ struct NativeSpeech {
     reached: Arc<Mutex<Option<u64>>>,
     rate: i32,
     volume: u16,
+    voice: Option<String>,
 }
 
 impl NativeSpeech {
@@ -224,6 +280,7 @@ impl NativeSpeech {
             reached,
             rate: 0,
             volume: 100,
+            voice: None,
         })
     }
     fn utterance(
@@ -235,6 +292,7 @@ impl NativeSpeech {
     ) -> Result<(), TtsError> {
         self.send(Message::Speak(Utterance {
             text: text.replace(['\u{001d}', '\u{001e}'], ""),
+            voice: self.voice.clone(),
             rate: self.rate,
             volume: self.volume,
             pitch: pitch.clamp(-10, 10),
@@ -322,18 +380,17 @@ impl TtsEngine for NativeSpeech {
                 .is_ok_and(|queue| !queue.is_empty() || self.busy.load(Ordering::Acquire))
     }
     fn get_voices(&self) -> Vec<VoiceInfo> {
-        vec![VoiceInfo {
-            id: "system-default".into(),
-            name: "System default".into(),
-            language: None,
-        }]
+        installed_voices()
     }
     fn set_voice(&mut self, voice: &str) -> Result<(), TtsError> {
         if voice == "system-default" {
-            Ok(())
+            self.voice = None;
+        } else if installed_voices().iter().any(|v| v.id == voice) {
+            self.voice = Some(voice.into());
         } else {
-            Err(TtsError::VoiceNotFound(voice.into()))
+            return Err(TtsError::VoiceNotFound(voice.into()));
         }
+        Ok(())
     }
     fn default_voice(&self) -> Option<String> {
         Some("system-default".into())

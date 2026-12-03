@@ -2,7 +2,7 @@ name: macOS native foundation (ARM64)
 
 on:
   push:
-    branches: ['openspec/implement-macos-native-foundation']
+    branches: ['openspec/implement-macos-native-foundation', 'openspec/advance-macos-native-pilot']
   pull_request:
     paths:
       - 'crates/**'
@@ -55,6 +55,7 @@ jobs:
       - name: Noninteractive executable smoke
         run: |
           mkdir -p diagnostics
+          { git rev-parse HEAD; sw_vers; uname -m; xcodebuild -version; rustc -vV; } > diagnostics/build-environment.txt
           target/release/okur --help
           target/release/okur voices --engine no-speech
           target/release/okur voices --engine auto

@@ -55,7 +55,7 @@ static void *aa_speech_new_main(void) {
         } @catch (NSException *exception) { (void)exception; return NULL; }
     }
 }
-static bool aa_speech_say_main(void *handle, const uint8_t *bytes, size_t len, int32_t rate,
+static bool aa_speech_say_main(void *handle, const uint8_t *bytes, size_t len, const uint8_t *voice, size_t voice_len, int32_t rate,
                    uint16_t volume, int32_t pitch, bool interrupt, bool has_mark, uint64_t mark) {
     @autoreleasepool {
         @try {
@@ -76,6 +76,13 @@ static bool aa_speech_say_main(void *handle, const uint8_t *bytes, size_t len, i
                 return true;
             }
             AVSpeechUtterance *utterance = [[AVSpeechUtterance alloc] initWithString:text];
+            if (voice_len) {
+                NSString *identifier = [[NSString alloc] initWithBytes:voice length:voice_len encoding:NSUTF8StringEncoding];
+                if (!identifier) return false;
+                AVSpeechSynthesisVoice *selected = [AVSpeechSynthesisVoice voiceWithIdentifier:identifier];
+                if (!selected) return false;
+                utterance.voice = selected;
+            }
             float base = AVSpeechUtteranceDefaultSpeechRate;
             utterance.rate = rate < 0
                 ? base + (base - AVSpeechUtteranceMinimumSpeechRate) * rate / 10.0f
@@ -158,9 +165,9 @@ static void aa_speech_free_main(void *handle) {
 void *aa_speech_new(void) {
     AA_ON_MAIN(void *, aa_speech_new_main());
 }
-bool aa_speech_say(void *handle, const uint8_t *bytes, size_t len, int32_t rate,
+bool aa_speech_say(void *handle, const uint8_t *bytes, size_t len, const uint8_t *voice, size_t voice_len, int32_t rate,
                    uint16_t volume, int32_t pitch, bool interrupt, bool has_mark, uint64_t mark) {
-    AA_ON_MAIN(bool, aa_speech_say_main(handle, bytes, len, rate, volume, pitch, interrupt, has_mark, mark));
+    AA_ON_MAIN(bool, aa_speech_say_main(handle, bytes, len, voice, voice_len, rate, volume, pitch, interrupt, has_mark, mark));
 }
 bool aa_speech_control(void *handle, int action) {
     AA_ON_MAIN(bool, aa_speech_control_main(handle, action));
@@ -174,5 +181,21 @@ bool aa_speech_take_mark(void *handle, uint64_t *out) {
 void aa_speech_free(void *handle) {
     if ([NSThread isMainThread]) { aa_speech_free_main(handle); return; }
     dispatch_sync(dispatch_get_main_queue(), ^{ aa_speech_free_main(handle); });
+}
+typedef void (*AAVoiceCallback)(void *, const char *, const char *, const char *);
+static bool aa_speech_voices_main(void *context, AAVoiceCallback callback) {
+    @autoreleasepool {
+        @try {
+            for (AVSpeechSynthesisVoice *voice in AVSpeechSynthesisVoice.speechVoices) {
+                if (![AVSpeechSynthesisVoice voiceWithIdentifier:voice.identifier]) continue;
+                callback(context, voice.identifier.UTF8String, voice.name.UTF8String, voice.language.UTF8String);
+            }
+            return true;
+        } @catch (NSException *exception) { (void)exception; return false; }
+    }
+}
+bool aa_speech_voices(void *context, AAVoiceCallback callback) {
+    if (!context || !callback) return false;
+    AA_ON_MAIN(bool, aa_speech_voices_main(context, callback));
 }
 #undef AA_ON_MAIN

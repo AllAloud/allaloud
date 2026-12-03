@@ -191,10 +191,25 @@ pub(crate) fn run(
     let enabled = CGEvent::tap_is_enabled(&registration.tap);
     ready(enabled);
     let mut finished = enabled;
+    let mut permission_checked = std::time::Instant::now();
+    let mut input_granted = crate::keyboard::input_permission();
     while active.load(Ordering::Acquire)
         && !state.disabled.get()
         && CGEvent::tap_is_enabled(&registration.tap)
     {
+        // Poll secure-input state even when the OS delivers no key events.
+        if !listen_only && crate::secure_input_active() {
+            state.policy.borrow_mut().clear();
+        }
+        if permission_checked.elapsed() >= std::time::Duration::from_millis(250) {
+            permission_checked = std::time::Instant::now();
+            let input_now = crate::keyboard::input_permission();
+            if (input_granted && !input_now) || !xa11y_macos::reader_accessibility_trusted() {
+                finished = false;
+                break;
+            }
+            input_granted = input_now;
+        }
         let result = CFRunLoop::run_in_mode(mode, 0.05, true);
         if matches!(
             result,

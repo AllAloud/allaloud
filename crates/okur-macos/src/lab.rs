@@ -10,6 +10,8 @@ pub struct FixtureEvidence {
     pub caret_start: bool,
     pub caret_word: bool,
     pub selected_word: bool,
+    pub selected_emoji: bool,
+    pub selected_rtl: bool,
     pub privacy_violation: bool,
 }
 
@@ -37,6 +39,17 @@ impl FixtureEvidence {
         self.caret_word |= caret == 6 && selection.is_none();
         self.selected_word |= selection == Some((6, 10));
     }
+    /// Check actual selected synthetic text, not only the offset.
+    pub fn observe_selected_text(&mut self, text: &str, selection: Option<(usize, usize)>) {
+        let Some((start, end)) = selection else {
+            return;
+        };
+        if let Some(length) = end.checked_sub(start) {
+            let selected: String = text.chars().skip(start).take(length).collect();
+            self.selected_emoji |= selected == "\u{1f600}";
+            self.selected_rtl |= selected == "\u{5d0}\u{5d1}\u{5d2}";
+        }
+    }
     pub fn passed(&self) -> bool {
         self.button
             && self.checkbox_off
@@ -45,6 +58,8 @@ impl FixtureEvidence {
             && self.caret_start
             && self.caret_word
             && self.selected_word
+            && self.selected_emoji
+            && self.selected_rtl
             && !self.privacy_violation
     }
 }
@@ -64,6 +79,10 @@ mod tests {
         evidence.observe_caret(6, None);
         assert!(!evidence.passed());
         evidence.observe_caret(10, Some((6, 10)));
+        assert!(!evidence.passed());
+        evidence.observe_selected_text("A\u{1f600}e\u{301} \u{5d0}\u{5d1}\u{5d2}", Some((1, 2)));
+        assert!(!evidence.passed());
+        evidence.observe_selected_text("A\u{1f600}e\u{301} \u{5d0}\u{5d1}\u{5d2}", Some((5, 8)));
         assert!(evidence.passed());
         evidence.observe_focus(Role::TextField, None, true, true);
         assert!(!evidence.passed());

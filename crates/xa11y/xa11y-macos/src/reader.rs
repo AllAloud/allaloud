@@ -23,6 +23,7 @@ pub fn reader_accessibility_trusted() -> bool {
 pub struct ReaderSession {
     system: AXElement,
     observed_pid: i32,
+    observer_retry_after: Option<Instant>,
     previous_pid: i32,
     observer: Option<AXElement>,
     observer_source: Option<AXElement>,
@@ -80,6 +81,7 @@ impl ReaderSession {
         Ok(Self {
             system,
             observed_pid: 0,
+            observer_retry_after: None,
             previous_pid: 0,
             observer: None,
             observer_source: None,
@@ -92,11 +94,18 @@ impl ReaderSession {
     }
 
     fn observe(&mut self, pid: i32, app: &AXElement) {
-        if pid == self.observed_pid {
+        if pid == self.observed_pid
+            && (self.observer.is_some()
+                || self
+                    .observer_retry_after
+                    .is_some_and(|deadline| Instant::now() < deadline))
+        {
             return;
         }
         self.remove_observer();
         self.observed_pid = pid;
+        // Failed registration must not permanently disable notifications for this PID.
+        self.observer_retry_after = Some(Instant::now() + Duration::from_secs(2));
         let mut ptr: CFTypeRef = std::ptr::null();
         if unsafe { safe_ax_observer_create(pid, wake, &mut ptr) } != AX_ERROR_SUCCESS
             || ptr.is_null()
@@ -198,7 +207,10 @@ impl ReaderSession {
         const MAX_NODES: usize = 64;
         const MAX_DEPTH: usize = 12;
         let deadline = Instant::now() + Duration::from_millis(600);
-        if generation != self.window_generation || generation == 0 {
+        if generation != self.window_generation
+            || generation == 0
+            || !reader_accessibility_trusted()
+        {
             return None;
         }
         let old = self.previous_window.as_ref()?;
@@ -279,7 +291,10 @@ impl ReaderSession {
             return None;
         }
         let current_window = object_attr(&current_app, "AXFocusedWindow")?;
-        if !same(Some(old), Some(&current_window)) {
+        if Instant::now() >= deadline
+            || !reader_accessibility_trusted()
+            || !same(Some(old), Some(&current_window))
+        {
             return None;
         }
         Some(result)
@@ -295,6 +310,22 @@ impl ReaderSession {
     }
 
     fn snapshot_scoped(&mut self, expected_pid: Option<i32>) -> Option<ReaderFocus> {
+        let result = self.acquire_snapshot(expected_pid);
+        if result.is_none() {
+            // Failed or conflicting samples retire old focus/window leases.
+            self.previous_focus = None;
+            self.previous_window = None;
+            self.previous_pid = 0;
+        }
+        result
+    }
+
+    fn acquire_snapshot(&mut self, expected_pid: Option<i32>) -> Option<ReaderFocus> {
+        if !reader_accessibility_trusted() {
+            self.remove_observer();
+            self.observed_pid = 0;
+            return None;
+        }
         let (pid, app) = self.focused_application()?;
         if expected_pid.is_some_and(|expected| expected != pid) {
             return None;
@@ -303,6 +334,10 @@ impl ReaderSession {
         let focus = object_attr(&app, "AXFocusedUIElement")?;
         let window = object_attr(&app, "AXFocusedWindow");
         let ptr = focus.as_ptr();
+        let mut owner = 0;
+        if unsafe { safe_ax_get_pid(ptr, &mut owner) } != AX_ERROR_SUCCESS || owner != pid {
+            return None;
+        }
         let role_name = ax_string(ptr, "AXRole")?;
         let subrole = ax_string(ptr, "AXSubrole");
         let role = map_ax_role(&role_name, subrole.as_deref());
@@ -349,11 +384,11 @@ impl ReaderSession {
         {
             return None;
         }
-        if !same(self.previous_focus.as_ref(), Some(&focus)) {
-            self.focus_generation = self.focus_generation.wrapping_add(1);
+        if self.previous_pid != pid || !same(self.previous_focus.as_ref(), Some(&focus)) {
+            self.focus_generation = self.focus_generation.checked_add(1)?;
         }
         if self.previous_pid != pid || !same(self.previous_window.as_ref(), window.as_ref()) {
-            self.window_generation = self.window_generation.wrapping_add(1);
+            self.window_generation = self.window_generation.checked_add(1)?;
         }
         self.previous_focus = Some(focus);
         self.previous_window = window;
@@ -410,7 +445,8 @@ impl ReaderSession {
     /// Reads only AXTextArea, bounds the document before requesting AXValue and rejects
     /// changed selection/focus. A provider that does not supply a range is unsupported.
     pub fn read_text(&self, generation: u64, max_units: usize) -> Option<ReaderText> {
-        if generation != self.focus_generation {
+        if generation == 0 || generation != self.focus_generation || !reader_accessibility_trusted()
+        {
             return None;
         }
         let old = self.previous_focus.as_ref()?;
@@ -433,6 +469,10 @@ impl ReaderSession {
             return None;
         }
         let before = selected_range(&focus)?;
+        let end = usize::try_from(before.location.checked_add(before.length)?).ok()?;
+        if end > count {
+            return None;
+        }
         let text = ax_string(focus.as_ptr(), "AXValue")?;
         if text.encode_utf16().count() != count {
             return None;
@@ -443,7 +483,10 @@ impl ReaderSession {
             return None;
         }
         let now_focus = object_attr(&now_app, "AXFocusedUIElement")?;
-        if before != after || !same(Some(&focus), Some(&now_focus)) {
+        if !reader_accessibility_trusted()
+            || before != after
+            || !same(Some(&focus), Some(&now_focus))
+        {
             return None;
         }
         let start = usize::try_from(after.location).ok()?;

@@ -9,8 +9,8 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker,
 };
 use objc2_avf_audio::{
-    AVSpeechBoundary, AVSpeechSynthesizer, AVSpeechSynthesizerDelegate, AVSpeechUtterance,
-    AVSpeechUtteranceDefaultSpeechRate, AVSpeechUtteranceMaximumSpeechRate,
+    AVSpeechBoundary, AVSpeechSynthesisVoice, AVSpeechSynthesizer, AVSpeechSynthesizerDelegate,
+    AVSpeechUtterance, AVSpeechUtteranceDefaultSpeechRate, AVSpeechUtteranceMaximumSpeechRate,
     AVSpeechUtteranceMinimumSpeechRate,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
@@ -124,6 +124,10 @@ impl Session {
         // SAFETY: all AVFAudio calls are on main; rates, volume and pitch are clamped.
         let utterance = unsafe {
             let utterance = AVSpeechUtterance::initWithString(AVSpeechUtterance::alloc(), &text);
+            if let Some(id) = u.voice.as_deref() {
+                let voice = AVSpeechSynthesisVoice::voiceWithIdentifier(&NSString::from_str(id))?;
+                utterance.setVoice(Some(&voice));
+            }
             let base = AVSpeechUtteranceDefaultSpeechRate;
             let rate = u.rate.clamp(-10, 10) as f32;
             utterance.setRate(if rate < 0.0 {

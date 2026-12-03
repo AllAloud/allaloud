@@ -152,3 +152,17 @@ interruption of marker 4. Callback timings are not acoustic measurements.
 Native errors stop the experimental reader rather than silently switching
 backends. Keep your normal reader available. Voice enumeration and real
 audible output, pause/resume and coexistence remain unverified.
+
+## W0 pilot follow-up qualification
+
+The archive now contains BUILD-INFO.txt with the build SHA, system and Mach-O
+minimum OS metadata. It remains ad-hoc signed and portable; do not assume
+macOS 14 or Intel support from the package name. The automated fixture now
+requires selected emoji and Hebrew word observations as well as prior cases.
+Run both speech-smoke commands; voice_catalog and explicit_voice_selected
+report catalog availability and requested identifier, not actual audible voice
+quality. An unavailable named voice is BLOCKED separately. The invalid voice
+must be rejected. Report actual sound, pause/resume, stop and recovery separately.
+Keep VoiceOver available throughout. Record OS/build, layout, app version, output
+route, SHA and exact task outcome; the native callback timings are not acoustic
+measurements. See docs/allaloud/macos-pilot-handoff.md in the source branch.

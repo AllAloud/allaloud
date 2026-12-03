@@ -144,6 +144,7 @@ fn run() -> i32 {
                             okur_macos::text::context(raw.text, raw.start, raw.length)
                         {
                             evidence.observe_caret(context.caret, context.selection);
+                            evidence.observe_selected_text(&context.text, context.selection);
                             println!("{{\"event\":\"caret\",\"generation\":{},\"scalar_offset\":{},\"selection\":{}}}", generation, context.caret, context.selection.is_some());
                         }
                     }
@@ -159,6 +160,7 @@ fn run() -> i32 {
     }
     println!("{{\"event\":\"scope_diagnostics\",\"iterations\":{iterations},\"foreground_matches\":{foreground_matches},\"foreground_unavailable\":{foreground_unavailable},\"system_unavailable\":{system_unavailable},\"workspace_matches\":{workspace_matches},\"direct_window_available\":{direct_window_available},\"direct_focus_available\":{direct_focus_available},\"snapshot_failures\":{snapshot_failures}}}");
     samples.sort_unstable();
+    let maximum = samples.last().copied().unwrap_or_default();
     let n = samples.len();
     let percentile = |p: usize| {
         samples
@@ -167,9 +169,13 @@ fn run() -> i32 {
             .unwrap_or_default()
     };
     // This measures AX snapshot work, not input-to-audible speech latency.
-    println!("{{\"event\":\"summary\",\"samples\":{n},\"focus_changes\":{focus_changes},\"ax_p50_us\":{},\"ax_p95_us\":{},\"ax_p99_us\":{}}}", percentile(50),percentile(95),percentile(99));
+    println!("{{\"event\":\"summary\",\"samples\":{n},\"focus_changes\":{focus_changes},\"ax_p50_us\":{},\"ax_p95_us\":{},\"ax_p99_us\":{},\"ax_max_us\":{maximum}}}", percentile(50),percentile(95),percentile(99));
     if require_scenario {
         println!("{{\"event\":\"acceptance\",\"passed\":{},\"button\":{},\"checkbox_off\":{},\"checkbox_on\":{},\"secure\":{},\"caret_start\":{},\"caret_word\":{},\"selected_word\":{},\"privacy_violation\":{}}}", evidence.passed(), evidence.button, evidence.checkbox_off, evidence.checkbox_on, evidence.secure, evidence.caret_start, evidence.caret_word, evidence.selected_word, evidence.privacy_violation);
+        println!(
+            "{{\"event\":\"unicode_selection\",\"emoji\":{},\"rtl\":{}}}",
+            evidence.selected_emoji, evidence.selected_rtl
+        );
         return if evidence.passed() && window_passed {
             0
         } else {
@@ -196,6 +202,33 @@ fn speech_smoke() -> i32 {
     };
     let began = Instant::now();
     let run = (|| -> Result<bool, okur_runtime::TtsError> {
+        let voices = engine.get_voices();
+        let selected = voices.iter().find(|voice| {
+            voice
+                .language
+                .as_deref()
+                .is_some_and(|lang| lang.starts_with("en"))
+        });
+        println!(
+            "{{\"event\":\"voice_catalog\",\"count\":{},\"english_voice_available\":{}}}",
+            voices.len(),
+            selected.is_some()
+        );
+        if let Some(voice) = selected {
+            engine.set_voice(&voice.id)?;
+            println!(
+                "{{\"event\":\"explicit_voice_selected\",\"id\":{:?}}}",
+                voice.id
+            );
+        } else {
+            println!("{{\"event\":\"explicit_voice_selected\",\"status\":\"BLOCKED\"}}");
+        }
+        if engine
+            .set_voice("org.allaloud.invalid.synthetic.voice")
+            .is_ok()
+        {
+            return Ok(false);
+        }
         engine.speak_marked("AllAloud speech test, first line.", 1, 0, true)?;
         engine.speak_marked("Second line.", 2, 0, false)?;
         engine.speak_marked("Third line.", 3, 4, false)?;

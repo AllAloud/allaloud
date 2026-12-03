@@ -41,3 +41,6 @@
 - [ ] 5.7 Evaluate CoreAudio for output-device changes and measurement only when a concrete requirement warrants it; no unnecessary low-level TTS stack.
 - [ ] 5.8 Evaluate verified BSD-2-Clause Vosh parameterized text acquisition and observer lifetime components for Rust ports; record exact provenance and notices for actual adaptations.
 - [ ] 5.9 Review remaining native shims, deployment compatibility and dependency/exception safety; any Swift exception requires separate founder approval.
+
+## W0 pilot evidence
+- [ ] Review W0 native safety, voice catalog and Unicode fixture changes with D0; see docs/allaloud/macos-pilot-handoff.md. Native and physical acceptance remain separate.

@@ -209,8 +209,12 @@ impl EventSource for MacEvents {
                 std::thread::sleep(Duration::from_millis(10));
             }
             if worker.is_finished() {
-                let _ = worker.join();
+                if worker.join().is_err() {
+                    return Err(RuntimeError::EventSource("AX worker panicked".into()));
+                }
             } else {
+                // Retain the old owner; start() must not create a replacement lane.
+                self.worker = Some(worker);
                 return Err(RuntimeError::EventSource(
                     "AX worker still completing a bounded provider request".into(),
                 ));

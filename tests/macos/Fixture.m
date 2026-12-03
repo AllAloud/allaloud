@@ -60,6 +60,8 @@
                 case 4: [self.window makeFirstResponder:text]; [text setSelectedRange:NSMakeRange(0,0)]; break;
                 case 5: [text setSelectedRange:NSMakeRange(6,0)]; break;
                 case 6: [text setSelectedRange:NSMakeRange(6,4)]; break;
+                case 7: [text setSelectedRange:[text.string rangeOfString:@"\U0001F600"]]; break;
+                case 8: [text setSelectedRange:[text.string rangeOfString:@"\u05d0\u05d1\u05d2"]]; break;
                 default: [timer invalidate]; break;
             }
         }];

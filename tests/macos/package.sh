@@ -7,6 +7,7 @@ test -x "$binary"
 test "$(lipo -archs "$binary")" = arm64
 mkdir -p dist/allaloud-macos-arm64
 cp "$binary" dist/allaloud-macos-arm64/allaloud
+{ git rev-parse HEAD; sw_vers; uname -m; xcrun vtool -show-build "$binary"; } > dist/allaloud-macos-arm64/BUILD-INFO.txt
 cp tests/macos/VALIDATION.md dist/allaloud-macos-arm64/README.md
 if test -x target/release/macos-lab; then
   test "$(lipo -archs target/release/macos-lab)" = arm64

@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 
 pub(crate) struct Utterance {
     pub text: String,
+    pub voice: Option<String>,
     pub rate: i32,
     pub volume: u16,
     pub pitch: i32,
@@ -71,6 +72,7 @@ mod tests {
     fn speak(text: &str, interrupt: bool, mark: Option<u64>) -> Message {
         Message::Speak(Utterance {
             text: text.into(),
+            voice: None,
             rate: 3,
             volume: 90,
             pitch: 4,
