@@ -103,3 +103,69 @@ native Windows 47190221615 failed ARM64 Performance, x64 Applications and
 consolidated acceptance. These are historical C0 results, not fresh Braille
 tests. No new build or CI dispatch for this docs-only review. Remote
 integration remains at C0 pending publication of later accepted changes.
+
+## D0 acceptance — W1-ARBITRATION (2026-12-04)
+
+Chief architecture acceptance: production ac28210b147f4567906691b49921ba8010dccf70;
+final evidence 5a537cffa4abddb20ed96dc87ad5631fb5b4afdb. Integrated by two-parent
+merge 024491a9894e7f71b59b59b16bd7f16ba72b85fd (first parent
+ac4d38948845ff0785cd8fd6c19327d4355a1156, second parent final evidence).
+Both C0 and W0-BRL-DESIGN histories retained. Production crates, manifests,
+lockfile, tests, workflows, agent gates, license and reference corpus exactly
+match qualified production SHA; evidence-only follow-ups touch two Markdown
+files. Braille design, its OpenSpec and founder release decisions unchanged.
+
+Verified GitHub CI 47219580284 at exact production SHA: all eight jobs success,
+including soak job 144658523346; separate OpenSpec run 47219584793 success.
+See define-semantic-event-arbitration/final-acceptance-review.md under
+openspec/changes for exact provenance and limitations. Corrected 1800-second
+compatibility ingress soak: 26,986,560 mouse offers (18,890,592 delivered,
+8,095,968 intentionally shed), 1,349,328 essential focus observations ordered,
+84,333 stale pages discarded, 84,333 current pages delivered, 242/256 queue
+high-water, 542,710 charged bytes peak, zero retained ingress charges after
+each completed round, zero faults/order failures. This is synthetic ingress,
+not physical keyboard, native workload or acoustic evidence. IA2/AT-SPI
+historical parity unchanged; no new accepted divergences.
+Fresh merged-tree checks: strict OpenSpec 29/29, reconciliation, formatting,
+whitespace, reference separation and exact production-tree comparison passed.
+No additional heavyweight local build; new integrated hosted CI requested
+separately from historical qualified evidence.
+
+W1-COMMAND is authorized to start from the published D0 integration commit
+containing this record, not from the isolated C1 branch. Use
+docs/allaloud/architecture/w1-command-runtime-handoff.md as binding handoff;
+canonical change unify-semantic-command-profiles. Own command admission and
+native-neutral input pairing interfaces, not native adapters or W2 output.
+Require nonblocking reservation and atomic command publication/owned-down
+decision, independent stop, repeat/up pairing, fresh original leases and
+one terminal outcome. Implement controlled disarm/resync/rearm; evaluate
+ordinary foreground-transition frequency and availability under conservative
+retirement, using deterministic stress fixtures and subsequent physical
+qualification. Never relax ownership fences solely to improve availability.
+Do not activate mixed legacy-key/typed-observation operation as qualified
+production. W2-OUTPUT must fence final publication with output epochs,
+independent stop, tagged callbacks and native-dispatch revalidation; logical
+reduction entry cannot retract submitted speech. Native adapters must prove
+provider authority, original lifecycle tickets, permissions, key pairing and
+independently observed effects. C1 arbitration acceptance is not completion
+of W1-COMMAND, native activation, physical safety or W2 output qualification.
+
+Separate lanes: Mac pilot 252eb385489e84b4362fda20e24b338dd0dd16f5 clean,
+native hosted run 47190383585 success; merge-tree probe against C1 merge
+found three conflicts in implement-macos-native-foundation design, spec and
+tasks. Resolve only in separately reviewed Mac integration after native
+adapter boundaries and owner review, preserving canonical historical
+checkboxes; no physical or C1-native migration claim from existing pilot.
+Windows lab 5e8f4d2468fc25cb062d930c7267dccc25ff11f9 has owner work in
+progress; run 47229377000 ongoing at inspection, earlier two runs failed.
+Do not change either worktree. C0 native failure remains historical, not
+evidence against this merged candidate. No W4 Braille start; no main merge
+or archive.
+
+Rollback: preserve pre-C1 integration ac4d38948845ff0785cd8fd6c19327d4355a1156
+(includes Braille). For investigation use separate detached worktree; for
+published rollback, first disarm typed operation and revert dependent
+W1/W2/native commits, then revert D0 acceptance record and
+git revert -m 1 024491a9894e7f71b59b59b16bd7f16ba72b85fd, after checking
+first-parent ancestry. Rebuild/requalify and restart from a known safe
+artifact; no force push, in-process resurrection or other worktree reset.
