@@ -463,6 +463,7 @@ mod engine {
     ) -> bool {
         let started = Instant::now();
         let mut spoken = true;
+        let mut first_audio = Some((asked, started));
         let mut next = chunks.first().and_then(|c| start(synth, c));
         for index in 0..chunks.len() {
             if cancelled() {
@@ -499,17 +500,8 @@ mod engine {
                 spoken = false;
                 break;
             };
-            if index == 0 {
-                // From the speak call to the first audio handed to the device (`okur
-                // latency`): queueing, synthesis and opening the output.
-                tracing::debug!(
-                    ms = asked.elapsed().as_millis(),
-                    synthesis_ms = started.elapsed().as_millis(),
-                    "speech audio started"
-                );
-            }
             let last = index + 1 == chunks.len();
-            if let Err(e) = out.play(pcm, cancelled, last) {
+            if let Err(e) = out.play(pcm, cancelled, last, shared, &mut first_audio) {
                 tracing::warn!("audio playback: {e}");
                 *output = None;
                 spoken = false;
@@ -517,9 +509,6 @@ mod engine {
             }
             if cancelled() {
                 break;
-            }
-            if !pcm.is_empty() {
-                shared.confirmed.store(true, Ordering::Release);
             }
             shared.progress();
         }
@@ -588,9 +577,12 @@ mod engine {
             pcm: &[u8],
             cancelled: &dyn Fn() -> bool,
             drain: bool,
+            shared: &Shared,
+            first_audio: &mut Option<(Instant, Instant)>,
         ) -> windows::core::Result<()> {
             let frame = usize::from(self.format.block_align.max(1));
             let mut pending = pcm;
+            let mut last_padding = self.frames;
             // SAFETY: the render buffer is written within the frames WASAPI granted.
             unsafe {
                 if !self.running.get() {
@@ -603,6 +595,11 @@ mod engine {
                         return Ok(());
                     }
                     let padding = self.client.GetCurrentPadding()?;
+                    if padding < last_padding {
+                        // Actual drain progress, not the act of polling a stuck device.
+                        shared.progress();
+                    }
+                    last_padding = padding;
                     if pending.len() < frame {
                         // Drained once the device has played what is queued.
                         if !drain || padding == 0 {
@@ -622,6 +619,16 @@ mod engine {
                     let (now, rest) = pending.split_at(n * frame);
                     std::ptr::copy_nonoverlapping(now.as_ptr(), buffer, now.len());
                     self.render.ReleaseBuffer(count, 0)?;
+                    shared.progress();
+                    shared.confirmed.store(true, Ordering::Release);
+                    if let Some((asked, started)) = first_audio.take() {
+                        // First successful submission to WASAPI, not estimated audible onset.
+                        tracing::debug!(
+                            ms = asked.elapsed().as_millis(),
+                            synthesis_ms = started.elapsed().as_millis(),
+                            "speech audio started"
+                        );
+                    }
                     pending = rest;
                 }
             }
