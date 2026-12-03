@@ -87,6 +87,7 @@ pub fn speech_chunks(text: &str) -> Vec<String> {
             let sentence_end = matches!(c, '.' | '!' | '?' | ';' | ':') && at_space;
             if (sentence_end && count >= MAX_CHUNK_CHARS / 3)
                 || (count >= MAX_CHUNK_CHARS && c.is_whitespace())
+                || count >= MAX_CHUNK_CHARS * 2
             {
                 chunks.push(std::mem::take(&mut current));
                 count = 0;
@@ -135,7 +136,7 @@ mod engine {
     use crate::tts::{TtsEngine, TtsError, VoiceInfo};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows::core::{implement, HSTRING, PCWSTR};
     use windows::Media::SpeechSynthesis::{
@@ -189,6 +190,58 @@ mod engine {
         /// Utterances in a row the worker could not speak (synthesis, its stream or the
         /// device failed); none since the last one spoken.
         failures: AtomicU32,
+        stopped: AtomicBool,
+        confirmed: AtomicBool,
+        busy_since: Mutex<Option<Instant>>,
+    }
+
+    const PROVIDER_DEADLINE: Duration = Duration::from_secs(30);
+
+    impl Shared {
+        fn healthy(&self) -> bool {
+            let stalled = self
+                .busy_since
+                .try_lock()
+                .is_ok_and(|since| since.is_some_and(|at| at.elapsed() >= PROVIDER_DEADLINE));
+            if stalled || self.failures.load(Ordering::Acquire) >= 5 {
+                self.stop_worker();
+            }
+            !self.stopped.load(Ordering::Acquire)
+        }
+
+        fn stop_worker(&self) {
+            if !self.stopped.swap(true, Ordering::AcqRel) {
+                self.generation.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        fn progress(&self) {
+            if let Ok(mut since) = self.busy_since.lock() {
+                *since = Some(Instant::now());
+            }
+        }
+    }
+
+    struct NativeWork<'a>(&'a Shared);
+    impl<'a> NativeWork<'a> {
+        fn begin(shared: &'a Shared) -> Self {
+            shared.progress();
+            Self(shared)
+        }
+    }
+    impl Drop for NativeWork<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut since) = self.0.busy_since.lock() {
+                *since = None;
+            }
+        }
+    }
+
+    struct WorkerExit(Arc<Shared>);
+    impl Drop for WorkerExit {
+        fn drop(&mut self) {
+            self.0.stop_worker();
+        }
     }
 
     /// Tells the worker that Windows' default output changed. Its stream stayed on the device
@@ -237,7 +290,7 @@ mod engine {
     /// finding 3).
     impl Drop for OneCoreEngine {
         fn drop(&mut self) {
-            self.shared.generation.fetch_add(1, Ordering::SeqCst);
+            self.shared.stop_worker();
         }
     }
 
@@ -314,9 +367,12 @@ mod engine {
         }
 
         fn send(&self, command: Command) -> Result<(), TtsError> {
+            if !self.shared.healthy() {
+                return Err(TtsError::SynthesisFailed("OneCore worker unhealthy".into()));
+            }
             self.commands.try_send(command).map_err(|error| {
                 // Interrupt obsolete queued work, never wait for native playback.
-                self.shared.generation.fetch_add(1, Ordering::SeqCst);
+                self.shared.stop_worker();
                 TtsError::SynthesisFailed(
                     match error {
                         std::sync::mpsc::TrySendError::Full(_) => "OneCore queue exhausted",
@@ -375,7 +431,14 @@ mod engine {
         }
         let read = || -> windows::core::Result<Vec<u8>> {
             let stream = op.GetResults()?;
-            let size = u32::try_from(stream.Size()?).unwrap_or(u32::MAX);
+            const MAX_WAV_BYTES: u64 = 32 * 1024 * 1024;
+            let size = stream.Size()?;
+            if size > MAX_WAV_BYTES {
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                    0x80070057u32 as i32,
+                )));
+            }
+            let size = size as u32;
             let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
             let loaded = reader.LoadAsync(size)?.join()?;
             let mut bytes = vec![0u8; usize::try_from(loaded).unwrap_or(0)];
@@ -396,11 +459,16 @@ mod engine {
         chunks: &[String],
         cancelled: &dyn Fn() -> bool,
         asked: Instant,
+        shared: &Shared,
     ) -> bool {
         let started = Instant::now();
         let mut spoken = true;
         let mut next = chunks.first().and_then(|c| start(synth, c));
         for index in 0..chunks.len() {
+            if cancelled() {
+                break;
+            }
+            shared.progress();
             let Some(op) = next.take() else {
                 spoken = cancelled();
                 break;
@@ -409,9 +477,14 @@ mod engine {
                 spoken = cancelled();
                 break;
             };
+            if cancelled() {
+                break;
+            }
+            shared.progress();
             next = chunks.get(index + 1).and_then(|c| start(synth, c));
             let Some((format, pcm)) = parse_wav(&wav) else {
-                continue;
+                spoken = false;
+                break;
             };
             let pcm = trim_leading_silence(pcm, format, SILENCE_THRESHOLD);
             if output.as_ref().is_none_or(|o| o.format != format) {
@@ -445,6 +518,10 @@ mod engine {
             if cancelled() {
                 break;
             }
+            if !pcm.is_empty() {
+                shared.confirmed.store(true, Ordering::Release);
+            }
+            shared.progress();
         }
         if let Some(op) = next {
             let _ = op.Cancel();
@@ -568,6 +645,8 @@ mod engine {
         shared: Arc<Shared>,
         ready: Sender<Result<Started, TtsError>>,
     ) {
+        let _exit = WorkerExit(shared.clone());
+        let startup_work = NativeWork::begin(&shared);
         let _apartment = match crate::com::Mta::enter() {
             Ok(apartment) => apartment,
             Err(error) => {
@@ -615,7 +694,12 @@ mod engine {
                 .map_err(|e| tracing::warn!("default output not watched: {e}"))
                 .is_ok()
         });
+        drop(startup_work);
         for command in commands {
+            if shared.stopped.load(Ordering::Acquire) {
+                break;
+            }
+            let _work = NativeWork::begin(&shared);
             match command {
                 Command::Speak {
                     text,
@@ -657,17 +741,21 @@ mod engine {
                             &speech_chunks(&text),
                             &cancelled,
                             asked,
+                            &shared,
                         )
                     }))
                     .unwrap_or_else(|_| {
+                        shared.stop_worker();
                         tracing::error!("OneCore speech panicked");
                         output = None;
                         false
                     });
-                    if spoken {
-                        shared.failures.store(0, Ordering::SeqCst);
-                    } else {
-                        shared.failures.fetch_add(1, Ordering::SeqCst);
+                    if !cancelled() {
+                        if spoken {
+                            shared.failures.store(0, Ordering::SeqCst);
+                        } else {
+                            shared.failures.fetch_add(1, Ordering::SeqCst);
+                        }
                     }
                     if pitch != 0 {
                         set_pitch(1.0);
@@ -704,6 +792,36 @@ mod engine {
         if let Some(devices) = devices.filter(|_| watching) {
             // SAFETY: the client registered above.
             let _ = unsafe { devices.UnregisterEndpointNotificationCallback(&watch) };
+        }
+    }
+
+    #[cfg(test)]
+    mod health_tests {
+        use super::*;
+
+        #[test]
+        fn a_stalled_native_worker_is_latched_and_cancelled() {
+            let shared = Shared::default();
+            assert!(shared.healthy());
+            if let Ok(mut since) = shared.busy_since.lock() {
+                *since = Instant::now().checked_sub(PROVIDER_DEADLINE + Duration::from_secs(1));
+            }
+            assert!(!shared.healthy());
+            assert_eq!(shared.generation.load(Ordering::Acquire), 1);
+            shared.progress();
+            assert!(!shared.healthy());
+            assert_eq!(shared.generation.load(Ordering::Acquire), 1);
+        }
+
+        #[test]
+        fn worker_exit_is_observable_while_idle() {
+            let shared = Arc::new(Shared::default());
+            {
+                let _exit = WorkerExit(shared.clone());
+                assert!(shared.healthy());
+                assert!(!shared.confirmed.load(Ordering::Acquire));
+            }
+            assert!(!shared.healthy());
         }
     }
 
@@ -779,7 +897,15 @@ mod engine {
         }
 
         fn is_speaking(&self) -> bool {
-            self.shared.pending.load(Ordering::SeqCst) > 0
+            self.shared.healthy() && self.shared.pending.load(Ordering::SeqCst) > 0
+        }
+
+        fn worker_healthy(&self) -> bool {
+            self.shared.healthy()
+        }
+
+        fn recovery_confirmed(&self) -> bool {
+            self.shared.confirmed.load(Ordering::Acquire)
         }
 
         fn get_voices(&self) -> Vec<VoiceInfo> {
@@ -889,6 +1015,12 @@ mod tests {
         // A long run without sentence ends still breaks, at a space.
         let words = "word ".repeat(100);
         assert!(speech_chunks(&words).len() >= 3);
+        let token = "界".repeat(MAX_CHUNK_CHARS * 10);
+        let chunks = speech_chunks(&token);
+        assert!(chunks
+            .iter()
+            .all(|c| c.chars().count() <= MAX_CHUNK_CHARS * 2));
+        assert_eq!(chunks.concat(), token);
     }
 
     #[test]

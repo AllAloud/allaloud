@@ -96,6 +96,18 @@ pub trait TtsEngine: Send + Sync {
     /// Returns whether the synthesizer is currently speaking audio.
     fn is_speaking(&self) -> bool;
 
+    /// Health of a nested asynchronous provider. Implementations must not
+    /// call a native interface here; the worker may be blocked inside it.
+    fn worker_healthy(&self) -> bool {
+        true
+    }
+
+    /// Whether a successful speak call is enough to reset the recovery budget.
+    /// An asynchronous provider can require confirmed playback instead.
+    fn recovery_confirmed(&self) -> bool {
+        true
+    }
+
     /// Retrieves available voices.
     fn get_voices(&self) -> Vec<VoiceInfo>;
 
