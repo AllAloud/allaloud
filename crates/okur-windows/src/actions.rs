@@ -497,10 +497,12 @@ mod windows_actions {
         /// for.
         requests: SyncSender<QueuedRequest>,
         /// The long reads (the window's text, recognition, the viewer's, the mouse's point,
-        /// window and tray lists, drags), on a lane of their own, so that none of them comes
+        /// window and tray lists), on a lane of their own, so that none of them comes
         /// before an edit key's text read (performance review 2026-10-24, 2).
         bulk: SyncSender<QueuedRequest>,
         mouse: SyncSender<super::MouseRequest>,
+        mouse_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        mouse_thread: Option<std::thread::JoinHandle<()>>,
         events: Option<EventSink>,
         page_target: std::sync::Mutex<Option<PageTarget>>,
     }
@@ -512,7 +514,17 @@ mod windows_actions {
             let (bulk_tx, bulk_rx) = sync_channel::<QueuedRequest>(32);
             let (mouse, mouse_rx) = sync_channel::<super::MouseRequest>(32);
             let mouse_events = events.clone();
-            std::thread::spawn(move || super::serve_mouse(mouse_rx, mouse_events.as_ref()));
+            let mouse_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let worker_stop = mouse_stop.clone();
+            let mouse_thread = std::thread::Builder::new()
+                .name("okur-mouse-actions".into())
+                .spawn(move || super::serve_mouse(mouse_rx, mouse_events.as_ref(), &worker_stop))
+                .ok();
+            if mouse_thread.is_none() {
+                if let Some(events) = &events {
+                    events.fault("Windows mouse action worker start");
+                }
+            }
             let own_events = events.clone();
             let bulk_events = events.clone();
             std::thread::spawn(move || Self::serve(&bulk_rx, bulk_events.as_ref(), true));
@@ -521,6 +533,8 @@ mod windows_actions {
                 requests: tx,
                 bulk: bulk_tx,
                 mouse,
+                mouse_stop,
+                mouse_thread,
                 events: own_events,
                 page_target: std::sync::Mutex::new(None),
             }
@@ -1646,6 +1660,16 @@ mod windows_actions {
         now.and_then(|_| read_focused_outside_page(uia))
     }
 
+    impl Drop for WindowsActions {
+        fn drop(&mut self) {
+            self.mouse_stop
+                .store(true, std::sync::atomic::Ordering::Release);
+            if let Some(thread) = self.mouse_thread.take() {
+                crate::join_within(thread, Duration::from_millis(500));
+            }
+        }
+    }
+
     impl okur_core::actions::ApplicationActions for WindowsActions {
         fn bind_live_page(&self, epoch: u64) {
             let target = crate::events::windows::source_window(epoch).and_then(|window| {
@@ -2211,12 +2235,16 @@ fn drag_coordinate(start: i32, end: i32, step: i64) -> i32 {
 fn serve_mouse(
     rx: std::sync::mpsc::Receiver<MouseRequest>,
     events: Option<&okur_runtime::EventSink>,
+    stop: &std::sync::atomic::AtomicBool,
 ) {
     use okur_core::actions::MouseClick;
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetCursorPos};
-    let closed = || events.is_some_and(okur_runtime::EventSink::is_closed);
+    let closed = || {
+        stop.load(std::sync::atomic::Ordering::Acquire)
+            || events.is_some_and(okur_runtime::EventSink::is_closed)
+    };
     // SAFETY: read-only foreground identity.
     let front = || unsafe { GetForegroundWindow() }.0 as isize;
     // SAFETY: ordinary pointer movement.
@@ -2259,6 +2287,9 @@ fn serve_mouse(
                             matches!(click, MouseClick::RightSingle | MouseClick::RightDown);
                         let down_only =
                             matches!(click, MouseClick::LeftDown | MouseClick::RightDown);
+                        if !down_only && if right { buttons.right } else { buttons.left } {
+                            continue;
+                        }
                         let count = if click == MouseClick::LeftDouble {
                             2
                         } else {

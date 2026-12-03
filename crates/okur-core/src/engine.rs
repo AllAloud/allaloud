@@ -2459,6 +2459,12 @@ impl ScreenReaderEngine {
         self.actions = Some(actions);
     }
 
+    /// Release the native action adapter after the keyboard hook is removed.
+    /// Windows uses this to stop its mouse lane and release owned buttons.
+    pub fn shutdown_actions(&mut self) {
+        self.actions = None;
+    }
+
     /// Gives the engine the platform's sound output (a notification rule's Play Sound).
     pub fn set_sounds(&mut self, sounds: Box<dyn crate::sound::SoundOutput>) {
         self.sounds = Some(sounds);

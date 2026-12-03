@@ -1088,6 +1088,7 @@ pub async fn run(
     // review 2026-11-02, speech finding 11).
     let said = match take_within(&engine, EXIT_WAIT) {
         Some(mut eng) => {
+            eng.shutdown_actions();
             // The settings applied last are kept before Okur goes.
             eng.flush_settings();
             if reason == ExitReason::EndSession {
