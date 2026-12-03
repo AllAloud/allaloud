@@ -401,3 +401,14 @@ checkpoint results. Dispatch fresh full CI for this commit with the
 existing opt-in 30-minute synthetic ingress soak enabled on Ubuntu.
 The soak is a controlled synthetic test, not native or physical
 qualification.
+
+## Final acceptance review
+
+See final-acceptance-review.md for the lifecycle race and recovery audit,
+deterministic real-engine barriers, pair watermark preflight and
+negative regressions, scoped independent presentation, local validation,
+CI evidence ledger, D0 integration/rollback and readiness conditions.
+Dedicated frozen interface reference with concrete Rust examples:
+docs/allaloud/architecture/w1-command-runtime-handoff.md.
+No acceptance checkboxes closed; corrected SHA GitHub verification and
+native physical qualification remain explicit gates.

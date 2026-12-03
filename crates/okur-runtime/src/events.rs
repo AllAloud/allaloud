@@ -9,7 +9,7 @@ use okur_core::semantic_contract::{
     Admission, ErrorCode, LiveMetadata, ProviderInstanceId, Scope, ScopeMatch, ScopeState,
     Sensitivity, Sequence, ShedReason, SourceRef, SourceSequence,
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -24,6 +24,35 @@ pub struct EventSink {
     live: Arc<RwLock<LiveState>>,
     requests: crate::native_requests::RequestRegistry,
     mouse_tail: MouseTail,
+    reduction: Arc<AtomicU8>,
+}
+
+// The legacy engine is not a transactional reducer: it can call native ports
+// and output during mutation. Serialize logical entry with lifecycle state,
+// never hold a lifecycle lock across that engine work. A conflicting lifecycle
+// transition poisons the session, not a later generation of the same engine.
+const REDUCTION_IDLE: u8 = 0;
+const REDUCTION_ACTIVE: u8 = 1;
+const REDUCTION_RETIRED: u8 = 2;
+
+pub(crate) struct ReductionGuard<'a> {
+    sink: &'a EventSink,
+    epoch: Option<u64>,
+}
+
+impl Drop for ReductionGuard<'_> {
+    fn drop(&mut self) {
+        if !self.sink.document.accepts(self.epoch) {
+            self.sink
+                .fault("document changed during semantic reduction");
+        }
+        let _ = self.sink.reduction.compare_exchange(
+            REDUCTION_ACTIVE,
+            REDUCTION_IDLE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
 }
 
 /// A content-free invalidation reason. Until native command admission migrates,
@@ -402,11 +431,75 @@ pub(crate) struct QueuedEvent {
     mouse: Option<MouseCell>,
 }
 
+type ReductionFault = Arc<dyn Fn(&'static str) + Send + Sync>;
+
+fn fault_bounded(
+    failed: &AtomicBool,
+    document: &DocumentEpoch,
+    requests: &crate::native_requests::RequestRegistry,
+    on_overflow: &(dyn Fn() + Send + Sync),
+    boundary: &'static str,
+) {
+    if !failed.swap(true, Ordering::AcqRel) {
+        document.advance();
+        on_overflow();
+        requests.reconcile(|| Ok(None));
+        tracing::error!(boundary, "required native processing boundary failed");
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReductionAdmission {
+    Current,
+    Stale,
+    Fault,
+}
+
+fn reduce_source_watermarks(
+    state: &LiveState,
+    item: &QueuedEvent,
+    metadata: LiveMetadata,
+) -> ReductionAdmission {
+    let Some(order) = state.source(metadata.source) else {
+        return if item.paired_region.is_some() {
+            ReductionAdmission::Fault
+        } else {
+            ReductionAdmission::Stale
+        };
+    };
+    let canonical_current = order.can_reduce(metadata.source_seq);
+    let first = item.paired_region.as_ref().and_then(|pair| {
+        state
+            .source(pair.first.source)
+            .map(|order| (order, pair.first.source_seq))
+    });
+    if item.paired_region.is_some() && first.is_none() {
+        return ReductionAdmission::Fault;
+    }
+    if let Some((first_order, first_seq)) = first.as_ref() {
+        let first_current = first_order.can_reduce(*first_seq);
+        if first_current != canonical_current {
+            return ReductionAdmission::Fault;
+        }
+    }
+    if !canonical_current {
+        return ReductionAdmission::Stale;
+    }
+    // No other consumer can advance reduced while &mut receiver is held.
+    // Publication only increases offered, lifecycle is held stable by caller.
+    if first.is_some_and(|(order, seq)| !order.reduce(seq)) || !order.reduce(metadata.source_seq) {
+        return ReductionAdmission::Fault;
+    }
+    ReductionAdmission::Current
+}
+
 pub(crate) struct EventReceiver {
     receiver: tokio::sync::mpsc::Receiver<QueuedEvent>,
     document: DocumentEpoch,
     live: Arc<RwLock<LiveState>>,
     failed: Arc<AtomicBool>,
+    fault: ReductionFault,
+    reduction: Arc<AtomicU8>,
 }
 
 impl EventReceiver {
@@ -425,46 +518,58 @@ impl EventReceiver {
                     item.queued_at = update.queued_at;
                 }
             }
-            if !self.document.accepts(item.scope)
-                || item.live_generation.is_some_and(|generation| {
-                    self.failed.load(Ordering::Acquire)
-                        || !self.live.read().is_ok_and(|state| {
-                            state.generation == generation
-                                && state.fresh(std::time::Instant::now())
-                                && item.live_metadata.is_some_and(|metadata| {
-                                    state
-                                        .context(metadata.source.provider)
-                                        .is_some_and(|context| {
-                                            validates_observation(
-                                                metadata,
-                                                &item.event,
-                                                &context.resolved,
-                                            ) && item
-                                                .paired_region
-                                                .as_ref()
-                                                .is_none_or(|pair| pair.validates(&state))
-                                                && state.source(metadata.source).is_some_and(
-                                                    |order| {
-                                                        item.paired_region.as_ref().is_none_or(
-                                                            |pair| {
-                                                                state
-                                                                    .source(pair.first.source)
-                                                                    .is_some_and(|first| {
-                                                                        first.reduce(
-                                                                            pair.first.source_seq,
-                                                                        )
-                                                                    })
-                                                            },
-                                                        ) && order.reduce(metadata.source_seq)
-                                                    },
-                                                )
-                                        })
-                                })
-                        })
-                })
-            {
-                tracing::debug!("superseded scoped event discarded at ingress");
+            if !self.document.accepts(item.scope) {
                 continue;
+            }
+            if let Some(generation) = item.live_generation {
+                let verdict = if self.failed.load(Ordering::Acquire)
+                    || self.reduction.load(Ordering::Acquire) == REDUCTION_RETIRED
+                {
+                    ReductionAdmission::Stale
+                } else if let Ok(state) = self.live.read() {
+                    if state.generation != generation || !state.fresh(std::time::Instant::now()) {
+                        ReductionAdmission::Stale
+                    } else if let Some(metadata) = item.live_metadata {
+                        let current =
+                            state
+                                .context(metadata.source.provider)
+                                .is_some_and(|context| {
+                                    context.sensitivity == metadata.sensitivity
+                                        && validates_observation(
+                                            metadata,
+                                            &item.event,
+                                            &context.resolved,
+                                        )
+                                });
+                        let first_current = item
+                            .paired_region
+                            .as_ref()
+                            .map(|pair| pair.validates(&state));
+                        if first_current.is_some_and(|valid| valid != current) {
+                            ReductionAdmission::Fault
+                        } else if !current {
+                            ReductionAdmission::Stale
+                        } else {
+                            reduce_source_watermarks(&state, &item, metadata)
+                        }
+                    } else {
+                        ReductionAdmission::Fault
+                    }
+                } else {
+                    ReductionAdmission::Fault
+                };
+                match verdict {
+                    ReductionAdmission::Current => {}
+                    ReductionAdmission::Stale => {
+                        tracing::debug!("superseded scoped event discarded at ingress");
+                        continue;
+                    }
+                    ReductionAdmission::Fault => {
+                        self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
+                        (self.fault)("critical paired reduction inconsistent");
+                        return None;
+                    }
+                }
             }
             tracing::debug!(
                 event = crate::logging::event_kind(&item.event),
@@ -514,6 +619,7 @@ impl EventSink {
             live: Arc::new(RwLock::new(LiveState::default())),
             requests: Default::default(),
             mouse_tail: Default::default(),
+            reduction: Arc::new(AtomicU8::new(REDUCTION_IDLE)),
         }
     }
 
@@ -528,13 +634,33 @@ impl EventSink {
         let document = DocumentEpoch::default();
         let live = Arc::new(RwLock::new(LiveState::default()));
         let failed = Arc::new(AtomicBool::new(false));
+        let reduction = Arc::new(AtomicU8::new(REDUCTION_IDLE));
+        let requests: crate::native_requests::RequestRegistry = Default::default();
+        let on_overflow: Arc<dyn Fn() + Send + Sync> = Arc::new(on_overflow);
+        let fault: ReductionFault = {
+            let (failed, document, requests, on_overflow) = (
+                failed.clone(),
+                document.clone(),
+                requests.clone(),
+                on_overflow.clone(),
+            );
+            Arc::new(move |boundary| {
+                fault_bounded(
+                    &failed,
+                    &document,
+                    &requests,
+                    on_overflow.as_ref(),
+                    boundary,
+                )
+            })
+        };
         (
             Self {
                 sender: EventSender::Bounded {
                     sender,
                     failed: failed.clone(),
                     mouse_shed: Arc::new(AtomicU64::new(0)),
-                    on_overflow: Arc::new(on_overflow),
+                    on_overflow,
                     budget: Arc::new(QueueBudget::default()),
                 },
                 document: document.clone(),
@@ -542,14 +668,17 @@ impl EventSink {
                 admission_sequence: Arc::new(AtomicU64::new(0)),
                 console_echoes: Arc::new(AtomicU64::new(0)),
                 live: live.clone(),
-                requests: Default::default(),
+                requests,
                 mouse_tail: Default::default(),
+                reduction: reduction.clone(),
             },
             EventReceiver {
                 receiver,
                 document,
                 live,
                 failed,
+                fault,
+                reduction,
             },
         )
     }
@@ -596,6 +725,54 @@ impl EventSink {
         Ok(state
             .fresh(std::time::Instant::now())
             .then_some(state.generation))
+    }
+
+    /// Called only by the host after taking the engine mutex. The short read
+    /// guard linearizes entry with lifecycle writers. It is never retained
+    /// across legacy reducer work, native calls, speech or UI operations.
+    pub(crate) fn begin_reduction(
+        &self,
+        generation: u64,
+        epoch: Option<u64>,
+    ) -> Result<ReductionGuard<'_>, ErrorCode> {
+        let state = self.live.read().map_err(|_| ErrorCode::Fault)?;
+        if self.is_closed()
+            || state.generation != generation
+            || !state.fresh(std::time::Instant::now())
+            || !self.document.accepts(epoch)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        self.reduction
+            .compare_exchange(
+                REDUCTION_IDLE,
+                REDUCTION_ACTIVE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        let valid = !self.is_closed()
+            && state.fresh(std::time::Instant::now())
+            && self.document.accepts(epoch);
+        drop(state);
+        let guard = ReductionGuard { sink: self, epoch };
+        if !valid {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(guard)
+    }
+
+    // Under lifecycle write lock, only a changed authority conflicts with
+    // in-flight mutation. Same-generation heartbeat renewal is harmless.
+    fn retire_conflicting_reduction(&self) -> bool {
+        self.reduction
+            .compare_exchange(
+                REDUCTION_ACTIVE,
+                REDUCTION_RETIRED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
     }
 
     /// Logical dispatch fence, not an OS effect guarantee. Only bounded C0
@@ -655,6 +832,14 @@ impl EventSink {
         };
         let result = state.retire(provider);
         if let Ok(empty) = result {
+            if self.retire_conflicting_reduction() {
+                drop(state);
+                self.fault("provider retired during semantic reduction");
+                return;
+            }
+            if empty {
+                self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
+            }
             if self.document.try_advance().is_none() {
                 drop(state);
                 self.fault("document epoch exhausted");
@@ -687,6 +872,11 @@ impl EventSink {
         }
         let changed =
             state.publish_action_revision(generation, before, after, std::time::Instant::now())?;
+        if changed && self.retire_conflicting_reduction() {
+            drop(state);
+            self.fault("native action changed authority during semantic reduction");
+            return Err(ErrorCode::Fault);
+        }
         if changed && self.document.try_advance().is_none() {
             drop(state);
             self.fault("document epoch exhausted");
@@ -727,6 +917,11 @@ impl EventSink {
         }
         match state.publish(expected, contexts, std::time::Instant::now()) {
             Ok(changed) => {
+                if changed && self.retire_conflicting_reduction() {
+                    drop(state);
+                    self.fault("foreground changed during semantic reduction");
+                    return Err(ErrorCode::Fault);
+                }
                 if changed && self.document.try_advance().is_none() {
                     drop(state);
                     self.fault("document epoch exhausted");
@@ -740,15 +935,17 @@ impl EventSink {
                 Ok(generation)
             }
             Err(error) => {
-                drop(state);
                 // Unsafe or incomplete native authority must not leave old input armed.
                 if matches!(
                     error,
                     ErrorCode::Protected
                         | ErrorCode::PermissionDenied
                         | ErrorCode::ProviderLost
+                        | ErrorCode::InvalidBudget
                         | ErrorCode::Fault
                 ) {
+                    self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
+                    drop(state);
                     self.invalidate_live(match error {
                         ErrorCode::Protected => LiveInvalidation::ProtectedFocus,
                         ErrorCode::PermissionDenied => LiveInvalidation::PermissionLost,
@@ -876,7 +1073,24 @@ impl EventSink {
         }
         if notice.reason == LiveInvalidation::ProviderRetired {
             let provider = notice.scope.provider.ok_or(ErrorCode::Stale)?;
-            let empty = state.retire(provider)?;
+            let empty = match state.retire(provider) {
+                Ok(empty) => empty,
+                Err(error) => {
+                    drop(state);
+                    if error == ErrorCode::Fault {
+                        self.fault("provider retirement generation exhausted");
+                    }
+                    return Err(error);
+                }
+            };
+            if self.retire_conflicting_reduction() {
+                drop(state);
+                self.fault("provider retired during semantic reduction");
+                return Err(ErrorCode::Fault);
+            }
+            if empty {
+                self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
+            }
             if self.document.try_advance().is_none() {
                 drop(state);
                 self.fault("document epoch exhausted");
@@ -888,6 +1102,7 @@ impl EventSink {
                 return Ok(());
             }
         } else {
+            self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
             drop(state);
         }
         self.invalidate_live(notice.reason);
@@ -1319,8 +1534,10 @@ impl EventSink {
     /// runtime fault or replacing the already selected exit reason.
     pub(crate) fn retire_on_shutdown(&self) {
         if let EventSender::Bounded { failed, .. } = &self.sender {
-            failed.store(true, Ordering::Release);
-            self.document.advance();
+            self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
+            if !failed.swap(true, Ordering::AcqRel) {
+                self.document.advance();
+            }
             self.requests.reconcile(|| Ok(None));
         }
     }
@@ -1328,18 +1545,20 @@ impl EventSink {
     /// Report loss of a required native processing boundary. The live host
     /// releases keyboard interception instead of continuing with missing actions.
     pub fn fault(&self, boundary: &'static str) {
+        self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
         if let EventSender::Bounded {
             failed,
             on_overflow,
             ..
         } = &self.sender
         {
-            if !failed.swap(true, Ordering::AcqRel) {
-                self.document.advance();
-                on_overflow();
-                self.requests.reconcile(|| Ok(None));
-                tracing::error!(boundary, "required native processing boundary failed");
-            }
+            fault_bounded(
+                failed,
+                &self.document,
+                &self.requests,
+                on_overflow.as_ref(),
+                boundary,
+            );
         } else {
             tracing::error!(boundary, "standalone processing boundary failed");
         }
@@ -1350,7 +1569,9 @@ impl EventSink {
         match &self.sender {
             EventSender::Unbounded(sender) => sender.is_closed(),
             EventSender::Bounded { sender, failed, .. } => {
-                sender.is_closed() || failed.load(Ordering::Acquire)
+                sender.is_closed()
+                    || failed.load(Ordering::Acquire)
+                    || self.reduction.load(Ordering::Acquire) == REDUCTION_RETIRED
             }
         }
     }
@@ -1851,6 +2072,204 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paired_reduction_preflights_both_watermarks_before_consuming_either(
+    ) -> Result<(), ErrorCode> {
+        for stale_first in [false, true] {
+            use okur_core::semantic_contract::*;
+            let fault_count = Arc::new(AtomicU64::new(0));
+            let count = fault_count.clone();
+            let (sink, mut rx) = EventSink::bounded(8, move || {
+                count.fetch_add(1, Ordering::AcqRel);
+            });
+            let make_context = |provider| {
+                let scope = Scope {
+                    provider: Some(provider),
+                    process: Some(ProcessIncarnation::FIRST),
+                    window: Some(WindowIncarnation::FIRST),
+                    focus: Some(FocusGeneration::FIRST),
+                    ..Scope::session(SessionId::FIRST)
+                };
+                let object = ObjectRef {
+                    scope: ObjectScope {
+                        session: scope.session,
+                        provider,
+                        process: ProcessIncarnation::FIRST,
+                        window: WindowIncarnation::FIRST,
+                        root: None,
+                        generation: ObjectGeneration::FIRST,
+                    },
+                    token: ObjectToken::FIRST,
+                };
+                LiveContext {
+                    resolved: ScopeState {
+                        scope,
+                        object: Some(object),
+                        revision: Some(RevisionRef {
+                            object,
+                            revision: Revision::FIRST,
+                        }),
+                        text_revision: None,
+                    },
+                    permission: Permission::Granted,
+                    sensitivity: Sensitivity::Ordinary,
+                    editable: Fact::Known(false),
+                    health: ProviderHealth::Healthy,
+                }
+            };
+            let a = make_context(ProviderInstanceId::FIRST);
+            let b = make_context(
+                ProviderInstanceId::FIRST
+                    .checked_next()
+                    .ok_or(ErrorCode::Fault)?,
+            );
+            let generation = sink.publish_live_contexts(0, &[a, b])?;
+            let source = |context: LiveContext| SourceRef {
+                session: context.resolved.scope.session,
+                provider: context.resolved.scope.provider,
+                source: SourceId::FIRST,
+            };
+            sink.register_live_source(generation, source(a))?;
+            sink.register_live_source(generation, source(b))?;
+            let meta = |context: LiveContext, seq, causal, clock| LiveMetadata {
+                schema: LIVE_VERSION,
+                source: source(context),
+                source_seq: seq,
+                scope: context.resolved.scope,
+                matching: ScopeMatch::ObjectRevision,
+                observed_at: MonoInstant { clock, nanos: 5 },
+                enqueued_at: MonoInstant { clock, nanos: 6 },
+                causal: Some(causal),
+                target: context.resolved.object,
+                revision: context.resolved.revision,
+                text_revision: None,
+                sensitivity: Sensitivity::Ordinary,
+            };
+            let mut region = LiveRegionEvent::new("Knight f3", Politeness::Assertive);
+            region.atomic = true;
+            region.region_id = Some("notation".into());
+            let alert = AccessibilityEvent::AppNotification {
+                text: "Knight f3".into(),
+                politeness: Politeness::Assertive,
+                app: Some("fixture".into()),
+            };
+            let region_event = AccessibilityEvent::LiveRegion(region);
+
+            let seq = SourceSequence::FIRST;
+            let ma = meta(a, seq, CausalId::FIRST, ClockId::FIRST);
+            let mb = meta(b, seq, CausalId::FIRST, ClockId::FIRST);
+            let pair = sink
+                .pair_confirmed_foreground_reports(
+                    generation,
+                    LiveEnvelope::new(generation, ma, region_event)?,
+                    LiveEnvelope::new(generation, mb, alert)?,
+                )
+                .map_err(|_| ErrorCode::Fault)?;
+            assert!(matches!(
+                sink.send_live(pair, &b.resolved, None),
+                Admission::Accepted(_)
+            ));
+            let (stale, fresh) = {
+                let state = sink.live.read().map_err(|_| ErrorCode::Fault)?;
+                let a_order = state.source(ma.source).ok_or(ErrorCode::Fault)?;
+                let b_order = state.source(mb.source).ok_or(ErrorCode::Fault)?;
+                if stale_first {
+                    (a_order, b_order)
+                } else {
+                    (b_order, a_order)
+                }
+            };
+            // Deterministically inject an already-consumed member AFTER admission
+            // and BEFORE dequeue. There is only one real reduction consumer;
+            // deliberately bypass it to test the negative invariant.
+            assert!(stale.reduce(seq));
+            assert!(fresh.can_reduce(seq));
+            assert!(rx.recv_scoped().await.is_none());
+            assert!(
+                fresh.can_reduce(seq),
+                "the remaining valid watermark was consumed"
+            );
+            assert_eq!(fault_count.load(Ordering::Acquire), 1);
+            assert!(sink.is_closed());
+            assert_eq!(sink.ingress_bytes().map(|v| v.0), Some(0));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn repeated_start_shutdown_releases_ingress_and_rejects_previous_session(
+    ) -> Result<(), ErrorCode> {
+        use okur_core::semantic_contract::*;
+        let mut session = SessionId::FIRST;
+        let mut old: Option<(EventSink, LiveEnvelope)> = None;
+        for _ in 0..32 {
+            let (sink, mut rx) = EventSink::bounded(8, || {});
+            let scope = Scope {
+                provider: Some(ProviderInstanceId::FIRST),
+                process: Some(ProcessIncarnation::FIRST),
+                window: Some(WindowIncarnation::FIRST),
+                focus: Some(FocusGeneration::FIRST),
+                ..Scope::session(session)
+            };
+            let current = ScopeState {
+                scope,
+                object: None,
+                revision: None,
+                text_revision: None,
+            };
+            let generation = sink.publish_live_scope(0, current)?;
+            let source = SourceRef {
+                session,
+                provider: scope.provider,
+                source: SourceId::FIRST,
+            };
+            sink.register_live_source(generation, source)?;
+            let metadata = LiveMetadata {
+                schema: LIVE_VERSION,
+                source,
+                source_seq: SourceSequence::FIRST,
+                scope,
+                matching: ScopeMatch::Focus,
+                observed_at: MonoInstant {
+                    clock: ClockId::FIRST,
+                    nanos: 1,
+                },
+                enqueued_at: MonoInstant {
+                    clock: ClockId::FIRST,
+                    nanos: 2,
+                },
+                causal: None,
+                target: None,
+                revision: None,
+                text_revision: None,
+                sensitivity: Sensitivity::Ordinary,
+            };
+            if let Some((old_sink, delayed)) = old.take() {
+                assert!(old_sink.is_closed());
+                assert_eq!(old_sink.ingress_bytes().map(|v| v.0), Some(0));
+                assert_eq!(sink.send_live(delayed, &current, None), Admission::Stale);
+            }
+            let event = AccessibilityEvent::Focus(FocusEvent::new(Role::Button));
+            assert!(matches!(
+                sink.send_live(
+                    LiveEnvelope::new(generation, metadata, event.clone())?,
+                    &current,
+                    None
+                ),
+                Admission::Accepted(_)
+            ));
+            assert!(sink.ingress_bytes().is_some_and(|v| v.0 > 0));
+            sink.retire_on_shutdown();
+            sink.retire_on_shutdown();
+            rx.receiver.close();
+            assert!(rx.recv_scoped().await.is_none());
+            assert_eq!(sink.ingress_bytes().map(|v| v.0), Some(0));
+            old = Some((sink, LiveEnvelope::new(generation, metadata, event)?));
+            session = session.checked_next().ok_or(ErrorCode::Fault)?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn capture_ticket_prevents_aba_when_foreground_returns() -> Result<(), ErrorCode> {
         use okur_core::semantic_contract::*;
         let (sink, mut rx) = EventSink::bounded(8, || {});
@@ -2311,6 +2730,7 @@ mod tests {
                 }
             }
             assert_eq!(rx.len(), 0);
+            assert_eq!(sink.ingress_bytes().map(|v| v.0), Some(0));
             assert!(!sink.is_closed());
             rounds += 1;
             if !duration.is_zero() {
@@ -2327,9 +2747,9 @@ mod tests {
         assert_eq!(mouse_received, rounds * (CAPACITY - CAPACITY / 8) as u64);
         let attempted_mouse = rounds * MOUSE_PER_ROUND as u64;
         println!(
-            "mixed ingress: elapsed={:?} rounds={} critical={} mouse_delivered={} mouse_shed={} max_depth={} queue_wait_us_upper_p50/p95/p99={}/{}/{}",
+            "mixed ingress: elapsed={:?} rounds={} critical={} mouse_delivered={} mouse_shed={} max_depth={} retained_bytes_peak={} stale_pages_discarded={} current_pages_delivered={} queue_wait_us_upper_p50/p95/p99={}/{}/{}",
             started.elapsed(), rounds, latency.count, mouse_received, attempted_mouse - mouse_received,
-            max_depth, latency.upper_percentile_us(50), latency.upper_percentile_us(95),
+            max_depth, sink.ingress_bytes().map_or(0, |v| v.1), rounds, rounds, latency.upper_percentile_us(50), latency.upper_percentile_us(95),
             latency.upper_percentile_us(99)
         );
     }

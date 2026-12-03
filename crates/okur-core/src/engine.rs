@@ -2196,6 +2196,28 @@ impl ScreenReaderEngine {
 
     /// Handles an incoming accessibility event from the OS event listener.
     pub fn handle_accessibility_event(&mut self, event: &AccessibilityEvent) -> Option<String> {
+        self.handle_accessibility_event_with_provenance(event, false)
+    }
+
+    /// Live C1 adapter entry point. The runtime must already have validated
+    /// the original scope and causal evidence. Historical replay retains its
+    /// legacy focus/typed-text echo heuristics; typed observations do not
+    /// infer equivalent transitions from text or timing.
+    pub fn handle_scoped_accessibility_event(
+        &mut self,
+        event: &AccessibilityEvent,
+    ) -> Option<String> {
+        self.recent_atomic_announcement = None;
+        let result = self.handle_accessibility_event_with_provenance(event, true);
+        self.recent_atomic_announcement = None;
+        result
+    }
+
+    fn handle_accessibility_event_with_provenance(
+        &mut self,
+        event: &AccessibilityEvent,
+        independently_scoped: bool,
+    ) -> Option<String> {
         self.sync_speech_mode();
         self.dialog_came(event);
         if let AccessibilityEvent::Focus(focus) = event {
@@ -2489,7 +2511,7 @@ impl ScreenReaderEngine {
                 text,
                 politeness,
                 app,
-            } => self.app_notification(text, *politeness, app.as_deref()),
+            } => self.app_notification(text, *politeness, app.as_deref(), independently_scoped),
             AccessibilityEvent::WindowRenamed(title) => {
                 self.window_renamed(title);
                 None

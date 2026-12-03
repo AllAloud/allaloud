@@ -90,6 +90,12 @@ impl SourceOrder {
             });
         true
     }
+    // Only the single EventReceiver mutates reduction watermarks.
+    pub(crate) fn can_reduce(&self, sequence: SourceSequence) -> bool {
+        let sequence = sequence.get();
+        sequence <= self.offered.load(Ordering::Acquire)
+            && sequence > self.reduced.load(Ordering::Acquire)
+    }
     pub(crate) fn reduce(&self, sequence: SourceSequence) -> bool {
         let sequence = sequence.get();
         sequence <= self.offered.load(Ordering::Acquire)

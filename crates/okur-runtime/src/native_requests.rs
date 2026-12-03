@@ -130,13 +130,17 @@ impl RequestRegistry {
     }
     pub(crate) fn stalled(&self) -> bool {
         let now = self.now();
-        self.ledger.try_lock().is_ok_and(|ledger| {
-            ledger.providers.iter().any(|lane| {
+        match self.ledger.try_lock() {
+            Ok(ledger) => ledger.providers.iter().any(|lane| {
                 lane.entries
                     .iter()
                     .any(|entry| entry.running && !now.before(entry.meta.deadline))
-            })
-        })
+            }),
+            // A poisoned ledger cannot prove terminal uniqueness or capacity.
+            // Quarantine it rather than reporting the worker healthy.
+            Err(std::sync::TryLockError::Poisoned(_)) => true,
+            Err(std::sync::TryLockError::WouldBlock) => false,
+        }
     }
 
     pub(crate) fn reconcile(&self, current: impl FnOnce() -> Result<Option<u64>, ErrorCode>) {
@@ -220,9 +224,10 @@ impl NativeBroker {
     /// a command submitter impersonating the native worker. One lane/provider
     /// deliberately serializes native calls; no helper threads are spawned.
     pub fn register_owner(&self, provider: ProviderInstanceId) -> Result<NativeOwner, ErrorCode> {
-        if self.sink.live_lease(provider).is_none() {
-            return Err(ErrorCode::ProviderLost);
-        }
+        let lease = self
+            .sink
+            .live_lease(provider)
+            .ok_or(ErrorCode::ProviderLost)?;
         let mut ledger = self
             .registry
             .ledger
@@ -236,12 +241,15 @@ impl NativeBroker {
         if ledger.providers.len() >= MAX_PROVIDER_LANES {
             return Err(ErrorCode::InvalidBudget);
         }
-        ledger.providers.push(ProviderLane {
-            id: provider,
-            owner: Some(thread::current().id()),
-            last_id: 0,
-            entries: Vec::new(),
-        });
+        self.sink
+            .fence_query_result(lease.generation, lease.context, |_| {
+                ledger.providers.push(ProviderLane {
+                    id: provider,
+                    owner: Some(thread::current().id()),
+                    last_id: 0,
+                    entries: Vec::new(),
+                });
+            })?;
         Ok(NativeOwner {
             broker: self.clone(),
             provider,
@@ -321,19 +329,18 @@ impl NativeBroker {
         {
             return Err(ErrorCode::Busy);
         }
-        if !self.sink.live_is_current(Some(lease.generation)) {
-            return Err(ErrorCode::Stale);
-        }
-        lane.last_id = meta.id.get();
-        lane.entries.push(Entry {
-            meta,
-            operation,
-            generation: lease.generation,
-            running: false,
-            terminal: None,
-            consumed: false,
-        });
-        Ok(())
+        self.sink
+            .fence_query_result(lease.generation, lease.context, |_| {
+                lane.last_id = meta.id.get();
+                lane.entries.push(Entry {
+                    meta,
+                    operation,
+                    generation: lease.generation,
+                    running: false,
+                    terminal: None,
+                    consumed: false,
+                });
+            })
     }
     pub fn cancel(&self, provider: ProviderInstanceId, id: RequestId) -> Result<(), ErrorCode> {
         let mut ledger = self
