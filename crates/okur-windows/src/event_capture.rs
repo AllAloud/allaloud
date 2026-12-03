@@ -107,54 +107,71 @@ struct TraceState {
     focused_object: Option<(isize, i32)>,
 }
 
-/// A foreground transition gets a small, bounded recovery budget. Ordinary
-/// focus events satisfy it; steady-state keyboard navigation adds no reads.
+/// A foreground or native keyboard-focus window transition gets a bounded
+/// recovery budget. A missing/unusable final capture may also reopen it
+/// once without a transition (e.g. a burst ends back on the original control).
 #[derive(Default)]
 struct ForegroundRecovery {
-    window: isize,
+    target: (isize, isize),
     attempts: usize,
     next: Option<std::time::Instant>,
 }
 
 impl ForegroundRecovery {
-    fn confirm(&mut self, window: isize) {
-        if window != 0 {
-            self.window = window;
+    const DELAYS: [std::time::Duration; 3] = [
+        std::time::Duration::from_millis(250),
+        std::time::Duration::from_millis(500),
+        std::time::Duration::from_secs(1),
+    ];
+
+    fn confirm(&mut self, target: (isize, isize)) {
+        if target.0 != 0 && target.1 != 0 {
+            self.target = target;
             self.attempts = 0;
             self.next = None;
         }
     }
 
-    fn due(&mut self, window: isize, now: std::time::Instant) -> bool {
-        use std::time::Duration;
-        const DELAYS: [Duration; 3] = [
-            Duration::from_millis(250),
-            Duration::from_millis(500),
-            Duration::from_secs(1),
-        ];
-        if window == 0 {
+    fn observe(&mut self, target: (isize, isize), now: std::time::Instant) {
+        if target.0 != 0 && target.1 != 0 && self.target != target {
+            self.target = target;
+            self.attempts = 0;
+            self.next = Self::DELAYS.first().map(|delay| now + *delay);
+        }
+    }
+
+    fn miss(&mut self, target: (isize, isize), now: std::time::Instant) {
+        self.observe(target, now);
+        if self.target == target
+            && target.0 != 0
+            && target.1 != 0
+            && self.attempts == 0
+            && self.next.is_none()
+        {
+            self.next = Self::DELAYS.first().map(|delay| now + *delay);
+        }
+    }
+
+    fn due(&mut self, target: (isize, isize), now: std::time::Instant) -> bool {
+        if target.0 == 0 || target.1 == 0 {
             return false;
         }
-        if self.window != window {
-            self.window = window;
-            self.attempts = 0;
-            self.next = Some(now + DELAYS.first().copied().unwrap_or_default());
-        }
+        self.observe(target, now);
         if self.next.is_none_or(|next| now < next) {
             return false;
         }
         self.attempts += 1;
-        self.next = DELAYS.get(self.attempts).map(|delay| now + *delay);
+        self.next = Self::DELAYS.get(self.attempts).map(|delay| now + *delay);
         true
     }
 }
 
-/// Retry a missing focus only on a new foreground, not on every timer tick.
-/// The read still goes through all normal live event filtering and conversion.
 fn recover_foreground_focus() {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    // SAFETY: read-only query.
+    // SAFETY: read-only queries, no native accessibility calls on this path.
     let front = unsafe { GetForegroundWindow() };
+    let focused = keyboard_focus_window();
+    let target = (front.0 as isize, focused.0 as isize);
     let due = STATE.with(|state| {
         let mut state = state.borrow_mut();
         let Some(state) = state.as_mut().filter(|s| s.live) else {
@@ -162,17 +179,16 @@ fn recover_foreground_focus() {
         };
         if !state
             .foreground_recovery
-            .due(front.0 as isize, std::time::Instant::now())
+            .due(target, std::time::Instant::now())
         {
             return false;
         }
-        // A failed or incomplete read must not suppress this fresh observation.
         state.last_object_focus = None;
         true
     });
-    // SAFETY: verify that the transition was not superseded before querying.
-    if due && unsafe { GetForegroundWindow() } == front {
-        tracing::debug!("foreground focus recovery read");
+    // SAFETY: verify both targets immediately before the recovery read.
+    if due && unsafe { GetForegroundWindow() } == front && keyboard_focus_window() == focused {
+        tracing::debug!("native focus recovery read");
         record_current_focus();
     }
 }
@@ -3102,13 +3118,15 @@ fn record_at(
             netui_control: netui.control,
             modal_dialog,
         };
-        if state.live && focused && !event.focus_elsewhere {
+        if state.live && focused {
             use windows::Win32::UI::WindowsAndMessaging::{
                 GetAncestor, GetForegroundWindow, GA_ROOT,
             };
             // SAFETY: read-only window queries. A stale handle cannot confirm focus.
             let front = unsafe { GetForegroundWindow() };
             let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+            let current = keyboard_focus_window();
+            let target = (front.0 as isize, current.0 as isize);
             let usable = event
                 .focus_chain
                 .last()
@@ -3117,8 +3135,30 @@ fn record_at(
                     .object
                     .as_ref()
                     .is_some_and(|object| object.states & 0x4 != 0);
-            if usable && !front.is_invalid() && front == root {
-                state.foreground_recovery.confirm(front.0 as isize);
+            // Only confirm a native HWND if the focus still belongs to the
+            // event and the UIA element does not name a different HWND.
+            let element_window = element.and_then(|element| {
+                // SAFETY: read on the valid element used for this capture.
+                unsafe {
+                    element
+                        .CachedNativeWindowHandle()
+                        .or_else(|_| element.CurrentNativeWindowHandle())
+                }
+                .ok()
+                .filter(|h| !h.is_invalid())
+            });
+            if usable
+                && !event.focus_elsewhere
+                && !front.is_invalid()
+                && front == root
+                && element_window.is_none_or(|w| w == current || w == front)
+            {
+                state.foreground_recovery.confirm(target);
+            } else if !front.is_invalid() && front == root {
+                state.last_object_focus = None;
+                state
+                    .foreground_recovery
+                    .miss(target, std::time::Instant::now());
             }
         }
         (state.sink)(event);
@@ -3622,25 +3662,43 @@ mod foreground_recovery_tests {
     fn missing_focus_gets_three_attempts_and_then_stops() {
         let mut recovery = ForegroundRecovery::default();
         let start = Instant::now();
-        assert!(!recovery.due(1, start));
-        assert!(!recovery.due(1, start + Duration::from_millis(249)));
-        assert!(recovery.due(1, start + Duration::from_millis(250)));
-        assert!(recovery.due(1, start + Duration::from_millis(750)));
-        assert!(recovery.due(1, start + Duration::from_millis(1750)));
-        assert!(!recovery.due(1, start + Duration::from_secs(20)));
-        assert!(!recovery.due(2, start + Duration::from_secs(21)));
-        assert!(recovery.due(2, start + Duration::from_secs(22)));
+        assert!(!recovery.due((1, 1), start));
+        assert!(!recovery.due((1, 1), start + Duration::from_millis(249)));
+        assert!(recovery.due((1, 1), start + Duration::from_millis(250)));
+        assert!(recovery.due((1, 1), start + Duration::from_millis(750)));
+        assert!(recovery.due((1, 1), start + Duration::from_millis(1750)));
+        assert!(!recovery.due((1, 1), start + Duration::from_secs(20)));
+        assert!(!recovery.due((2, 2), start + Duration::from_secs(21)));
+        assert!(recovery.due((2, 2), start + Duration::from_secs(22)));
     }
 
     #[test]
     fn confirmed_focus_cancels_recovery_even_before_first_tick() {
         let mut recovery = ForegroundRecovery::default();
         let start = Instant::now();
-        recovery.confirm(1);
-        assert!(!recovery.due(1, start));
-        assert!(!recovery.due(1, start + Duration::from_secs(20)));
-        assert!(!recovery.due(2, start + Duration::from_secs(21)));
-        recovery.confirm(2);
-        assert!(!recovery.due(2, start + Duration::from_secs(30)));
+        recovery.confirm((1, 1));
+        assert!(!recovery.due((1, 1), start));
+        assert!(!recovery.due((1, 1), start + Duration::from_secs(20)));
+        assert!(!recovery.due((2, 2), start + Duration::from_secs(21)));
+        recovery.confirm((2, 2));
+        assert!(!recovery.due((2, 2), start + Duration::from_secs(30)));
+    }
+    #[test]
+    fn final_control_in_same_foreground_gets_recovery() {
+        let mut recovery = ForegroundRecovery::default();
+        let start = Instant::now();
+        recovery.confirm((1, 10));
+        assert!(!recovery.due((1, 11), start));
+        assert!(recovery.due((1, 11), start + Duration::from_millis(250)));
+        recovery.confirm((1, 11));
+        assert!(!recovery.due((1, 11), start + Duration::from_secs(10)));
+        // Even a burst ending at the same HWND can have an incomplete last capture.
+        recovery.miss((1, 11), start + Duration::from_secs(10));
+        assert!(recovery.due((1, 11), start + Duration::from_millis(10_250)));
+        recovery.miss((1, 11), start + Duration::from_millis(10_300));
+        assert!(recovery.due((1, 11), start + Duration::from_millis(10_750)));
+        assert!(recovery.due((1, 11), start + Duration::from_millis(11_750)));
+        recovery.miss((1, 11), start + Duration::from_secs(12));
+        assert!(!recovery.due((1, 11), start + Duration::from_secs(30)));
     }
 }
