@@ -90,8 +90,11 @@ impl EventSource for MacEvents {
                     );
                     let generation = sample.focus_generation;
                     let window_generation = sample.window_generation;
+                    // Only AXTextArea is supported by this bounded pilot. Avoid
+                    // extra identity and text IPC on buttons, menus and fields.
                     let attempted_text = text_pilot
                         && !sample.password
+                        && sample.element.role == xa11y_core::Role::TextArea
                         && crate::lab_text_allowed(sample.application_pid);
                     let text = if attempted_text {
                         session

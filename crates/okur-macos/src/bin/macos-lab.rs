@@ -133,6 +133,12 @@ fn run() -> i32 {
                 );
                 if last != Some(generation) {
                     focus_changes += 1;
+                    if focus_changes == 1 {
+                        println!(
+                            "{{\"event\":\"first_focus_observed\",\"elapsed_ms\":{}}}",
+                            start.elapsed().as_millis()
+                        );
+                    }
                     if require_scenario {
                         if let Some(previous) = last {
                             if !session.focus_is_current(previous, sample.window_generation) {

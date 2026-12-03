@@ -39,7 +39,16 @@ if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 printf '%s\n' '{"event":"fixture_launch","ready":true}'
-"$probe" --fixture-pid "$pid" --require-scenario | tee "$scratch/probe.jsonl"
+# Optional CI-only resource measurement. Keep application stderr separate
+# from BSD time output; the measured process is the AX lab, not AppKit.
+if test -n "${ALLALOUD_MAC_RESOURCE_LOG:-}"; then
+  test "$(uname -s)" = Darwin
+  /usr/bin/time -l /bin/bash -c 'exec "$@" 2>&3 3>&-' _ \
+    "$probe" --fixture-pid "$pid" --require-scenario \
+    3>&2 2>"$ALLALOUD_MAC_RESOURCE_LOG" | tee "$scratch/probe.jsonl"
+else
+  "$probe" --fixture-pid "$pid" --require-scenario | tee "$scratch/probe.jsonl"
+fi
 # Independent AppKit action handler, not merely the reader's AX receipt.
 if ! test -f "$effect" || test "$(cat "$effect")" != checkbox-on; then
   printf '%s\n' '{"event":"fixture_action_journal","passed":false}'

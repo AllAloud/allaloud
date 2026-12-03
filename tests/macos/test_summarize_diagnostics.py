@@ -1,0 +1,79 @@
+"""Unit tests for native evidence classification; no OS permissions needed."""
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location(
+    "summary", Path(__file__).with_name("summarize-diagnostics.py")
+)
+summary = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(summary)
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_missing_empty_and_blocked_are_distinct(self):
+        self.assertEqual(summary.event_status(None, "tap_smoke"), "NOT RUN")
+        self.assertEqual(summary.event_status([], "tap_smoke"), "FAIL")
+        self.assertEqual(summary.event_status(
+            [{"status": "permission-blocked"}], "tap_smoke"), "BLOCKED")
+        self.assertEqual(summary.fixture_status(
+            [{"event": "preflight", "accessibility": False}]), "BLOCKED")
+
+    def test_fixture_requires_effect_and_privacy(self):
+        rows = [
+            {"event": "acceptance", "passed": True, "privacy_violation": False},
+            {"event": "focus_leases", "passed": True},
+            {"event": "window_walk", "passed": True},
+            {"event": "fixture_action_receipt", "dispatched": True, "accepted": True},
+            {"event": "fixture_action_observed", "passed": True},
+            {"event": "fixture_action_journal", "passed": True},
+            {"event": "unicode_selection", "emoji": True, "rtl": True},
+            {"event": "large_document", "full_context_rejected": True,
+             "bounded_fragment_status": "UNSUPPORTED"},
+        ]
+        self.assertEqual(summary.fixture_status(rows), "PASS")
+        self.assertEqual(summary.event_status(rows, "large_document",
+                         "bounded_fragment_status"), "UNSUPPORTED")
+        self.assertEqual(summary.fixture_status(rows[:-1]), "FAIL")
+        rows[0]["privacy_violation"] = True
+        self.assertEqual(summary.fixture_status(rows), "FAIL")
+
+    def test_speech_requires_real_control_events(self):
+        rows = [{"event": "native_controls_acceptance", "passed": True}]
+        self.assertEqual(summary.controls_status(rows), "FAIL")
+        rows.extend({"event": event, "passed": True} for event in
+                    ("native_pause", "native_resume", "native_mark_recovery"))
+        self.assertEqual(summary.controls_status(rows), "PASS")
+        rows = [{"event": "speech_acceptance", "passed": True},
+                {"event": "explicit_voice_selected", "status": "BLOCKED"}]
+        self.assertEqual(summary.voice_status(rows), "BLOCKED")
+
+    def test_both_native_control_artifact_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            rows = [{"event": event, "passed": True} for event in (
+                "native_controls_acceptance", "native_pause",
+                "native_resume", "native_mark_recovery"
+            )]
+            for filename in ("macos-speech-controls.jsonl", "macos-rust-controls.jsonl"):
+                (path / filename).write_text("\n".join(map(json.dumps, rows)) + "\n")
+            result = summary.summarize(path)
+            self.assertEqual(result["Objective-C pause/resume/cancellation"], "PASS")
+            self.assertEqual(result["Rust pause/resume/cancellation"], "PASS")
+
+    def test_report_never_promotes_physical_acceptance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "macos-tap.jsonl").write_text(json.dumps(
+                {"event": "tap_smoke", "passed": True, "listen_only": True,
+                 "input_examined": False}) + "\n")
+            result = summary.summarize(path)
+            self.assertEqual(result["Listen-only tap lifecycle"], "PASS")
+            self.assertEqual(result["Synthetic AX fixture and observed action"], "NOT RUN")
+            self.assertEqual(result["Physical keyboard, acoustics, application compatibility, VoiceOver"], "NOT RUN")
+
+
+if __name__ == "__main__":
+    unittest.main()

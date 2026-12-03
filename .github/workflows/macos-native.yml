@@ -56,7 +56,11 @@ jobs:
         run: |
           mkdir -p diagnostics
           { git rev-parse HEAD; sw_vers; uname -m; xcodebuild -version; rustc -vV; } > diagnostics/build-environment.txt
-          dist/allaloud-macos-arm64/AllAloudPilot.app/Contents/MacOS/allaloud --help
+          # BSD time reports wall/CPU seconds and max RSS for the CLI process.
+          # This is help/startup overhead, not the live reader or key-to-audio.
+          /usr/bin/time -l /bin/bash -c 'exec "$@" 2>&3 3>&-' _ \
+            dist/allaloud-macos-arm64/AllAloudPilot.app/Contents/MacOS/allaloud --help \
+            3>&2 2> diagnostics/macos-cli-resources.txt
           bash -n dist/allaloud-macos-arm64/START-PILOT.command
           target/release/okur --help
           target/release/okur voices --engine no-speech
@@ -81,7 +85,8 @@ jobs:
       - name: Permission-gated native fixture scenario
         run: |
           set +e
-          bash tests/macos/run-fixture-scenario.sh dist/allaloud-macos-arm64 > diagnostics/macos-fixture.jsonl 2> diagnostics/macos-fixture-stderr.txt
+          ALLALOUD_MAC_RESOURCE_LOG=diagnostics/macos-fixture-resources.txt \
+            bash tests/macos/run-fixture-scenario.sh dist/allaloud-macos-arm64 > diagnostics/macos-fixture.jsonl 2> diagnostics/macos-fixture-stderr.txt
           status=$?
           set -e
           cat diagnostics/macos-fixture.jsonl
@@ -153,6 +158,11 @@ jobs:
           cat diagnostics/macos-rust-controls.jsonl
           cat diagnostics/macos-rust-controls-stderr.txt
           exit "$status"
+      - name: Classify native evidence without counting blocks as passes
+        if: always()
+        run: |
+          python3 tests/macos/test_summarize_diagnostics.py
+          python3 tests/macos/summarize-diagnostics.py diagnostics | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

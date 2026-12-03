@@ -36,7 +36,7 @@
 - [x] 5.5a Implement narrow Rust AppKit/Foundation identity adapter with explicit exception containment; remove duplicate wrappers.
 - [ ] 5.5b Verify native AppKit identity and synthetic fixture gates; retain AX exception boundaries.
 - [x] 5.6a Implement opt-in Rust AVSpeech delegate and main-thread dispatch using shared speech queue; add dual native speech smoke gates.
-- [ ] 5.6b Verify native pilot compile and ordered callbacks/interruption; add voice enumeration and pause/resume acceptance.
+- [x] 5.6b Verify native pilot compile and ordered callbacks/interruption; add voice enumeration and pause/resume acceptance (native synthetic PASS, 47186205262; acoustics separate).
 - [ ] 5.6c Promote Rust speech only after recovery and real audio acceptance.
 - [ ] 5.7 Evaluate CoreAudio for output-device changes and measurement only when a concrete requirement warrants it; no unnecessary low-level TTS stack.
 - [ ] 5.8 Evaluate verified BSD-2-Clause Vosh parameterized text acquisition and observer lifetime components for Rust ports; record exact provenance and notices for actual adaptations.
@@ -46,4 +46,4 @@
 - [ ] Review W0 native safety, voice catalog and Unicode fixture changes with D0; see docs/allaloud/macos-pilot-handoff.md. Native and physical acceptance remain separate.
 
 - [x] W0 named voice selection, Unicode and scoped checkbox action qualification on Apple Silicon: run 47176779195 at 2458aad181696e5bbe623c883cf4b5651da0a591; actual diagnostic artifact inspected. This is a native synthetic gate only.
-- [ ] W0 follow-up: independently qualify parameterized text, AppKit wrapped-line oracle, oversized-document refusal and bounded fragment, observer retirement, native pause/resume, and development bundle at the new exact SHA.
+- [x] W0 follow-up native synthetic gate: parameterized text, AppKit wrapped-line oracle, oversized-document refusal and bounded fragment, stale focus lease rejection, native pause/resume, rapid cancellation and development bundle PASS at f451f592c433c978bd86662f39930ff32d560205 (run 47186205262; diagnostic artifact inspected). Observer retirement implementation is present; independent provider restart/removal failure injection remains NOT RUN. Physical acceptance remains open.

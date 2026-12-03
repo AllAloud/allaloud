@@ -216,7 +216,12 @@ mod tests {
     fn create_provider() {
         let result = MacOSProvider::new();
         #[cfg(target_os = "macos")]
-        assert!(result.is_ok());
+        {
+            // A permission-denied result is a supported constructor outcome,
+            // not evidence of live provider readiness. The AX module also
+            // checks the precise permission preflight contract.
+            assert!(result.is_ok() || matches!(result, Err(Error::PermissionDenied { .. })));
+        }
         #[cfg(not(target_os = "macos"))]
         assert!(result.is_err());
     }

@@ -5268,7 +5268,12 @@ mod tests {
 
     #[test]
     fn maximize_is_platform_unsupported() {
-        let provider = MacOSProvider::new().expect("provider construction must succeed");
+        // This capability is platform-wide and does not consult a live AX target.
+        // Construct a test-only empty cache so the assertion is deterministic
+        // even in an untrusted or headless test process.
+        let provider = MacOSProvider {
+            handle_cache: Mutex::new(HashMap::new()),
+        };
         let window = ElementData::for_role(Role::Window);
         let err = provider
             .maximize(&window)
@@ -5990,9 +5995,15 @@ mod tests {
     }
 
     #[test]
-    fn provider_new_succeeds() {
-        let provider = MacOSProvider::new();
-        assert!(provider.is_ok());
+    fn provider_construction_respects_permission_preflight() {
+        let ax = unsafe { safe_ax_is_process_trusted() };
+        let screen = ax && MacOSProvider::has_screen_recording_permission();
+        let result = MacOSProvider::new();
+        if ax && screen {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(Error::PermissionDenied { .. })));
+        }
     }
 
     #[test]
