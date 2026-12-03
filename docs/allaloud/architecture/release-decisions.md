@@ -17,3 +17,22 @@ The following architecture choices are proposed defaults allowing engineering to
 | External data | no private research in public repo, opt-in local diagnostics structural by default | original transfer archive comparison only if authorized and accessible, no restricted source |
 
 Readiness: architecture and implementation work packages are sufficiently specified to start W0 and subsequent work when explicit predecessor gates pass; no full daily-use, universal native support, acoustic/tactile or original research fidelity certification. No production code changes in architecture assignment, no runtime merge, no push. Founder need not decide future optional features to start critical work. Remaining empirical questions are acceptance/feasibility gates, not permission for agents to invent incompatible contracts. Original transfer archives could not be reopened despite filename search; preserve this limitation until a verified authorized source is available.
+
+## W0 Braille design accepted — D0, 2026-12-04
+
+The design at 00945e32370903736ce97e9abe32aa5ce773222f is accepted as feasibility
+input, not dependency, device or release approval. The following founder
+decisions remain open:
+
+| Decision | Required evidence before approval |
+|---|---|
+| Licensing and distribution | Review LGPL helper/shared-library/static-link obligations, exact engine/transitive licenses and table include closure, including unresolved German generated dictionaries and Spanish LGPL-3.0-or-later computer table. No unresolved resource redistribution. |
+| Translation selection | W4 comparative validation of pinned louis-rs and Liblouis C; independent linguistic goldens, bidirectional mapping, native target builds, measured latency/RSS and package replacement/rollback. No frozen dependency. |
+| Hardware acquisition | Founder-approved access/loan or budget, representative 20/40-cell devices and firmware/transport matrix; no purchase or manufacturer outreach without approval. |
+| Physical qualification | Independent Braille users, actual OS/arch/device routing, ownership/handover, recovery, protected lifecycle and tactile observation; separate from virtual fixtures and host write results. |
+
+D0 and shared port owners must additionally review any protocol-specific routing
+correlation solution, the distinct preparation and acknowledgement latency
+targets, and W4 interface/worker limits. Speech-first release readiness remains
+independent of Braille. W4 launch requires accepted shared command, text and
+output dependencies, not merely completion of this document.

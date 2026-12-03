@@ -38,3 +38,41 @@ Non-mutating git merge-tree --write-tree --name-only 8cf28299 4a70c0b0 produced 
 ## Validation and decisions
 
 D0 only docs/spec changes relative to a7. Strict 29/29, original C validator unchanged on C branch passed, integration validator passed all original structural/crosswalk invariants with exact historical checked-line equality replacing architecture-only zero-check rule; added Mermaid/CSV edge equality. Canonical cases 113 not run / 16 deferred, 117 supplementary, 129 capabilities, 331 source IDs, 429 source acceptance references, 18 active proposals, 28 packages. No new completed task checkboxes. No runtime build or same-candidate CI yet; existing exact-a7 CI is historical evidence only. Local disk 12 GB before, 11 GB after checkout; no heavyweight builds. No push without explicit approval of integrated spec branch, then dispatch exact SHA strict and Windows native workflows. W0-CONTRACT can start after candidate approval; W0-LAB, W0-BRL-DESIGN and W0-MAC-PILOT independently after D0. Identity separate packaging only, defer shared CLI edits. W1-ARBITRATION then W1-COMMAND after C0; C2/C3/C4 after C1 (Windows additionally W0-LAB). No BlindBase-specific workaround; compare JAWS/NVDA/AllAloud after app fixes. Natural setup remains consented, pinned, local-first and safe-start bypass; actual offline model/audio/COM isolation remain W2-VOICE. Founder decisions: accept engineering parent, authorize publication/CI, supported OS floor and preview scope, physical Windows/Mac and Braille access, independent user cohort, optional extension policy. Prior natural provisioning approval retained, no new manual-only rule. Apache-2.0 and reference separation retained.
+
+## D0 acceptance — W0-BRL-DESIGN (2026-12-04)
+
+Chief architecture approval accepts the design/research assignment at exact SHA
+`00945e32370903736ce97e9abe32aa5ce773222f` on
+`openspec/prepare-braille-architecture`. Imported by fast-forward from accepted
+C0 parent `cea495c8e0d42f07c09f27cb0b7d9a5c19b53589`, retaining all three
+original design commits. Scope is documentation, existing OpenSpec refinement,
+synthetic fixture specifications and a documentary audit script/inventory.
+Independent review reported strict 29/29, reconciliation pass, clean tree,
+34 specified scenarios and 53 inventoried resources; no production implementation,
+driver or dependency. Design acceptance is not native/translation qualification.
+
+Binding D0 interpretation: louis-rs and Liblouis C remain competing candidates;
+the W0 preference is a research hypothesis, not dependency selection. W4 must
+compare actual pinned builds, forward/reverse translation, mapping, latency,
+memory, packaging and licensing before recommending a selection. No unresolved
+translation resource is approved for redistribution. Preserve Apache-2.0.
+
+Retain conservative routing and conjunctive C0 scope/revision validation.
+Generic HID/BrlAPI write success is not frame correlation. Devices without
+explicit frame IDs may qualify through a future reviewed protocol-specific
+solution with documented and tested device commitment and input-order evidence;
+do not weaken current routing requirements or infer correctness from a timeout.
+Keep host transport completion, device acknowledgement and independently
+observed tactile presentation distinct. F6-33 remains a required negative case.
+
+W0 feasibility design is accepted; production implementation and physical/user
+qualification remain NOT RUN. W4-BRL is NOT AUTHORIZED TO START: accepted
+W0-CONTRACT plus W1-COMMAND, W2-OUTPUT and W3-TEXT dependency readiness must be
+established in the authoritative integration lineage and port-owner review
+completed first (W1-ARBITRATION is a transitive dependency). W1 implementation
+branch evidence alone is not integration acceptance. W2-CONFIG coordination
+required for settings. W5 physical qualification remains independent. No Braille
+dependency for G2 speech-first release or other platform speech gates.
+No canonical IDs, dependency graph, historical task status or acceptance status
+changed. Founder decisions recorded in release-decisions.md. No main merge,
+publication or production code changes authorized by this decision.

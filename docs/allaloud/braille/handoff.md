@@ -19,3 +19,16 @@ Read technology.md, architecture.md and fixtures.md alongside canonical acceptan
 W0 is documentary feasibility, not implementation. No system installs, new dependencies, hardware access, translation performance or correctness runs, no protected text capture, no legal advice. Independent linguistic review and exact table/include licensing, actual cross-target builds, hardware ack and ownership all remain open. Source-specific obligations remain NOT RUN; no archive, merge or release. See validation log for actual commands/results. Branch name follows assignment (not older example in implementation-waves.md). Existing canonical IDs untouched. Research confidence mixed: authoritative upstream release/API evidence strong; individual device specifications and complete competitor matrix require deeper model/manual checks before support claims.
 
 Follow-up evidence: pinned-feasibility.md, table-closure-3.40.csv and audit-table-closure.py now pin both upstream releases, inventory the selected 53-file table closure, correct Hebrew and Italian metadata assumptions, identify two German generated-resource licensing blockers and specify six additional migration/routing variants F6-29–34. This narrows, but does not resolve, legal packaging and physical acknowledgement gates.
+
+## D0 acceptance and launch hold (2026-12-04)
+
+Accepted design SHA: 00945e32370903736ce97e9abe32aa5ce773222f. See
+../architecture/runtime-integration.md and ../architecture/release-decisions.md
+for the binding decision. Treat louis-rs and Liblouis C as competing candidates;
+earlier preference is a hypothesis, not a selection. No resource redistribution,
+dependency adoption or physical claim authorized. Protocol-specific routing
+solutions for devices without explicit frame identifiers may be proposed with
+documented/tested correlation, never by conflating write completion with device
+acknowledgement or tactile evidence. W4 remains on hold until accepted shared
+command, text and output dependencies and interface owner review. Do not launch
+W4 from this design SHA merely because design review passed.
