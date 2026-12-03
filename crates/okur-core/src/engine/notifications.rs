@@ -56,13 +56,33 @@ impl ScreenReaderEngine {
         text: &str,
         politeness: crate::event::Politeness,
         app: Option<&str>,
+        independently_scoped: bool,
     ) -> Option<String> {
-        if self.notification_is_echo(text) {
+        if !independently_scoped && self.notification_is_echo(text) {
             return None;
         }
         let said = self
             .notification_received(text, app, false)
             .filter(|said| !said.trim().is_empty())?;
+        if independently_scoped {
+            // An independent notification is not a delta of the preceding
+            // application's synthetic region. Keep history and rules above,
+            // and the existing urgency policy, but present the full alert.
+            // W2 still owns the final scoped speech commit.
+            use crate::event::Politeness;
+            return match politeness {
+                Politeness::Off => None,
+                Politeness::Polite => {
+                    self.speech.speak(&said, false);
+                    Some(said)
+                }
+                Politeness::Assertive => {
+                    self.speech.stop();
+                    self.speech.speak(&said, true);
+                    Some(said)
+                }
+            };
+        }
         let mut live = crate::event::LiveRegionEvent::new(said, politeness);
         live.region_id = Some(APP_NOTIFICATIONS.to_owned());
         live.atomic = true;

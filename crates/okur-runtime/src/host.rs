@@ -139,6 +139,7 @@ struct BuiltParts {
     attempt: u32,
     document: u64,
     scope: Option<u64>,
+    live_generation: Option<u64>,
     _permit: BuildPermit,
 }
 
@@ -148,12 +149,12 @@ fn splice_off_engine(
     base: std::sync::Arc<AomNode>,
     parts: Vec<AomNode>,
     attempt: u32,
-    stamp: (u64, Option<u64>),
+    stamp: (u64, Option<u64>, Option<u64>),
     permit: BuildPermit,
     built: tokio::sync::mpsc::Sender<BuiltParts>,
     sink: EventSink,
 ) {
-    let (document, scope) = stamp;
+    let (document, scope, live_generation) = stamp;
     build_off_engine(sink, scope, move |sink| {
         let started = std::time::Instant::now();
         let buffer = VirtualBuffer::spliced(&base, &parts).map(VirtualBuffer::from_aom_owned);
@@ -175,6 +176,7 @@ fn splice_off_engine(
                 attempt,
                 document,
                 scope,
+                live_generation,
                 _permit: permit,
             },
         );
@@ -291,6 +293,25 @@ pub fn log_panics() {
     }));
 }
 
+/// Reduce an independently owner-attested pair without dropping state effects.
+fn reduce_observation(
+    engine: &mut ScreenReaderEngine,
+    event: &AccessibilityEvent,
+    paired: Option<&crate::events::PairedRegion>,
+    scoped: bool,
+) -> Option<String> {
+    if let Some(pair) = paired {
+        // Both reducer effects execute. Only the app notification owns
+        // presentation, including history, user notification rules and urgency.
+        engine.handle_live_region_event(&pair.region);
+    }
+    if scoped {
+        engine.handle_scoped_accessibility_event(event)
+    } else {
+        engine.handle_accessibility_event(event)
+    }
+}
+
 /// Catch an unwind at a live processing boundary. Continuing with a partially
 /// updated engine is not a recovery strategy: disable interception before
 /// reporting the failure, and do not run further work on the faulted session.
@@ -305,6 +326,42 @@ fn guard_live<R>(sink: &EventSink, what: &'static str, work: impl FnOnce() -> R)
             None
         }
     }
+}
+
+/// The engine mutex is already held. Typed reductions enter a logical
+/// lifecycle transaction before *any* engine mutation. In-flight legacy
+/// effects cannot be rolled back: overlapping invalidation retires the
+/// engine/session and W2 must independently fence output publication.
+fn guard_reduction<R>(
+    sink: &EventSink,
+    generation: Option<u64>,
+    scope: Option<u64>,
+    what: &'static str,
+    work: impl FnOnce() -> R,
+) -> Option<R> {
+    let _entry = if let Some(generation) = generation {
+        match sink.begin_reduction(generation, scope) {
+            Ok(entry) => Some(entry),
+            Err(okur_core::semantic_contract::ErrorCode::Stale) => return None,
+            Err(_) => {
+                sink.fault("semantic reduction entry failed");
+                return None;
+            }
+        }
+    } else {
+        if !sink.document_epoch().accepts(scope) {
+            return None;
+        }
+        None
+    };
+    let result = guard_live(sink, what, work);
+    // Drop completes the logical transaction, including document-epoch
+    // conflict detection. Do not return output from a retired transaction.
+    drop(_entry);
+    if sink.is_closed() {
+        return None;
+    }
+    result
 }
 
 /// Logical cancellation of a blocking build before it begins and before it
@@ -576,10 +633,13 @@ pub async fn run(
 
     // Never take over the keyboard before a required event source has started.
     if let Err(error) = event_listener.start(event_tx.clone()) {
+        healthy.store(false, std::sync::atomic::Ordering::Release);
+        event_tx.retire_on_shutdown();
         let _ = event_listener.stop();
         return Err(error);
     }
     if !healthy.load(std::sync::atomic::Ordering::Acquire) {
+        event_tx.retire_on_shutdown();
         let _ = event_listener.stop();
         return Err(RuntimeError::EventSource(
             "Accessibility ingress faulted during startup".into(),
@@ -588,6 +648,7 @@ pub async fn run(
 
     if let Ok(reason) = exit_rx.try_recv() {
         healthy.store(false, std::sync::atomic::Ordering::Release);
+        event_tx.retire_on_shutdown();
         let _ = event_listener.stop();
         return Ok(reason);
     }
@@ -666,6 +727,7 @@ pub async fn run(
     }));
     if let Err(error) = hook_result {
         healthy.store(false, std::sync::atomic::Ordering::Release);
+        event_tx.retire_on_shutdown();
         let _ = hook.stop();
         let _ = event_listener.stop();
         return Err(error);
@@ -693,12 +755,15 @@ pub async fn run(
             let (built_tx, mut built_rx) = tokio::sync::mpsc::channel::<(
                 u64,
                 Option<u64>,
+                Option<u64>,
                 String,
                 VirtualBuffer,
                 BuildPermit,
             )>(MAX_PAGE_BUILDS);
             let mut document = 0_u64;
             let mut document_scope = None;
+            let mut document_live_generation = None;
+            let mut last_reduced_live: Option<(u64, Option<u64>)> = None;
             // Page parts read again are spliced into the page and built on a thread of
             // their own too (135-175 ms on a page of 25,000 nodes, during which every
             // event waited; performance review, 2026-10-20, P8).
@@ -706,10 +771,14 @@ pub async fn run(
                 tokio::sync::mpsc::channel::<BuiltParts>(MAX_PAGE_BUILDS);
             // A page built again after one of its controls changed, with the change's
             // generation: installed unless another change came meanwhile.
-            let (rebuilt_tx, mut rebuilt_rx) =
-                tokio::sync::mpsc::channel::<(u64, Option<u64>, u64, VirtualBuffer, BuildPermit)>(
-                    MAX_PAGE_BUILDS,
-                );
+            let (rebuilt_tx, mut rebuilt_rx) = tokio::sync::mpsc::channel::<(
+                u64,
+                Option<u64>,
+                Option<u64>,
+                u64,
+                VirtualBuffer,
+                BuildPermit,
+            )>(MAX_PAGE_BUILDS);
             // Every engine call is guarded: a panic releases the keyboard and
             // ends this session, rather than continuing with inconsistent state.
             while event_health.load(std::sync::atomic::Ordering::Acquire) {
@@ -717,38 +786,51 @@ pub async fn run(
                 let received = tokio::select! {
                     biased;
                     Some(mark) = marks_rx.recv() => {
+                        // W2 must carry original output/utterance and scope
+                        // tickets. An untagged legacy mark cannot safely move
+                        // a cursor once typed authority has been published.
+                        if event_fault.live_generation() != Some(0) {
+                            continue;
+                        }
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
                         guard_live(&event_fault, "speech mark", || {
+                            if event_fault.live_generation() != Some(0) { return; }
                             eng.sync_source_document_epoch(source_document.current());
                             eng.speech_reached(mark);
                         });
                         continue;
                     }
-                    Some((number, scope, title, buffer, _permit)) = built_rx.recv() => {
+                    Some((number, scope, live_generation, title, buffer, _permit)) = built_rx.recv() => {
                         if number == document && source_document.accepts(scope) {
                             give_way_to_keys();
                             let mut eng = lock_engine(&engine_events);
                             if !source_document.accepts(scope) { continue; }
-                            guard_live(&event_fault, "page refreshed", || {
-                                eng.sync_source_document_epoch(source_document.current());
+                            let installed = guard_reduction(&event_fault, live_generation, scope, "page refreshed", || {
+                                eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
                                 if source_document.accepts(scope) {
                                     eng.handle_page_refreshed(&title, buffer);
                                 }
                             });
-                            document_scope = scope;
+                            if installed.is_some() {
+                                document_scope = scope;
+                                document_live_generation = live_generation;
+                                if let Some(generation) = live_generation {
+                                    last_reduced_live = Some((generation, scope));
+                                }
+                            }
                         }
                         continue;
                     }
-                    Some((number, scope, generation, buffer, _permit)) = rebuilt_rx.recv() => {
+                    Some((number, scope, live_generation, generation, buffer, _permit)) = rebuilt_rx.recv() => {
                         if number != document || !source_document.accepts(scope) {
                             continue;
                         }
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
                         if !source_document.accepts(scope) { continue; }
-                        guard_live(&event_fault, "page rebuilt", || {
-                            eng.sync_source_document_epoch(source_document.current());
+                        guard_reduction(&event_fault, live_generation, scope, "page rebuilt", || {
+                            eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
                             if source_document.accepts(scope) {
                                 eng.install_page_build(generation, buffer);
                             }
@@ -757,15 +839,15 @@ pub async fn run(
                     }
                     // Installed if the page is still the one they were spliced into;
                     // else the parts go into the page as it is now, under the lock.
-                    Some(BuiltParts { base, buffer, parts, attempt, document: number, scope, _permit }) = parts_rx.recv() => {
+                    Some(BuiltParts { base, buffer, parts, attempt, document: number, scope, live_generation, _permit }) = parts_rx.recv() => {
                         if number != document || !source_document.accepts(scope) {
                             continue;
                         }
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
                         if !source_document.accepts(scope) { continue; }
-                        let taken = guard_live(&event_fault, "page parts", || {
-                            eng.sync_source_document_epoch(source_document.current());
+                        let taken = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                            eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
                             if !source_document.accepts(scope) {
                                 return true;
                             }
@@ -782,8 +864,8 @@ pub async fn run(
                         // the engine again (performance review P3 step 3); after a few
                         // tries, under it.
                         if attempt >= PARTS_ATTEMPTS {
-                            guard_live(&event_fault, "page parts", || {
-                                eng.sync_source_document_epoch(source_document.current());
+                            guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                                eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
                                 if !source_document.accepts(scope) { return None; }
                                 eng.handle_accessibility_event(
                                     &AccessibilityEvent::PagePartsLoaded(parts),
@@ -791,13 +873,13 @@ pub async fn run(
                             });
                             continue;
                         }
-                        let base = guard_live(&event_fault, "page parts", || {
-                            eng.sync_source_document_epoch(source_document.current());
+                        let base = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                            eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
                             source_document.accepts(scope).then(|| eng.page_for_parts()).flatten()
                         }).flatten();
                         drop(eng);
                         if let Some(base) = base {
-                            splice_off_engine(base, parts, attempt + 1, (document, scope), _permit, parts_tx.clone(), event_fault.clone());
+                            splice_off_engine(base, parts, attempt + 1, (document, scope, live_generation), _permit, parts_tx.clone(), event_fault.clone());
                         }
                         continue;
                     }
@@ -805,13 +887,35 @@ pub async fn run(
                         received
                     }
                 };
-                let (event, scope) = match received {
-                    Ok(Some(item)) => (Some(item.event), item.scope),
+                let (event, scope, live_generation, paired_region) = match received {
+                    Ok(Some(item)) => (
+                        Some(item.event),
+                        item.scope,
+                        item.live_generation,
+                        item.paired_region,
+                    ),
                     Ok(None) => break,
                     // Quiet for a moment: speech JAWS defers until no event supersedes it.
-                    Err(_) => (None, None),
+                    Err(_) => match event_fault.live_generation() {
+                        Some(0) => (None, None, None, None),
+                        Some(current) => {
+                            let Some((generation, scope)) = last_reduced_live else {
+                                quiet_since = tokio::time::Instant::now();
+                                continue;
+                            };
+                            if generation != current {
+                                quiet_since = tokio::time::Instant::now();
+                                continue;
+                            }
+                            (None, scope, Some(generation), None)
+                        }
+                        None => {
+                            quiet_since = tokio::time::Instant::now();
+                            continue;
+                        }
+                    },
                 };
-                if !source_document.accepts(scope) {
+                if !source_document.accepts(scope) || event_fault.is_closed() {
                     continue;
                 }
                 if !matches!(event, Some(AccessibilityEvent::MouseMoved { .. })) {
@@ -854,7 +958,11 @@ pub async fn run(
                             tracing::debug!("background refresh does not match the held page");
                             continue;
                         }
-                        document = document.wrapping_add(1);
+                        let Some(next_document) = document.checked_add(1) else {
+                            event_fault.fault("document build generation exhausted");
+                            break;
+                        };
+                        document = next_document;
                         let mut root = std::mem::replace(
                             root,
                             okur_core::AomNode::new(0, okur_core::Role::Document),
@@ -885,7 +993,7 @@ pub async fn run(
                                     sink,
                                     scope,
                                     &built,
-                                    (number, scope, title, buffer, permit),
+                                    (number, scope, live_generation, title, buffer, permit),
                                 );
                             });
                             continue;
@@ -915,8 +1023,10 @@ pub async fn run(
                     give_way_to_keys();
                     let base = {
                         let mut eng = lock_engine(&engine_events);
-                        guard_live(&event_fault, "page parts", || {
-                            eng.sync_source_document_epoch(source_document.current());
+                        guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                            eng.sync_source_document_epoch(
+                                scope.unwrap_or_else(|| source_document.current()),
+                            );
                             source_document
                                 .accepts(scope)
                                 .then(|| eng.page_for_parts())
@@ -933,7 +1043,11 @@ pub async fn run(
                             base,
                             std::mem::take(parts),
                             1,
-                            (document, scope.or(document_scope)),
+                            (
+                                document,
+                                scope.or(document_scope),
+                                live_generation.or(document_live_generation),
+                            ),
                             permit,
                             parts_tx.clone(),
                             event_fault.clone(),
@@ -944,25 +1058,40 @@ pub async fn run(
                 let spoken = {
                     give_way_to_keys();
                     let mut eng = lock_engine(&engine_events);
-                    if !source_document.accepts(scope) {
-                        continue;
-                    }
                     let started = std::time::Instant::now();
-                    let spoken = guard_live(&event_fault, event_kind(event.as_ref()), || {
-                        eng.sync_source_document_epoch(source_document.current());
-                        if !source_document.accepts(scope) {
-                            return None;
-                        }
-                        match (&event, page) {
-                            (_, Some((title, buffer))) => {
-                                document_scope = scope;
-                                eng.handle_document_loaded(&title, buffer)
+                    let reduced = guard_reduction(
+                        &event_fault,
+                        live_generation,
+                        scope,
+                        event_kind(event.as_ref()),
+                        || {
+                            // The original epoch, rather than a newly observed
+                            // one, belongs to a scoped transaction.
+                            eng.sync_source_document_epoch(
+                                scope.unwrap_or_else(|| source_document.current()),
+                            );
+                            match (&event, page) {
+                                (_, Some((title, buffer))) => {
+                                    document_scope = scope;
+                                    document_live_generation = live_generation;
+                                    eng.handle_document_loaded(&title, buffer)
+                                }
+                                (Some(event), None) => reduce_observation(
+                                    &mut eng,
+                                    event,
+                                    paired_region.as_deref(),
+                                    live_generation.is_some(),
+                                ),
+                                (None, None) => eng.on_idle(),
                             }
-                            (Some(event), None) => eng.handle_accessibility_event(event),
-                            (None, None) => eng.on_idle(),
+                        },
+                    );
+                    if reduced.is_some() && event.is_some() {
+                        if let Some(generation) = live_generation {
+                            last_reduced_live = Some((generation, scope));
                         }
-                    })
-                    .flatten();
+                    }
+                    let spoken = reduced.flatten();
                     let held = started.elapsed();
                     if held > SLOW_ENGINE {
                         tracing::warn!(
@@ -985,8 +1114,14 @@ pub async fn run(
                     // A control the event changed: its page is built again off the engine.
                     // The page is copied first and let go, so that a change meanwhile does
                     // not copy it under the lock.
+                    if event_fault.is_closed() {
+                        break;
+                    }
                     if let Some((generation, page)) =
-                        guard_live(&event_fault, "page build", || eng.take_page_build()).flatten()
+                        guard_reduction(&event_fault, live_generation, scope, "page build", || {
+                            eng.take_page_build()
+                        })
+                        .flatten()
                     {
                         let Some(permit) = build_permit(&build_budget) else {
                             overload();
@@ -995,6 +1130,7 @@ pub async fn run(
                         let rebuilt = rebuilt_tx.clone();
                         let number = document;
                         let scope = document_scope;
+                        let live_generation = document_live_generation;
                         build_off_engine(event_fault.clone(), scope, move |sink| {
                             let started = std::time::Instant::now();
                             let root = okur_core::AomNode::clone(&page);
@@ -1010,7 +1146,7 @@ pub async fn run(
                                 sink,
                                 scope,
                                 &rebuilt,
-                                (number, scope, generation, buffer, permit),
+                                (number, scope, live_generation, generation, buffer, permit),
                             );
                         });
                     }
@@ -1018,7 +1154,8 @@ pub async fn run(
                 };
                 // Copied for the log and the console only when one of them takes it
                 // (performance review 2026-10-23, T19).
-                let shown = console_lines.is_some() || tracing::enabled!(tracing::Level::DEBUG);
+                let shown = live_generation.is_none()
+                    && (console_lines.is_some() || tracing::enabled!(tracing::Level::DEBUG));
                 if let Some(msg) = spoken.filter(|_| shown) {
                     // One line per utterance, so the debug log stays line-oriented.
                     let msg = msg
@@ -1080,6 +1217,7 @@ pub async fn run(
         }
     };
     healthy.store(false, std::sync::atomic::Ordering::Release);
+    event_tx.retire_on_shutdown();
     tracing::info!(?reason, "Okur stops");
     if console {
         println!("\nShutting down Okur...");
@@ -1135,6 +1273,478 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    struct BarrierSpeech(Arc<Mutex<Vec<String>>>);
+    impl okur_core::speech::SpeechOutput for BarrierSpeech {
+        fn speak(&mut self, text: &str, _: bool) {
+            if let Ok(mut history) = self.0.lock() {
+                history.push(text.to_owned());
+            }
+        }
+        fn stop(&mut self) {}
+    }
+
+    fn barrier_engine() -> (Mutex<ScreenReaderEngine>, Arc<Mutex<Vec<String>>>) {
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let engine = ScreenReaderEngine::new(
+            okur_core::VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(
+                0,
+                okur_core::Role::Document,
+            ))),
+            Box::new(BarrierSpeech(history.clone())),
+        );
+        (Mutex::new(engine), history)
+    }
+
+    fn barrier_observation() -> AccessibilityEvent {
+        AccessibilityEvent::AppNotification {
+            text: "synthetic lifecycle barrier".into(),
+            politeness: okur_core::event::Politeness::Assertive,
+            app: Some("fixture".into()),
+        }
+    }
+
+    #[test]
+    fn lifecycle_winning_before_entry_prevents_engine_mutation(
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        use crate::events::{LiveContext, ProviderHealth};
+        use okur_core::semantic_contract::*;
+        use std::sync::Barrier;
+        let (sink, _rx) = EventSink::bounded(8, || {});
+        let provider = ProviderInstanceId::FIRST;
+        let context = LiveContext {
+            resolved: ScopeState {
+                scope: Scope {
+                    provider: Some(provider),
+                    process: Some(ProcessIncarnation::FIRST),
+                    window: Some(WindowIncarnation::FIRST),
+                    focus: Some(FocusGeneration::FIRST),
+                    ..Scope::session(SessionId::FIRST)
+                },
+                object: None,
+                revision: None,
+                text_revision: None,
+            },
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable: Fact::Known(false),
+            health: ProviderHealth::Healthy,
+        };
+        let generation = sink.publish_live_contexts(0, &[context])?;
+        let epoch = Some(sink.document_epoch().current());
+        let before = Barrier::new(2);
+        let after = Barrier::new(2);
+        let mut next = context;
+        next.resolved.scope.focus = FocusGeneration::FIRST.checked_next();
+        let (engine, history) = barrier_engine();
+        let event = barrier_observation();
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                before.wait();
+                let transition = sink.publish_live_contexts(generation, &[next]);
+                after.wait();
+                assert!(transition.is_ok());
+            });
+            let mut engine = lock_engine(&engine);
+            before.wait();
+            after.wait();
+            let result = guard_reduction(&sink, Some(generation), epoch, "test reducer", || {
+                reduce_observation(&mut engine, &event, None, true)
+            });
+            assert_eq!(result, None);
+            assert!(history.lock().is_ok_and(|history| history.is_empty()));
+        });
+        assert!(!sink.is_closed());
+        Ok(())
+    }
+
+    #[test]
+    fn invalidation_after_logical_entry_quarantines_legacy_engine(
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        use crate::events::{LiveContext, LiveInvalidation, ProviderHealth};
+        use okur_core::semantic_contract::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Barrier;
+        // Run normal foreground change, emergency and protected transition.
+        for transition in 0..3 {
+            let count = Arc::new(AtomicU64::new(0));
+            let faults = count.clone();
+            let (sink, _rx) = EventSink::bounded(8, move || {
+                faults.fetch_add(1, Ordering::AcqRel);
+            });
+            let provider = ProviderInstanceId::FIRST;
+            let context = LiveContext {
+                resolved: ScopeState {
+                    scope: Scope {
+                        provider: Some(provider),
+                        process: Some(ProcessIncarnation::FIRST),
+                        window: Some(WindowIncarnation::FIRST),
+                        focus: Some(FocusGeneration::FIRST),
+                        ..Scope::session(SessionId::FIRST)
+                    },
+                    object: None,
+                    revision: None,
+                    text_revision: None,
+                },
+                permission: Permission::Granted,
+                sensitivity: Sensitivity::Ordinary,
+                editable: Fact::Known(false),
+                health: ProviderHealth::Healthy,
+            };
+            let generation = sink.publish_live_contexts(0, &[context])?;
+            let epoch = Some(sink.document_epoch().current());
+            let entered = Barrier::new(2);
+            let invalidated = Barrier::new(2);
+            let mut next = context;
+            next.resolved.scope.focus = FocusGeneration::FIRST.checked_next();
+            let (engine, history) = barrier_engine();
+            let event = barrier_observation();
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    entered.wait();
+                    let result = match transition {
+                        0 => sink.publish_live_contexts(generation, &[next]).map(|_| ()),
+                        1 => {
+                            sink.invalidate_live(LiveInvalidation::EmergencyStop);
+                            Err(ErrorCode::Fault)
+                        }
+                        _ => {
+                            next.sensitivity = Sensitivity::Protected;
+                            sink.publish_live_contexts(generation, &[next]).map(|_| ())
+                        }
+                    };
+                    // Release the barrier before asserting to avoid a test hang.
+                    invalidated.wait();
+                    assert_eq!(
+                        result,
+                        Err(if transition == 2 {
+                            ErrorCode::Protected
+                        } else {
+                            ErrorCode::Fault
+                        })
+                    );
+                    assert!(sink.is_closed());
+                    assert!(sink.live_lease(provider).is_none());
+                });
+                let mut engine = lock_engine(&engine);
+                let result =
+                    guard_reduction(&sink, Some(generation), epoch, "test reducer", || {
+                        entered.wait();
+                        invalidated.wait();
+                        // An already-entered legacy call cannot be rolled back.
+                        reduce_observation(&mut engine, &event, None, true)
+                    });
+                assert_eq!(result, None);
+                // The actual legacy reducer DID submit speech. C1 retires
+                // this session and discards its return, not its direct output.
+                assert!(history
+                    .lock()
+                    .is_ok_and(|history| history.as_slice() == ["synthetic lifecycle barrier"]));
+                assert_eq!(
+                    guard_reduction(
+                        &sink,
+                        Some(generation),
+                        epoch,
+                        "test retired reducer",
+                        || {
+                            reduce_observation(&mut engine, &event, None, true);
+                        }
+                    ),
+                    None
+                );
+                assert!(history.lock().is_ok_and(|history| history.len() == 1));
+            });
+            assert_eq!(count.load(Ordering::Acquire), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_heartbeat_during_reduction_is_not_a_conflict(
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        use crate::events::{LiveContext, ProviderHealth};
+        use okur_core::semantic_contract::*;
+        use std::sync::Barrier;
+        let (sink, _rx) = EventSink::bounded(8, || {});
+        let context = LiveContext {
+            resolved: ScopeState {
+                scope: Scope {
+                    provider: Some(ProviderInstanceId::FIRST),
+                    process: Some(ProcessIncarnation::FIRST),
+                    window: Some(WindowIncarnation::FIRST),
+                    focus: Some(FocusGeneration::FIRST),
+                    ..Scope::session(SessionId::FIRST)
+                },
+                object: None,
+                revision: None,
+                text_revision: None,
+            },
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable: Fact::Known(false),
+            health: ProviderHealth::Healthy,
+        };
+        let generation = sink.publish_live_contexts(0, &[context])?;
+        let epoch = Some(sink.document_epoch().current());
+        let entered = Barrier::new(2);
+        let renewed = Barrier::new(2);
+        let (engine, history) = barrier_engine();
+        let event = barrier_observation();
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                entered.wait();
+                let result = sink.publish_live_contexts(generation, &[context]);
+                renewed.wait();
+                assert_eq!(result, Ok(generation));
+            });
+            let mut engine = lock_engine(&engine);
+            let result = guard_reduction(&sink, Some(generation), epoch, "test heartbeat", || {
+                entered.wait();
+                renewed.wait();
+                reduce_observation(&mut engine, &event, None, true)
+            });
+            assert_eq!(
+                result.flatten().as_deref(),
+                Some("synthetic lifecycle barrier")
+            );
+        });
+        assert!(!sink.is_closed());
+        assert!(history.lock().is_ok_and(|history| history.len() == 1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proven_atomic_pairs_preserve_rules_and_independent_repeats(
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        use crate::events::{LiveContext, LiveEnvelope, ProviderHealth};
+        use okur_core::event::{LiveRegionEvent, Politeness};
+        use okur_core::semantic_contract::*;
+        use okur_core::speech::SpeechOutput;
+        use okur_core::ui::notifications::{NotificationRules, Rule, RuleType, SpeechAction};
+
+        struct Recording(Arc<Mutex<Vec<String>>>);
+        impl SpeechOutput for Recording {
+            fn speak(&mut self, text: &str, _: bool) {
+                if let Ok(mut history) = self.0.lock() {
+                    history.push(text.to_owned());
+                }
+            }
+            fn stop(&mut self) {}
+        }
+
+        let (sink, mut rx) = EventSink::bounded(8, || {});
+        let provider = ProviderInstanceId::FIRST;
+        let scope = Scope {
+            provider: Some(provider),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            focus: Some(FocusGeneration::FIRST),
+            ..Scope::session(SessionId::FIRST)
+        };
+        let target = ObjectRef {
+            scope: ObjectScope {
+                session: scope.session,
+                provider,
+                process: ProcessIncarnation::FIRST,
+                window: WindowIncarnation::FIRST,
+                root: None,
+                generation: ObjectGeneration::FIRST,
+            },
+            token: ObjectToken::FIRST,
+        };
+        let revision = RevisionRef {
+            object: target,
+            revision: Revision::FIRST,
+        };
+        let current = ScopeState {
+            scope,
+            object: Some(target),
+            revision: Some(revision),
+            text_revision: None,
+        };
+        let context = LiveContext {
+            resolved: current,
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable: Fact::Known(false),
+            health: ProviderHealth::Healthy,
+        };
+        let generation = sink.publish_live_contexts(0, &[context])?;
+        let source = SourceRef {
+            session: scope.session,
+            provider: Some(provider),
+            source: SourceId::FIRST,
+        };
+        sink.register_live_source(generation, source)?;
+        let broker = sink.native_broker();
+        let owner = broker.register_owner(provider)?;
+        let mut sequence = SourceSequence::FIRST;
+        let mut envelope = |event, causal| {
+            let timestamp = MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: sequence.get(),
+            };
+            let metadata = LiveMetadata {
+                schema: LIVE_VERSION,
+                source,
+                source_seq: sequence,
+                scope,
+                matching: ScopeMatch::ObjectRevision,
+                observed_at: timestamp,
+                enqueued_at: timestamp,
+                causal: Some(causal),
+                target: Some(target),
+                revision: Some(revision),
+                text_revision: None,
+                sensitivity: Sensitivity::Ordinary,
+            };
+            sequence = sequence.checked_next().ok_or(ErrorCode::Fault)?;
+            LiveEnvelope::new(generation, metadata, event)
+        };
+        let text = "Knight f3";
+        let mut region = LiveRegionEvent::new(text, Politeness::Assertive);
+        region.atomic = true;
+        region.region_id = Some("synthetic-blindbase-notation".into());
+        let alert = AccessibilityEvent::AppNotification {
+            text: text.into(),
+            politeness: Politeness::Assertive,
+            app: Some("BlindBase synthetic".into()),
+        };
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let mut engine = ScreenReaderEngine::new(
+            okur_core::VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(
+                0,
+                okur_core::Role::Document,
+            ))),
+            Box::new(Recording(history.clone())),
+        );
+        let mut causal = CausalId::FIRST;
+        // Both orders, with the same content but distinct semantic transitions.
+        for reversed in [false, true] {
+            let events = if reversed {
+                (
+                    alert.clone(),
+                    AccessibilityEvent::LiveRegion(region.clone()),
+                )
+            } else {
+                (
+                    AccessibilityEvent::LiveRegion(region.clone()),
+                    alert.clone(),
+                )
+            };
+            let pair = owner
+                .pair_atomic_presentation(envelope(events.0, causal)?, envelope(events.1, causal)?)
+                .map_err(|_| ErrorCode::Fault)?;
+            assert!(matches!(
+                sink.send_live(pair, &current, None),
+                Admission::Accepted(_)
+            ));
+            let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+            assert!(item.paired_region.is_some());
+            assert_eq!(
+                reduce_observation(
+                    &mut engine,
+                    &item.event,
+                    item.paired_region.as_deref(),
+                    true
+                )
+                .as_deref(),
+                Some(text)
+            );
+            causal = causal.checked_next().ok_or(ErrorCode::Fault)?;
+        }
+        assert_eq!(
+            history.lock().map_err(|_| ErrorCode::Fault)?.as_slice(),
+            &[text, text]
+        );
+        // A later non-atomic unchanged region must not repeat the text:
+        // both state-only region reductions were actually applied.
+        let mut unchanged = region.clone();
+        unchanged.atomic = false;
+        assert_eq!(engine.handle_live_region_event(&unchanged), None);
+
+        // Equal strings without explicit proven pairing remain independent.
+        for _ in 0..2 {
+            assert!(matches!(
+                sink.send_live(envelope(alert.clone(), causal)?, &current, None),
+                Admission::Accepted(_)
+            ));
+            let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+            assert!(item.paired_region.is_none());
+            assert_eq!(
+                reduce_observation(&mut engine, &item.event, None, true).as_deref(),
+                Some(text)
+            );
+            causal = causal.checked_next().ok_or(ErrorCode::Fault)?;
+        }
+        assert_eq!(history.lock().map_err(|_| ErrorCode::Fault)?.len(), 4);
+
+        // Mismatched causal anchors cannot be bundled and retain both payloads.
+        let wrong = causal.checked_next().ok_or(ErrorCode::Fault)?;
+        let originals = owner.pair_atomic_presentation(
+            envelope(alert.clone(), causal)?,
+            envelope(AccessibilityEvent::LiveRegion(region.clone()), wrong)?,
+        );
+        assert!(originals.is_err());
+        let (first, second) = *originals.err().ok_or(ErrorCode::Fault)?;
+        assert_eq!(first.metadata().causal, Some(causal));
+        assert_eq!(second.metadata().causal, Some(wrong));
+        // An adapter can offer both independently rather than dropping either.
+        for original in [first, second] {
+            assert!(matches!(
+                sink.send_live(original, &current, None),
+                Admission::Accepted(_)
+            ));
+            let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+            assert!(item.paired_region.is_none());
+        }
+        causal = wrong.checked_next().ok_or(ErrorCode::Fault)?;
+
+        // Notification rules apply to the canonical presentation; the live
+        // region cannot circumvent a user's mute rule.
+        engine.set_notification_rules(
+            NotificationRules {
+                enabled: true,
+                rules: vec![Rule {
+                    name: "synthetic mute".into(),
+                    kind: RuleType::Contains,
+                    text: text.into(),
+                    sender: None,
+                    speech: SpeechAction::Mute,
+                    braille: 0,
+                    hidden: false,
+                    shortened: String::new(),
+                    sound: String::new(),
+                    enabled: true,
+                }],
+            },
+            None,
+        );
+        let pair = owner
+            .pair_atomic_presentation(
+                envelope(alert, causal)?,
+                envelope(AccessibilityEvent::LiveRegion(region), causal)?,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        assert!(matches!(
+            sink.send_live(pair, &current, None),
+            Admission::Accepted(_)
+        ));
+        let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+        assert_eq!(
+            reduce_observation(
+                &mut engine,
+                &item.event,
+                item.paired_region.as_deref(),
+                true
+            ),
+            None
+        );
+        assert_eq!(history.lock().map_err(|_| ErrorCode::Fault)?.len(), 4);
+        drop(item);
+        assert_eq!(sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0, 0);
+        Ok(())
+    }
 
     #[derive(Clone, Default)]
     struct TestHook {

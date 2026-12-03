@@ -4,10 +4,13 @@
 //! No platform API is called here.
 
 pub mod error;
+mod event_budget;
 pub mod events;
 pub mod hook;
 pub mod host;
+mod live_state;
 pub mod logging;
+pub mod native_requests;
 pub mod settings_file;
 pub mod speech;
 pub mod synthesizer;

@@ -5021,6 +5021,52 @@ fn a_notification_echoing_the_typed_character_says_nothing() {
     );
 }
 
+#[test]
+fn scoped_notifications_preserve_independent_typed_text_and_full_repeated_alerts() {
+    let (mut engine, _speech) = engine_with_speech();
+    let mut key = KeyEvent::new(Key::Alpha('I'), Modifiers::none(), true);
+    key.text = Some('ı');
+    engine.handle_key_event(&key);
+    let notification = |text: &str| AccessibilityEvent::AppNotification {
+        text: text.to_owned(),
+        politeness: Politeness::Polite,
+        app: Some("Independent fixture".to_owned()),
+    };
+    assert_eq!(engine.handle_accessibility_event(&notification("ı")), None);
+    for text in ["ı", "ı", "first\nsecond", "first\nsecond\nthird"] {
+        assert_eq!(
+            engine
+                .handle_scoped_accessibility_event(&notification(text))
+                .as_deref(),
+            Some(text)
+        );
+    }
+}
+
+#[test]
+fn scoped_atomic_region_does_not_suppress_independent_equal_focus() {
+    let (mut engine, speech) = engine_on_a_page();
+    let mut focus = FocusEvent::new(Role::Text)
+        .with_name("2. Nf3")
+        .with_window_title("Web Menus - Google Chrome");
+    focus.in_document = true;
+    speech.take();
+    let mut region =
+        LiveRegionEvent::new("2. Nf3", Politeness::Assertive).with_container("Web Menus");
+    region.atomic = true;
+    region.region_id = Some("move-announcer".into());
+    assert_eq!(
+        engine
+            .handle_scoped_accessibility_event(&AccessibilityEvent::LiveRegion(region))
+            .as_deref(),
+        Some("2. Nf3")
+    );
+    assert!(engine
+        .handle_scoped_accessibility_event(&AccessibilityEvent::Focus(focus))
+        .is_some_and(|text| text.contains("2. Nf3")));
+    assert_eq!(speech.take().len(), 2);
+}
+
 /// Chrome's address bar and Escape back to the page (JAWS on the dev box, 2026-10-17): the
 /// field says its shortcut after its hint; the page, focused again, its title and "document".
 #[test]
