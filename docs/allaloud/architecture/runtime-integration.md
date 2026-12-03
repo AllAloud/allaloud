@@ -76,3 +76,30 @@ dependency for G2 speech-first release or other platform speech gates.
 No canonical IDs, dependency graph, historical task status or acceptance status
 changed. Founder decisions recorded in release-decisions.md. No main merge,
 publication or production code changes authorized by this decision.
+
+### Independent D0 integration recheck
+
+Rechecked integration commit e0efd575305ef35ccce43edec84cc3e74bce103f:
+accepted design 00945e32370903736ce97e9abe32aa5ce773222f and C0
+cea495c8e0d42f07c09f27cb0b7d9a5c19b53589 are both ancestors.
+All production code, Cargo manifests/lockfile, tests, corpus, CI and license
+files match C0. Strict OpenSpec 29/29, reconciliation, whitespace and
+reference-separation checks passed. Independently counted F6-01 through
+F6-34 (34 unique scenario definitions, not executed tests) and 53 unique
+inventory rows (1,104,340 recorded bytes); all SHA-256 strings have valid
+format, all recorded include targets exist, all rows remain REVIEW REQUIRED,
+two German dictionaries have unresolved header hints and one Spanish table
+has an LGPL-3.0-or-later hint. No upstream content was refetched, no legal
+clearance or translator qualification inferred. Clarified earlier engine
+preference wording without changing accepted scope or dependency gates.
+
+Current C1 implementation branch openspec/semantic-runtime-admission-impl
+at c9ba423f16de0ed0491f42344737f57bd035cfc9 shares exact C0 parent;
+no changed-path intersection with the Braille integration at inspection.
+Do not merge or alter C1 until its own acceptance; later integrate by
+normal reviewed merge, preserving both lineages. No W4 launch.
+C0 exact-SHA hosted strict CI 47190205510 and OpenSpec 47190215837 passed;
+native Windows 47190221615 failed ARM64 Performance, x64 Applications and
+consolidated acceptance. These are historical C0 results, not fresh Braille
+tests. No new build or CI dispatch for this docs-only review. Remote
+integration remains at C0 pending publication of later accepted changes.
