@@ -105,6 +105,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: native-binaries-${{ matrix.arch }}
+          overwrite: true
           path: |
             target/release/okur.exe
             target/release/okur-ui.exe
@@ -184,6 +185,7 @@ jobs:
         if: always()
         with:
           name: parity-${{ matrix.arch }}
+          overwrite: true
           path: diagnostics/
           if-no-files-found: error
           retention-days: 14
@@ -286,6 +288,7 @@ jobs:
         if: always()
         with:
           name: desktop-${{ matrix.arch }}-${{ matrix.group }}
+          overwrite: true
           path: diagnostics/
           if-no-files-found: error
           retention-days: 14
@@ -377,6 +380,7 @@ jobs:
         if: always()
         with:
           name: browser-${{ matrix.arch }}-${{ matrix.suite }}
+          overwrite: true
           path: diagnostics/
           if-no-files-found: error
           retention-days: 14
@@ -415,6 +419,7 @@ jobs:
         if: always()
         with:
           name: speech-${{ matrix.arch }}
+          overwrite: true
           path: diagnostics/
           if-no-files-found: error
           retention-days: 14
@@ -466,6 +471,7 @@ jobs:
         if: always()
         with:
           name: performance-${{ matrix.arch }}
+          overwrite: true
           path: diagnostics/
           if-no-files-found: error
           retention-days: 14
@@ -504,6 +510,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: allaloud-experimental-windows-${{ matrix.arch }}
+          overwrite: true
           path: |
             dist/*.zip
             dist/*.zip.sha256
@@ -513,6 +520,7 @@ jobs:
         if: always()
         with:
           name: package-${{ matrix.arch }}
+          overwrite: true
           path: diagnostics/
           if-no-files-found: error
           retention-days: 14
@@ -562,6 +570,7 @@ jobs:
         if: always()
         with:
           name: framework-${{ matrix.arch }}-${{ matrix.framework }}
+          overwrite: true
           path: diagnostics/
           if-no-files-found: error
           retention-days: 14
@@ -634,6 +643,7 @@ jobs:
         if: always()
         with:
           name: consolidated-windows-coverage
+          overwrite: true
           path: diagnostics/
           if-no-files-found: error
           retention-days: 30
