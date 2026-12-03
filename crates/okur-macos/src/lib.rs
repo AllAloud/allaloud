@@ -6,6 +6,7 @@ mod commands;
 pub mod events;
 #[cfg(target_os = "macos")]
 pub mod keyboard;
+pub mod lab;
 #[cfg(any(target_os = "macos", test))]
 mod model;
 #[cfg(target_os = "macos")]

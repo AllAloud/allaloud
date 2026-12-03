@@ -33,6 +33,23 @@
     [self.window center]; [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:button];
     [NSApp activateIgnoringOtherApps:YES];
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--scenario"]) {
+        // Only change this synthetic app's own controls; never steal focus back.
+        __block NSUInteger step = 0;
+        [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *timer) {
+            if (!NSApp.isActive || !self.window.isKeyWindow) { [timer invalidate]; return; }
+            switch (step++) {
+                case 0: [self.window makeFirstResponder:button]; break;
+                case 1: check.state = NSControlStateValueOff; [self.window makeFirstResponder:check]; break;
+                case 2: check.state = NSControlStateValueOn; break;
+                case 3: [self.window makeFirstResponder:secure]; break;
+                case 4: [self.window makeFirstResponder:text]; [text setSelectedRange:NSMakeRange(0,0)]; break;
+                case 5: [text setSelectedRange:NSMakeRange(6,0)]; break;
+                case 6: [text setSelectedRange:NSMakeRange(6,4)]; break;
+                default: [timer invalidate]; break;
+            }
+        }];
+    }
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
     (void)sender; return YES;

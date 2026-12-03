@@ -74,6 +74,18 @@ jobs:
           name: allaloud-experimental-macos-arm64
           path: dist/allaloud-macos-arm64.tar.gz
           if-no-files-found: error
+      - name: Permission-gated native fixture scenario
+        run: |
+          set +e
+          bash tests/macos/run-fixture-scenario.sh dist/allaloud-macos-arm64 > diagnostics/macos-fixture.jsonl 2> diagnostics/macos-fixture-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-fixture.jsonl
+          case "$status" in
+            0) echo "Native fixture acceptance passed (not keyboard or audio acceptance)." ;;
+            77) echo "BLOCKED: fixture probe lacks Accessibility permission." ;;
+            *) cat diagnostics/macos-fixture-stderr.txt; exit "$status" ;;
+          esac
       - uses: actions/upload-artifact@v4
         if: always()
         with:

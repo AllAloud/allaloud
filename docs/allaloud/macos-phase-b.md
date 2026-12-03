@@ -59,3 +59,16 @@ validation, shell syntax checks, locked offline okur-macos all-target tests
 Includes real shared-engine replay of synthetic character/word/line and
 caret movement, but no native OS execution. Native code and lab fixture
 compilation remain unverified. No full-workspace or parity claim.
+
+## Native CI stabilization and stricter fixture gate
+- The initial Apple Silicon CI run 46999059794 reached Clippy and failed on
+  an inherited xa11y unreachable! fallback. Replaced it with a nonmatching
+  selector result; no lint suppression.
+- A fixture scenario drives only its own AppKit controls. The probe accepts
+  the scenario only if the button, both checkbox states, secure-field
+  redaction, caret offsets 0/6 and selection 6..10 are observed. An incomplete
+  scenario or privacy violation fails. Permission denial returns 77.
+- Portable adapter/replay/evidence tests: 9 passed, 0 failed; Linux-target
+  strict Clippy passed. Native fixture execution has not yet been verified.
+- CI now attempts the scenario only when the probe has AX authorization,
+  writes structural diagnostics and distinguishes permission blocks.

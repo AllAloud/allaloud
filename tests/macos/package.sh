@@ -15,7 +15,7 @@ if test -x target/release/macos-lab; then
   codesign --verify --strict dist/allaloud-macos-arm64/macos-lab
 fi
 if test -d dist/AllAloudValidation.app; then cp -R dist/AllAloudValidation.app dist/allaloud-macos-arm64/; fi
-cp tests/macos/browser-fixture.html dist/allaloud-macos-arm64/
+cp tests/macos/browser-fixture.html tests/macos/run-fixture-scenario.sh dist/allaloud-macos-arm64/
 cp LICENSE NOTICE dist/allaloud-macos-arm64/
 cp crates/xa11y/LICENSE dist/allaloud-macos-arm64/LICENSE-xa11y
 chmod 755 dist/allaloud-macos-arm64/allaloud

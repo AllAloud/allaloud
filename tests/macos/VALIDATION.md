@@ -96,3 +96,15 @@ JSON Lines, structural metadata only, including AX snapshot latency percentiles.
 A result of 77 means permission blocked (or unsupported host), not a pass.
 The browser fixture is a standalone synthetic HTML page, not proof of browser
 navigation. No automated global keyboard injection.
+
+## Automated fixture acceptance
+From the repository root (or use the packaged script with the extracted folder
+as its argument):
+```sh
+bash tests/macos/run-fixture-scenario.sh dist/allaloud-macos-arm64
+```
+The fixture changes only its own controls, with no keyboard injection.
+It stops if it loses focus. The probe must observe the button, both checkbox
+states, a redacted secure field, caret offsets 0 and 6, and selection 6..10.
+A single AX response is not sufficient for a pass. Exit 77 is a permission
+block, not acceptance. This is not a speech, real keyboard or user trial.
