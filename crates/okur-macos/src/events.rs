@@ -14,6 +14,7 @@ use xa11y_macos::ReaderSession;
 
 extern "C" {
     fn aa_text_pilot_allowed(pid: i32) -> bool;
+    fn aa_secure_input_active() -> bool;
 }
 
 pub struct MacEvents {
@@ -22,6 +23,7 @@ pub struct MacEvents {
     epoch: Arc<AtomicU64>,
     requests: Arc<Mutex<Receiver<CaretRequest>>>,
     text_pilot: bool,
+    window: Arc<crate::window::WindowRequests>,
     worker: Option<JoinHandle<()>>,
     exit: ExitSender,
 }
@@ -33,6 +35,7 @@ impl MacEvents {
         epoch: Arc<AtomicU64>,
         requests: Receiver<CaretRequest>,
         text_pilot: bool,
+        window: Arc<crate::window::WindowRequests>,
     ) -> Self {
         Self {
             active: Arc::new(AtomicBool::new(false)),
@@ -40,6 +43,7 @@ impl MacEvents {
             epoch,
             requests: Arc::new(Mutex::new(requests)),
             text_pilot,
+            window,
             worker: None,
             exit,
         }
@@ -55,6 +59,7 @@ impl EventSource for MacEvents {
         let epoch = Arc::clone(&self.epoch);
         let requests = Arc::clone(&self.requests);
         let text_pilot = self.text_pilot;
+        let window = Arc::clone(&self.window);
         let exit = self.exit.clone();
         let (ready, result) = std::sync::mpsc::sync_channel(1);
         self.worker = Some(std::thread::spawn(move || {
@@ -89,6 +94,7 @@ impl EventSource for MacEvents {
                         sample.password,
                     );
                     let generation = sample.focus_generation;
+                    let window_generation = sample.window_generation;
                     let text = if text_pilot
                         && !sample.password
                         && unsafe { aa_text_pilot_allowed(sample.application_pid) }
@@ -155,8 +161,26 @@ impl EventSource for MacEvents {
                         last_text = text;
                     }
                     epoch.store(text_epoch, Ordering::Release);
+                    window.publish(if sample.password || unsafe { aa_secure_input_active() } {
+                        0
+                    } else {
+                        window_generation
+                    });
+                    if window.take(window_generation) {
+                        if let Some(elements) = session.read_window(window_generation) {
+                            if active.load(Ordering::Acquire)
+                                && !unsafe { aa_secure_input_active() }
+                                && !sink.send(AccessibilityEvent::WindowControls(
+                                    crate::window::controls(&elements),
+                                ))
+                            {
+                                break;
+                            }
+                        }
+                    }
                     fresh.store(true, Ordering::Release);
                 } else {
+                    window.publish(0);
                     last = None;
                     last_text = None;
                     pending = None;
@@ -164,6 +188,7 @@ impl EventSource for MacEvents {
                 }
                 session.wait(Duration::from_millis(if text_pilot { 80 } else { 180 }));
             }
+            window.publish(0);
             fresh.store(false, Ordering::Release);
             epoch.store(0, Ordering::Release);
             if active.swap(false, Ordering::AcqRel) && !sink.is_closed() {
@@ -180,6 +205,7 @@ impl EventSource for MacEvents {
         Ok(())
     }
     fn stop(&mut self) -> Result<(), RuntimeError> {
+        self.window.publish(0);
         self.active.store(false, Ordering::Release);
         self.fresh.store(false, Ordering::Release);
         self.epoch.store(0, Ordering::Release);

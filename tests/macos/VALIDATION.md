@@ -116,3 +116,13 @@ then starts a fourth utterance and requests immediate stop. It records
 delegate-start and native-idle timing, not microphone-measured audio latency.
 Listen to verify the sound; the tool never claims audible acceptance.
 No permission request or global keyboard tap is used.
+
+## Bounded native window reading
+Control+Command+Shift+B invokes the shared Say Window command. The current
+pilot requests a read-only, foreground-window AX walk, limits it to 64
+nodes, depth 12 and a 600 ms traversal budget (individual AX calls are
+bounded separately), and rejects stale or incomplete results. Editable
+content and secure-field descendants are never included. Unknown controls
+may be omitted from speech; complex windows may exceed the pilot budget.
+The fixture scenario now requires a successful bounded walk with button,
+checkbox and edit roles. This is not an object cursor or native activation.

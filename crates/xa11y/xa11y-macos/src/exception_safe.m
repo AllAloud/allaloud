@@ -50,6 +50,23 @@ int safe_ax_copy_multiple_attribute_values(
     }
 }
 
+// Reader traversal: never fetch a provider's unbounded child array.
+int safe_reader_children(AXUIElementRef element, CFIndex limit, CFArrayRef *values) {
+    @try {
+        *values = NULL;
+        CFIndex count = 0;
+        AXError error = AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute, &count);
+        if (error != kAXErrorSuccess) return error;
+        if (count < 0 || count > limit) return -9998;
+        if (count == 0) return kAXErrorSuccess;
+        return AXUIElementCopyAttributeValues(element, kAXChildrenAttribute, 0, count, values);
+    } @catch (NSException *e) {
+        (void)e;
+        *values = NULL;
+        return -9999;
+    }
+}
+
 // ── Action Names ─────────────────────────────────────────────────────────────
 
 // Safe wrapper for AXUIElementCopyActionNames.

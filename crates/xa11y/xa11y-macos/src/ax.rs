@@ -81,6 +81,11 @@ extern "C" {
         attributes: CFArrayRef,
         values: *mut CFArrayRef,
     ) -> i32;
+    fn safe_reader_children(
+        element: AXUIElementRef,
+        limit: CFIndex,
+        values: *mut CFArrayRef,
+    ) -> i32;
     fn safe_ax_copy_action_names(element: AXUIElementRef, names: *mut CFArrayRef) -> i32;
     fn safe_ax_perform_action(element: AXUIElementRef, action: CFStringRef) -> i32;
     fn safe_ax_set_attribute_value(

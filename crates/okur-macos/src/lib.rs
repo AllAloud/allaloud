@@ -15,6 +15,7 @@ pub mod speech;
 mod speech_queue;
 #[cfg(any(target_os = "macos", test))]
 pub mod text;
+pub mod window;
 #[cfg(target_os = "macos")]
 pub use xa11y_macos::reader_accessibility_trusted;
 

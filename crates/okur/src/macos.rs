@@ -54,7 +54,7 @@ impl System {
                 "AllAloud needs Accessibility permission; no hook was installed.",
             );
         }
-        println!("Experimental AllAloud for macOS. Control+Command+Shift+Tab reads focus; T reads title; Space stops speech; Escape stops AllAloud. Terminal Ctrl+C is an independent stop.");
+        println!("Experimental AllAloud for macOS. Control+Command+Shift+Tab reads focus; T reads title; B reads window; Space stops speech; Escape stops AllAloud. Terminal Ctrl+C is an independent stop.");
         Some(Self { exit: None })
     }
     pub fn serve(&mut self, exits: &Exits, _console: bool) {
@@ -77,6 +77,7 @@ impl System {
         };
         let fresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let window = Arc::new(okur_macos::window::WindowRequests::default());
         let (requests, receiver) = std::sync::mpsc::sync_channel(8);
         let text_pilot = std::env::var("ALLALOUD_MAC_TEXT_PILOT").as_deref() == Ok("1");
         Platform {
@@ -91,12 +92,16 @@ impl System {
                 Arc::clone(&epoch),
                 receiver,
                 text_pilot,
+                Arc::clone(&window),
             )),
             synthesizers: Arc::new(okur_macos::speech::MacSynthesizers { exit: Some(exit) }),
             ui_spawner: Box::new(NoUi),
             actions: Some(Box::new(move |_sink| {
-                Box::new(okur_macos::actions::MacActions { requests, epoch })
-                    as Box<dyn okur_core::actions::ApplicationActions>
+                Box::new(okur_macos::actions::MacActions {
+                    requests,
+                    epoch,
+                    window,
+                }) as Box<dyn okur_core::actions::ApplicationActions>
             })),
             clock: None,
             sounds: None,

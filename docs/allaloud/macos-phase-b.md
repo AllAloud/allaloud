@@ -129,3 +129,31 @@ Follow-up:
   identities. Portable tests 11/11 and strict lint passed; native tests pending.
 - Physical audible output, keyboard interaction and desktop acceptance
   remain unverified. Do not classify CI failures as permission skips.
+
+## First fully green native CI — 2026-12-03
+Run 47004118760 (a5d735d0): all stages succeeded, including the actual AX
+fixture scenario and AVSpeech delegate smoke (not skipped).
+- 68 native unit tests passed, four ignored.
+- AX: 71 successful samples, four focus generations, no snapshot failures.
+  System-wide AX foreground remained unavailable 71/71, but reconciled
+  workspace foreground succeeded 71/71. Button, both checkbox states,
+  secure redaction, caret 0/6 and selection 6..10 all passed.
+- AX snapshot p50 1.354 ms, p95 19.465 ms, p99 158.410 ms, on hosted
+  Apple Silicon, synthetic scenario only. Not key-to-audio latency.
+- Speech start markers 1, 2, 3 in order; first callback at 535 ms.
+  Stop to reported idle 152 ms. No microphone/audio verification.
+- Package artifact 15672350120. Physical keyboard, VoiceOver coexistence,
+  actual TextEdit and browser acceptance remain open.
+
+## Read-only native window traversal
+Added explicit Ctrl+Cmd+Shift+B via shared Say Window and WindowControls.
+The AX owner resolves the current window, bounds child fetches, rejects
+foreign-PID nodes, cycles, stale/incomplete results, and caps traversal at
+64 nodes / depth 12 / 600 ms between AX calls. Individual native calls
+may extend wall-clock time beyond this soft deadline. Editable names and
+values are omitted; secure and editable descendants are not traversed.
+Secure input suppresses the live request and its result. A generation-tagged
+coalesced request avoids replaying a prior window command after a switch.
+The lab requires actual fixture traversal in addition to prior AX checks.
+Portable tests 13/13, strict portable Clippy passed. Native follow-up not yet
+verified. Arbitrary object navigation/activation is still outstanding.

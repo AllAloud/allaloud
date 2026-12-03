@@ -193,6 +193,99 @@ impl ReaderSession {
         )
     }
 
+    /// Explicit read-only window traversal. No editable content, no actions, no
+    /// background application reads. Refuse incomplete or stale snapshots.
+    pub fn read_window(&self, generation: u64) -> Option<Vec<ElementData>> {
+        const MAX_NODES: usize = 64;
+        const MAX_DEPTH: usize = 12;
+        let deadline = Instant::now() + Duration::from_millis(600);
+        if generation != self.window_generation || generation == 0 {
+            return None;
+        }
+        let old = self.previous_window.as_ref()?;
+        let (pid, app) = self.focused_application()?;
+        if pid != self.previous_pid {
+            return None;
+        }
+        let window = object_attr(&app, "AXFocusedWindow")?;
+        if !same(Some(old), Some(&window)) {
+            return None;
+        }
+        let mut stack = vec![(window, 0usize)];
+        let mut visited: Vec<AXElement> = Vec::new();
+        let mut result = Vec::new();
+        while let Some((node, depth)) = stack.pop() {
+            if Instant::now() >= deadline || depth > MAX_DEPTH || visited.len() >= MAX_NODES {
+                return None;
+            }
+            if visited
+                .iter()
+                .any(|previous| same(Some(previous), Some(&node)))
+            {
+                continue;
+            }
+            let ptr = node.as_ptr();
+            let mut owner = 0;
+            if unsafe { safe_ax_get_pid(ptr, &mut owner) } != AX_ERROR_SUCCESS || owner != pid {
+                return None;
+            }
+            let role_name = ax_string(ptr, "AXRole")?;
+            let subrole = ax_string(ptr, "AXSubrole");
+            let secure =
+                role_name == "AXSecureTextField" || subrole.as_deref() == Some("AXSecureTextField");
+            let role = map_ax_role(&role_name, subrole.as_deref());
+            let mut element = ElementData::for_role(role);
+            if !secure && !matches!(role, Role::TextField | Role::TextArea) {
+                element.name = ax_string(ptr, "AXTitle")
+                    .or_else(|| ax_string(ptr, "AXDescription"))
+                    .filter(|s| s.len() <= 1024 && !s.is_empty());
+                if role == Role::StaticText && element.name.is_none() {
+                    element.name = ax_string(ptr, "AXValue").filter(|s| s.len() <= 1024);
+                }
+            }
+            element.states.enabled = ax_bool(ptr, "AXEnabled").unwrap_or(true);
+            element.states.visible = !ax_bool(ptr, "AXHidden").unwrap_or(false);
+            element.states.selected = ax_bool(ptr, "AXSelected").unwrap_or(false);
+            element.states.expanded = ax_bool(ptr, "AXExpanded");
+            if matches!(role, Role::CheckBox | Role::RadioButton | Role::Switch) {
+                element.states.checked = match ax_number_i32(ptr, "AXValue") {
+                    Some(0) => Some(Toggled::Off),
+                    Some(1) => Some(Toggled::On),
+                    Some(2) => Some(Toggled::Mixed),
+                    _ => None,
+                };
+            }
+            // Never descend into editable or secure fields, including their
+            // provider-specific text descendants.
+            let children = if secure
+                || !element.states.visible
+                || matches!(role, Role::TextArea | Role::TextField)
+            {
+                Vec::new()
+            } else {
+                bounded_children(
+                    ptr,
+                    MAX_NODES.saturating_sub(visited.len() + stack.len() + 1),
+                )?
+            };
+            visited.push(node);
+            result.push(element);
+            stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let (current_pid, current_app) = self.focused_application()?;
+        if current_pid != pid {
+            return None;
+        }
+        let current_window = object_attr(&current_app, "AXFocusedWindow")?;
+        if !same(Some(old), Some(&current_window)) {
+            return None;
+        }
+        Some(result)
+    }
+
     pub fn snapshot(&mut self) -> Option<ReaderFocus> {
         self.snapshot_scoped(None)
     }
@@ -393,4 +486,31 @@ mod tests {
         assert_eq!(reconcile_foreground(Some(42), Some(43)), None);
         assert_eq!(reconcile_foreground(None, None), None);
     }
+}
+
+fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>> {
+    let mut array: CFArrayRef = std::ptr::null();
+    let status = unsafe { safe_reader_children(ptr, isize::try_from(limit).ok()?, &mut array) };
+    if matches!(status, AX_ERROR_ATTRIBUTE_UNSUPPORTED | AX_ERROR_NO_VALUE) {
+        return Some(Vec::new());
+    }
+    if status != AX_ERROR_SUCCESS {
+        return None;
+    }
+    if array.is_null() {
+        return Some(Vec::new());
+    }
+    let owned = AXElement::from_owned(array as CFTypeRef);
+    let count = usize::try_from(unsafe { safe_cf_array_get_count(array) }).ok()?;
+    if count > limit {
+        return None;
+    }
+    let children = (0..count)
+        .map(|index| {
+            let child = unsafe { safe_cf_array_get_value(array, isize::try_from(index).ok()?) };
+            (!child.is_null()).then(|| AXElement::from_borrowed(child))
+        })
+        .collect();
+    drop(owned);
+    children
 }

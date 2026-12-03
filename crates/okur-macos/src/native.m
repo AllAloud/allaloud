@@ -18,8 +18,12 @@ typedef struct {
     AARunning running;
     bool disabled;
     // Track only allowlisted command keys; never store ordinary typing.
-    bool consumed[10];
+    bool consumed[11];
 } AATap;
+
+bool aa_secure_input_active(void) {
+    return IsSecureEventInputEnabled();
+}
 
 bool aa_input_permission(void) {
     return CGPreflightListenEventAccess();
@@ -67,6 +71,7 @@ static int command_index(CGKeyCode code) {
         case 35: return 7;
         case 1: return 8;
         case 0: return 9;
+        case 11: return 10;
         default: return -1;
     }
 }

@@ -59,6 +59,7 @@ fn run() -> i32 {
     let mut samples = Vec::new();
     let mut last = None;
     let mut focus_changes = 0;
+    let mut window_passed = false;
     let mut foreground_matches = 0;
     let mut foreground_unavailable = 0;
     let mut system_unavailable = 0;
@@ -108,6 +109,26 @@ fn run() -> i32 {
                     println!("{{\"event\":\"focus\",\"generation\":{},\"role\":\"{:?}\",\"secure\":{},\"ax_us\":{}}}",
                         generation, sample.element.role, sample.password, elapsed_us);
                 }
+                if require_scenario
+                    && !window_passed
+                    && sample.element.role == xa11y_core::Role::Button
+                {
+                    if let Some(elements) = session.read_window(sample.window_generation) {
+                        let controls = okur_macos::window::controls(&elements);
+                        use okur_core::window_walk::ControlKind;
+                        window_passed = controls.iter().any(|c| c.kind == ControlKind::Button)
+                            && controls.iter().any(|c| c.kind == ControlKind::CheckBox)
+                            && controls.iter().any(|c| c.kind == ControlKind::Edit)
+                            && controls.iter().all(|c| {
+                                c.value.is_none()
+                                    && (c.kind != ControlKind::Edit || c.name.is_empty())
+                            });
+                        println!(
+                            "{{\"event\":\"window_walk\",\"passed\":{window_passed},\"nodes\":{}}}",
+                            elements.len()
+                        );
+                    }
+                }
                 if !sample.password && okur_macos::lab_text_allowed(pid) {
                     if let Some(raw) =
                         session.read_text(generation, okur_macos::text::MAX_TEXT_UNITS)
@@ -124,7 +145,7 @@ fn run() -> i32 {
                 snapshot_failures += 1;
             }
         }
-        if require_scenario && evidence.passed() {
+        if require_scenario && evidence.passed() && window_passed {
             break;
         }
         session.wait(Duration::from_millis(120));
@@ -142,7 +163,11 @@ fn run() -> i32 {
     println!("{{\"event\":\"summary\",\"samples\":{n},\"focus_changes\":{focus_changes},\"ax_p50_us\":{},\"ax_p95_us\":{},\"ax_p99_us\":{}}}", percentile(50),percentile(95),percentile(99));
     if require_scenario {
         println!("{{\"event\":\"acceptance\",\"passed\":{},\"button\":{},\"checkbox_off\":{},\"checkbox_on\":{},\"secure\":{},\"caret_start\":{},\"caret_word\":{},\"selected_word\":{},\"privacy_violation\":{}}}", evidence.passed(), evidence.button, evidence.checkbox_off, evidence.checkbox_on, evidence.secure, evidence.caret_start, evidence.caret_word, evidence.selected_word, evidence.privacy_violation);
-        return if evidence.passed() { 0 } else { 1 };
+        return if evidence.passed() && window_passed {
+            0
+        } else {
+            1
+        };
     }
     if n == 0 {
         1

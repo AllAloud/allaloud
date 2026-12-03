@@ -7,6 +7,7 @@ use okur_core::input::{Key, KeyEvent, Modifiers};
 pub enum Command {
     Focus,
     Title,
+    Window,
     Silence,
     Exit,
     Character,
@@ -27,6 +28,7 @@ impl Command {
         match code {
             48 => Some(Self::Focus),
             17 => Some(Self::Title),
+            11 => Some(Self::Window),
             49 => Some(Self::Silence),
             53 => Some(Self::Exit),
             43 => Some(Self::Character),
@@ -39,7 +41,10 @@ impl Command {
         }
     }
     pub fn needs_text(self) -> bool {
-        !matches!(self, Self::Focus | Self::Title | Self::Silence | Self::Exit)
+        !matches!(
+            self,
+            Self::Focus | Self::Title | Self::Window | Self::Silence | Self::Exit
+        )
     }
     pub fn engine_key(self) -> Option<KeyEvent> {
         let mut m = Modifiers {
@@ -51,6 +56,7 @@ impl Command {
         let key = match self {
             Self::Focus => Key::Tab,
             Self::Title => Key::Alpha('T'),
+            Self::Window => Key::Alpha('B'),
             Self::Silence => {
                 m = Modifiers::none();
                 Key::Control
@@ -118,6 +124,7 @@ mod tests {
         for (code, command) in [
             (48, Command::Focus),
             (17, Command::Title),
+            (11, Command::Window),
             (49, Command::Silence),
             (53, Command::Exit),
             (43, Command::Character),
