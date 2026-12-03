@@ -41,3 +41,11 @@ fail-open shutdown; stale page builds are logically canceled. See
 runtime-stabilization.md for explicit CI evidence and outstanding gates.
 Typing-echo lab should adapt its observation to privacy-safe logging
 without restoring sensitive content. Main and corpus remain unchanged.
+
+Sixth batch: 2f290420 full hermetic CI is green on all three platforms.
+020dd9f3 addresses nested WebView2 IA2 capture and missing foreground
+focus transitions; 8b5068cf adds OneCore nested worker supervision.
+Combined lab 0bd7b777 corrects slider fixture units, replaces raw
+typing-echo logging dependency, and gates navigation on page readiness.
+See runtime-stabilization.md for run IDs, artifact diagnosis and
+limitations. Do not claim native acceptance before fresh runs finish.

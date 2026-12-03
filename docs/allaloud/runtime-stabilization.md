@@ -341,3 +341,72 @@ native work. Added regressions for fault propagation, rejection of stale
 builds, and full result queues. Full native and portable acceptance remains
 open. A pre-fix local compile caught a missing Duration qualification and
 the correction is included. Do not archive the OpenSpec change yet.
+
+## Sixth batch: foreground recovery, embedded Chromium and speech health
+
+CI 47002591287 at 2f290420 passed all platform-neutral tests, full corpus
+replay, Windows workspace gate, Clippy and tests; OpenSpec 47002595307
+also passed. The local compile/test job timed out (Clippy completed).
+No corpus or expected results changed.
+
+Analysis of downloaded run 47000895965 synthetic artifacts:
+- Both sliders really announced 10 and 20 (after independent native
+  values 1 and 2), so the event-to-speech path is working. The WinForms
+  TrackBar uses a default 0..10 range while the provider supplies a
+  normalized value; the existing speech contract prefers a provider's
+  reported value. This explains the mismatch; a separate direct range
+  pattern probe would establish the precise provider representation.
+- Tauri's DOM activation and title mutation succeeded. Its live-region
+  event named a render HWND and negative object ID, but IA2 capture
+  searched only direct render children of the top-level host, failed,
+  and fell back to UIA for the page. The missing announcement remains
+  a native acceptance failure, not an activation failure.
+- ARM64 Edge navigation keys were passed to the application while the
+  engine remained in desktop shell mode. The later real foreground
+  transition loaded the page and subsequent navigation worked.
+  ARM64 Notepad also had missing focus before native reading.
+  Hosted-window interference is possible; do not classify these as
+  exclusively harness failures.
+
+020dd9f3 adds a bounded visible descendant lookup for nested WebView2
+render windows (direct child fast path retained), direct event render
+object resolution with unique-ID confirmation before subtree reads,
+foreground-root validation before/after live-region capture, and bounded
+foreground-focus recovery after 250, 750 and 1750 ms if normal events
+have not established a usable focus. Normal confirmed focus cancels
+the retries. Unit tests cover retry exhaustion and cancellation. A
+provider call already running cannot be forcibly interrupted. Multiple
+simultaneously visible embedded render windows remain a document
+selection limitation; a live region is bound to its exact render HWND.
+Native live results are not yet established for these changes.
+
+Combined integration branch
+integration/windows-stabilization-020dd9f3-lab-02cce5f8 (0bd7b777):
+preserves the lab branch and prior merge resolutions; only the combined
+branch sets the slider fixture to explicit 0..100 range and 10-unit
+increments, verifies exact 10/20 speech and independent raw values,
+uses content-free single-character echo diagnostics plus exact native
+text mutation, and requires browser buffer readiness before ordinary
+navigation. The echo check no longer proves the actual echoed letter;
+it measures dispatch and delivery separately, not audible output.
+Native run 47004629774 started; no passing claim yet.
+
+8b5068cf adds a nested OneCore worker exit latch, a 30-second busy/progress
+deadline checked without native provider calls, cancellation on worker
+loss or queue exhaustion, a hard 320-Unicode-character synthesis chunk
+limit, and 32 MiB WAV read limit. The shared speech worker polls nested
+health even during idle (250 ms), attempts existing bounded primary
+and alternate-provider recovery, and faults the runtime if recovery
+fails. A successful async enqueue is insufficient to reset the recovery
+budget until the worker confirms nonempty playback submission. This is
+not proof of audible output. Unit tests cover dead nested providers,
+stale native work, worker exit and unbroken Unicode tokens. Native and
+portable CI 47004982150 started. Recovered providers cannot guarantee
+replaying the interrupted utterance; stuck native calls are not forcibly
+terminated in-process. Keep the independent emergency exit available.
+
+Remaining gates: full native lab including Tauri, browser and storm;
+real password and input-transition privacy tests; actual speech fallback
+and audio-onset measurements; controlled load/soak and advisory audit;
+target-scoped side effects, manual JAWS coexistence and Office. Main and
+reference evidence unchanged; no archive or release claim.
