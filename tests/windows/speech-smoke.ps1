@@ -1,5 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $diag = (New-Item -ItemType Directory -Force diagnostics).FullName
+& target/release/okur.exe voices --engine onecore | Tee-Object (Join-Path $diag 'onecore-voices.txt')
+if ($LASTEXITCODE -ne 0) { throw 'Screen reader OneCore voice query failed' }
 & target/release/okur.exe voices --engine sapi5 | Tee-Object (Join-Path $diag 'sapi-voices.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Screen reader SAPI voice query failed' }
 $voice = New-Object -ComObject SAPI.SpVoice
