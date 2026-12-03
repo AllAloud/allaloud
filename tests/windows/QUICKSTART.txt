@@ -20,3 +20,19 @@ still identifies itself as Okur during feasibility testing. Speech uses the
 system synthesizer. No installer, signing or automatic startup is included.
 BUILD.json records architecture and commit; SHA256SUMS.txt records checksums.
 See LICENSE and NOTICE for upstream and third-party attribution.
+
+OPTIONAL VOICES (no external adapter bundled)
+List the actual voices available in your Windows installation:
+  okur.exe voices --engine onecore
+  okur.exe voices --engine sapi5
+To audition an exact installed SAPI voice in a reader session, stop the
+previous instance first, then run from this extracted folder:
+  okur.exe run --engine sapi5 --voice "EXACT INSTALLED NAME OR ID" --keyboard-layout laptop --settings "%LOCALAPPDATA%\AllAloud\experimental-settings"
+The command-line options apply to this run. In Voice Adjustment, choose
+the SAPI 5 factory profile, wait for its Person list to load, choose a
+voice, then use Speak Sample and Save As to save a named profile.
+Microsoft Narrator Natural voices require compatible installed models
+and an adapter that exposes them through SAPI. They are not guaranteed
+to appear. Restart after changing installed voices. Ordinary OneCore
+speech remains available. Do not disable antivirus or install unsigned
+third-party providers solely to complete a test.
