@@ -963,29 +963,6 @@ fn reconcile_foreground(ax: Option<i32>, workspace: Option<i32>) -> Option<i32> 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn malformed_cf_values_are_not_reader_objects_or_ranges() {
-        let number = CFNumber::from(42i64);
-        let ptr = number.as_concrete_TypeRef() as CFTypeRef;
-        assert!(!unsafe { safe_reader_is_element(ptr) });
-        assert_eq!(unsafe { safe_reader_string_length(ptr) }, -1);
-        let mut range = NativeRange::default();
-        assert!(!unsafe { safe_reader_extract_range(ptr, &mut range) });
-    }
-
-    #[test]
-    fn foreground_identity_fallback_and_conflict() {
-        assert_eq!(reconcile_foreground(None, Some(42)), Some(42));
-        assert_eq!(reconcile_foreground(Some(42), None), Some(42));
-        assert_eq!(reconcile_foreground(Some(42), Some(42)), Some(42));
-        assert_eq!(reconcile_foreground(Some(42), Some(43)), None);
-        assert_eq!(reconcile_foreground(None, None), None);
-    }
-}
-
 fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>> {
     let mut array: CFArrayRef = std::ptr::null();
     let status = unsafe { safe_reader_children(ptr, isize::try_from(limit).ok()?, &mut array) };
@@ -1014,4 +991,38 @@ fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>>
         .collect();
     drop(owned);
     children
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn malformed_cf_values_are_not_reader_objects_or_ranges() {
+        let number = CFNumber::from(42i64);
+        let ptr = number.as_concrete_TypeRef() as CFTypeRef;
+        assert!(!unsafe { safe_reader_is_element(ptr) });
+        assert_eq!(unsafe { safe_reader_string_length(ptr) }, -1);
+        let mut range = NativeRange::default();
+        assert!(!unsafe { safe_reader_extract_range(ptr, &mut range) });
+    }
+
+    #[test]
+    fn foreground_identity_fallback_and_conflict() {
+        assert_eq!(reconcile_foreground(None, Some(42)), Some(42));
+        assert_eq!(reconcile_foreground(Some(42), None), Some(42));
+        assert_eq!(reconcile_foreground(Some(42), Some(42)), Some(42));
+        assert_eq!(reconcile_foreground(Some(42), Some(43)), None);
+        assert_eq!(reconcile_foreground(None, None), None);
+    }
+    #[test]
+    fn native_text_errors_preserve_permission_and_provider_uncertainty() {
+        assert_eq!(text_error(-25211), ReaderTextError::PermissionDenied);
+        assert_eq!(text_error(-25213), ReaderTextError::Unsupported);
+        assert_eq!(text_error(AX_ERROR_NO_VALUE), ReaderTextError::Missing);
+        assert_eq!(
+            text_error(AX_ERROR_INVALID_UI_ELEMENT),
+            ReaderTextError::Stale
+        );
+        assert_eq!(text_error(-25204), ReaderTextError::Unavailable);
+    }
 }

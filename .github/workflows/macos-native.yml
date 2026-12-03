@@ -41,7 +41,7 @@ jobs:
       - name: Formatting
         run: cargo fmt --all --check
       - name: Strict macOS adapter and program lint
-        run: cargo clippy --locked -p okur-macos -p okur --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+        run: cargo clippy --locked -p okur-macos -p okur -p xa11y-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
       - name: Adapter, deterministic focus replay and CLI tests
         run: cargo test --locked -p okur-macos -p okur -p xa11y-macos --lib
       - name: Build native development executable
