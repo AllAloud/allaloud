@@ -587,3 +587,26 @@ during delayed focus transitions; same-HWND web transitions and actual
 audio remain to be tested. CI 47058391269 started. The proposed additional
 synthetic privacy fixture could not be installed through the execution
 interface; no new live privacy test result is claimed.
+
+## Tenth batch: voice-path robustness and startup diagnostics
+
+CI 47058391269 passed strict cross-platform checks and advisories.
+Native 47058776358 at 6c872ec5 passed 35/38; both Advanced controls
+suites passed, including the earlier Home/Right failure. Remaining
+failures: ARM64 Electron reader startup timed out during event
+registration (keyboard hook was never installed); ARM64 Desktop
+initial Tab independently reached Beta action but foreground changed
+to a WSL/Windows Terminal window before the reader's delayed capture.
+Consolidated acceptance failed as required. Do not relax those checks.
+Native registration lacked stage telemetry: c664da6e adds live stage
+and elapsed-time logs without changing the deadline or readiness gate.
+
+c664da6e additionally validates OneCore WAV PCM format tag, channel
+count, sample rate, byte rate, frame alignment, bit depth, bounded
+chunk arithmetic and complete frames, with malformed-input regression
+tests. It replaces the blocking DataReader LoadAsync join with
+cancellable polling and bounds the reported loaded length. Native COM
+calls themselves are not guaranteed preemptible. CI 47060913306
+dispatched; native audio/driver acceptance remains pending.
+See voice-roadmap.md for current interchangeable speech backends,
+existing CLI voice selection and separate higher-quality voice options.
