@@ -256,7 +256,9 @@ impl TtsEngine for Sapi5Engine {
         let empty: [u16; 1] = [0];
         let flags = (SPF_PURGEBEFORESPEAK.0 | SPF_ASYNC.0) as u32;
         unsafe {
-            let _ = self.voice.Speak(PCWSTR(empty.as_ptr()), flags, None);
+            self.voice
+                .Speak(PCWSTR(empty.as_ptr()), flags, None)
+                .map_err(|e| TtsError::SynthesisFailed(format!("SAPI 5 purge failed: {e}")))?;
         }
         Ok(())
     }
@@ -342,14 +344,17 @@ impl TtsEngine for Sapi5Engine {
 
     /// The voice whose token id or name is `voice_id`.
     fn set_voice(&mut self, voice_id: &str) -> Result<(), TtsError> {
-        let found = voice_tokens()
-            .into_iter()
-            .find(|(id, name, _)| id == voice_id || name == voice_id);
+        let tokens = voice_tokens();
+        let found = tokens.iter().find(|(id, _, _)| id == voice_id).or_else(|| {
+            let mut names = tokens.iter().filter(|(_, name, _)| name == voice_id);
+            let first = names.next()?;
+            names.next().is_none().then_some(first)
+        });
         let Some((_, _, token)) = found else {
             return Err(TtsError::VoiceNotFound(voice_id.to_string()));
         };
         // SAFETY: a voice token SAPI enumerated, handed to the voice that uses it.
-        unsafe { self.voice.SetVoice(&token) }
+        unsafe { self.voice.SetVoice(token) }
             .map_err(|e| TtsError::SynthesisFailed(format!("SAPI 5 SetVoice failed: {}", e)))
     }
 
