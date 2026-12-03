@@ -203,7 +203,8 @@
     "graceful-stop",
     "settings-startup",
     "windows-settings-title",
-    "windows-settings-focus"
+    "windows-settings-focus",
+    "windows-settings-focus-stability"
   ],
   "Notepad": [
     "reader-startup",

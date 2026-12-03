@@ -33,6 +33,22 @@ def verify_effects(root: Path, suite, rows):
                 m = passed[name].get("metrics", {})
                 if not isinstance(m, dict) or m.get("copied_exact") is not True or m.get("control_type") != 50004 or m.get("in_document") is not False:
                     errors.append(name + ": actual copy/native edit evidence missing or contradictory")
+    if suite == "Settings" and "windows-settings-focus" in passed:
+        try:
+            before = strict_json((root / "settings-focus-before.json").read_text(encoding="utf-8-sig"))
+            after = strict_json((root / "settings-focus-after.json").read_text(encoding="utf-8-sig"))
+            identity = lambda value: (value["name"], value["control_type"], value["class_name"])
+            if (before["control_type"] is None or after["control_type"] is None or
+                    not isinstance(after["name"], str) or not after["name"].strip() or
+                    identity(before) == identity(after) or
+                    after["name"].casefold() not in passed["windows-settings-focus"]["detail"].casefold()):
+                errors.append("Settings focus speech contradicts independently observed UIA transition")
+            if "windows-settings-focus-stability" in passed:
+                confirmed = strict_json((root / "settings-focus-confirmed.json").read_text(encoding="utf-8-sig"))
+                if identity(confirmed) != identity(after):
+                    errors.append("Settings UIA focus did not remain stable across the reader command")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            errors.append(f"Invalid or absent Settings focus evidence: {exc}")
     if not relevant.intersection(passed):
         return errors
     try:

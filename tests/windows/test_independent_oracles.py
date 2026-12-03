@@ -32,3 +32,19 @@ class OracleTests(unittest.TestCase):
             (p/"fixture-events.jsonl").write_text(json.dumps(e)+"\n")
             self.assertFalse(verify_effects(p,"Emergency",[row("emergency-keyboard-restored",fixture_event_id="i:1",stop_start_ticks=1,stop_completed_ticks=90)]))
             self.assertTrue(verify_effects(p,"Emergency",[row("emergency-keyboard-restored",fixture_event_id="i:1",stop_start_ticks=1,stop_completed_ticks=110)]))
+
+    def test_settings_dynamic_focus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            before = dict(name="Search box", control_type=50004, class_name="Edit")
+            after = dict(name="Synthetic local account", control_type=50000, class_name="Button")
+            for suffix, value in (("before", before), ("after", after), ("confirmed", after)):
+                (p / f"settings-focus-{suffix}.json").write_text(json.dumps(value))
+            spoken = dict(row("windows-settings-focus"), detail="Synthetic local account Button")
+            rows = [spoken, row("windows-settings-focus-stability")]
+            self.assertFalse(verify_effects(p, "Settings", rows))
+            spoken["detail"] = "Some other button"
+            self.assertTrue(verify_effects(p, "Settings", rows))
+            spoken["detail"] = "Synthetic local account Button"
+            (p / "settings-focus-confirmed.json").write_text(json.dumps(before))
+            self.assertTrue(verify_effects(p, "Settings", rows))

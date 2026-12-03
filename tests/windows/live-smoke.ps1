@@ -915,10 +915,34 @@ try {
         Record 'settings-startup' 'passed' 'Settings foreground acquired'
         Assert-Announcement 'windows-settings-title' '\bSettings\b' { Invoke-Lab keys --allow 'SystemSettings,ApplicationFrameHost' --title 'Settings' 'Insert+T' }
         $phase = 'windows-settings-focus'
-        $beforeFocus = & $lab focus
+        # Settings navigation labels vary by image and account state. Derive the
+        # oracle from an independent native UIA observation, not reader speech.
+        $settingsWindow = Get-LabForeground
+        $readSettingsFocus = {
+            param([string]$suffix)
+            $front = Get-LabForeground
+            if ($front.handle -ne $settingsWindow.handle -or $front.pid -ne $settingsWindow.pid) { throw 'Settings foreground changed before UIA probe' }
+            $out = Join-Path $diag "settings-focus-$suffix.json"
+            $probe = Invoke-LabProbe @('focus') $out (Join-Path $diag "settings-focus-$suffix-stderr.txt") 3000
+            if ($probe.timed_out -or $probe.exit_code -ne 0) { throw 'Settings independent UIA focus probe failed' }
+            $front = Get-LabForeground
+            if ($front.handle -ne $settingsWindow.handle -or $front.pid -ne $settingsWindow.pid) { throw 'Settings foreground changed during UIA probe' }
+            Get-Content -Raw $out | ConvertFrom-Json
+        }
+        $beforeFocus = & $readSettingsFocus 'before'
+        if ($null -eq $beforeFocus.control_type) { throw 'Settings initial UIA focus unavailable' }
         Invoke-Lab keys --allow 'SystemSettings,ApplicationFrameHost' --title 'Settings' 'Tab'
-        Wait-Condition { (& $lab focus | Out-String) -ne ($beforeFocus | Out-String) } 'Windows Settings Tab changes UIA focus'
-        Assert-Announcement 'windows-settings-focus' 'Settings|Search|Home|System|Bluetooth|Network|Personalization|Apps|Accounts' { Invoke-Lab keys --allow 'SystemSettings,ApplicationFrameHost' --title 'Settings' 'Insert+Tab' }
+        Wait-Condition {
+            $f = & $readSettingsFocus 'after'
+            $null -ne $f.control_type -and -not [string]::IsNullOrWhiteSpace($f.name) -and
+                ($f.name -cne $beforeFocus.name -or $f.control_type -ne $beforeFocus.control_type -or $f.class_name -cne $beforeFocus.class_name)
+        } 'Windows Settings Tab changes independently observed named UIA focus'
+        $afterFocus = Get-Content -Raw (Join-Path $diag 'settings-focus-after.json') | ConvertFrom-Json
+        Assert-Announcement 'windows-settings-focus' ([regex]::Escape($afterFocus.name)) { Invoke-Lab keys --allow 'SystemSettings,ApplicationFrameHost' --title 'Settings' 'Insert+Tab' }
+        $phase = 'windows-settings-focus-stability'
+        $finalFocus = & $readSettingsFocus 'confirmed'
+        if ($finalFocus.name -cne $afterFocus.name -or $finalFocus.control_type -ne $afterFocus.control_type -or $finalFocus.class_name -cne $afterFocus.class_name) { throw 'Settings focus changed during reader focus command' }
+        Record $phase 'passed' 'Independent UIA confirms stable named focus before and after reader command'
         Invoke-Lab keys --allow 'SystemSettings,ApplicationFrameHost' --title 'Settings' 'Alt+F4'
     } elseif ($Suite -in @('Notepad','Explorer')) {
         $phase = 'application-startup'
