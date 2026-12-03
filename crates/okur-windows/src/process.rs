@@ -45,7 +45,16 @@ impl ScreenReaderFlag {
 
 impl Drop for ScreenReaderFlag {
     fn drop(&mut self) {
-        if !self.was_on {
+        if !self.was_on
+            && processes_named(&[
+                "nvda.exe",
+                "jfw.exe",
+                "jaws.exe",
+                "narrator.exe",
+                "supernova.exe",
+            ])
+            .is_empty()
+        {
             windows_impl::set_flag(false);
         }
     }

@@ -36,3 +36,24 @@ focus notification, and background page refreshes must not initiate page
 loads/summary speech. Regression tests use synthetic document and chess move
 text; no private app source or data is included in public repository.
 The specific observed prefix is not yet traced to a particular event.
+
+### Owner feedback on 88e323ae (2026-12-03)
+
+User reports natural speech working, chess announcements duplicated
+(e.g. plain move followed by page title plus the same move), and JAWS
+and NVDA no longer navigating BlindBase normally. Console excerpt shows
+self-referential Event Spoken output, repeated command-window titles
+and duplicate move text. It does not contain native event identities,
+precise timestamps, or prove the cause of the other readers' behavior.
+Stop AllAloud and restart Windows before isolated other-reader tests.
+Keep natural voice support; no automatic adapter removal.
+Candidate fixes: silence live console utterance output in beta startup;
+optional explicit diagnostic files; preserve the OS screen-reader flag
+when another known reader remains running; pair identical atomic IA2
+alert/live events on the same object within 300ms; omit redundant
+document/window title from atomic announcements; suppress one matching
+non-interactive text-focus echo within 500ms, same window, before any
+new key or document transition. Do not deduplicate arbitrary chess
+moves or suppress all focus speech. Actual duplicate source remains
+unconfirmed until native reproduction. Coexistence and recovery are
+release gates; do not claim restored JAWS/NVDA until tested.

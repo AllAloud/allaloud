@@ -33,6 +33,13 @@ const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// GTK's comes within about 100 ms where it comes (241 in night3).
 const FIRST_FOCUS_WAIT_MS: u64 = 250;
 
+pub(super) struct AtomicAnnouncement {
+    pub at: std::time::Instant,
+    pub text: String,
+    pub title: Option<String>,
+    pub window: Option<String>,
+}
+
 impl ScreenReaderEngine {
     /// Handles client-side SPA routing transitions: announces new page title and retargets cursor.
     pub fn handle_route_transition(&mut self, new_title: &str, target_id: Option<&str>) -> String {
@@ -188,6 +195,7 @@ impl ScreenReaderEngine {
         self.option_list = None;
         self.web_application = None;
         self.last_live_text.clear();
+        self.recent_atomic_announcement = None;
         self.live_streams.clear();
         let leaving = self.leaving_customizations();
         self.load_buffer(buffer);
@@ -768,6 +776,7 @@ impl ScreenReaderEngine {
         if previous.is_none_or(|old| old == epoch) {
             return;
         }
+        self.recent_atomic_announcement = None;
         if self.pending_text_read.take().is_some() {
             self.pending_edit = None;
         }
@@ -1326,8 +1335,30 @@ impl ScreenReaderEngine {
         // You: Message 1" [obs, 206/s2-s3]. A growing region's later pieces follow on from
         // its first without the name, queued: a piece never cuts off the one before it.
         let text = match live.container_name.as_deref() {
-            Some(name) if !continues => format!("{name}\n{added}"),
+            Some(name)
+                if !continues
+                    && !(live.atomic
+                        && (Some(name) == self.cursor.buffer.document_title()
+                            || Some(name) == self.last_window_title.as_deref()
+                            || name.trim() == added.trim())) =>
+            {
+                format!("{name}\n{added}")
+            }
             _ => added,
+        };
+        self.recent_atomic_announcement = if live.atomic
+            && !continues
+            && text.len() <= 512
+            && self.app_mode == AppMode::VirtualBuffer
+        {
+            Some(AtomicAnnouncement {
+                at: std::time::Instant::now(),
+                text: text.clone(),
+                title: self.last_window_title.clone(),
+                window: self.last_window_kind.clone(),
+            })
+        } else {
+            None
         };
         if live.politeness == Politeness::Assertive && !continues {
             self.speech.stop();

@@ -303,6 +303,43 @@ fn a_live_region_keeps_its_aria_properties() {
     );
 }
 
+#[test]
+fn paired_chromium_events_say_one_atomic_announcement_not_the_window_title() {
+    let mut event = focus_event(Vec::new());
+    event.event = "alert".into();
+    event.hwnd = 123;
+    event.id_child = -42;
+    event.top_window_title = Some("Board window".into());
+    event.region = Some(crate::ia2_snapshot::Ia2Node {
+        name: Some("Board window".into()),
+        attributes: [
+            ("atomic".into(), "true".into()),
+            ("live".into(), "assertive".into()),
+        ]
+        .into_iter()
+        .collect(),
+        children: vec![crate::ia2_snapshot::Ia2Node {
+            msaa_role: Some(0x29),
+            name: Some("2. Nf3".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let mut converter = EventConverter::default();
+    let first = converter.convert(&event);
+    assert!(
+        matches!(first.as_slice(), [okur_core::AccessibilityEvent::LiveRegion(live)] if live.text == "2. Nf3" && live.container_name.is_none())
+    );
+    event.event = "live_region_change".into();
+    event.t_ms = 50;
+    assert!(converter.convert(&event).is_empty());
+    // Another genuine announcement on the same region is not muted.
+    event.t_ms = 70;
+    assert_eq!(converter.convert(&event).len(), 1);
+    event.t_ms = 80;
+    assert_eq!(converter.convert(&event).len(), 1);
+}
+
 /// Windows Settings' Display page (UIA chains read on the dev box, 2026-10-16): the
 /// groups a control is directly in, outermost first, a text counting as one; none when
 /// they are inside a control (the slider in the "Show more settings" button).

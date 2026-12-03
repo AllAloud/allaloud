@@ -191,6 +191,17 @@ impl ScreenReaderEngine {
     }
 
     pub fn handle_focus_event(&mut self, focus: &FocusEvent) -> Option<String> {
+        let repeated_announcement = self.recent_atomic_announcement.take().filter(|recent| {
+            recent.at.elapsed() <= std::time::Duration::from_millis(500)
+                && focus.in_document
+                && matches!(
+                    focus.role,
+                    Role::Text | Role::Paragraph | Role::Generic | Role::Group
+                )
+                && recent.title.is_some()
+                && recent.title.as_deref() == focus.window_title.as_deref()
+                && recent.window.as_deref() == focus.platform.window_key()
+        });
         // Providers should mask protected values, but do not trust every provider
         // to do so. Keep the accessible label and role, never the password text.
         let is_protected = focus.password
@@ -1264,6 +1275,21 @@ impl ScreenReaderEngine {
                     }
                 }
                 return None;
+            }
+            if let (Some(text), Some(recent)) = (speech.as_deref(), repeated_announcement) {
+                let normalized = text.replace(['\u{001d}', '\u{001e}'], "");
+                let without_title = normalized
+                    .split_once('\n')
+                    .filter(|(prefix, _)| {
+                        Some(prefix.trim()) == self.cursor.buffer.document_title()
+                    })
+                    .map_or(normalized.as_str(), |(_, rest)| rest);
+                if normalized.trim() == recent.text.trim()
+                    || without_title.trim() == recent.text.trim()
+                {
+                    tracing::debug!("duplicate atomic region focus speech suppressed");
+                    return None;
+                }
             }
             if let Some(ref text) = speech {
                 if !text.is_empty() {

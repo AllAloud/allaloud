@@ -103,6 +103,12 @@ enum Commands {
         /// Skip external natural voice discovery and use OneCore first.
         #[arg(long)]
         safe: bool,
+        /// Write diagnostic events to a file, not the live console.
+        #[arg(long)]
+        debug_log: Option<String>,
+        /// Write speech to a diagnostic file (may include private content).
+        #[arg(long)]
+        speech_log: Option<String>,
     },
     #[cfg(windows)]
     /// Probe an installed local Narrator SAPI voice with synthetic PCM.
@@ -132,6 +138,8 @@ enum Commands {
 fn init_logging(cli: &Cli) {
     let debug_log = match &cli.command {
         Some(Commands::Run { debug_log, .. }) => debug_log.as_deref(),
+        #[cfg(windows)]
+        Some(Commands::BetaStart { debug_log, .. }) => debug_log.as_deref(),
         _ => None,
     };
     crate::run::init_logging(debug_log, false);
@@ -189,7 +197,12 @@ pub async fn main() -> i32 {
             .await;
         }
         #[cfg(windows)]
-        Some(Commands::BetaStart { settings, safe }) => {
+        Some(Commands::BetaStart {
+            settings,
+            safe,
+            debug_log: _,
+            speech_log,
+        }) => {
             let voice = if safe {
                 None
             } else {
@@ -222,10 +235,10 @@ pub async fn main() -> i32 {
                     ..Default::default()
                 },
                 fixture: None,
-                speech_log: None,
+                speech_log,
                 settings: Some(settings),
                 start: crate::startup::StartKind::Manual,
-                console: true,
+                console: false,
                 event_trace: None,
             })
             .await;

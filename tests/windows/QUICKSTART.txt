@@ -53,3 +53,14 @@ and an adapter that exposes them through SAPI. They are not guaranteed
 to appear. Restart after changing installed voices. Ordinary OneCore
 speech remains available. Do not disable antivirus or install unsigned
 third-party providers solely to complete a test.
+
+DIAGNOSTICS
+Normal beta launch does not print live speech to the console; doing so can
+cause the screen reader to read its own diagnostic output repeatedly.
+For a short diagnostic session with synthetic content only, stop AllAloud,
+then from its extracted folder run:
+okur.exe beta-start --settings "%LOCALAPPDATA%\AllAloud\natural-beta-settings" --debug-log "%TEMP%\allaloud-debug.log" --speech-log "%TEMP%\allaloud-speech.jsonl"
+These local logs may contain private text. Inspect before sharing.
+Stop AllAloud before testing JAWS or NVDA. Do not run both readers at once
+during acceptance testing. If another reader remains affected after AllAloud
+stops, restart Windows and test it alone before making further system changes.

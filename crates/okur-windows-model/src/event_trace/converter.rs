@@ -79,6 +79,15 @@ pub fn menu_event_from_trace(event: &TraceEvent) -> Option<okur_core::MenuEvent>
     }
 }
 
+#[derive(Debug)]
+struct Ia2Announcement {
+    hwnd: isize,
+    child: i32,
+    kind: String,
+    text: String,
+    at: u128,
+}
+
 /// Converts captured events (live or recorded) into engine events. The live listener and
 /// parity replay share it, so both feed the engine the same sequence.
 ///
@@ -102,6 +111,9 @@ pub struct EventConverter {
     /// The last native live region text and when it came, said once within
     /// [`NOTIFICATION_REPEAT_MS`] as notifications are.
     last_live_region: Option<(String, u128)>,
+    /// Chromium may raise both an alert and a live-region event for one mutation.
+    /// Only pair distinct event kinds from the same exact object.
+    last_ia2_announcement: Option<Ia2Announcement>,
     /// The last toast and when it showed: the shell reports one toast twice, its view and
     /// the window around it [obs, 770/s1].
     last_toast: Option<(String, u128)>,
@@ -258,7 +270,42 @@ impl EventConverter {
         // A page's alert carries its content as a live region does [obs, round-aria12].
         if event.event == "live_region_change" || (event.event == "alert" && event.region.is_some())
         {
-            return live_region_events(event);
+            let mut events = live_region_events(event);
+            if let Some(live) = events
+                .iter()
+                .find_map(|e| match e {
+                    okur_core::AccessibilityEvent::LiveRegion(live) => Some(live),
+                    _ => None,
+                })
+                .filter(|live| {
+                    live.atomic
+                        && !live.text.trim().is_empty()
+                        && event.hwnd != 0
+                        && event.id_child < 0
+                })
+            {
+                let duplicate = self.last_ia2_announcement.as_ref().is_some_and(|last| {
+                    last.hwnd == event.hwnd
+                        && last.child == event.id_child
+                        && last.kind != event.event
+                        && last.text == live.text
+                        && event.t_ms >= last.at
+                        && event.t_ms - last.at <= 300
+                });
+                if duplicate {
+                    self.last_ia2_announcement = None;
+                    events.retain(|e| !matches!(e, okur_core::AccessibilityEvent::LiveRegion(_)));
+                } else {
+                    self.last_ia2_announcement = Some(Ia2Announcement {
+                        hwnd: event.hwnd,
+                        child: event.id_child,
+                        kind: event.event.clone(),
+                        text: live.text.clone(),
+                        at: event.t_ms,
+                    });
+                }
+            }
+            return events;
         }
         if event.event == "uia_live_region" {
             let Some(live) = event.focus_subtree.as_ref().and_then(uia_live_region_event) else {
@@ -771,6 +818,19 @@ pub(super) fn live_region_events(event: &TraceEvent) -> Vec<okur_core::Accessibi
         live.container_name = region.name.clone().filter(|n| !n.trim().is_empty());
         live.region_id = region.attributes.get("id").cloned();
         live.atomic = attribute("atomic", "container-atomic") == Some("true");
+        if live.atomic
+            && live.container_name.as_deref().is_some_and(|name| {
+                Some(name) == event.top_window_title.as_deref()
+                    || Some(name) == event.window_title.as_deref()
+                    || event
+                        .page
+                        .as_ref()
+                        .is_some_and(|page| page.name.as_deref() == Some(name))
+                    || name.trim() == live.text.trim()
+            })
+        {
+            live.container_name = None;
+        }
         events.push(AccessibilityEvent::LiveRegion(live));
     }
     if let Some(page) = &event.page {

@@ -5117,6 +5117,37 @@ fn background_live_region_refresh_cannot_announce_a_new_document() {
     assert_eq!(engine.app_mode, AppMode::NativeControl);
 }
 
+#[test]
+fn atomic_region_then_matching_text_focus_does_not_repeat_the_move() {
+    let (mut engine, speech) = engine_on_a_page();
+    let mut focus = FocusEvent::new(Role::Text)
+        .with_name("2. Nf3")
+        .with_window_title("Web Menus - Google Chrome");
+    focus.in_document = true;
+    speech.take();
+    // Establish that the focus would ordinarily speak, including its page context.
+    let (mut baseline, _) = engine_on_a_page();
+    assert!(baseline
+        .handle_focus_event(&focus)
+        .is_some_and(|text| text.contains("2. Nf3")));
+    let mut announcement =
+        LiveRegionEvent::new("2. Nf3", Politeness::Assertive).with_container("Web Menus");
+    announcement.atomic = true;
+    announcement.region_id = Some("move-announcer".into());
+    assert_eq!(
+        engine.handle_live_region_event(&announcement).as_deref(),
+        Some("2. Nf3")
+    );
+    assert!(engine.handle_focus_event(&focus).is_none());
+    assert_eq!(speech.take(), vec!["2. Nf3".to_owned()]);
+    // Another deliberate action can speak the very same move.
+    engine.handle_key_event(&key(Key::Control));
+    assert_eq!(
+        engine.handle_live_region_event(&announcement).as_deref(),
+        Some("2. Nf3")
+    );
+}
+
 /// Ctrl+Tab from a new tab's address bar back to a page (JAWS on the dev box, 2026-10-17):
 /// "Web Menus document | Web Menus - Google Chrome".
 #[test]

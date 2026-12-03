@@ -664,6 +664,9 @@ pub struct ScreenReaderEngine {
     apps: Vec<Box<dyn crate::apps::AppModule>>,
     /// Each live region's lines when it last changed, by DOM id.
     last_live_text: std::collections::HashMap<String, Vec<String>>,
+    /// A recently spoken atomic region can also be reported as a text focus.
+    /// Scope the one-shot suppression to this window/document and exact payload.
+    recent_atomic_announcement: Option<page::AtomicAnnouncement>,
     /// When a page's progress bar change was last said, on the platform's clock: the next is
     /// said once `progress_bar_interval_ms` has passed ([`AccessibilityEvent::ProgressChanged`]).
     progress_said_at: Option<u64>,
@@ -918,6 +921,7 @@ impl ScreenReaderEngine {
             last_key_at: None,
             apps: crate::apps::builtin(),
             last_live_text: std::collections::HashMap::new(),
+            recent_atomic_announcement: None,
             progress_said_at: None,
             live_streams: std::collections::HashMap::new(),
             quit_dialog: None,
@@ -1186,6 +1190,7 @@ impl ScreenReaderEngine {
     pub fn handle_key_event(&mut self, event: &KeyEvent) -> KeyAction {
         self.sync_speech_mode();
         if event.is_down {
+            self.recent_atomic_announcement = None;
             self.menus.key_pressed();
             self.page_menu_left = false;
         }
