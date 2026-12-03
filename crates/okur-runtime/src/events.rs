@@ -466,6 +466,134 @@ mod tests {
         assert!(bounded.is_closed());
     }
 
+    /// Fixed-size histogram: the soak itself must not retain a sample per event.
+    #[derive(Default)]
+    struct LatencyHistogram {
+        buckets: [u64; 32],
+        count: u64,
+    }
+
+    impl LatencyHistogram {
+        fn record(&mut self, elapsed: std::time::Duration) {
+            let micros = u32::try_from(elapsed.as_micros()).unwrap_or(u32::MAX);
+            let bucket = (u32::BITS - micros.leading_zeros()).saturating_sub(1);
+            if let Some(count) = self.buckets.get_mut(bucket as usize) {
+                *count += 1;
+                self.count += 1;
+            }
+        }
+
+        fn upper_percentile_us(&self, percentile: u64) -> u64 {
+            let rank = (self.count * percentile).div_ceil(100);
+            let mut cumulative = 0;
+            for (index, count) in self.buckets.iter().enumerate() {
+                cumulative += count;
+                if cumulative >= rank {
+                    return (1_u64 << (index + 1)) - 1;
+                }
+            }
+            0
+        }
+    }
+
+    /// Mixed load with a paced consumer. Each round saturates the mouse budget
+    /// and preserves 16 ordered essential events. Check identities, not just
+    /// counts, across repeated queue drains and source transitions.
+    async fn mixed_ingress_soak(round_limit: u64, duration: std::time::Duration) {
+        use std::time::{Duration, Instant};
+        const CAPACITY: usize = 256;
+        const FOCUS_PER_ROUND: u64 = 16;
+        const MOUSE_PER_ROUND: i32 = 320;
+        let faults = Arc::new(AtomicU64::new(0));
+        let count = faults.clone();
+        let (sink, mut rx) = EventSink::bounded(CAPACITY, move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let mut latency = LatencyHistogram::default();
+        let mut rounds = 0;
+        let mut mouse_received = 0_u64;
+        let mut max_depth = 0;
+        while rounds < round_limit && (duration.is_zero() || started.elapsed() < duration) {
+            for x in 0..MOUSE_PER_ROUND {
+                assert!(sink.send(AccessibilityEvent::MouseMoved { x, y: 1 }));
+            }
+            let old = sink.document_epoch().current();
+            assert!(sink.send_scoped(AccessibilityEvent::PagePartsLoaded(Vec::new()), Some(old)));
+            let new = sink.document_epoch().advance();
+            for sequence in 0..FOCUS_PER_ROUND {
+                let name = format!("{rounds}:{sequence}");
+                assert!(sink.send(AccessibilityEvent::Focus(
+                    FocusEvent::new(Role::Edit).with_name(&name)
+                )));
+            }
+            assert!(sink.send_scoped(AccessibilityEvent::PagePartsLoaded(Vec::new()), Some(new)));
+            max_depth = max_depth.max(rx.len());
+            let mut delivered = 0;
+            loop {
+                let next = tokio::time::timeout(Duration::from_secs(1), rx.recv_scoped()).await;
+                assert!(next.is_ok(), "consumer stalled");
+                assert!(matches!(next, Ok(Some(_))), "stream closed");
+                let Ok(Some(item)) = next else {
+                    return;
+                };
+                match item.event {
+                    AccessibilityEvent::MouseMoved { .. } => mouse_received += 1,
+                    AccessibilityEvent::Focus(focus) => {
+                        assert_eq!(
+                            focus.name.as_deref(),
+                            Some(format!("{rounds}:{delivered}").as_str())
+                        );
+                        delivered += 1;
+                        latency.record(item.queued_at.elapsed());
+                    }
+                    AccessibilityEvent::PagePartsLoaded(_) => {
+                        assert_eq!(item.scope, Some(new));
+                        assert_eq!(delivered, FOCUS_PER_ROUND);
+                        break;
+                    }
+                    other => assert_eq!(
+                        other,
+                        AccessibilityEvent::PagePartsLoaded(Vec::new()),
+                        "unexpected event"
+                    ),
+                }
+            }
+            assert_eq!(rx.len(), 0);
+            assert!(!sink.is_closed());
+            rounds += 1;
+            if !duration.is_zero() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        assert!(rounds > 0);
+        assert_eq!(latency.count, rounds * FOCUS_PER_ROUND);
+        assert_eq!(faults.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            max_depth,
+            CAPACITY - CAPACITY / 8 + FOCUS_PER_ROUND as usize + 2
+        );
+        assert_eq!(mouse_received, rounds * (CAPACITY - CAPACITY / 8) as u64);
+        let attempted_mouse = rounds * MOUSE_PER_ROUND as u64;
+        println!(
+            "mixed ingress: elapsed={:?} rounds={} critical={} mouse_delivered={} mouse_shed={} max_depth={} queue_wait_us_upper_p50/p95/p99={}/{}/{}",
+            started.elapsed(), rounds, latency.count, mouse_received, attempted_mouse - mouse_received,
+            max_depth, latency.upper_percentile_us(50), latency.upper_percentile_us(95),
+            latency.upper_percentile_us(99)
+        );
+    }
+
+    #[tokio::test]
+    async fn mixed_ingress_preserves_critical_order_and_rejects_stale_pages() {
+        mixed_ingress_soak(1000, std::time::Duration::ZERO).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "30-minute controlled synthetic ingress soak"]
+    async fn mixed_ingress_thirty_minute_soak() {
+        mixed_ingress_soak(u64::MAX, std::time::Duration::from_secs(1800)).await;
+    }
+
     #[tokio::test]
     async fn test_mock_event_listener_lifecycle() {
         let mut listener = MockEventSource::new();
