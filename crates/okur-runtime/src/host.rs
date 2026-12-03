@@ -805,13 +805,14 @@ pub async fn run(
                         received
                     }
                 };
-                let (event, scope) = match received {
-                    Ok(Some(item)) => (Some(item.event), item.scope),
+                let (event, scope, live_generation) = match received {
+                    Ok(Some(item)) => (Some(item.event), item.scope, item.live_generation),
                     Ok(None) => break,
                     // Quiet for a moment: speech JAWS defers until no event supersedes it.
-                    Err(_) => (None, None),
+                    Err(_) => (None, None, None),
                 };
-                if !source_document.accepts(scope) {
+                if !source_document.accepts(scope) || !event_fault.live_is_current(live_generation)
+                {
                     continue;
                 }
                 if !matches!(event, Some(AccessibilityEvent::MouseMoved { .. })) {
@@ -854,7 +855,11 @@ pub async fn run(
                             tracing::debug!("background refresh does not match the held page");
                             continue;
                         }
-                        document = document.wrapping_add(1);
+                        let Some(next_document) = document.checked_add(1) else {
+                            event_fault.fault("document build generation exhausted");
+                            break;
+                        };
+                        document = next_document;
                         let mut root = std::mem::replace(
                             root,
                             okur_core::AomNode::new(0, okur_core::Role::Document),
@@ -944,7 +949,9 @@ pub async fn run(
                 let spoken = {
                     give_way_to_keys();
                     let mut eng = lock_engine(&engine_events);
-                    if !source_document.accepts(scope) {
+                    if !source_document.accepts(scope)
+                        || !event_fault.live_is_current(live_generation)
+                    {
                         continue;
                     }
                     let started = std::time::Instant::now();
@@ -1018,7 +1025,8 @@ pub async fn run(
                 };
                 // Copied for the log and the console only when one of them takes it
                 // (performance review 2026-10-23, T19).
-                let shown = console_lines.is_some() || tracing::enabled!(tracing::Level::DEBUG);
+                let shown = live_generation.is_none()
+                    && (console_lines.is_some() || tracing::enabled!(tracing::Level::DEBUG));
                 if let Some(msg) = spoken.filter(|_| shown) {
                     // One line per utterance, so the debug log stays line-oriented.
                     let msg = msg

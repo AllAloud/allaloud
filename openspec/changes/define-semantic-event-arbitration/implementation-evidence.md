@@ -1,0 +1,156 @@
+# W1-ARBITRATION — C1 implementation checkpoint (not accepted)
+
+2026-12-03, aiserver, Linux x86_64 synthetic runtime. Parent
+cea495c8e0d42f07c09f27cb0b7d9a5c19b53589, the accepted C0 integration head.
+Branch openspec/semantic-runtime-admission-impl; dedicated worktree
+/home/debian/worktrees/allaloud-runtime-admission-impl. The implementation
+commit in this branch is the subject of this evidence. No native adapter,
+native hook, command profile, replay fixture, dependency or core change.
+
+## Implemented interface and migration
+
+- Existing EventSink/DocumentEpoch/watchdog remain the runtime ingress.
+  A bounded sink owns a LiveState and request ledger. Legacy adapters retain
+  their existing call shapes. Standalone unbounded compatibility is not
+  live-qualified.
+- The native lifecycle owner obtains live_generation(), independently
+  resolves the foreground and calls publish_live_contexts(ticket, contexts).
+  Group membership is explicit; numeric identifiers from different providers
+  are not evidence of equivalence. The group is bounded to eight active
+  providers and 64 provider identities per session. An unchanged snapshot
+  renews a 250 ms health lease; changed snapshots advance the generation
+  and legacy page epoch. Native health, permission, focus, editability,
+  sensitivity and object/text revisions must be independently acquired,
+  not copied from an observation. Retirement prevents ID reuse.
+- The native owner registers each SourceRef before send_live; the source
+  registry is limited to 256. Independent source offer/reducer high-water
+  marks reject duplicates and regressions, and count source gaps. No global
+  ordering of provider clocks. Admission AND dequeue enforce the supplied
+  matching policy and a minimum event-class scope, with extra explicit
+  revision/foreground checks. Host rechecks before engine mutation.
+- notify_live_lifecycle has structural metadata only and bypasses the ordinary
+  queue. It supports protected/unknown focus, permission loss, shutdown,
+  provider and document retirement, emergency and worker failures.
+  Except for retirement with a healthy remaining provider, unsafe transitions
+  fault/disarm the session conservatively. A future W1-COMMAND integration
+  must implement safe pass-through/rearm; this checkpoint does not implement
+  that input policy. No callback is allowed to take the engine lock.
+- The bounded queue retains count capacity and a 4 MiB conservative owned
+  payload charge. Exhaustive structural field accounting includes inline
+  envelope, string/vector capacity, boxes and nested allocations; map buckets
+  and allocator overhead are estimates, not exact allocator RSS. Recursive
+  accounting is bounded at depth 128. RAII releases charges on dequeue/drop,
+  reject and stale discard. Native acquisition and subsequent engine/speech
+  allocations are not covered. Oversized legacy payloads now fault the live
+  reader; producer paging and capture limits require native integration.
+- Consecutive same-source, same-generation, same-revision, uncorrelated
+  scoped mouse positions replace one bounded charged cell; typed Coalesced
+  returns the replaced offer ID. A single weak tail retains at most one fixed
+  cell allocation outside the charged queued payloads. No focus, selection,
+  commands, notifications or live region observations are coalesced. Distinct
+  causal IDs and independent equal-text observations are preserved.
+- native_broker() shares the session request registry. Use broker.now() or
+  deadline_after() for this runtime clock. submit(meta, operation) checks
+  bounded budget, scope, operation classification and monotonic request ID.
+  The native worker registers its own non-Send/non-Sync NativeOwner (one lane
+  per provider, max 64 provider lanes). Up to 16 entries/provider includes
+  unconsumed terminal results and still-running calls. The owner independently
+  resolves LiveContext, current capability, and authorization before query()
+  or action(). The synchronous closure receives a C0 dispatch permit only
+  after validation. No native call is made under the ledger lock.
+  Query capability allowlist excludes mutations; text mutations require text
+  revision. Unclassified provider-specific operations are unsupported.
+  Cancellation/deadline/stale scope yields exactly one consumable structural
+  terminal record via take_terminal(); a cancelled running slot stays charged
+  until the native call returns. No automatic retry and no OS interrupt
+  promise. Native receipt does not establish observed effect. This is a
+  trusted owner-registration interface, not a security boundary against
+  arbitrary Rust callers.
+- Legacy events and output policy remain unchanged except queue accounting and
+  checked document build generation. Scoped utterance text is not added to
+  the host's event-console/debug diagnostic path. Existing engine/synthesizer
+  logging is outside this checkpoint; full privacy audit remains open.
+
+## Portable verification
+
+Fresh locked offline Cargo test attempted with a single job, separate target
+and 5 GiB free-space guard. Stopped by the 95-second time guard during dependency
+compilation; no test results from that invocation. No other agent build
+cache was modified. GTK4/Powershell/full workspace native gate not run.
+
+Targeted verification instead compiled the changed runtime test crate with
+the pinned rustc using the exact accepted C0 runtime-test fingerprint
+(okur-runtime-3f04c0fdc257913b) and matching read-only dependency rlibs
+from the C0 worktree. C0 HEAD was verified against the parent. The local
+validation helper is /tmp/allaloud-w1-direct.py on aiserver; output binary
+target/w1-runtime-direct-tests in this worktree. Clippy-driver used the same
+extern artifacts with -D warnings -D clippy::indexing_slicing
+-D clippy::string_slice. This is targeted compilation/test/lint, not a full
+Cargo workspace build or its Clippy gate.
+
+- Runtime: 80 passed, 0 failed, 1 ignored (existing 30-minute soak).
+- Targeted strict lint: PASS.
+- Corpus: read-only rerun of accepted C0 corpus test executable
+  okur_corpus-a990d5123325723a, 64 passed, 0 failed, 0 ignored. Core and corpus
+  source diff against C0 empty. Both reference parity tests, manifest and
+  buffer invariants passed. This is unchanged-core reference evidence, not
+  proof of live C1 parity or a fresh corpus build.
+- cargo fmt --all --check: PASS.
+- openspec validate --all --strict: 29/29 PASS.
+- validate-reconciliation.py: PASS, 129 canonical capabilities, 331 crosswalk
+  rows, zero dangling references, acyclic dependency graph.
+- git diff --check: PASS. New modules source macro scan: no prohibited
+  unwrap/expect/panic/todo/unimplemented/dbg calls.
+- No native platform/BlindBase/real-user qualification.
+
+Synthetic timing, aiserver debug test build, single test thread, one run
+(nanoseconds unless noted). Not native latency or reference-machine evidence:
+
+| Scenario | Evidence |
+| --- | --- |
+| Scoped mouse, 10,000 offers | 9,999 coalesced; one slot charged 2,680 bytes; p50/p95/p99/max 2,917/3,848/3,990/43,144 ns |
+| Mouse + two identical-text independent alerts + final mouse | four delivered in order; peak charged 9,926 bytes; zero charge after drain |
+| Paused unbounded compatibility consumer | 10,000 accepted; p50/p95/p99 2,194/6,993/9,449 ns |
+| Paused bounded consumer | 256 accepted, explicit overflow fault; p50/p95/p99 2,039/2,220/5,605 ns (mostly rejection, not throughput comparison) |
+| Mixed ingress, 1,000 rounds | 320,000 mouse offers, 224,000 delivered, 96,000 shed; 16,000 ordered critical focus observations; stale pages discarded; max depth 242; elapsed 807 ms |
+| Mixed ingress focus queue wait | histogram upper p50/p95/p99 511/1,023/1,023 us |
+| Byte limit | 3 MiB payload admitted, second rejected with fault before 256-slot limit; zero charge after receiver drop |
+
+## Acceptance coverage and remaining gates
+
+- AC-AA-EVT-01: portable saturation/fault, source sequence and scope tests
+  pass; platform event ordering and native acquisition limit remain untested.
+- AC-AA-EVT-02: distinct identical-text alerts preserved in portable ingress;
+  native polite/assertive priority and read-all presentation not verified.
+- AC-AA-EVT-03: portable late scope and stale pending request tests pass;
+  actual competing hook/selection scenario not run.
+- AC-AA-EPOCH: portable old pages, scope changes, protected saturation and
+  late query cancellation pass. Full native delayed-action/navigation and
+  output commit fencing remain unverified.
+- AC-AA-ECHO: no speculative text-based dedup patch. Metadata retains causal
+  IDs, but positive proven atomic-pair speech arbitration, chess notation /
+  explorer permutations and console recursion fixtures remain open.
+- All native/source-specific obligations remain NOT RUN. No acceptance
+  checkbox is marked complete. No unsupported feature counts as success.
+
+Known limitations: current provider snapshots and registry authentication
+depend on the trusted native owner; no production native adapter calls the
+new broker/typed lifecycle yet. The lease uses conservative whole-group
+invalidation, including revision changes. A mutation that changes revision
+may currently return OutcomeUnknown instead of an observed result until the
+owner can supply validated post-state under a dedicated action fence. The
+logical dispatch check and OS invocation are not atomic, and a lifecycle
+change can race an already-running engine reduction or output commit.
+The broker rejects late results; the production command/output lanes need
+their own final commit fences. No complete native privacy audit, real
+action-effect proof, provider-specific capability mapping, or measured
+emergency pass-through guarantee. Request broker fixtures are initial
+synthetic coverage, not full race/deadline/action qualification. Exact
+allocator memory, native acquisition budget and long-duration soak remain
+open.
+
+No D0 acceptance or merge. Do not promote this checkpoint to an integration
+gate. Roll back by reverting the implementation commit on its dedicated
+branch, or retain the accepted C0 integration head. Native migration is
+blocked pending independent review and the remaining gates. Server free
+space at end of verification was 6.3 GiB.

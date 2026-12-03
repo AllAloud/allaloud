@@ -1,12 +1,16 @@
 //! A system's accessibility events: the focus, menus, text and values, as the engine takes them.
 
+use crate::event_budget::{event_bytes, QueueBudget, Reservation};
+use crate::live_state::LiveState;
+pub use crate::live_state::{LiveContext, LiveLease, ProviderHealth, HEALTH_LEASE};
 use crate::RuntimeError;
 use okur_core::event::AccessibilityEvent;
 use okur_core::semantic_contract::{
-    Admission, ErrorCode, LiveMetadata, ScopeState, Sensitivity, Sequence, ShedReason,
+    Admission, ErrorCode, LiveMetadata, ProviderInstanceId, Scope, ScopeMatch, ScopeState,
+    Sensitivity, Sequence, ShedReason, SourceRef, SourceSequence,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Where a system's events go, in order: the runtime's event loop.
@@ -16,6 +20,90 @@ pub struct EventSink {
     document: DocumentEpoch,
     workers: crate::watchdog::Registry,
     admission_sequence: Arc<AtomicU64>,
+    live: Arc<RwLock<LiveState>>,
+    requests: crate::native_requests::RequestRegistry,
+    mouse_tail: MouseTail,
+}
+
+/// A content-free invalidation reason. Until native command admission migrates,
+/// unsafe focus/permission transitions conservatively stop the live reader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LiveInvalidation {
+    ProtectedFocus,
+    UnknownFocus,
+    PermissionLost,
+    ProviderRetired,
+    Shutdown,
+    EmergencyStop,
+    CriticalWorkerFailure,
+    DocumentRetired,
+}
+
+/// Lifecycle control has only opaque identities and a classification. It is
+/// deliberately not an AccessibilityEvent and cannot contain a content payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LiveLifecycleNotice {
+    pub source: SourceRef,
+    pub source_seq: SourceSequence,
+    pub scope: Scope,
+    pub reason: LiveInvalidation,
+}
+
+fn minimum_scope(event: &AccessibilityEvent) -> ScopeMatch {
+    match event {
+        AccessibilityEvent::DocumentLoaded { .. }
+        | AccessibilityEvent::PagePartsLoaded(_)
+        | AccessibilityEvent::PageChanged
+        | AccessibilityEvent::PageElements(_)
+        | AccessibilityEvent::ElementInformation(_)
+        | AccessibilityEvent::TrackedPlace { .. } => ScopeMatch::Document,
+        AccessibilityEvent::WindowShown(_)
+        | AccessibilityEvent::WindowRenamed(_)
+        | AccessibilityEvent::MouseMoved { .. }
+        | AccessibilityEvent::MousePoint(_)
+        | AccessibilityEvent::Toast { .. }
+        | AccessibilityEvent::AppNotification { .. }
+        | AccessibilityEvent::LiveRegion(_) => ScopeMatch::Window,
+        AccessibilityEvent::TextContext(_)
+        | AccessibilityEvent::FieldText(_)
+        | AccessibilityEvent::TextReadResult { .. } => ScopeMatch::TextRevision,
+        AccessibilityEvent::Change { .. } => ScopeMatch::ObjectRevision,
+        _ => ScopeMatch::Focus,
+    }
+}
+
+fn validates_observation(
+    metadata: LiveMetadata,
+    event: &AccessibilityEvent,
+    current: &ScopeState,
+) -> bool {
+    // The producer's declared policy is conjunctive with the runtime's policy.
+    let required = LiveMetadata {
+        matching: minimum_scope(event),
+        ..metadata
+    };
+    let focus_relative = matches!(
+        event,
+        AccessibilityEvent::TextContext(_)
+            | AccessibilityEvent::FieldText(_)
+            | AccessibilityEvent::TextReadResult { .. }
+            | AccessibilityEvent::Change { .. }
+    );
+    metadata.validate(current).is_ok()
+        && required.validate(current).is_ok()
+        && (!focus_relative || metadata.scope.matches(current.scope, ScopeMatch::Focus))
+        && metadata
+            .scope
+            .root
+            .is_none_or(|root| current.scope.root == Some(root))
+        && metadata
+            .scope
+            .document
+            .is_none_or(|doc| current.scope.document == Some(doc))
+        && metadata
+            .scope
+            .focus
+            .is_none_or(|focus| current.scope.focus == Some(focus))
 }
 
 /// Shared, monotonically advancing source-side document identity. This is
@@ -59,6 +147,7 @@ enum EventSender {
         failed: Arc<AtomicBool>,
         mouse_shed: Arc<AtomicU64>,
         on_overflow: Arc<dyn Fn() + Send + Sync>,
+        budget: Arc<QueueBudget>,
     },
 }
 
@@ -90,23 +179,95 @@ impl LiveEnvelope {
     }
 }
 
+// Only consecutive, same-source, uncorrelated mouse positions are replaceable.
+// A queued slot has one charged fixed-size cell, not a second unbounded queue.
+#[derive(Clone, Copy)]
+struct MouseUpdate {
+    sequence: Sequence,
+    metadata: LiveMetadata,
+    generation: u64,
+    epoch: Option<u64>,
+    x: i32,
+    y: i32,
+    queued_at: std::time::Instant,
+}
+impl MouseUpdate {
+    fn can_replace(self, next: Self) -> bool {
+        self.sequence.get().checked_add(1) == Some(next.sequence.get())
+            && self.generation == next.generation
+            && self.epoch == next.epoch
+            && self.metadata.source == next.metadata.source
+            && self.metadata.scope == next.metadata.scope
+            && self.metadata.target == next.metadata.target
+            && self.metadata.revision == next.metadata.revision
+            && self.metadata.text_revision == next.metadata.text_revision
+            && self.metadata.matching == next.metadata.matching
+            && self.metadata.sensitivity == next.metadata.sensitivity
+            && self.metadata.observed_at.clock == next.metadata.observed_at.clock
+            && self.metadata.causal.is_none()
+            && next.metadata.causal.is_none()
+            && self.metadata.source_seq.get() < next.metadata.source_seq.get()
+    }
+}
+type MouseCell = Arc<Mutex<Option<MouseUpdate>>>;
+type MouseTail = Arc<Mutex<Weak<Mutex<Option<MouseUpdate>>>>>;
+
 /// Timestamped envelope is private to live runtime; replay/event contracts are unchanged.
 pub(crate) struct QueuedEvent {
     pub(crate) event: AccessibilityEvent,
     pub(crate) scope: Option<u64>,
     queued_at: std::time::Instant,
     pub(crate) live_metadata: Option<LiveMetadata>,
+    pub(crate) live_generation: Option<u64>,
+    _reservation: Reservation,
+    mouse: Option<MouseCell>,
 }
 
 pub(crate) struct EventReceiver {
     receiver: tokio::sync::mpsc::Receiver<QueuedEvent>,
     document: DocumentEpoch,
+    live: Arc<RwLock<LiveState>>,
+    failed: Arc<AtomicBool>,
 }
 
 impl EventReceiver {
     pub(crate) async fn recv_scoped(&mut self) -> Option<QueuedEvent> {
-        while let Some(item) = self.receiver.recv().await {
-            if !self.document.accepts(item.scope) {
+        while let Some(mut item) = self.receiver.recv().await {
+            if let Some(cell) = item.mouse.take() {
+                let Ok(mut cell) = cell.lock() else {
+                    continue;
+                };
+                if let Some(update) = cell.take() {
+                    item.event = AccessibilityEvent::MouseMoved {
+                        x: update.x,
+                        y: update.y,
+                    };
+                    item.live_metadata = Some(update.metadata);
+                    item.queued_at = update.queued_at;
+                }
+            }
+            if !self.document.accepts(item.scope)
+                || item.live_generation.is_some_and(|generation| {
+                    self.failed.load(Ordering::Acquire)
+                        || !self.live.read().is_ok_and(|state| {
+                            state.generation == generation
+                                && state.fresh(std::time::Instant::now())
+                                && item.live_metadata.is_some_and(|metadata| {
+                                    state
+                                        .context(metadata.source.provider)
+                                        .is_some_and(|context| {
+                                            validates_observation(
+                                                metadata,
+                                                &item.event,
+                                                &context.resolved,
+                                            ) && state.source(metadata.source).is_some_and(
+                                                |order| order.reduce(metadata.source_seq),
+                                            )
+                                        })
+                                })
+                        })
+                })
+            {
                 tracing::debug!("superseded scoped event discarded at ingress");
                 continue;
             }
@@ -154,6 +315,9 @@ impl EventSink {
             document: DocumentEpoch::default(),
             workers: crate::watchdog::Registry::default(),
             admission_sequence: Arc::new(AtomicU64::new(0)),
+            live: Arc::new(RwLock::new(LiveState::default())),
+            requests: Default::default(),
+            mouse_tail: Default::default(),
         }
     }
 
@@ -166,19 +330,30 @@ impl EventSink {
     ) -> (Self, EventReceiver) {
         let (sender, receiver) = tokio::sync::mpsc::channel(capacity);
         let document = DocumentEpoch::default();
+        let live = Arc::new(RwLock::new(LiveState::default()));
+        let failed = Arc::new(AtomicBool::new(false));
         (
             Self {
                 sender: EventSender::Bounded {
                     sender,
-                    failed: Arc::new(AtomicBool::new(false)),
+                    failed: failed.clone(),
                     mouse_shed: Arc::new(AtomicU64::new(0)),
                     on_overflow: Arc::new(on_overflow),
+                    budget: Arc::new(QueueBudget::default()),
                 },
                 document: document.clone(),
                 workers: crate::watchdog::Registry::default(),
                 admission_sequence: Arc::new(AtomicU64::new(0)),
+                live: live.clone(),
+                requests: Default::default(),
+                mouse_tail: Default::default(),
             },
-            EventReceiver { receiver, document },
+            EventReceiver {
+                receiver,
+                document,
+                live,
+                failed,
+            },
         )
     }
 
@@ -202,13 +377,204 @@ impl EventSink {
     /// Typed compatibility admission on the same existing queue. No coalescing
     /// or causal arbitration is claimed until C1.
     pub fn send_typed(&self, event: AccessibilityEvent, scope: Option<u64>) -> Admission {
-        self.admit(event, scope, None)
+        let bytes = if matches!(&self.sender, EventSender::Bounded { .. }) {
+            event_bytes(&event, std::mem::size_of::<QueuedEvent>())
+        } else {
+            None
+        };
+        self.admit(event, scope, None, None, bytes)
     }
 
-    /// The native owner supplies a current resolved scope snapshot and, for
-    /// page captures, the existing source-side document epoch. Metadata travels
-    /// on the original bounded queue. C1 must revalidate semantic scope on
-    /// dequeue and implement per-source ordering and byte budgets.
+    pub fn native_broker(&self) -> crate::native_requests::NativeBroker {
+        crate::native_requests::NativeBroker::new(self.clone(), self.requests.clone())
+    }
+
+    pub(crate) fn current_live_generation(&self) -> Option<u64> {
+        if self.is_closed() {
+            return None;
+        }
+        self.live
+            .try_read()
+            .ok()
+            .filter(|state| state.fresh(std::time::Instant::now()))
+            .map(|state| state.generation)
+    }
+
+    /// Read a lifecycle ticket before independently resolving foreground state.
+    pub fn live_generation(&self) -> Option<u64> {
+        if self.is_closed() {
+            return None;
+        }
+        self.live.try_read().ok().map(|state| state.generation)
+    }
+
+    /// Atomically publish the explicitly resolved group of foreground providers.
+    /// An unchanged group renews its short health lease. No native provider call
+    /// occurs under the write lock. A critical transition that cannot be delivered
+    /// faults the reader rather than letting old focus retain authority.
+    pub fn publish_live_contexts(
+        &self,
+        expected: u64,
+        contexts: &[LiveContext],
+    ) -> Result<u64, ErrorCode> {
+        if self.is_closed() || matches!(&self.sender, EventSender::Unbounded(_)) {
+            return Err(ErrorCode::ProviderLost);
+        }
+        let Ok(mut state) = self.live.try_write() else {
+            self.fault("live lifecycle contention");
+            return Err(ErrorCode::Busy);
+        };
+        if self.is_closed() {
+            return Err(ErrorCode::ProviderLost);
+        }
+        match state.publish(expected, contexts, std::time::Instant::now()) {
+            Ok(changed) => {
+                if changed && self.document.try_advance().is_none() {
+                    drop(state);
+                    self.fault("document epoch exhausted");
+                    return Err(ErrorCode::Fault);
+                }
+                let generation = state.generation;
+                drop(state);
+                if changed {
+                    self.requests.reconcile(|| self.current_live_generation());
+                }
+                Ok(generation)
+            }
+            Err(error) => {
+                drop(state);
+                // Unsafe or incomplete native authority must not leave old input armed.
+                if matches!(
+                    error,
+                    ErrorCode::Protected
+                        | ErrorCode::PermissionDenied
+                        | ErrorCode::ProviderLost
+                        | ErrorCode::Fault
+                ) {
+                    self.invalidate_live(match error {
+                        ErrorCode::Protected => LiveInvalidation::ProtectedFocus,
+                        ErrorCode::PermissionDenied => LiveInvalidation::PermissionLost,
+                        ErrorCode::ProviderLost => LiveInvalidation::ProviderRetired,
+                        _ => LiveInvalidation::CriticalWorkerFailure,
+                    });
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Producer IDs are registered out of band; an event cannot create a
+    /// producer or reset its high-water mark. One producer can have its own clock.
+    pub fn register_live_source(&self, expected: u64, source: SourceRef) -> Result<(), ErrorCode> {
+        if self.is_closed() {
+            return Err(ErrorCode::ProviderLost);
+        }
+        let mut state = self.live.try_write().map_err(|_| ErrorCode::Busy)?;
+        let result = state.register_source(expected, source);
+        drop(state);
+        if result == Err(ErrorCode::Fault) {
+            self.fault("live source registry exhausted");
+        }
+        result
+    }
+
+    pub fn live_lease(&self, provider: ProviderInstanceId) -> Option<LiveLease> {
+        if self.is_closed() {
+            return None;
+        }
+        self.live
+            .try_read()
+            .ok()?
+            .lease(provider, std::time::Instant::now())
+    }
+
+    pub fn live_source_gaps(&self) -> Option<u64> {
+        self.live.try_read().ok().map(|state| state.source_gaps())
+    }
+
+    #[cfg(test)]
+    fn publish_live_scope(&self, expected: u64, current: ScopeState) -> Result<u64, ErrorCode> {
+        use okur_core::semantic_contract::{Fact, Permission};
+        self.publish_live_contexts(
+            expected,
+            &[LiveContext {
+                resolved: current,
+                permission: Permission::Granted,
+                sensitivity: Sensitivity::Ordinary,
+                editable: Fact::Known(false),
+                health: ProviderHealth::Healthy,
+            }],
+        )
+    }
+
+    /// Queue-independent, content-free lifecycle control. Source order is
+    /// checked independently of observation queues. A new unsafe focus need
+    /// not match the old focus generation to revoke it.
+    pub fn notify_live_lifecycle(&self, notice: LiveLifecycleNotice) -> Result<(), ErrorCode> {
+        if self.is_closed() {
+            return Err(ErrorCode::ProviderLost);
+        }
+        let Ok(mut state) = self.live.try_write() else {
+            self.invalidate_live(notice.reason);
+            return Err(ErrorCode::Busy);
+        };
+        if !notice.scope.is_well_formed()
+            || state.session != Some(notice.scope.session)
+            || notice.source.session != notice.scope.session
+            || notice.source.provider != notice.scope.provider
+            || !state
+                .source(notice.source)
+                .is_some_and(|order| order.offer(notice.source_seq))
+        {
+            return Err(ErrorCode::Stale);
+        }
+        if notice.reason == LiveInvalidation::ProviderRetired {
+            let provider = notice.scope.provider.ok_or(ErrorCode::Stale)?;
+            let empty = state.retire(provider)?;
+            if self.document.try_advance().is_none() {
+                drop(state);
+                self.fault("document epoch exhausted");
+                return Err(ErrorCode::Fault);
+            }
+            drop(state);
+            self.requests.reconcile(|| self.current_live_generation());
+            if !empty {
+                return Ok(());
+            }
+        } else {
+            drop(state);
+        }
+        self.invalidate_live(notice.reason);
+        Ok(())
+    }
+
+    /// Terminal control path for the transitional native interface. Until
+    /// W1-COMMAND can disarm/rearm safely, protected/unknown focus stops the
+    /// reader instead of pretending it can still own ordinary printable keys.
+    pub fn invalidate_live(&self, reason: LiveInvalidation) {
+        self.fault(match reason {
+            LiveInvalidation::ProtectedFocus => "protected focus",
+            LiveInvalidation::UnknownFocus => "unknown focus",
+            LiveInvalidation::PermissionLost => "permission lost",
+            LiveInvalidation::ProviderRetired => "provider retired",
+            LiveInvalidation::Shutdown => "live shutdown",
+            LiveInvalidation::EmergencyStop => "emergency stop",
+            LiveInvalidation::CriticalWorkerFailure => "critical worker failure",
+            LiveInvalidation::DocumentRetired => "document retired",
+        });
+    }
+
+    pub(crate) fn live_is_current(&self, generation: Option<u64>) -> bool {
+        generation.is_none_or(|generation| {
+            !self.is_closed()
+                && self.live.try_read().is_ok_and(|state| {
+                    state.generation == generation && state.fresh(std::time::Instant::now())
+                })
+        })
+    }
+
+    /// An observation cannot establish foreground or source authority. The C0
+    /// owner snapshot remains an independent check against published state.
     pub fn send_live(
         &self,
         envelope: LiveEnvelope,
@@ -225,13 +591,43 @@ impl EventSink {
         {
             return Admission::Stale;
         }
-        if envelope.metadata.validate(current).is_err() {
+        let bytes = event_bytes(&envelope.event, std::mem::size_of::<QueuedEvent>());
+        let Ok(state) = self.live.try_read() else {
+            if matches!(&envelope.event, AccessibilityEvent::MouseMoved { .. }) {
+                return Admission::Shed(ShedReason::ReplaceableObservation);
+            }
+            self.fault("live ingress lifecycle contention");
+            return Admission::FullFault;
+        };
+        if !state.fresh(std::time::Instant::now())
+            || state
+                .context(envelope.metadata.source.provider)
+                .is_none_or(|context| {
+                    context.resolved != *current
+                        || context.sensitivity != envelope.metadata.sensitivity
+                })
+            || !validates_observation(envelope.metadata, &envelope.event, current)
+            || !self.document.accepts(legacy_document_epoch)
+        {
             return Admission::Stale;
         }
+        let Some(order) = state.source(envelope.metadata.source) else {
+            return Admission::Stale;
+        };
+        if !order.offer(envelope.metadata.source_seq) {
+            return Admission::Stale;
+        }
+        let generation = state.generation;
+        let epoch = legacy_document_epoch.or(Some(self.document.current()));
+        drop(state);
+        // Per-source ordering is checked again at reduction. If a concurrent
+        // producer publishes a later event first, the delayed event is stale.
         self.admit(
             envelope.event,
-            legacy_document_epoch,
+            epoch,
             Some(envelope.metadata),
+            Some(generation),
+            bytes,
         )
     }
 
@@ -240,6 +636,8 @@ impl EventSink {
         event: AccessibilityEvent,
         scope: Option<u64>,
         live_metadata: Option<LiveMetadata>,
+        live_generation: Option<u64>,
+        bytes: Option<usize>,
     ) -> Admission {
         if self.is_closed() {
             return Admission::Closed;
@@ -276,11 +674,50 @@ impl EventSink {
                 failed,
                 mouse_shed,
                 on_overflow,
+                budget,
             } => {
                 if failed.load(Ordering::Acquire) {
                     return Admission::Closed;
                 }
                 let mouse = matches!(event, AccessibilityEvent::MouseMoved { .. });
+                let update = match (&event, live_metadata, live_generation) {
+                    (AccessibilityEvent::MouseMoved { x, y }, Some(metadata), Some(generation))
+                        if metadata.causal.is_none() =>
+                    {
+                        Some(MouseUpdate {
+                            sequence,
+                            metadata,
+                            generation,
+                            epoch: scope,
+                            x: *x,
+                            y: *y,
+                            queued_at: std::time::Instant::now(),
+                        })
+                    }
+                    _ => None,
+                };
+                // No blocking producer lock. The global offer sequence prevents
+                // replacing across any intervening admitted or rejected offer.
+                let mut tail = update.and_then(|_| self.mouse_tail.try_lock().ok());
+                if let (Some(update), Some(tail)) = (update, tail.as_ref()) {
+                    if let Some(cell) = tail.upgrade() {
+                        if let Ok(mut cell) = cell.try_lock() {
+                            if cell.is_some_and(|old| old.can_replace(update)) {
+                                let old = cell.replace(update);
+                                if let Some(old) = old {
+                                    return Admission::Coalesced(old.sequence);
+                                }
+                            }
+                        }
+                    }
+                }
+                let bytes = if update.is_some() {
+                    bytes.and_then(|bytes| {
+                        bytes.checked_add(std::mem::size_of::<Mutex<Option<MouseUpdate>>>() + 64)
+                    })
+                } else {
+                    bytes
+                };
                 let reserve = (sender.max_capacity() / 8).max(1);
                 if mouse && sender.capacity() <= reserve {
                     if sender.is_closed() {
@@ -292,40 +729,78 @@ impl EventSink {
                     }
                     return Admission::Shed(ShedReason::ReplaceableObservation);
                 }
-                let item = QueuedEvent {
-                    event,
-                    scope,
-                    queued_at: std::time::Instant::now(),
-                    live_metadata,
-                };
-                match sender.try_send(item) {
-                    Ok(()) => {
-                        tracing::trace!(
-                            depth = sender.max_capacity() - sender.capacity(),
-                            "runtime event queue"
-                        );
-                        Admission::Accepted(sequence)
+                // Reserve a queue slot first; a rejected byte charge releases
+                // the permit without publication. No payload clone/serialization.
+                let permit = match sender.try_reserve() {
+                    Ok(permit) => permit,
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                        return Admission::Closed
                     }
-                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => Admission::Closed,
                     Err(tokio::sync::mpsc::error::TrySendError::Full(_)) if mouse => {
                         let count = mouse_shed.fetch_add(1, Ordering::Relaxed) + 1;
                         if count.is_power_of_two() {
                             tracing::warn!(count, "low-priority mouse events shed");
                         }
-                        Admission::Shed(ShedReason::ReplaceableObservation)
+                        return Admission::Shed(ShedReason::ReplaceableObservation);
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                         if !failed.swap(true, Ordering::AcqRel) {
+                            self.document.advance();
                             on_overflow();
                             tracing::error!(
                                 capacity = sender.max_capacity(),
                                 "runtime event queue exhausted; stopping reader"
                             );
                         }
-                        Admission::FullFault
+                        return Admission::FullFault;
                     }
+                };
+                let Some(reservation) = bytes.and_then(|bytes| budget.reserve(bytes)) else {
+                    if mouse {
+                        let count = mouse_shed.fetch_add(1, Ordering::Relaxed) + 1;
+                        if count.is_power_of_two() {
+                            tracing::warn!(count, "low-priority mouse events shed");
+                        }
+                        return Admission::Shed(ShedReason::ReplaceableObservation);
+                    }
+                    if !failed.swap(true, Ordering::AcqRel) {
+                        self.document.advance();
+                        on_overflow();
+                        tracing::error!("runtime event byte budget exhausted; stopping reader");
+                    }
+                    return Admission::FullFault;
+                };
+                if failed.load(Ordering::Acquire) {
+                    return Admission::Closed;
                 }
+                let mouse = update.map(|update| Arc::new(Mutex::new(Some(update))));
+                if let (Some(cell), Some(tail)) = (mouse.as_ref(), tail.as_mut()) {
+                    **tail = Arc::downgrade(cell);
+                }
+                permit.send(QueuedEvent {
+                    event,
+                    scope,
+                    queued_at: std::time::Instant::now(),
+                    live_metadata,
+                    live_generation,
+                    _reservation: reservation,
+                    mouse,
+                });
+                tracing::trace!(
+                    depth = sender.max_capacity() - sender.capacity(),
+                    "runtime event queue"
+                );
+                Admission::Accepted(sequence)
             }
+        }
+    }
+
+    /// Current and peak conservatively charged retained ingress bytes.
+    /// Standalone compatibility channels intentionally have no live budget.
+    pub fn ingress_bytes(&self) -> Option<(usize, usize)> {
+        match &self.sender {
+            EventSender::Bounded { budget, .. } => Some(budget.usage()),
+            EventSender::Unbounded(_) => None,
         }
     }
 
@@ -348,7 +823,16 @@ impl EventSink {
     ) -> std::io::Result<crate::watchdog::Supervisor> {
         let sink = self.clone();
         crate::watchdog::Supervisor::start(move || {
+            sink.requests.reconcile(|| sink.current_live_generation());
             if sink.is_closed() {
+                return false;
+            }
+            if sink
+                .live
+                .try_read()
+                .is_ok_and(|state| state.expired(std::time::Instant::now()))
+            {
+                sink.fault("live health lease expired");
                 return false;
             }
             if let Some(boundary) = sink.workers.expired() {
@@ -373,7 +857,9 @@ impl EventSink {
         } = &self.sender
         {
             if !failed.swap(true, Ordering::AcqRel) {
+                self.document.advance();
                 on_overflow();
+                self.requests.reconcile(|| None);
                 tracing::error!(boundary, "required native processing boundary failed");
             }
         } else {
@@ -566,6 +1052,8 @@ mod tests {
         println!("C0 runtime envelope_bytes={} queued_event_bytes={} legacy_payload_bytes={} envelope_creation_ns_mean={} iterations={samples}",
             std::mem::size_of::<LiveEnvelope>(), std::mem::size_of::<QueuedEvent>(),
             std::mem::size_of::<AccessibilityEvent>(), started.elapsed().as_nanos() / samples);
+        sink.publish_live_scope(0, state)?;
+        sink.register_live_source(1, metadata.source)?;
         let envelope = LiveEnvelope::new(metadata, event.clone())?;
         assert!(matches!(
             sink.send_live(envelope, &state, None),
@@ -590,6 +1078,98 @@ mod tests {
             AccessibilityEvent::ConsoleText("synthetic protected canary".into())
         )
         .is_err());
+        assert_eq!(
+            sink.send_live(LiveEnvelope::new(metadata, event.clone())?, &state, None),
+            Admission::Stale
+        );
+        let second = LiveMetadata {
+            source_seq: SourceSequence::FIRST.checked_next().ok_or("sequence")?,
+            ..metadata
+        };
+        assert!(matches!(
+            sink.send_live(LiveEnvelope::new(second, event.clone())?, &state, None),
+            Admission::Accepted(_)
+        ));
+        let next_scope = Scope {
+            focus: Some(FocusGeneration::FIRST.checked_next().ok_or("focus")?),
+            ..scope
+        };
+        let next_state = ScopeState {
+            scope: next_scope,
+            ..state
+        };
+        sink.publish_live_scope(1, next_state)?;
+        assert_eq!(sink.publish_live_scope(1, state), Err(ErrorCode::Stale));
+        let next_metadata = LiveMetadata {
+            scope: next_scope,
+            source: SourceRef {
+                source: SourceId::FIRST.checked_next().ok_or("source")?,
+                ..metadata.source
+            },
+            ..metadata
+        };
+        sink.register_live_source(2, next_metadata.source)?;
+        assert!(matches!(
+            sink.send_live(
+                LiveEnvelope::new(next_metadata, event.clone())?,
+                &next_state,
+                None
+            ),
+            Admission::Accepted(_)
+        ));
+        assert_eq!(
+            rx.recv_scoped()
+                .await
+                .ok_or("missing current event")?
+                .live_metadata,
+            Some(next_metadata)
+        );
+        assert_eq!(rx.len(), 0);
+        let weak = LiveMetadata {
+            matching: ScopeMatch::Session,
+            scope: Scope::session(scope.session),
+            source: SourceRef {
+                provider: None,
+                ..metadata.source
+            },
+            ..metadata
+        };
+        assert_eq!(
+            sink.send_live(LiveEnvelope::new(weak, event.clone())?, &next_state, None),
+            Admission::Stale
+        );
+        // Fill the ordinary queue and invalidate via the independent control path.
+        let faults = Arc::new(AtomicU64::new(0));
+        let fault_count = faults.clone();
+        let (saturated, mut saturated_rx) = EventSink::bounded(2, move || {
+            fault_count.fetch_add(1, Ordering::Relaxed);
+        });
+        let generation = saturated.publish_live_scope(0, state)?;
+        saturated.register_live_source(generation, metadata.source)?;
+        assert!(matches!(
+            saturated.send_live(LiveEnvelope::new(metadata, event.clone())?, &state, None),
+            Admission::Accepted(_)
+        ));
+        assert!(matches!(
+            saturated.send_live(LiveEnvelope::new(second, event.clone())?, &state, None),
+            Admission::Accepted(_)
+        ));
+        assert_eq!(saturated_rx.len(), 2);
+        saturated.notify_live_lifecycle(LiveLifecycleNotice {
+            source: metadata.source,
+            source_seq: second.source_seq.checked_next().ok_or("sequence")?,
+            scope: next_scope,
+            reason: LiveInvalidation::ProtectedFocus,
+        })?;
+        saturated.invalidate_live(LiveInvalidation::Shutdown);
+        assert_eq!(faults.load(Ordering::Relaxed), 1);
+        assert!(!saturated.live_is_current(Some(generation)));
+        assert_eq!(
+            saturated.publish_live_scope(generation, state),
+            Err(ErrorCode::ProviderLost)
+        );
+        drop(saturated);
+        assert!(saturated_rx.recv_scoped().await.is_none());
         let mut focus = FocusEvent::new(Role::Edit).with_value("synthetic protected canary");
         focus.password = true;
         assert!(LiveEnvelope::new(metadata, AccessibilityEvent::Focus(focus)).is_err());
@@ -600,6 +1180,131 @@ mod tests {
             Admission::Closed
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn scoped_mouse_coalescing_preserves_alerts_and_charges() -> Result<(), ErrorCode> {
+        use okur_core::event::Politeness;
+        use okur_core::semantic_contract::*;
+        let (sink, mut rx) = EventSink::bounded(8, || {});
+        let scope = Scope {
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            focus: Some(FocusGeneration::FIRST),
+            ..Scope::session(SessionId::FIRST)
+        };
+        let state = ScopeState {
+            scope,
+            object: None,
+            revision: None,
+            text_revision: None,
+        };
+        let generation = sink.publish_live_scope(0, state)?;
+        let source = SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        };
+        sink.register_live_source(generation, source)?;
+        let mut source_seq = SourceSequence::FIRST;
+        let mut send = |event, causal| -> Result<Admission, ErrorCode> {
+            let metadata = LiveMetadata {
+                schema: LIVE_VERSION,
+                source,
+                source_seq,
+                scope,
+                matching: ScopeMatch::Focus,
+                observed_at: MonoInstant {
+                    clock: ClockId::FIRST,
+                    nanos: source_seq.get(),
+                },
+                enqueued_at: MonoInstant {
+                    clock: ClockId::FIRST,
+                    nanos: source_seq.get(),
+                },
+                causal,
+                target: None,
+                revision: None,
+                text_revision: None,
+                sensitivity: Sensitivity::Ordinary,
+            };
+            source_seq = source_seq.checked_next().ok_or(ErrorCode::Fault)?;
+            Ok(sink.send_live(LiveEnvelope::new(metadata, event)?, &state, None))
+        };
+        let mut samples = Vec::with_capacity(10_000);
+        for x in 0..10_000 {
+            // Renew unchanged authoritative state, not the generation.
+            if x % 1000 == 0 {
+                sink.publish_live_scope(generation, state)?;
+            }
+            let start = std::time::Instant::now();
+            let outcome = send(AccessibilityEvent::MouseMoved { x, y: 0 }, None)?;
+            samples.push(start.elapsed().as_nanos());
+            if x == 0 {
+                assert!(matches!(outcome, Admission::Accepted(_)));
+            } else {
+                assert!(matches!(outcome, Admission::Coalesced(_)));
+            }
+        }
+        assert_eq!(rx.len(), 1);
+        let charge = sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0;
+        assert!(charge > 0);
+        let alert = AccessibilityEvent::AppNotification {
+            text: "same synthetic move".into(),
+            politeness: Politeness::Assertive,
+            app: None,
+        };
+        assert!(matches!(
+            send(alert.clone(), Some(CausalId::FIRST))?,
+            Admission::Accepted(_)
+        ));
+        assert!(matches!(
+            send(alert.clone(), CausalId::FIRST.checked_next())?,
+            Admission::Accepted(_)
+        ));
+        assert!(matches!(
+            send(AccessibilityEvent::MouseMoved { x: 10000, y: 0 }, None)?,
+            Admission::Accepted(_)
+        ));
+        assert_eq!(rx.len(), 4);
+        assert_eq!(
+            rx.recv().await,
+            Some(AccessibilityEvent::MouseMoved { x: 9999, y: 0 })
+        );
+        assert_eq!(rx.recv().await, Some(alert.clone()));
+        assert_eq!(rx.recv().await, Some(alert));
+        assert_eq!(
+            rx.recv().await,
+            Some(AccessibilityEvent::MouseMoved { x: 10000, y: 0 })
+        );
+        assert_eq!(sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0, 0);
+        samples.sort_unstable();
+        let percentile = |p: usize| samples.get(p * 100 - 1).copied().unwrap_or_default();
+        println!("scoped mouse: offers=10000 coalesced=9999 first_slot_charge_bytes={charge} p50/p95/p99/max_ns={}/{}/{}/{} peak_bytes={}",
+            percentile(50), percentile(95), percentile(99), percentile(100),
+            sink.ingress_bytes().ok_or(ErrorCode::Fault)?.1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn byte_capacity_faults_before_count_and_releases_on_drop() {
+        let (sink, rx) = EventSink::bounded(256, || {});
+        let text = "x".repeat(3 * 1024 * 1024);
+        assert!(matches!(
+            sink.send_typed(AccessibilityEvent::ConsoleText(text.clone()), None),
+            Admission::Accepted(_)
+        ));
+        assert_eq!(
+            sink.send_typed(AccessibilityEvent::ConsoleText(text), None),
+            Admission::FullFault
+        );
+        assert_eq!(rx.len(), 1);
+        assert!(sink
+            .ingress_bytes()
+            .is_some_and(|(used, peak)| used > 3 * 1024 * 1024 && peak <= 4 * 1024 * 1024));
+        drop(rx);
+        assert!(sink.ingress_bytes().is_some_and(|(used, _)| used == 0));
     }
 
     #[test]
