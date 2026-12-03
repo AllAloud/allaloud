@@ -332,9 +332,13 @@ impl SpeechThread {
                             Err(RecvTimeoutError::Disconnected) => break,
                         }
                     } else {
-                        match received.recv() {
+                        // Even a silent nested worker can die after startup
+                        // or while applying settings. Poll its local health,
+                        // never a native call, while no speech is requested.
+                        match received.recv_timeout(Duration::from_millis(250)) {
                             Ok(request) => Some(request),
-                            Err(_) => break,
+                            Err(RecvTimeoutError::Timeout) => None,
+                            Err(RecvTimeoutError::Disconnected) => break,
                         }
                     };
                     if let Some(first) = next {
@@ -370,6 +374,15 @@ impl SpeechThread {
                         worker_playing.store(speaking, Ordering::Release);
                         worker_pending.fetch_sub(count, Ordering::SeqCst);
                         idle = 0;
+                    }
+                    {
+                        let _native_work = NativeWork::begin(&worker_busy);
+                        if !poll_provider(&worker_tts, &worker_voices, &mut following) {
+                            worker_health.store(false, Ordering::Release);
+                            worker_interruptions.fetch_add(1, Ordering::SeqCst);
+                            worker_playing.store(false, Ordering::Release);
+                            break;
+                        }
                     }
                     if following || worker_playing.load(Ordering::Acquire) {
                         let _native_work = NativeWork::begin(&worker_busy);
@@ -498,6 +511,28 @@ impl SpeechIdle {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// Inspect nested provider health on the speech thread, including while idle.
+fn poll_provider(
+    worker_tts: &Mutex<TtsManager>,
+    worker_voices: &Mutex<Vec<String>>,
+    following: &mut bool,
+) -> bool {
+    let Ok(mut tts) = worker_tts.lock() else {
+        return false;
+    };
+    if tts.engine.worker_healthy() {
+        return true;
+    }
+    *following = false;
+    if !tts.restart() {
+        return false;
+    }
+    if let Ok(mut known) = worker_voices.lock() {
+        *known = SpeechOutput::voices(&*tts);
+    }
+    true
 }
 
 /// Carries out `batch` on the synthesizer, but for what an interruption in it supersedes.
@@ -696,7 +731,7 @@ fn carry_out(
             if let Ok(mut known) = worker_voices.lock() {
                 *known = voices;
             }
-        } else if speaks && tts.failed_in_a_row == 0 {
+        } else if speaks && tts.failed_in_a_row == 0 && tts.engine.recovery_confirmed() {
             tts.recovery_attempts = 0;
         }
         if tts.kind != okur_core::settings::Synthesizer::NoSpeech
@@ -1461,6 +1496,72 @@ mod panic_tests {
             &Mutex::new(None),
             &mut false
         ));
+    }
+
+    struct DeadWorker;
+
+    impl TtsEngine for DeadWorker {
+        fn name(&self) -> &str {
+            "dead worker"
+        }
+        fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn resume(&mut self) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn get_rate(&self) -> i32 {
+            0
+        }
+        fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn get_volume(&self) -> u16 {
+            100
+        }
+        fn is_speaking(&self) -> bool {
+            false
+        }
+        fn get_voices(&self) -> Vec<VoiceInfo> {
+            Vec::new()
+        }
+        fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn worker_healthy(&self) -> bool {
+            false
+        }
+        fn recovery_confirmed(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn dead_nested_provider_is_detected_without_another_key() {
+        let speech = SpeechThread::start(None, || {
+            TtsManager::with_engine(
+                Arc::new(Unavailable),
+                Box::new(DeadWorker),
+                Synthesizer::Auto,
+            )
+        });
+        let until = Instant::now() + Duration::from_secs(3);
+        while speech.is_healthy() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!speech.is_healthy());
     }
 
     struct Alternative;

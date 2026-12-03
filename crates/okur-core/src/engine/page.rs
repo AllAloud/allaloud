@@ -715,6 +715,24 @@ impl ScreenReaderEngine {
         }
     }
 
+    /// Synchronize the live source identity before entering the engine.
+    /// A buffer refresh already queued for idle/key application must not
+    /// survive a foreground/document transition. The held buffer is kept
+    /// for the ordinary focus-return path; only derived pending work is
+    /// invalidated here.
+    pub fn sync_source_document_epoch(&mut self, epoch: u64) {
+        let previous = self.source_document_epoch.replace(epoch);
+        if previous.is_none_or(|old| old == epoch) {
+            return;
+        }
+        if let Some(old) = self.pending_page.take() {
+            crate::retire::retire(old);
+        }
+        self.page_builds.generation = self.page_builds.generation.wrapping_add(1);
+        self.page_builds.wanted = false;
+        self.page_builds.base = std::sync::Weak::new();
+    }
+
     /// The page that parts read again are spliced into (the one waiting to be applied, if
     /// any), for the live screen reader to splice and build without holding the engine. `None`
     /// outside a page.

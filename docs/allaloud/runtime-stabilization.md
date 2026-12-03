@@ -351,3 +351,143 @@ native work. Added regressions for fault propagation, rejection of stale
 builds, and full result queues. Full native and portable acceptance remains
 open. A pre-fix local compile caught a missing Duration qualification and
 the correction is included. Do not archive the OpenSpec change yet.
+
+## Sixth batch: foreground recovery, embedded Chromium and speech health
+
+CI 47002591287 at 2f290420 passed all platform-neutral tests, full corpus
+replay, Windows workspace gate, Clippy and tests; OpenSpec 47002595307
+also passed. The local compile/test job timed out (Clippy completed).
+No corpus or expected results changed.
+
+Analysis of downloaded run 47000895965 synthetic artifacts:
+- Both sliders really announced 10 and 20 (after independent native
+  values 1 and 2), so the event-to-speech path is working. The WinForms
+  TrackBar uses a default 0..10 range while the provider supplies a
+  normalized value; the existing speech contract prefers a provider's
+  reported value. This explains the mismatch; a separate direct range
+  pattern probe would establish the precise provider representation.
+- Tauri's DOM activation and title mutation succeeded. Its live-region
+  event named a render HWND and negative object ID, but IA2 capture
+  searched only direct render children of the top-level host, failed,
+  and fell back to UIA for the page. The missing announcement remains
+  a native acceptance failure, not an activation failure.
+- ARM64 Edge navigation keys were passed to the application while the
+  engine remained in desktop shell mode. The later real foreground
+  transition loaded the page and subsequent navigation worked.
+  ARM64 Notepad also had missing focus before native reading.
+  Hosted-window interference is possible; do not classify these as
+  exclusively harness failures.
+
+020dd9f3 adds a bounded visible descendant lookup for nested WebView2
+render windows (direct child fast path retained), direct event render
+object resolution with unique-ID confirmation before subtree reads,
+foreground-root validation before/after live-region capture, and bounded
+foreground-focus recovery after 250, 750 and 1750 ms if normal events
+have not established a usable focus. Normal confirmed focus cancels
+the retries. Unit tests cover retry exhaustion and cancellation. A
+provider call already running cannot be forcibly interrupted. Multiple
+simultaneously visible embedded render windows remain a document
+selection limitation; a live region is bound to its exact render HWND.
+Native live results are not yet established for these changes.
+
+Combined integration branch
+integration/windows-stabilization-020dd9f3-lab-02cce5f8 (0bd7b777):
+preserves the lab branch and prior merge resolutions; only the combined
+branch sets the slider fixture to explicit 0..100 range and 10-unit
+increments, verifies exact 10/20 speech and independent raw values,
+uses content-free single-character echo diagnostics plus exact native
+text mutation, and requires browser buffer readiness before ordinary
+navigation. The echo check no longer proves the actual echoed letter;
+it measures dispatch and delivery separately, not audible output.
+Native run 47004629774 started; no passing claim yet.
+
+8b5068cf adds a nested OneCore worker exit latch, a 30-second busy/progress
+deadline checked without native provider calls, cancellation on worker
+loss or queue exhaustion, a hard 320-Unicode-character synthesis chunk
+limit, and 32 MiB WAV read limit. The shared speech worker polls nested
+health even during idle (250 ms), attempts existing bounded primary
+and alternate-provider recovery, and faults the runtime if recovery
+fails. A successful async enqueue is insufficient to reset the recovery
+budget until the worker confirms nonempty playback submission. This is
+not proof of audible output. Unit tests cover dead nested providers,
+stale native work, worker exit and unbroken Unicode tokens. Native and
+portable CI 47004982150 started. Recovered providers cannot guarantee
+replaying the interrupted utterance; stuck native calls are not forcibly
+terminated in-process. Keep the independent emergency exit available.
+
+Remaining gates: full native lab including Tauri, browser and storm;
+real password and input-transition privacy tests; actual speech fallback
+and audio-onset measurements; controlled load/soak and advisory audit;
+target-scoped side effects, manual JAWS coexistence and Office. Main and
+reference evidence unchanged; no archive or release claim.
+
+## Seventh batch: first fully green native laboratory, core scope and assurance
+
+The combined integration checkpoint 0bd7b777 passed **38/38 jobs** in native
+run 47004629774, including x64 and ARM64 compilation, workspace tests, replay,
+portable packages, speech synthesis, desktop reader/controls/applications/
+recovery, Chrome and Edge modes and landmarks, Electron, Tauri, and
+performance laboratory. The Tauri embedded render fix and foreground
+recovery were included; later OneCore supervision was not. This validates
+that exact combined checkpoint, not the latest stabilization tip.
+
+Native performance artifacts from that run (30/30 paced alternating
+native button focus transitions on each architecture; no repair-interrupted
+samples or duplicate matching speech-log entries):
+
+| Metric | x64 | ARM64 |
+|---|---:|---:|
+| Fixture focus callback to matching speech log p50 / p95 / p99, ms | 46 / 59 / 63 | 54 / 58 / 81 |
+| Harness invocation to matching speech log p50 / p95 / p99, ms | 65 / 83 / 83 | 71 / 78 / 102 |
+| Peak sampled working set, bytes | 28798976 | 38518784 |
+| Average sampled CPU, percent of one core | 9.22 | 11.40 |
+| Launch to hook observed, ms | 652 | 3623 |
+
+These timings are not audible onset, a controlled before/after speedup,
+continuous CPU utilization, or complete process RSS profiles. Startup
+on the hosted ARM64 runner remains variable. Storm and large-document
+suites passed separately.
+
+63ee845f records first successful WASAPI buffer submission and advances
+the busy deadline only when native playback makes progress; a long valid
+utterance does not itself imply a stalled device. 89c6b2b2 synchronizes
+source epochs at the live core boundary and invalidates already deferred
+page refreshes and rebuild generations when the source changes. It
+retains the held buffer for ordinary focus return. It does not make
+arbitrary native provider calls interruptible or fully bind every action
+to a document. Added a regression covering queued refresh and stale
+rebuild rejection. Fixed native test-module ordering after strict
+Clippy caught it; no lint exemptions.
+
+RustSec cargo-audit v0.23.0, release archive SHA-256
+b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59,
+database commit 95ffa3a6ea9f8b8b614bc6c85eff2937f9cc758b, 279 locked
+dependencies scanned. Initial report: 0 vulnerability entries, two
+soundness warnings and three unmaintained warnings. Updated only
+rustix 1.1.5 -> 1.1.6 (RUSTSEC-2026-0486) and tokio 1.53.2 -> 1.53.3
+(RUSTSEC-2026-0386). Repeat report: zero vulnerabilities and no
+remaining soundness warning; three unmaintained Linux D-Bus transitive
+dependencies (zvariant, zvariant_derive, zbus_names; RUSTSEC-2026-0370,
+0372, 0371) remain. No patched versions listed for those warnings.
+Linux adapter work must track replacement/upstream resolution; no
+advisory suppressions. The CI advisory gate denies unsound warnings and
+vulnerability findings, reports maintenance warnings, and checks the
+audit binary digest before execution.
+
+90f01f26 adds a deterministic 1,000-round mixed ingress test: each
+round attempts 320 mouse events, preserves sixteen exact ordered focus
+events, rejects an old scoped page and delivers the current page. Fixed
+histogram reports upper-bound p50/p95/p99 queue-wait latency, no
+per-event accumulation. A separately invoked 30-minute test repeats
+the same load at 20 ms pacing; CI captures elapsed time and process
+peak RSS via time -v. This is synthetic ingress, not full application
+or audible performance. d54f7c4b puts assurance in the registered CI
+workflow (a standalone workflow on a non-default branch cannot be
+dispatched yet); CI 47006528845 launched with soak=true. Results pending.
+
+Remaining acceptance: repeat native build and live lab on latest combined
+source including nested speech health, core epoch checks and updated
+lockfile; manual Windows/Office and JAWS coexistence, real protected-field
+transition privacy, deliberate speech provider loss, extended stress,
+and tighter target identity for queued native side effects. Do not
+archive the change or merge main merely on the earlier green run.

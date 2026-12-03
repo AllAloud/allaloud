@@ -55,3 +55,9 @@ Stabilization follow-up: `uia_element::selected_tree_item` verifies a single
 selected native tree item against independent MSAA focus/name evidence and
 a bounded ancestor walk. Returns none on provider failure or ambiguity;
 does not synthesize an item or extend the live UIA layering ratchet.
+
+Stabilization follow-up: `ia2::capture_render_object` resolves a negative
+IA2 object ID from the event's exact render HWND and verifies unique ID
+before reading its subtree. The existing document lookup now retains the
+direct child fast path and searches bounded visible descendants for
+embedded WebView2. Native acceptance is required; no corpus update.
