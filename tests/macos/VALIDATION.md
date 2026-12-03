@@ -59,8 +59,10 @@ failures or limitations, never passes.
 ## Current limits
 
 No browser virtual cursor, general editable text support or typing echo,
-braille, app integration, native GUI, stable signed bundle identity,
-voice enumeration beyond system default, or protected OS surfaces.
+braille, app integration, native GUI, stable Developer ID-signed bundle
+identity, or protected OS surfaces. The native voice catalog and explicit
+voice selection passed synthetic native CI at 2458aad1; acoustic quality
+and installed voice availability remain machine-specific.
 Native control navigation uses the app's own focus behavior (some apps
 and macOS keyboard settings do not put every control in the Tab order).
 Real audio, AX notification coverage, recovery, secure-input behavior,
@@ -150,8 +152,9 @@ The pilot is opt-in and uses the same shared queue and marked speech API.
 Both runs must report ordered start markers 1, 2, 3 and successful
 interruption of marker 4. Callback timings are not acoustic measurements.
 Native errors stop the experimental reader rather than silently switching
-backends. Keep your normal reader available. Voice enumeration and real
-audible output, pause/resume and coexistence remain unverified.
+backends. Keep your normal reader available. Voice enumeration and explicit
+selection have passed native synthetic tests; real audible output and
+coexistence remain unverified. See the handoff for exact pause/resume evidence.
 
 ## W0 pilot follow-up qualification
 

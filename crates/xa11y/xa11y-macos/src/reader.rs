@@ -271,6 +271,32 @@ impl ReaderSession {
         (!app.is_null()).then_some((pid, app))
     }
 
+    /// Revalidate the owner-confined leases after additional native IPC work.
+    /// A matching PID alone does not establish focus or window identity.
+    pub fn focus_is_current(&self, focus_generation: u64, window_generation: u64) -> bool {
+        if focus_generation == 0
+            || window_generation == 0
+            || focus_generation != self.focus_generation
+            || window_generation != self.window_generation
+            || self.previous_focus.is_none()
+            || !reader_accessibility_trusted()
+        {
+            return false;
+        }
+        let Some((pid, app)) = self.focused_application() else {
+            return false;
+        };
+        if pid != self.previous_pid {
+            return false;
+        }
+        let focus = object_attr(&app, "AXFocusedUIElement");
+        let window = object_attr(&app, "AXFocusedWindow");
+        same(self.previous_focus.as_ref(), focus.as_ref())
+            && same(self.previous_window.as_ref(), window.as_ref())
+            && self.focused_pid() == Some(pid)
+            && reader_accessibility_trusted()
+    }
+
     /// Lab-only structural diagnostics for a caller-authorized synthetic fixture.
     /// No text, names, window titles, tree dumps, or activation is performed.
     pub fn application_focus_available(&self, pid: i32) -> (bool, bool) {
@@ -467,7 +493,8 @@ impl ReaderSession {
         }
         let current_focus = object_attr(&current_app, "AXFocusedUIElement")?;
         let current_window = object_attr(&current_app, "AXFocusedWindow");
-        if !same(Some(&focus), Some(&current_focus))
+        if !reader_accessibility_trusted()
+            || !same(Some(&focus), Some(&current_focus))
             || !same(window.as_ref(), current_window.as_ref())
         {
             return None;
@@ -536,13 +563,11 @@ fn checked_attribute(
 ) -> std::result::Result<AXElement, ReaderTextError> {
     let name = CFString::new(name);
     let mut raw: CFTypeRef = std::ptr::null();
-    let status = unsafe {
-        ffi_copy_attribute_value(
-            element.as_ptr(),
-            name.as_concrete_TypeRef() as CFTypeRef,
-            &mut raw,
-        )
-    };
+    let status = ffi_copy_attribute_value(
+        element.as_ptr(),
+        name.as_concrete_TypeRef() as CFTypeRef,
+        &mut raw,
+    );
     let value = AXElement::from_owned(raw);
     if status != AX_ERROR_SUCCESS {
         return Err(text_error(status));
@@ -840,6 +865,24 @@ impl ReaderSession {
         }
         if before != after || !same(Some(&focus), Some(&now_focus)) {
             return Err(Stale);
+        }
+        let role = ax_string(now_focus.as_ptr(), "AXRole").ok_or(Unavailable)?;
+        if role == "AXSecureTextField"
+            || ax_string(now_focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField")
+        {
+            return Err(Protected);
+        }
+        if role != "AXTextArea" {
+            return Err(Stale);
+        }
+        let now_window = object_attr(&now_app, "AXFocusedWindow");
+        if !same(self.previous_window.as_ref(), now_window.as_ref())
+            || self.focused_pid() != Some(pid)
+        {
+            return Err(Stale);
+        }
+        if !reader_accessibility_trusted() {
+            return Err(PermissionDenied);
         }
         let start = usize::try_from(after.location).map_err(|_| Malformed)?;
         let length = usize::try_from(after.length).map_err(|_| Malformed)?;

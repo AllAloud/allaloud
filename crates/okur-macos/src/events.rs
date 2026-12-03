@@ -90,10 +90,10 @@ impl EventSource for MacEvents {
                     );
                     let generation = sample.focus_generation;
                     let window_generation = sample.window_generation;
-                    let text = if text_pilot
+                    let attempted_text = text_pilot
                         && !sample.password
-                        && crate::lab_text_allowed(sample.application_pid)
-                    {
+                        && crate::lab_text_allowed(sample.application_pid);
+                    let text = if attempted_text {
                         session
                             .read_text(generation, crate::text::MAX_TEXT_UNITS)
                             .and_then(|raw| {
@@ -108,7 +108,13 @@ impl EventSource for MacEvents {
                     // Text sampling may span several native IPC calls. Recheck
                     // foreground before publishing the sample, not just before
                     // the original focus acquisition.
-                    if session.focused_pid() != Some(sample.application_pid) {
+                    if !xa11y_macos::reader_accessibility_trusted() {
+                        break;
+                    }
+                    if session.focused_pid() != Some(sample.application_pid)
+                        || (attempted_text
+                            && !session.focus_is_current(generation, window_generation))
+                    {
                         window.publish(0);
                         last = None;
                         last_text = None;

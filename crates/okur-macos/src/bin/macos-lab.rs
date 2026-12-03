@@ -73,6 +73,8 @@ fn run() -> i32 {
     let mut samples = Vec::new();
     let mut last = None;
     let mut focus_changes = 0;
+    let mut stale_leases_rejected = 0;
+    let mut current_leases_observed = 0;
     let mut window_passed = false;
     let mut action_attempted = false;
     let mut action_receipt = false;
@@ -131,6 +133,16 @@ fn run() -> i32 {
                 );
                 if last != Some(generation) {
                     focus_changes += 1;
+                    if require_scenario {
+                        if let Some(previous) = last {
+                            if !session.focus_is_current(previous, sample.window_generation) {
+                                stale_leases_rejected += 1;
+                            }
+                        }
+                        if session.focus_is_current(generation, sample.window_generation) {
+                            current_leases_observed += 1;
+                        }
+                    }
                     last = Some(generation);
                     // Emit only structural metadata, never labels, titles, values or text.
                     println!("{{\"event\":\"focus\",\"generation\":{},\"role\":\"{:?}\",\"secure\":{},\"ax_us\":{}}}",
@@ -268,6 +280,10 @@ fn run() -> i32 {
             evidence.selected_emoji, evidence.selected_rtl
         );
         println!("{{\"event\":\"fixture_action_observed\",\"passed\":{action_observed}}}");
+        let leases_passed = focus_changes > 1
+            && stale_leases_rejected == focus_changes - 1
+            && current_leases_observed > 0;
+        println!("{{\"event\":\"focus_leases\",\"passed\":{leases_passed},\"retired_rejected\":{stale_leases_rejected},\"current_observed\":{current_leases_observed}}}");
         let (fragment_status, fragment_ok) = match large_fragment {
             Some(Ok(true)) => ("PASS", true),
             Some(Err(ReaderTextError::Unsupported | ReaderTextError::Missing)) => {
@@ -281,6 +297,7 @@ fn run() -> i32 {
             && action_observed
             && large_rejected
             && fragment_ok
+            && leases_passed
         {
             0
         } else {
