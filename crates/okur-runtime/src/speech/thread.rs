@@ -227,6 +227,37 @@ fn speech_healthy(healthy: &AtomicBool, busy_since: &Mutex<Option<Instant>>) -> 
     healthy.load(Ordering::Acquire)
 }
 
+type CatalogKind = okur_core::settings::Synthesizer;
+type CatalogVoice = okur_core::speech::InstalledVoice;
+// None represents a pending query; completed empty results are not retried
+// on every idle tick. Only four provider kinds exist.
+type CatalogCache = Arc<Mutex<Vec<(CatalogKind, Option<Vec<CatalogVoice>>)>>>;
+fn catalog_worker(
+    factory: Arc<dyn crate::SynthesizerFactory>,
+    requests: std::sync::mpsc::Receiver<CatalogKind>,
+    cache: CatalogCache,
+) {
+    while let Ok(kind) = requests.recv() {
+        let voices =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory.voice_catalog(kind)))
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .into_iter()
+                .take(4096)
+                .map(|v| CatalogVoice {
+                    id: v.id,
+                    name: v.name,
+                })
+                .collect();
+        if let Ok(mut known) = cache.lock() {
+            if let Some(entry) = known.iter_mut().find(|(k, _)| *k == kind) {
+                entry.1 = Some(voices);
+            }
+        }
+    }
+}
+
 /// A [`TtsManager`] driven from its own thread.
 pub struct SpeechThread {
     requests: SyncSender<Request>,
@@ -245,6 +276,9 @@ pub struct SpeechThread {
     /// the keyboard hook, and reading them there waited behind the synthesizer (a SAPI purge)
     /// and then enumerated SAPI's voices (responsiveness review, 2026-10-19).
     voices: Arc<Mutex<Vec<String>>>,
+    catalog_enabled: Arc<AtomicBool>,
+    catalog_requests: SyncSender<CatalogKind>,
+    catalogs: CatalogCache,
     /// Where a Say All part's mark goes as the synthesizer starts it.
     report_to: Arc<Mutex<Option<MarkReport>>>,
     /// Speech muted (Insert+Space, S): nothing is sent or logged.
@@ -273,6 +307,11 @@ impl SpeechThread {
         timeout: Duration,
     ) -> Self {
         let voices = Arc::new(Mutex::new(Vec::new()));
+        let catalog_enabled = Arc::new(AtomicBool::new(false));
+        let worker_catalog_enabled = catalog_enabled.clone();
+        let (catalog_requests, catalog_rx) = sync_channel::<CatalogKind>(4);
+        let catalogs: CatalogCache = Arc::new(Mutex::new(Vec::new()));
+        let worker_catalogs = catalogs.clone();
         // Silent until the thread has made its synthesizer.
         let tts = Arc::new(Mutex::new(TtsManager::silent()));
         let (made_tx, made_rx) = channel::<Option<String>>();
@@ -304,6 +343,16 @@ impl SpeechThread {
                 let name = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)) {
                     Ok(made) => {
                         let name = made.engine_name().to_owned();
+                        if made.synthesizers.supports_voice_catalog() {
+                            let factory = made.synthesizers.clone();
+                            if std::thread::Builder::new()
+                                .name("okur-voice-catalog".into())
+                                .spawn(move || catalog_worker(factory, catalog_rx, worker_catalogs))
+                                .is_ok()
+                            {
+                                worker_catalog_enabled.store(true, Ordering::Release);
+                            }
+                        }
                         if let Ok(mut known) = worker_voices.lock() {
                             *known = SpeechOutput::voices(&made);
                         }
@@ -438,6 +487,9 @@ impl SpeechThread {
             interruptions,
             log,
             voices,
+            catalog_enabled,
+            catalog_requests,
+            catalogs,
             report_to,
             unspoken: false,
             recent: std::collections::VecDeque::new(),
@@ -936,6 +988,34 @@ impl SpeechOutput for SpeechThread {
             .unwrap_or_default()
     }
 
+    fn provider_catalog_enabled(&self) -> bool {
+        self.catalog_enabled.load(Ordering::Acquire)
+    }
+
+    fn request_voice_catalog(&self, kind: CatalogKind) {
+        if !self.provider_catalog_enabled() {
+            return;
+        }
+        if let Ok(mut cache) = self.catalogs.try_lock() {
+            if cache.iter().any(|(known, _)| *known == kind) {
+                return;
+            }
+            if self.catalog_requests.try_send(kind).is_ok() {
+                cache.push((kind, None));
+            }
+        }
+    }
+
+    fn voice_catalog(&self, kind: CatalogKind) -> Option<Vec<CatalogVoice>> {
+        self.catalogs
+            .try_lock()
+            .ok()?
+            .iter()
+            .find(|(known, _)| *known == kind)?
+            .1
+            .clone()
+    }
+
     fn configure(&mut self, voice: &okur_core::settings::VoiceSettings) {
         self.send(Request::Configure(Box::new(voice.clone())));
     }
@@ -951,6 +1031,42 @@ mod tests {
     use okur_core::settings::Synthesizer;
 
     /// Calls are logged as they are made and carried out on the speech thread, in order.
+    #[test]
+    fn provider_catalog_is_separate_from_playback() {
+        struct CatalogFactory;
+        impl crate::SynthesizerFactory for CatalogFactory {
+            fn make(&self, _: CatalogKind) -> Result<Box<dyn crate::TtsEngine>, crate::TtsError> {
+                Err(crate::TtsError::InitFailed(
+                    "playback must not be created by enumeration".into(),
+                ))
+            }
+            fn voice_catalog(&self, kind: CatalogKind) -> Option<Vec<crate::VoiceInfo>> {
+                assert_eq!(kind, CatalogKind::Sapi5);
+                Some(vec![crate::VoiceInfo {
+                    id: "local-id".into(),
+                    name: "Natural voice".into(),
+                    language: None,
+                }])
+            }
+        }
+        let cache: CatalogCache = Arc::new(Mutex::new(vec![(CatalogKind::Sapi5, None)]));
+        let (tx, rx) = sync_channel(1);
+        assert!(tx.send(CatalogKind::Sapi5).is_ok());
+        drop(tx);
+        catalog_worker(Arc::new(CatalogFactory), rx, cache.clone());
+        let voices = cache
+            .lock()
+            .ok()
+            .and_then(|known| known.first().and_then(|entry| entry.1.clone()));
+        assert_eq!(
+            voices,
+            Some(vec![CatalogVoice {
+                id: "local-id".into(),
+                name: "Natural voice".into()
+            }])
+        );
+    }
+
     #[test]
     fn speech_is_logged_at_once_and_carried_out_in_order() {
         let path =

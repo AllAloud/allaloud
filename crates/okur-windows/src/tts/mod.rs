@@ -56,6 +56,21 @@ impl SynthesizerFactory for WindowsSynthesizers {
         Ok(engine)
     }
 
+    fn supports_voice_catalog(&self) -> bool {
+        true
+    }
+
+    fn voice_catalog(&self, kind: Synthesizer) -> Option<Vec<VoiceInfo>> {
+        match kind {
+            Synthesizer::OneCore => OneCoreEngine::installed_voices(),
+            Synthesizer::Sapi5 => sapi5::installed_voices(),
+            Synthesizer::Auto => OneCoreEngine::installed_voices()
+                .filter(|voices| !voices.is_empty())
+                .or_else(sapi5::installed_voices),
+            Synthesizer::NoSpeech => Some(Vec::new()),
+        }
+    }
+
     fn recover(&self, failed: &str) -> Result<Box<dyn TtsEngine>, TtsError> {
         match failed {
             "OneCore" => self.make(Synthesizer::Sapi5),

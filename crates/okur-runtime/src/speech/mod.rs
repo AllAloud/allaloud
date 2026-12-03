@@ -431,7 +431,12 @@ impl TtsManager {
                 .voice_list
                 .iter()
                 .flatten()
-                .find(|v| &v.name == name || &v.id == name)
+                .find(|v| &v.id == name)
+                .or_else(|| {
+                    let mut matches = self.voice_list.iter().flatten().filter(|v| &v.name == name);
+                    let first = matches.next()?;
+                    matches.next().is_none().then_some(first)
+                })
                 .map(|v| v.id.clone())
             {
                 Some(found) => {

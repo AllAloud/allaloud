@@ -294,6 +294,22 @@ impl TtsEngine for Sapi5Engine {
     }
 }
 
+/// Discover registered tokens without selecting or synthesizing a voice.
+pub(super) fn installed_voices() -> Option<Vec<VoiceInfo>> {
+    let _apartment = crate::com::Mta::enter().ok()?;
+    Some(
+        voice_tokens()
+            .into_iter()
+            .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
+            .map(|(id, name, _)| VoiceInfo {
+                id,
+                name,
+                language: None,
+            })
+            .collect(),
+    )
+}
+
 /// SAPI's voice tokens: id, description and the token, in SAPI's order.
 fn voice_tokens() -> Vec<(
     String,
@@ -317,7 +333,7 @@ fn voice_tokens() -> Vec<(
         let Ok(tokens) = category.EnumTokens(PCWSTR::null(), PCWSTR::null()) else {
             return voices;
         };
-        loop {
+        for _ in 0..4096 {
             let mut token: [Option<ISpObjectToken>; 1] = [None];
             let mut fetched = 0u32;
             if tokens

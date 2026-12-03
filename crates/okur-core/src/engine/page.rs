@@ -1065,6 +1065,7 @@ impl ScreenReaderEngine {
     /// [`Self::on_idle`] at `now_ms` on the key clock (the clock of [`crate::input::KeyEvent::time_ms`]),
     /// when it is known: parity replay gives each step's recorded end.
     pub fn on_idle_at(&mut self, now_ms: Option<u64>) -> Option<String> {
+        self.refresh_voice_catalog();
         let phonetic = now_ms.and_then(|now| self.on_time(now));
         self.apply_pending_page();
         self.mouse_echo_idle();

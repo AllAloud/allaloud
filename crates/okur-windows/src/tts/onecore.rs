@@ -343,6 +343,12 @@ mod engine {
 
     impl OneCoreEngine {
         /// Starts the worker; fails when OneCore speech or its voices are unavailable.
+        /// Enumerate installed WinRT voices without creating a playback worker.
+        pub(crate) fn installed_voices() -> Option<Vec<VoiceInfo>> {
+            let _apartment = crate::com::Mta::enter().ok()?;
+            Some(voice_list(SpeechSynthesizer::AllVoices().ok()?))
+        }
+
         pub fn new() -> Result<Self, TtsError> {
             let (tx, rx) = sync_channel::<Command>(512);
             let (ready_tx, ready_rx) = channel::<Result<Started, TtsError>>();

@@ -7,6 +7,6 @@
 
 ## 2. Product integration
 - [ ] 2.1 Audit third-party SAPI failure containment and fallback. No hidden network or installation.
-- [ ] 2.2 Add accessible discovery, explicit opt-in, preview, voice profile persistence and recovery UX using validated provider/voice IDs.
+- [ ] 2.2 Add accessible discovery, explicit opt-in, preview, voice profile persistence and recovery UX using validated provider/voice IDs. Provider-aware lazy catalog and exact identity implemented; native UI and recovery acceptance pending.
 - [ ] 2.3 Investigate HD on legitimate supported platforms, and a separately licensed local neural provider for Windows/macOS/Linux.
 - [ ] 2.4 Native regression, manual listening/JAWS coexistence, documentation and signoff before merge or default changes.

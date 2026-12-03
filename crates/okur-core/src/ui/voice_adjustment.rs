@@ -72,7 +72,10 @@ pub struct VoiceAdjustment {
     before: Settings,
     draft: Settings,
     /// The synthesizer's voices, by name.
-    voices: Vec<String>,
+    voices: Vec<crate::speech::InstalledVoice>,
+    catalog_kind: crate::settings::Synthesizer,
+    managed_catalog: bool,
+    catalog_loaded: bool,
     /// The context Adjust shows; none, All Contexts.
     context: Option<VoiceContext>,
     profiles: Vec<Profile>,
@@ -93,8 +96,17 @@ impl VoiceAdjustment {
         Self {
             id,
             before: settings.clone(),
+            catalog_kind: settings.voice.synthesizer,
             draft: settings,
-            voices,
+            voices: voices
+                .into_iter()
+                .map(|name| crate::speech::InstalledVoice {
+                    id: name.clone(),
+                    name,
+                })
+                .collect(),
+            managed_catalog: false,
+            catalog_loaded: true,
             context: None,
             profiles,
             profile,
@@ -102,6 +114,29 @@ impl VoiceAdjustment {
             modified: false,
             save_as: None,
         }
+    }
+
+    pub fn enable_provider_catalog(&mut self) {
+        self.managed_catalog = true;
+        self.voices.clear();
+        self.catalog_loaded = false;
+    }
+
+    pub fn requested_provider(&self) -> Option<crate::settings::Synthesizer> {
+        (self.managed_catalog && !self.catalog_loaded).then_some(self.catalog_kind)
+    }
+
+    pub fn install_catalog(
+        &mut self,
+        kind: crate::settings::Synthesizer,
+        voices: Vec<crate::speech::InstalledVoice>,
+    ) -> Vec<ToUi> {
+        if self.requested_provider() != Some(kind) {
+            return Vec::new();
+        }
+        self.voices = voices;
+        self.catalog_loaded = true;
+        self.show_voice()
     }
 
     /// Whether dialog `id` is this one or its Save Voice Profile.
@@ -116,8 +151,18 @@ impl VoiceAdjustment {
 
     /// The voices offered, the synthesizer's default first.
     fn people(&self) -> Vec<String> {
+        let mut counts = std::collections::BTreeMap::new();
+        for voice in &self.voices {
+            *counts.entry(voice.name.as_str()).or_insert(0usize) += 1;
+        }
         std::iter::once(msg::settings_voice_default().to_string())
-            .chain(self.voices.iter().cloned())
+            .chain(self.voices.iter().map(|voice| {
+                if counts.get(voice.name.as_str()).copied().unwrap_or(0) > 1 {
+                    format!("{} ({})", voice.name, voice.id)
+                } else {
+                    voice.name.clone()
+                }
+            }))
             .collect()
     }
 
@@ -165,7 +210,17 @@ impl VoiceAdjustment {
         voice
             .voice
             .as_ref()
-            .and_then(|name| self.voices.iter().position(|v| v == name))
+            .and_then(|name| {
+                self.voices.iter().position(|v| v.id == *name).or_else(|| {
+                    let mut matches = self
+                        .voices
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| v.name == *name);
+                    let (i, _) = matches.next()?;
+                    matches.next().is_none().then_some(i)
+                })
+            })
             .map_or(0, |i| i + 1)
     }
 
@@ -212,14 +267,17 @@ impl VoiceAdjustment {
                         selected: self.adjust_index(),
                     },
                 ),
-                control(
-                    PERSON,
-                    msg::voice_adjustment_person(),
-                    ControlKind::Choice {
-                        selected: self.person(&voice),
-                        options: self.people(),
-                    },
-                ),
+                Control {
+                    enabled: self.catalog_loaded,
+                    ..control(
+                        PERSON,
+                        msg::voice_adjustment_person(),
+                        ControlKind::Choice {
+                            selected: self.person(&voice),
+                            options: self.people(),
+                        },
+                    )
+                },
                 control(
                     RATE,
                     msg::voice_adjustment_rate(),
@@ -356,7 +414,13 @@ impl VoiceAdjustment {
             enabled,
         };
         vec![
-            set(PERSON, Value::Selected(self.person(&voice))),
+            ToUi::DialogItems {
+                id: self.id,
+                control: PERSON.to_owned(),
+                items: self.people(),
+                selected: self.person(&voice),
+            },
+            enable(PERSON, self.catalog_loaded),
             set(RATE, Value::Number(voice.rate)),
             set(PUNCTUATION, Value::Selected(Self::punctuation(&voice))),
             set(PITCH, Value::Number(voice.pitch)),
@@ -386,6 +450,11 @@ impl VoiceAdjustment {
         };
         self.profile = index;
         self.draft.voice = self.draft.voice.with_profile(&profile.name, &profile.voice);
+        if self.managed_catalog && self.catalog_kind != self.draft.voice.synthesizer {
+            self.catalog_kind = self.draft.voice.synthesizer;
+            self.voices.clear();
+            self.catalog_loaded = false;
+        }
         self.chosen = true;
         self.modified = false;
         let mut sent = self.show_voice();
@@ -395,7 +464,17 @@ impl VoiceAdjustment {
 
     /// A value changed in the voice shown.
     fn change(&mut self, control: &str, value: &Value) -> Outcome {
-        let person = |i: &usize| i.checked_sub(1).and_then(|i| self.voices.get(i)).cloned();
+        if control == PERSON
+            && (!self.catalog_loaded
+                || matches!(value, Value::Selected(i) if *i > self.voices.len()))
+        {
+            return Outcome::Nothing;
+        }
+        let person = |i: &usize| {
+            i.checked_sub(1)
+                .and_then(|i| self.voices.get(i))
+                .map(|voice| voice.id.clone())
+        };
         let punctuation = |i: &usize| {
             choices::<Punctuation>()
                 .into_iter()
@@ -624,6 +703,71 @@ mod tests {
 
     fn panic_free_fail(message: &str) {
         assert!(message.is_empty(), "{message}");
+    }
+
+    #[test]
+    fn installed_catalog_matches_provider_and_persists_exact_identity() {
+        use crate::settings::Synthesizer;
+        use crate::speech::InstalledVoice;
+        let mut dialog = VoiceAdjustment::new(5, Settings::default(), vec!["Old provider".into()]);
+        dialog.enable_provider_catalog();
+        assert_eq!(dialog.requested_provider(), Some(Synthesizer::Auto));
+        let sapi = dialog
+            .profiles
+            .iter()
+            .position(|p| p.voice.synthesizer == Synthesizer::Sapi5)
+            .unwrap_or_default();
+        changed(&mut dialog, PROFILE, Value::Selected(sapi));
+        assert_eq!(dialog.requested_provider(), Some(Synthesizer::Sapi5));
+        assert!(dialog
+            .install_catalog(
+                Synthesizer::Auto,
+                vec![InstalledVoice {
+                    id: "old".into(),
+                    name: "Old provider".into()
+                }]
+            )
+            .is_empty());
+        assert_eq!(
+            changed(&mut dialog, PERSON, Value::Selected(1)),
+            Outcome::Nothing
+        );
+        let voices = vec![
+            InstalledVoice {
+                id: "local-id".into(),
+                name: "Natural voice".into(),
+            },
+            InstalledVoice {
+                id: "other-id".into(),
+                name: "Natural voice".into(),
+            },
+        ];
+        let updates = dialog.install_catalog(Synthesizer::Sapi5, voices);
+        assert!(updates.iter().any(|message| matches!(message,
+            ToUi::DialogItems { control, items, .. } if control == PERSON
+                && items.iter().any(|name| name == "Natural voice (local-id)")
+                && items.iter().any(|name| name == "Natural voice (other-id)")
+        )));
+        changed(&mut dialog, PERSON, Value::Selected(1));
+        let Outcome::Sample(voice) = pressed(&mut dialog, 5, SAMPLE) else {
+            panic_free_fail("sample not available");
+            return;
+        };
+        assert_eq!(voice.synthesizer, Synthesizer::Sapi5);
+        assert_eq!(voice.voice.as_deref(), Some("local-id"));
+        assert_eq!(pressed(&mut dialog, 5, SAVE_AS), Outcome::AskName);
+        let _ = dialog.save_as(9);
+        dialog.handle(&FromUi::DialogChanged {
+            id: 9,
+            control: PROFILE_NAME.into(),
+            value: Value::Text("Natural".into()),
+        });
+        let Outcome::Save { voice, .. } = pressed(&mut dialog, 9, "ok") else {
+            panic_free_fail("profile not saved");
+            return;
+        };
+        assert_eq!(voice.voice.as_deref(), Some("local-id"));
+        assert_eq!(voice.synthesizer, Synthesizer::Sapi5);
     }
 
     /// Speak Sample says JAWS's sentence in the voice the dialog shows: a context's, once

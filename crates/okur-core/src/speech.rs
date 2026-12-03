@@ -1384,6 +1384,13 @@ pub fn split_tutor_message(text: &str) -> Option<(&str, &str)> {
         .then_some((said, last))
 }
 
+/// An explicitly identified installed voice, separate from its accessible display name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledVoice {
+    pub id: String,
+    pub name: String,
+}
+
 /// Trait for routing spoken utterances from the screen reader engine to audio output.
 pub trait SpeechOutput: Send + Sync {
     /// Speaks the given text utterance.
@@ -1491,6 +1498,16 @@ pub trait SpeechOutput: Send + Sync {
     /// The voices the synthesizer offers, by name, for the settings dialog.
     fn voices(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Provider-specific catalog discovery is optional. Requests must be
+    /// nonblocking; native enumeration belongs off the engine/hook thread.
+    fn provider_catalog_enabled(&self) -> bool {
+        false
+    }
+    fn request_voice_catalog(&self, _kind: crate::settings::Synthesizer) {}
+    fn voice_catalog(&self, _kind: crate::settings::Synthesizer) -> Option<Vec<InstalledVoice>> {
+        None
     }
 
     /// Reads from now on in the voice of `context`'s cursor: the PC cursor's, or the Okur

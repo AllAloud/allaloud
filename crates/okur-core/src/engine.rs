@@ -3223,6 +3223,25 @@ impl ScreenReaderEngine {
         self.returning_from_dialog();
     }
 
+    /// Refresh only an explicitly opened voice dialog. Never call a native
+    /// provider on the core/keyboard thread.
+    pub(super) fn refresh_voice_catalog(&mut self) {
+        let Some(dialog) = self.voice_adjustment.as_mut() else {
+            return;
+        };
+        let Some(kind) = dialog.requested_provider() else {
+            return;
+        };
+        self.speech.request_voice_catalog(kind);
+        if let Some(voices) = self.speech.voice_catalog(kind) {
+            if let Some(ui) = &self.ui {
+                for message in dialog.install_catalog(kind, voices) {
+                    ui.send(message);
+                }
+            }
+        }
+    }
+
     /// Opens Voice Adjustment, or brings it to the front: the voice for all applications.
     fn open_voice_adjustment(&mut self) {
         let dialog = match self.voice_adjustment.take() {
@@ -3230,11 +3249,15 @@ impl ScreenReaderEngine {
             None => {
                 self.dialog_count += 1;
                 let global = self.settings_layers.resolve(None, None);
-                crate::ui::voice_adjustment::VoiceAdjustment::new(
+                let mut dialog = crate::ui::voice_adjustment::VoiceAdjustment::new(
                     self.dialog_count,
                     global,
                     self.speech.voices(),
-                )
+                );
+                if self.speech.provider_catalog_enabled() {
+                    dialog.enable_provider_catalog();
+                }
+                dialog
             }
         };
         if let Some(ui) = &self.ui {
@@ -3243,6 +3266,7 @@ impl ScreenReaderEngine {
             });
         }
         self.voice_adjustment = Some(dialog);
+        self.refresh_voice_catalog();
     }
 
     /// Opens Basics, or brings it to the front: the settings for all applications.
@@ -3474,6 +3498,7 @@ impl ScreenReaderEngine {
             {
                 let outcome = self.voice_adjustment.as_mut()?.handle(message);
                 self.voice_adjustment_outcome(outcome);
+                self.refresh_voice_catalog();
                 None
             }
             _ if self
