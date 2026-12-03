@@ -392,6 +392,19 @@ enum Commands {
         #[arg(long)]
         after_long_ms: Option<u64>,
     },
+    /// Render an exact installed SAPI voice to a new WAV file (no audio device needed).
+    #[cfg(windows)]
+    RenderVoice {
+        /// Exact installed SAPI voice ID or unique display name
+        #[arg(long)]
+        voice: String,
+        /// Synthetic text to render
+        #[arg(long)]
+        text: String,
+        /// New WAV output path; existing files are refused
+        #[arg(long)]
+        output: std::path::PathBuf,
+    },
     /// Load and read a document fixture aloud using the virtual cursor
     Read {
         /// UIA snapshot to read (okur snapshot output, e.g. corpus/snapshots/*.json)
@@ -938,6 +951,63 @@ async fn main() {
     okur_windows::init();
 
     match cli.command {
+        #[cfg(windows)]
+        Some(Commands::RenderVoice {
+            voice,
+            text,
+            output,
+        }) => {
+            use okur_windows::tts::{Sapi5Engine, TtsEngine};
+            let result = (|| -> Result<(), String> {
+                if text.trim().is_empty() || text.chars().count() > 1000 {
+                    return Err("provide nonempty synthetic text up to 1000 characters".into());
+                }
+                let engine = Sapi5Engine::new().map_err(|e| e.to_string())?;
+                let voices = engine.get_voices();
+                let exact = voices
+                    .iter()
+                    .find(|v| v.id == voice)
+                    .or_else(|| {
+                        let mut matches = voices.iter().filter(|v| v.name == voice);
+                        let first = matches.next()?;
+                        matches.next().is_none().then_some(first)
+                    })
+                    .ok_or("voice missing or ambiguous")?;
+                drop(engine);
+                let started = std::time::Instant::now();
+                Sapi5Engine::render_sample(&exact.id, &text, &output).map_err(|e| e.to_string())?;
+                let elapsed = started.elapsed().as_millis();
+                let metadata = std::fs::metadata(&output).map_err(|e| e.to_string())?;
+                if metadata.len() > 32 * 1024 * 1024 {
+                    return Err("sample exceeds diagnostic size limit".into());
+                }
+                let wav = std::fs::read(&output).map_err(|e| e.to_string())?;
+                let (format, pcm) =
+                    okur_windows::tts::onecore::parse_wav(&wav).ok_or("invalid PCM WAV")?;
+                if format.bits_per_sample != 16
+                    || !pcm.chunks_exact(2).any(|sample| {
+                        <[u8; 2]>::try_from(sample)
+                            .is_ok_and(|v| i16::from_le_bytes(v).unsigned_abs() > 64)
+                    })
+                {
+                    return Err("sample has no non-silent PCM16 audio".into());
+                }
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "voice_id": exact.id, "voice_name": exact.name,
+                        "render_elapsed_ms": elapsed, "pcm_bytes": pcm.len(),
+                        "sample_rate": format.sample_rate, "channels": format.channels,
+                        "evidence": "non-silent PCM from selected SAPI voice; not audible onset or proof of offline operation",
+                    })
+                );
+                Ok(())
+            })();
+            if let Err(error) = result {
+                eprintln!("Voice render failed: {error}");
+                std::process::exit(1);
+            }
+        }
         #[cfg(windows)]
         Some(Commands::Speak {
             text,
