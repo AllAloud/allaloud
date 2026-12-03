@@ -985,10 +985,11 @@ async fn main() {
                 let (format, pcm) =
                     okur_windows::tts::onecore::parse_wav(&wav).ok_or("invalid PCM WAV")?;
                 if format.bits_per_sample != 16
-                    || !pcm.chunks_exact(2).any(|sample| {
-                        <[u8; 2]>::try_from(sample)
-                            .is_ok_and(|v| i16::from_le_bytes(v).unsigned_abs() > 64)
-                    })
+                    || !pcm
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .any(|sample| i16::from_le_bytes(*sample).unsigned_abs() > 64)
                 {
                     return Err("sample has no non-silent PCM16 audio".into());
                 }
