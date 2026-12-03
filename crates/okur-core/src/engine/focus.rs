@@ -193,8 +193,14 @@ impl ScreenReaderEngine {
     pub fn handle_focus_event(&mut self, focus: &FocusEvent) -> Option<String> {
         // Providers should mask protected values, but do not trust every provider
         // to do so. Keep the accessible label and role, never the password text.
-        let protected = focus.password.then(|| {
+        let is_protected = focus.password
+            || (focus.in_document
+                && self
+                    .page_node_for(focus)
+                    .is_some_and(|id| self.page_field_protected(id)));
+        let protected = is_protected.then(|| {
             let mut focus = focus.clone();
+            focus.password = true;
             focus.value = None;
             focus.text = None;
             focus
@@ -542,7 +548,11 @@ impl ScreenReaderEngine {
             // The field an arrow put the focus on, its focus giving no text (Linux's page
             // fields): its text as the arrow left it, its caret at the start, for the arrow
             // that leaves it at its caret's edge, Down in an empty "Full name" [obs, 280/s6].
-            if focus.text.is_none() && target_id.is_some() && self.arrow_focus == target_id {
+            if !is_protected
+                && focus.text.is_none()
+                && target_id.is_some()
+                && self.arrow_focus == target_id
+            {
                 self.last_text = text_before;
             }
 
@@ -1229,8 +1239,10 @@ impl ScreenReaderEngine {
                 .take()
                 .is_some_and(|id| Some(id) == target_id)
             {
-                if let Some(actions) = &self.actions {
-                    actions.read_at_caret(None, true);
+                if !is_protected {
+                    if let Some(actions) = &self.actions {
+                        actions.read_at_caret(None, true);
+                    }
                 }
                 return None;
             }

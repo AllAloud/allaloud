@@ -198,11 +198,12 @@ impl EventSink {
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                         if !failed.swap(true, Ordering::AcqRel) {
+                            // Safety signaling must precede optional diagnostics.
+                            on_overflow();
                             tracing::error!(
                                 capacity = sender.max_capacity(),
                                 "runtime event queue exhausted; stopping reader"
                             );
-                            on_overflow();
                         }
                         false
                     }
@@ -255,8 +256,8 @@ impl EventSink {
         } = &self.sender
         {
             if !failed.swap(true, Ordering::AcqRel) {
-                tracing::error!(boundary, "required native processing boundary failed");
                 on_overflow();
+                tracing::error!(boundary, "required native processing boundary failed");
             }
         } else {
             tracing::error!(boundary, "standalone processing boundary failed");

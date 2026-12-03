@@ -31,3 +31,13 @@ bounds, protected-input defense, and a targeted slider echo correction.
 See runtime-stabilization.md for previous revision CI, current local evidence,
 limitations and lab handoff 5d1ab2c2. TreeView child identity and stale
 window title remain unresolved; keep native assertions intact.
+
+Fifth batch: combined branch 8f619a58 validates actual native compilation,
+recovery, speech synthesis and TreeView on both architectures. Slider
+speech, Tauri and several ARM64 cases remain failing. Hermetic replay
+caught password navigation regression; fix restores single-line vertical
+navigation without acquiring protected text. Runtime panics now signal
+fail-open shutdown; stale page builds are logically canceled. See
+runtime-stabilization.md for explicit CI evidence and outstanding gates.
+Typing-echo lab should adapt its observation to privacy-safe logging
+without restoring sensitive content. Main and corpus remain unchanged.

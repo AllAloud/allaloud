@@ -151,9 +151,10 @@ fn splice_off_engine(
     stamp: (u64, Option<u64>),
     permit: BuildPermit,
     built: tokio::sync::mpsc::Sender<BuiltParts>,
+    sink: EventSink,
 ) {
     let (document, scope) = stamp;
-    tokio::task::spawn_blocking(move || {
+    build_off_engine(sink, scope, move |sink| {
         let started = std::time::Instant::now();
         let buffer = VirtualBuffer::spliced(&base, &parts).map(VirtualBuffer::from_aom_owned);
         tracing::debug!(
@@ -163,15 +164,20 @@ fn splice_off_engine(
             ms = started.elapsed().as_millis(),
             "page parts spliced"
         );
-        let _ = built.try_send(BuiltParts {
-            base,
-            buffer,
-            parts,
-            attempt,
-            document,
+        publish_build(
+            sink,
             scope,
-            _permit: permit,
-        });
+            &built,
+            BuiltParts {
+                base,
+                buffer,
+                parts,
+                attempt,
+                document,
+                scope,
+                _permit: permit,
+            },
+        );
     });
 }
 
@@ -285,16 +291,53 @@ pub fn log_panics() {
     }));
 }
 
-/// Runs `work`, a key's or an event's handling, logging a panic in it instead of letting it
-/// end the hook (an abort, unwinding out of the hook's callback) or the event loop (the reader
-/// deaf to events). The engine may be part-way through a change; it goes on.
-fn unless_it_panics<R>(what: &'static str, work: impl FnOnce() -> R) -> Option<R> {
+/// Catch an unwind at a live processing boundary. Continuing with a partially
+/// updated engine is not a recovery strategy: disable interception before
+/// reporting the failure, and do not run further work on the faulted session.
+fn guard_live<R>(sink: &EventSink, what: &'static str, work: impl FnOnce() -> R) -> Option<R> {
+    if sink.is_closed() {
+        return None;
+    }
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
         Ok(result) => Some(result),
         Err(_) => {
-            tracing::error!(what, "handling ended by a panic");
+            sink.fault(what);
             None
         }
+    }
+}
+
+/// Logical cancellation of a blocking build before it begins and before it
+/// publishes. Rust cannot forcibly interrupt a running blocking closure.
+fn build_off_engine(
+    sink: EventSink,
+    scope: Option<u64>,
+    work: impl FnOnce(&EventSink) + Send + 'static,
+) {
+    tokio::task::spawn_blocking(move || {
+        if sink.is_closed() || !sink.document_epoch().accepts(scope) {
+            return;
+        }
+        let watch = sink.watch_worker("page build deadline", std::time::Duration::from_secs(15));
+        let _work = watch.as_ref().map(|watch| watch.begin());
+        guard_live(&sink, "page build panic", || work(&sink));
+    });
+}
+
+fn publish_build<T>(
+    sink: &EventSink,
+    scope: Option<u64>,
+    tx: &tokio::sync::mpsc::Sender<T>,
+    result: T,
+) {
+    if sink.is_closed() || !sink.document_epoch().accepts(scope) {
+        return;
+    }
+    if matches!(
+        tx.try_send(result),
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_))
+    ) {
+        sink.fault("page build result queue exhausted");
     }
 }
 
@@ -447,8 +490,8 @@ pub async fn run(
     speech.report_marks(Box::new(move |mark| {
         if let Err(tokio::sync::mpsc::error::TrySendError::Full(_)) = marks_tx.try_send(mark) {
             if marks_health.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                tracing::error!("speech progress queue exhausted; releasing keyboard");
                 marks_exit.send(ExitReason::RuntimeFault);
+                tracing::error!("speech progress queue exhausted; releasing keyboard");
             }
         }
     }));
@@ -531,7 +574,7 @@ pub async fn run(
     }
 
     // Never take over the keyboard before a required event source has started.
-    if let Err(error) = event_listener.start(event_tx) {
+    if let Err(error) = event_listener.start(event_tx.clone()) {
         let _ = event_listener.stop();
         return Err(error);
     }
@@ -552,6 +595,7 @@ pub async fn run(
     let engine_cb = Arc::clone(&engine);
 
     let hook_health = healthy.clone();
+    let hook_fault = event_tx.clone();
     let hook_speech = speech_idle.clone();
     let hook_result = hook.start(Box::new(move |event| {
         let _work = key_watch.as_ref().map(|watch| watch.begin());
@@ -580,8 +624,10 @@ pub async fn run(
             }
             let waited = arrived.elapsed();
             let started = std::time::Instant::now();
-            let action = unless_it_panics("key", || eng.handle_key_event(&event))
-                .unwrap_or(KeyAction::PassThrough);
+            let action = guard_live(&hook_fault, "key handling panic", || {
+                eng.handle_key_event(&event)
+            })
+            .unwrap_or(KeyAction::PassThrough);
             OKUR_KEYS.store(
                 okur_keys(&eng.settings.keyboard),
                 std::sync::atomic::Ordering::Relaxed,
@@ -623,17 +669,13 @@ pub async fn run(
     }
 
     let event_health = healthy.clone();
-    let event_exit = exit_tx.clone();
+    let event_fault = event_tx.clone();
     let event_task = {
         let engine_events = Arc::clone(&engine);
         let console_lines = console.then(spawn_console);
         tokio::spawn(async move {
             let build_budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
-            let overload = || {
-                tracing::error!("page build budget exhausted; releasing keyboard");
-                event_health.store(false, std::sync::atomic::Ordering::Release);
-                event_exit.send(ExitReason::RuntimeFault);
-            };
+            let overload = || event_fault.fault("page build budget exhausted");
             let idle = std::time::Duration::from_millis(150);
             // Since when no event but the mouse's has come: the mouse moving, up to 20 times
             // a second, put off the idle work (speech deferred until no event supersedes it,
@@ -665,9 +707,8 @@ pub async fn run(
                 tokio::sync::mpsc::channel::<(u64, Option<u64>, u64, VirtualBuffer, BuildPermit)>(
                     MAX_PAGE_BUILDS,
                 );
-            // Every engine call in this loop runs in `unless_it_panics`: a panic unwinding
-            // out of it would end the task, and Okur would hear no event again, keys still
-            // working (performance review 2026-11-02, live path finding 6).
+            // Every engine call is guarded: a panic releases the keyboard and
+            // ends this session, rather than continuing with inconsistent state.
             while event_health.load(std::sync::atomic::Ordering::Acquire) {
                 let _work = engine_watch.as_ref().map(|watch| watch.begin());
                 let received = tokio::select! {
@@ -675,7 +716,7 @@ pub async fn run(
                     Some(mark) = marks_rx.recv() => {
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
-                        unless_it_panics("speech mark", || eng.speech_reached(mark));
+                        guard_live(&event_fault, "speech mark", || eng.speech_reached(mark));
                         continue;
                     }
                     Some((number, scope, title, buffer, _permit)) = built_rx.recv() => {
@@ -683,7 +724,7 @@ pub async fn run(
                             give_way_to_keys();
                             let mut eng = lock_engine(&engine_events);
                             if !source_document.accepts(scope) { continue; }
-                            unless_it_panics("page refreshed", || {
+                            guard_live(&event_fault, "page refreshed", || {
                                 eng.handle_page_refreshed(&title, buffer);
                             });
                             document_scope = scope;
@@ -697,7 +738,7 @@ pub async fn run(
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
                         if !source_document.accepts(scope) { continue; }
-                        unless_it_panics("page rebuilt", || {
+                        guard_live(&event_fault, "page rebuilt", || {
                             eng.install_page_build(generation, buffer);
                         });
                         continue;
@@ -711,7 +752,7 @@ pub async fn run(
                         give_way_to_keys();
                         let mut eng = lock_engine(&engine_events);
                         if !source_document.accepts(scope) { continue; }
-                        let taken = unless_it_panics("page parts", || match buffer {
+                        let taken = guard_live(&event_fault, "page parts", || match buffer {
                             Some(buffer) => eng.install_page_parts(&base, buffer),
                             None => eng.page_parts_not_found(&base),
                         })
@@ -723,17 +764,17 @@ pub async fn run(
                         // the engine again (performance review P3 step 3); after a few
                         // tries, under it.
                         if attempt >= PARTS_ATTEMPTS {
-                            unless_it_panics("page parts", || {
+                            guard_live(&event_fault, "page parts", || {
                                 eng.handle_accessibility_event(
                                     &AccessibilityEvent::PagePartsLoaded(parts),
                                 )
                             });
                             continue;
                         }
-                        let base = unless_it_panics("page parts", || eng.page_for_parts()).flatten();
+                        let base = guard_live(&event_fault, "page parts", || eng.page_for_parts()).flatten();
                         drop(eng);
                         if let Some(base) = base {
-                            splice_off_engine(base, parts, attempt + 1, (document, scope), _permit, parts_tx.clone());
+                            splice_off_engine(base, parts, attempt + 1, (document, scope), _permit, parts_tx.clone(), event_fault.clone());
                         }
                         continue;
                     }
@@ -770,7 +811,7 @@ pub async fn run(
                         give_way_to_keys();
                         let read = {
                             let eng = lock_engine(&engine_events);
-                            unless_it_panics("page loaded", || {
+                            guard_live(&event_fault, "page loaded", || {
                                 (
                                     eng.is_refresh(title, url.as_deref(), read_again),
                                     eng.reading_marks(),
@@ -786,7 +827,9 @@ pub async fn run(
                         );
                         // Built as the reading choices read it, so the engine need not build
                         // it again.
-                        if unless_it_panics("page marked", || marks.mark(&mut root)).is_none() {
+                        if guard_live(&event_fault, "page marked", || marks.mark(&mut root))
+                            .is_none()
+                        {
                             continue;
                         }
                         if refresh {
@@ -796,7 +839,7 @@ pub async fn run(
                             };
                             let (number, title) = (document, std::mem::take(title));
                             let built = built_tx.clone();
-                            tokio::task::spawn_blocking(move || {
+                            build_off_engine(event_fault.clone(), scope, move |sink| {
                                 let started = std::time::Instant::now();
                                 let buffer = VirtualBuffer::from_aom_owned(root);
                                 tracing::debug!(
@@ -804,14 +847,19 @@ pub async fn run(
                                     ms = started.elapsed().as_millis(),
                                     "page refresh built"
                                 );
-                                let _ = built.try_send((number, scope, title, buffer, permit));
+                                publish_build(
+                                    sink,
+                                    scope,
+                                    &built,
+                                    (number, scope, title, buffer, permit),
+                                );
                             });
                             continue;
                         }
                         let started = std::time::Instant::now();
-                        let Some(buffer) =
-                            unless_it_panics("page built", || VirtualBuffer::from_aom_owned(root))
-                        else {
+                        let Some(buffer) = guard_live(&event_fault, "page built", || {
+                            VirtualBuffer::from_aom_owned(root)
+                        }) else {
                             continue;
                         };
                         tracing::debug!(
@@ -833,7 +881,7 @@ pub async fn run(
                     give_way_to_keys();
                     let base = {
                         let eng = lock_engine(&engine_events);
-                        unless_it_panics("page parts", || eng.page_for_parts()).flatten()
+                        guard_live(&event_fault, "page parts", || eng.page_for_parts()).flatten()
                     };
                     if let Some(base) = base {
                         let Some(permit) = build_permit(&build_budget) else {
@@ -847,6 +895,7 @@ pub async fn run(
                             (document, scope.or(document_scope)),
                             permit,
                             parts_tx.clone(),
+                            event_fault.clone(),
                         );
                         continue;
                     }
@@ -858,16 +907,17 @@ pub async fn run(
                         continue;
                     }
                     let started = std::time::Instant::now();
-                    let spoken =
-                        unless_it_panics(event_kind(event.as_ref()), || match (&event, page) {
+                    let spoken = guard_live(&event_fault, event_kind(event.as_ref()), || {
+                        match (&event, page) {
                             (_, Some((title, buffer))) => {
                                 document_scope = scope;
                                 eng.handle_document_loaded(&title, buffer)
                             }
                             (Some(event), None) => eng.handle_accessibility_event(event),
                             (None, None) => eng.on_idle(),
-                        })
-                        .flatten();
+                        }
+                    })
+                    .flatten();
                     let held = started.elapsed();
                     if held > SLOW_ENGINE {
                         tracing::warn!(
@@ -891,7 +941,7 @@ pub async fn run(
                     // The page is copied first and let go, so that a change meanwhile does
                     // not copy it under the lock.
                     if let Some((generation, page)) =
-                        unless_it_panics("page build", || eng.take_page_build()).flatten()
+                        guard_live(&event_fault, "page build", || eng.take_page_build()).flatten()
                     {
                         let Some(permit) = build_permit(&build_budget) else {
                             overload();
@@ -900,7 +950,7 @@ pub async fn run(
                         let rebuilt = rebuilt_tx.clone();
                         let number = document;
                         let scope = document_scope;
-                        tokio::task::spawn_blocking(move || {
+                        build_off_engine(event_fault.clone(), scope, move |sink| {
                             let started = std::time::Instant::now();
                             let root = okur_core::AomNode::clone(&page);
                             drop(page);
@@ -911,7 +961,12 @@ pub async fn run(
                                 ms = started.elapsed().as_millis(),
                                 "page built after a change"
                             );
-                            let _ = rebuilt.try_send((number, scope, generation, buffer, permit));
+                            publish_build(
+                                sink,
+                                scope,
+                                &rebuilt,
+                                (number, scope, generation, buffer, permit),
+                            );
                         });
                     }
                     spoken
@@ -972,6 +1027,7 @@ pub async fn run(
                 if !hook.is_active() || !event_listener.is_active() || !speech_idle.is_healthy()
                     || event_task.is_finished()
                 {
+                    healthy.store(false, std::sync::atomic::Ordering::Release);
                     tracing::error!("required runtime worker stopped; releasing keyboard");
                     break ExitReason::RuntimeFault;
                 }
@@ -1258,14 +1314,44 @@ mod tests {
         drop(held);
     }
 
-    /// A panic in a key's or an event's handling is caught, and nothing comes of it.
     #[test]
-    fn a_panic_in_handling_is_caught() {
-        let handled = unless_it_panics("test", || -> u32 {
-            std::panic::resume_unwind(Box::new("a bug in a handler"))
+    fn a_panic_in_handling_faults_the_session_and_prevents_further_work() {
+        let faults = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = faults.clone();
+        let (sink, _rx) = EventSink::bounded(4, move || {
+            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        assert_eq!(guard_live(&sink, "fixture", || 3), Some(3));
+        let handled = guard_live(&sink, "fixture", || -> u32 {
+            std::panic::resume_unwind(Box::new("synthetic handler failure"))
         });
         assert_eq!(handled, None);
-        assert_eq!(unless_it_panics("test", || 3), Some(3));
+        assert!(sink.is_closed());
+        assert_eq!(guard_live(&sink, "fixture", || 4), None);
+        assert_eq!(faults.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stale_page_build_results_are_not_published() {
+        let (sink, _rx) = EventSink::bounded(4, || {});
+        let epoch = sink.document_epoch();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let old = epoch.current();
+        let current = epoch.advance();
+        publish_build(&sink, Some(old), &tx, 1);
+        assert!(rx.try_recv().is_err());
+        publish_build(&sink, Some(current), &tx, 2);
+        assert_eq!(rx.try_recv().ok(), Some(2));
+        assert!(!sink.is_closed());
+    }
+
+    #[tokio::test]
+    async fn a_full_build_result_queue_faults() {
+        let (sink, _rx) = EventSink::bounded(4, || {});
+        let (tx, _results) = tokio::sync::mpsc::channel(1);
+        publish_build(&sink, None, &tx, 1);
+        publish_build(&sink, None, &tx, 2);
+        assert!(sink.is_closed());
     }
 
     /// A key takes the engine quickly while the event loop takes it again and again, as it does

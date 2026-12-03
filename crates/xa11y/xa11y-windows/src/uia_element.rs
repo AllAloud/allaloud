@@ -213,7 +213,7 @@ pub fn selected_tree_item(
         }
         let item = selected.GetElement(0).ok()?;
         if item.CurrentControlType().ok()? != UIA_TreeItemControlTypeId
-            || item.CurrentName().ok()?.to_string() != expected
+            || item.CurrentName().ok()? != expected
         {
             return None;
         }

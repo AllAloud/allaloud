@@ -8,19 +8,24 @@ use crate::speech::SpeechFormatter;
 impl ScreenReaderEngine {
     /// Known protected input: do not request, retain or echo its actual text.
     pub(super) fn protected_edit(&self) -> bool {
-        self.last_native_focus
-            .as_ref()
-            .is_some_and(|focus| focus.password)
-            || ((self.forms_mode || self.virtual_cursor_off)
-                && self.app_mode == super::AppMode::VirtualBuffer
-                && self
-                    .last_page_focus
-                    .and_then(|id| self.cursor.buffer.node(id))
-                    .is_some_and(|node| {
-                        node.attributes
-                            .get("password")
-                            .is_some_and(|value| value == "true")
-                    }))
+        if self.app_mode != super::AppMode::VirtualBuffer {
+            return self
+                .last_native_focus
+                .as_ref()
+                .is_some_and(|focus| focus.password);
+        }
+        (self.forms_mode || self.virtual_cursor_off)
+            && self
+                .last_page_focus
+                .is_some_and(|id| self.page_field_protected(id))
+    }
+
+    pub(super) fn page_field_protected(&self, id: usize) -> bool {
+        self.cursor.buffer.node(id).is_some_and(|node| {
+            node.attributes
+                .get("password")
+                .is_some_and(|value| value == "true")
+        })
     }
 
     fn clear_protected_text(&mut self) {

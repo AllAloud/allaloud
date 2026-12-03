@@ -650,7 +650,8 @@ fn start_page_worker(
                     }
                 }));
                 if served.is_err() {
-                    tracing::error!(?request, "a page read panicked; the next goes on");
+                    sender.fault("Windows page capture panic");
+                    return;
                 }
             }
         })

@@ -251,7 +251,7 @@ pub struct Ia2Probe {
 
 #[cfg(target_os = "windows")]
 pub use com::capture::{
-    capture_chromium_document, capture_chromium_object, chromium_caret_text,
+    capture_chromium_document, capture_chromium_object, capture_render_object, chromium_caret_text,
     chromium_document_busy, chromium_focus_runs, chromium_modal_dialog_of, chromium_object_chain,
     chromium_object_location, chromium_scroll_to_object, chromium_text_state,
     has_chromium_document, perform_chromium_action, probe_window, ChromiumTextField, Ia2Action,
@@ -698,14 +698,45 @@ mod com {
             top_level: HWND,
             child_id: i32,
         ) -> Result<Ia2Node, Ia2CaptureError> {
-            let document = chromium_document(top_level)?;
+            capture_object(&chromium_document(top_level)?, child_id)
+        }
+
+        /// Read the object named by an event on its own render HWND. Embedded
+        /// WebView2 render windows need not be immediate children of the host.
+        /// The event's unique ID must resolve in this particular render tree.
+        pub fn capture_render_object(
+            render: HWND,
+            child_id: i32,
+        ) -> Result<Ia2Node, Ia2CaptureError> {
+            if child_id >= 0 {
+                return Err(Ia2CaptureError("not an IA2 object ID".to_owned()));
+            }
+            let node = capture_object(&render_document(render)?, child_id)?;
+            if node.unique_id != Some(child_id) {
+                return Err(Ia2CaptureError(
+                    "render object identity mismatch".to_owned(),
+                ));
+            }
+            Ok(node)
+        }
+
+        fn capture_object(
+            document: &IAccessible,
+            child_id: i32,
+        ) -> Result<Ia2Node, Ia2CaptureError> {
+            Ok(read_node(&child_object(document, child_id)?, 0))
+        }
+
+        fn child_object(
+            document: &IAccessible,
+            child_id: i32,
+        ) -> Result<IAccessible, Ia2CaptureError> {
             let child = VARIANT::from(child_id);
             // SAFETY: MSAA child lookup on a valid IAccessible; Chromium returns an object.
-            let object: IAccessible = unsafe { document.get_accChild(&child) }
+            unsafe { document.get_accChild(&child) }
                 .map_err(|e| err("accChild", e))?
                 .cast()
-                .map_err(|e| err("IAccessible of the object", e))?;
-            Ok(read_node(&object, 0))
+                .map_err(|e| err("IAccessible of the object", e))
         }
 
         /// The name of the modal dialog (`aria-modal`: IA2's modal state on a dialog) around one
@@ -851,17 +882,7 @@ mod com {
 
         /// Whether a top-level window holds a Chromium page: a `Chrome_RenderWidgetHostHWND`.
         pub fn has_chromium_document(top_level: HWND) -> bool {
-            let class: Vec<u16> = "Chrome_RenderWidgetHostHWND\0".encode_utf16().collect();
-            // SAFETY: the class name is NUL-terminated and outlives the call.
-            unsafe {
-                FindWindowExW(
-                    Some(top_level),
-                    None,
-                    PCWSTR(class.as_ptr()),
-                    PCWSTR::null(),
-                )
-            }
-            .is_ok()
+            render_window(top_level).is_some()
         }
 
         /// Performs `action` on the object with IA2 `unique_id` in the document of a Chromium
@@ -1352,15 +1373,19 @@ mod com {
             }
         }
 
-        /// The MSAA client object of a Chromium window's web content.
-        fn chromium_document(top_level: HWND) -> Result<IAccessible, Ia2CaptureError> {
+        /// Find a visible Chromium render descendant. Preserve the direct
+        /// child fast path used by Chrome and Edge, then search visible host
+        /// descendants for embedded WebView2. A bounded walk does not select
+        /// an invisible background WebView when a visible one is available.
+        fn render_window(top_level: HWND) -> Option<HWND> {
+            if top_level.is_invalid() {
+                return None;
+            }
             let class: Vec<u16> = "Chrome_RenderWidgetHostHWND\0".encode_utf16().collect();
-            // Every tab can keep its own render window; the active tab's is the visible one.
             let mut first = None;
-            let mut visible = None;
-            let mut after: Option<HWND> = None;
+            let mut after = None;
             for _ in 0..MAX_RENDER_WINDOWS {
-                // SAFETY: the class name is NUL-terminated and outlives the call.
+                // SAFETY: static class string and read-only HWND enumeration.
                 let Ok(found) = (unsafe {
                     FindWindowExW(
                         Some(top_level),
@@ -1374,14 +1399,58 @@ mod com {
                 first.get_or_insert(found);
                 // SAFETY: plain Win32 query on a window handle.
                 if unsafe { IsWindowVisible(found) }.as_bool() {
-                    visible = Some(found);
-                    break;
+                    return Some(found);
                 }
                 after = Some(found);
             }
-            let render = visible.or(first).ok_or_else(|| {
+            let mut parents = std::collections::VecDeque::from([(top_level, 0usize)]);
+            let mut remaining = MAX_RENDER_WINDOWS;
+            while let Some((parent, depth)) = parents.pop_front() {
+                if remaining == 0 {
+                    break;
+                }
+                if depth != 0 {
+                    // SAFETY: class string lives across this read-only call.
+                    if let Ok(found) = unsafe {
+                        FindWindowExW(Some(parent), None, PCWSTR(class.as_ptr()), PCWSTR::null())
+                    } {
+                        // SAFETY: read-only visibility query.
+                        if unsafe { IsWindowVisible(found) }.as_bool() {
+                            return Some(found);
+                        }
+                    }
+                }
+                if depth >= 8 {
+                    continue;
+                }
+                let mut after = None;
+                while remaining > 0 {
+                    // SAFETY: read-only enumeration of children of the current HWND.
+                    let Ok(child) = (unsafe {
+                        FindWindowExW(Some(parent), after, PCWSTR::null(), PCWSTR::null())
+                    }) else {
+                        break;
+                    };
+                    remaining -= 1;
+                    after = Some(child);
+                    // SAFETY: visibility query on an enumerated HWND.
+                    if unsafe { IsWindowVisible(child) }.as_bool() {
+                        parents.push_back((child, depth + 1));
+                    }
+                }
+            }
+            first
+        }
+
+        /// The MSAA client object of a Chromium window's web content.
+        fn chromium_document(top_level: HWND) -> Result<IAccessible, Ia2CaptureError> {
+            let render = render_window(top_level).ok_or_else(|| {
                 Ia2CaptureError("no Chrome_RenderWidgetHostHWND in the window".to_owned())
             })?;
+            render_document(render)
+        }
+
+        fn render_document(render: HWND) -> Result<IAccessible, Ia2CaptureError> {
             let mut raw = std::ptr::null_mut();
             // SAFETY: requests IAccessible for the client object of a valid window.
             unsafe {

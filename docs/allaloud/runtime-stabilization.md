@@ -319,3 +319,35 @@ TreeView fallback. Retained localized percent speech and the stricter
 focused-child/OBJID_CLIENT checks plus both agents' regression tests.
 The expanded lab fixtures and assertions are retained unchanged. No
 merge into main or either agent's source branch.
+## Fifth batch: parity correction and fault propagation
+
+Integrated stabilization 348ceeb6 with lab 02cce5f8 on independent
+integration/windows-stabilization-348ceeb6-lab-02cce5f8 (8f619a58);
+no changes to main or the lab's own branch. Both native builds, packages,
+speech synthesis, recovery, Electron and TreeView child tests passed in
+47000895965. Slider value speech still fails on both architectures despite
+independent fixture value delivery. Tauri activation speech and several
+ARM64 application, browser and storm checks also fail. The typing-echo
+assertion reads raw character content from debug output; the privacy
+change intentionally replaced it with a content-free character count.
+The lab needs a privacy-compatible synthetic echo observation, not a
+restoration of raw key logging. No assertion has been removed or weakened.
+
+Hermetic CI 47001245553 passed Windows gate and Clippy but failed three
+corpus parity assertions on all platforms, covering steps s12-s20 of
+280-web-forms-arrows-auto-forms. Root cause: removing password TextContext
+also removed the caret context on which Auto Forms Mode relies. New
+protected-page regression verifies vertical exit without text reads,
+retention, echo or caret movement. Native password state is now considered
+only in native mode. Expected corpus and reference artifacts unchanged.
+Full replay must pass again before acceptance.
+
+Runtime now faults rather than continuing after a live engine/provider
+panic; on_overflow notification precedes fault logging. Off-engine page
+builds check document scope before beginning and publishing, are monitored
+by the busy-worker watchdog, and fault on unexpected full result queues.
+This is logical cancellation, not interruption of arbitrary blocking
+native work. Added regressions for fault propagation, rejection of stale
+builds, and full result queues. Full native and portable acceptance remains
+open. A pre-fix local compile caught a missing Duration qualification and
+the correction is included. Do not archive the OpenSpec change yet.
