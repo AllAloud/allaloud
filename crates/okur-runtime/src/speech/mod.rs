@@ -189,12 +189,7 @@ impl TtsManager {
         if let Some(settings) = self.settings.clone() {
             self.apply(&settings.in_context(self.context));
         }
-        if used_alternate {
-            let _ = self.engine.speak(
-                "Speech provider recovered using an alternative voice.",
-                true,
-            );
-        }
+
         true
     }
 
@@ -450,14 +445,36 @@ impl okur_core::speech::SpeechOutput for TtsManager {
     /// the voice; only another synthesizer or voice starts or chooses it, which on SAPI
     /// enumerates its voices and can reload one (responsiveness review, 2026-10-19).
     fn configure(&mut self, voice: &okur_core::settings::VoiceSettings) {
-        if self.settings.as_ref().is_some_and(|old| {
+        let changed_identity = self.settings.as_ref().is_some_and(|old| {
             old.synthesizer != voice.synthesizer
                 || old.voice != voice.voice
-                || old.contexts != voice.contexts
-        }) {
-            self.not_started = None;
+                || okur_core::settings::VoiceContext::ALL
+                    .iter()
+                    .any(|&context| {
+                        old.contexts.get(context).voice != voice.contexts.get(context).voice
+                    })
+        });
+        if changed_identity {
             self.applied = None;
             self.recovery_attempts = 0;
+            if self.not_started.is_some() && voice.synthesizer == self.kind {
+                // The logical kind can still name the provider that failed.
+                // Reopen it only on a real user voice identity change.
+                match self.synthesizers.make(voice.synthesizer) {
+                    Ok(engine)
+                        if engine.name() != "No Speech"
+                            || voice.synthesizer == Synthesizer::NoSpeech =>
+                    {
+                        self.engine = engine;
+                        self.voice_list = None;
+                        self.voice = None;
+                        self.not_started = None;
+                    }
+                    _ => tracing::warn!("requested speech provider is still unavailable"),
+                }
+            } else {
+                self.not_started = None;
+            }
         }
         self.settings = Some(voice.clone());
         self.apply(&voice.in_context(self.context));
