@@ -84,3 +84,6 @@ provider identity and synthetic-only diagnostic data. Terminate only our
 helper on failure and fall back to a trusted system provider. Do not claim
 this process boundary exists yet. A reviewed, user-managed optional SAPI
 provider is the current compatibility path, not a packaged neural backend.
+
+## Canonical implementation boundaries
+The normative detailed interface, budget and migration decisions are in docs/allaloud/architecture/contract-implementation.md, contracts.md, safety-performance.md, work-packages.csv and qualification-protocol.md. Follow the concrete acceptance.md for this change; do not redefine shared ports or duplicate existing runtime implementation.

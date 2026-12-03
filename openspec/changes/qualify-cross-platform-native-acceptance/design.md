@@ -12,3 +12,6 @@ Shared contracts, runtime safety, native foundation, Windows lab, output policy;
 
 ## Risks and rollback
 Physical hardware missing, hosted runner interference, protected surfaces unavailable. Block rather than weaken assertions. Roll back to prior accepted package; keep incumbent reader available. Follow safety-performance.md budgets.
+
+## Canonical implementation boundaries
+The normative detailed interface, budget and migration decisions are in docs/allaloud/architecture/contract-implementation.md, contracts.md, safety-performance.md, work-packages.csv and qualification-protocol.md. Follow the concrete acceptance.md for this change; do not redefine shared ports or duplicate existing runtime implementation.

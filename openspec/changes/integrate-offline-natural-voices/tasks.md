@@ -10,3 +10,9 @@
 - [ ] 2.2 Add accessible discovery, explicit opt-in, preview, voice profile persistence and recovery UX using validated provider/voice IDs. Provider-aware lazy catalog and exact identity implemented; native UI and recovery acceptance pending.
 - [ ] 2.3 Investigate HD on legitimate supported platforms, and a separately licensed local neural provider for Windows/macOS/Linux.
 - [ ] 2.4 Native regression, manual listening/JAWS coexistence, documentation and signoff before merge or default changes.
+
+## Chief implementation and acceptance gate
+- [ ] Confirm stage prerequisites and exclusive ownership in docs/allaloud/architecture/work-packages.csv.
+- [ ] Implement only assigned scope using contract-implementation.md; preserve legacy adapters and corpus.
+- [ ] Run every applicable concrete case and distinct source obligation in acceptance.md; record exact result per provider.
+- [ ] Verify rollback, performance and privacy gates; no unsupported feature counts as pass.

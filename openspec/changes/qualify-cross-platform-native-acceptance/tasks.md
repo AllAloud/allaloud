@@ -14,3 +14,9 @@
 - [ ] 3.1 Publish scope, performance evidence and known limitations.
 - [ ] 3.2 Verify rollback and accessible recovery on supported hardware.
 - [ ] 3.3 Review license and privacy evidence; no protected data retained.
+
+## Chief implementation and acceptance gate
+- [ ] Confirm stage prerequisites and exclusive ownership in docs/allaloud/architecture/work-packages.csv.
+- [ ] Implement only assigned scope using contract-implementation.md; preserve legacy adapters and corpus.
+- [ ] Run every applicable concrete case and distinct source obligation in acceptance.md; record exact result per provider.
+- [ ] Verify rollback, performance and privacy gates; no unsupported feature counts as pass.

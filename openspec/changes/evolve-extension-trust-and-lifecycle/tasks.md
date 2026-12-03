@@ -15,3 +15,9 @@
 ## Chief acceptance additions
 - [ ] Run concrete added scenarios on applicable native providers and portable fixtures; record exact SHA and pass/fail/blocked.
 - [ ] Verify contract compatibility, rollback, performance budgets and safety invariants; do not count unsupported as success.
+
+## Chief implementation and acceptance gate
+- [ ] Confirm stage prerequisites and exclusive ownership in docs/allaloud/architecture/work-packages.csv.
+- [ ] Implement only assigned scope using contract-implementation.md; preserve legacy adapters and corpus.
+- [ ] Run every applicable concrete case and distinct source obligation in acceptance.md; record exact result per provider.
+- [ ] Verify rollback, performance and privacy gates; no unsupported feature counts as pass.
