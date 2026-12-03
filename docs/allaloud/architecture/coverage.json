@@ -1,0 +1,38 @@
+{
+  "source_counts": {
+    "a1": 116,
+    "a2_primary": 98,
+    "a2_supplementary": 117
+  },
+  "authored_acceptance_reference_counts": {
+    "a1": 116,
+    "a2_primary": 196,
+    "a2_supplementary": 117
+  },
+  "authored_acceptance_references_total": 429,
+  "authored_register_sha256_raw_git_blobs": {
+    "docs/allaloud/macos-roadmap/capability-reconciliation.csv": "489d121da9371eb807a94042d135aac96f186c4c028a3f23c4fc58490ac96d0a",
+    "docs/allaloud/b2/capability-traceability.csv": "e356f2a538a6f7b855a2b82cf4fc6165b6aba4d80e0de67d27fd9732a2367dae",
+    "docs/allaloud/b2/supplementary-crosswalk.csv": "ca2b7c81a4075178ea0a2aa3f12d1857fc76b296bd6bf0957ef81c08311743d1"
+  },
+  "canonical_capabilities": 129,
+  "source_crosswalk_rows": 331,
+  "dangling_canonical_refs": 0,
+  "canonical_acceptance_cases": 129,
+  "active_cases_not_run": 113,
+  "deferred_cases": 16,
+  "supplementary_variants": 117,
+  "active_changes": 18,
+  "work_packages": 28,
+  "dependency_graph_acyclic": true,
+  "platform_release_independence": true,
+  "dispositions": {
+    "Extend": 94,
+    "Refactor": 5,
+    "Introduce": 9,
+    "Intentionally defer": 16,
+    "Preserve": 5
+  },
+  "original_private_inventory_verification": "Not performed: authorized original transfer ZIPs not accessible; exact authored B1/B2 register IDs and acceptance references verified, not original scenario text.",
+  "native_runtime_tests_run_in_architecture_assignment": 0
+}

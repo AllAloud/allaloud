@@ -13,4 +13,4 @@ Make high-quality on-device speech a first-class optional capability. Use the ex
 - `speech-output`: Optional offline natural voices and evidence of selected-voice playback.
 
 ## Impact
-Windows speech lab, configuration UX, and follow-up portable voice provider research. No mandatory third-party installation, cloud service, model redistribution, or change of default provider in this phase.
+Windows speech lab, configuration UX, and follow-up portable voice provider research. No mandatory third-party installation, cloud service, model redistribution, or change of general production default provider in this phase. Preserve the owner-approved portable beta natural-first launch and consented, pinned automatic setup when no compatible local voice passes preflight.

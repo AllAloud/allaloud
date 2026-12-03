@@ -1,3 +1,4 @@
+<!-- Implementation branch records its own completed items. This architecture copy does not certify acceptance; see baseline.md and source-audit.md. -->
 ## 1. Investigation and implementation
 - [x] 1.1 Retrieve both existing diagnostics; establish focus/mode/foreground traces and fixture readiness
 - [x] 1.2 Split same-SHA native build artifacts and replay/live/speech/shutdown; make portable tests mandatory; review injection and layer gates
@@ -17,3 +18,9 @@
 - [ ] 3.6 Verify exact-cache reuse and native Electron/Tauri fixture builds on both architectures; document real compatibility limitations.
 - [ ] 3.7 Coordinate the shared monotonic trace schema with runtime agent; qualify actual interruption/audio onset only where supported.
 - [ ] 3.8 Finalize coverage matrix and manual signoff; archive only after required acceptance.
+
+## Chief implementation and acceptance gate
+- [ ] Confirm stage prerequisites and exclusive ownership in docs/allaloud/architecture/work-packages.csv.
+- [ ] Implement only assigned scope using contract-implementation.md; preserve legacy adapters and corpus.
+- [ ] Run every applicable concrete case and distinct source obligation in acceptance.md; record exact result per provider.
+- [ ] Verify rollback, performance and privacy gates; no unsupported feature counts as pass.

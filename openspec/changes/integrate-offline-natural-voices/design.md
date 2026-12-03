@@ -130,3 +130,6 @@ and idempotence, separately from ordinary no-install package smoke.
 Real model acquisition, offline playback and cancellation reliability
 remain acceptance items. The user's Windows installation may require
 administrator approval or Store interaction; do not circumvent those.
+
+## Canonical implementation boundaries
+The normative detailed interface, budget and migration decisions are in docs/allaloud/architecture/contract-implementation.md, contracts.md, safety-performance.md, work-packages.csv and qualification-protocol.md. Follow the concrete acceptance.md for this change; do not redefine shared ports or duplicate existing runtime implementation.

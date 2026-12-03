@@ -42,3 +42,10 @@ Automation SHALL use disposable GitHub-hosted Windows runners only. Desktop clea
 #### Scenario: A licensed application or physical audio is unavailable
 - **WHEN** a hosted runner cannot provide the capability
 - **THEN** the limitation and separate authorized local acceptance procedure are documented.
+
+### Requirement: Exact native evidence and artifact lineage
+The lab SHALL select exact run-attempt artifacts by ID and compiled SHA, verify native architecture and independently report failed, blocked, not reached and passed cases.
+
+#### Scenario: Exact native evidence and artifact lineage fixture
+- **WHEN** An ARM64 run attempt fails guarded key injection, the next attempt passes, and both attempts have same artifact names; a stock voice has callbacks but no audio endpoint.
+- **THEN** Only selected attempt artifacts enter coverage, PE architecture and hashes verified; prior failure retained; endpoint unavailable is blocked acoustic evidence, never reported as audible pass.

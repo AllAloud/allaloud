@@ -14,3 +14,14 @@ The reader SHALL permit explicitly selected, compatible installed natural speech
 #### Scenario: Offline acceptance
 - **WHEN** a candidate is claimed to support offline speech
 - **THEN** an isolated native test demonstrates attributable speech with network unavailable and records architecture, voice identity, latency and interruption evidence.
+
+### Requirement: Consented portable beta natural voice provisioning
+The portable beta SHALL prefer a preflight-qualified installed local natural voice and MAY automatically initiate the approved pinned, integrity-verified setup when no compatible local voice works, respecting installation and elevation consent, conventional fallback, and safe-start bypass. No proprietary models or unlicensed binaries SHALL be redistributed.
+
+#### Scenario: Installed local voice already qualifies
+- **WHEN** a compatible installed natural voice passes the local preflight
+- **THEN** the launcher selects it without unnecessary acquisition.
+
+#### Scenario: Setup is unavailable or declined
+- **WHEN** setup fails, times out, or required consent is declined
+- **THEN** conventional speech remains available and no cloud voice is silently selected.
