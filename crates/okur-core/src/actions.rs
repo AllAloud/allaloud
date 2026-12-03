@@ -164,6 +164,21 @@ pub trait ApplicationActions: Send {
         false
     }
 
+    /// Live adapters that can associate a text result with its request.
+    /// Replay and older adapters preserve the untagged event contract.
+    fn correlates_text_reads(&self) -> bool {
+        false
+    }
+
+    fn read_at_caret_tagged(
+        &self,
+        before: Option<&crate::event::TextContext>,
+        in_page: bool,
+        _request: u64,
+    ) -> bool {
+        self.read_at_caret(before, in_page)
+    }
+
     /// Moves the caret of the focused document to the start of the cell at `row` and
     /// `column` (from 1) of the table holding it (JAWS's table keys in Word), then reads the
     /// field as [`Self::read_at_caret`] does, compared with `before`. Returns false when

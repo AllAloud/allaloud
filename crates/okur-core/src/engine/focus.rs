@@ -198,6 +198,15 @@ impl ScreenReaderEngine {
                 && self
                     .page_node_for(focus)
                     .is_some_and(|id| self.page_field_protected(id)));
+        if focus.in_document && focus.role != Role::MenuItem {
+            self.page_focus_protected = is_protected;
+        }
+        if is_protected {
+            self.pending_text_read = None;
+            self.pending_edit = None;
+            self.last_typed = None;
+            self.phonetic_due = None;
+        }
         let protected = is_protected.then(|| {
             let mut focus = focus.clone();
             focus.password = true;
@@ -264,6 +273,7 @@ impl ScreenReaderEngine {
             self.last_text = focus.text.clone();
             self.okur_place = None;
             self.pending_edit = None;
+            self.pending_text_read = None;
             self.typed_word.clear();
         }
         if focus.role == Role::MenuItem {
@@ -278,6 +288,7 @@ impl ScreenReaderEngine {
                 self.cursor.forms_mode_active = true;
                 self.page_focus_is_field = false;
                 self.pending_edit = None;
+                self.pending_text_read = None;
             }
             let name = focus.name.as_deref().unwrap_or_default();
             // Without Auto Forms Mode a page's menu stays the virtual cursor's: it goes to the

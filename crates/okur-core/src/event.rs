@@ -1416,6 +1416,12 @@ pub enum AccessibilityEvent {
     /// The focused text field's text, caret or selection, read after a key moved or edited
     /// it, or reported by the application.
     TextContext(TextContext),
+    /// Completion of one explicit live edit read, including an unavailable
+    /// or cancelled read. Untagged recorded events retain their semantics.
+    TextReadResult {
+        request: u64,
+        context: Option<TextContext>,
+    },
     /// The focused text field's text and caret read with no key asking (its focus come, its
     /// text changed as it is typed in): kept as the field's, never taken as a key's answer,
     /// which a read just after a key would have been (the code review of 2026-11-09, sixth

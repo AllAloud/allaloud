@@ -479,6 +479,36 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
     let insert = modifiers.insert || modifiers.caps_lock || modifiers.scroll_lock;
 
     let key = translate_vk_code(vk_code, kbd.scanCode, kbd.flags.0 & LLKHF_EXTENDED != 0);
+    // A native password field may receive input before its asynchronous focus
+    // announcement reaches the engine. Do not translate or echo its text.
+    // Explicit reader chords and focus/navigation between controls remain available.
+    if !insert
+        && !win
+        && (!alt || ctrl)
+        && !matches!(
+            key,
+            Key::Tab
+                | Key::Enter
+                | Key::Escape
+                | Key::F(_)
+                | Key::Control
+                | Key::Alt
+                | Key::Shift
+                | Key::Windows
+                | Key::Insert
+                | Key::CapsLock
+                | Key::ScrollLock
+        )
+        && crate::text_context::native_password_focus()
+    {
+        if let Ok(mut guard) = CONSUMED_KEYS.try_lock() {
+            if let Some(keys) = guard.as_mut() {
+                keys.remove(&vk_code);
+                CONSUMED_MODIFIERS.store(modifiers_in(keys), Ordering::Relaxed);
+            }
+        }
+        return CallNextHookEx(None, ncode, wparam, lparam);
+    }
     let mut event = KeyEvent::new(key, modifiers, is_down);
     event.time_ms = u64::from(kbd.time);
     // The key as it came, to press it again as typed (a key held for one of Okur's dialogs).

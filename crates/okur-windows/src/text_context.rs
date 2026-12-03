@@ -44,6 +44,32 @@ pub use reader::{
 
 pub(crate) use xa11y_windows::uia_element::focused_is_password as focus_is_password;
 
+/// Hook-safe, provider-free protection check for native password edits.
+/// Unlike an accessibility event, this observes the OS focus at key time.
+pub(crate) fn native_password_focus() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowLongW, GWL_STYLE};
+    let hwnd = crate::event_capture::keyboard_focus_window();
+    if hwnd.is_invalid() {
+        return false;
+    }
+    // SAFETY: local window style/class queries and bounded initialized buffer.
+    unsafe {
+        if GetWindowLongW(hwnd, GWL_STYLE) & 0x20 == 0 {
+            return false;
+        }
+        let mut class = [0u16; 128];
+        let len = usize::try_from(GetClassNameW(hwnd, &mut class)).unwrap_or(0);
+        class.get(..len).is_some_and(|name| {
+            name.windows(4).any(|part| {
+                part.iter()
+                    .copied()
+                    .zip([69u16, 68, 73, 84])
+                    .all(|(actual, expected)| actual == expected || actual == expected + 32)
+            })
+        })
+    }
+}
+
 mod reader {
     use super::{focus_is_password, utf16_to_chars, MAX_TEXT_CHARS};
     use okur_core::TextContext;

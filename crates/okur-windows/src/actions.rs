@@ -175,7 +175,7 @@ mod windows_actions {
         UiaObject(Vec<i32>, Ia2Action),
         /// The field's text once the application has acted on a key, compared with the
         /// field as the engine last knew it.
-        Text(Option<Box<TextContext>>, bool),
+        Text(Option<Box<TextContext>>, bool, Option<u64>),
         /// The focused text as it is now, answered even when there is none.
         TextNow,
         /// The caret to a cell of the focused document's table (row, column, from 1), then
@@ -667,37 +667,40 @@ mod windows_actions {
                                     tracing::warn!("{action:?} on UIA object {id:?} failed: {e}");
                                 }
                             }
-                            Request::Text(before, in_page) => {
-                                let (Some(uia), Some(events)) = (uia.as_ref(), events.as_ref())
-                                else {
-                                    tracing::warn!(
-                                        "text read impossible: no UIA client or channel"
-                                    );
+                            Request::Text(before, in_page, request) => {
+                                let Some(events) = events else {
                                     return;
                                 };
-                                if text_origin.is_some_and(|origin| !origin.current(events)) {
-                                    tracing::debug!("stale text request discarded");
-                                    return;
-                                }
                                 let started = Instant::now();
-                                let context = read_after_key(uia, before.map(|b| *b), in_page);
-                                // Offsets, not the text: a document's whole text on every key
-                                // made the debug log huge.
+                                let current =
+                                    || text_origin.is_none_or(|origin| origin.current(events));
+                                let context = if current() {
+                                    uia.as_ref().and_then(|uia| {
+                                        read_after_key(uia, before.map(|b| *b), in_page)
+                                    })
+                                } else {
+                                    None
+                                };
+                                let context = context.filter(|_| current());
                                 tracing::debug!(
+                                    request,
                                     chars = context.as_ref().map(|c| c.text.chars().count()),
                                     caret = context.as_ref().map(|c| c.caret),
-                                    selection = ?context.as_ref().and_then(|c| c.selection),
                                     ms = started.elapsed().as_millis(),
                                     "text context read"
                                 );
-                                if let Some(context) = context {
-                                    if text_origin.is_some_and(|origin| !origin.current(events)) {
-                                        tracing::debug!("stale text result discarded");
-                                        return;
-                                    }
+                                // A cancelled tagged request also completes its own token,
+                                // never a later key. Old epochs are discarded by ingress.
+                                let scope = text_origin.map(|origin| origin.epoch);
+                                if let Some(request) = request {
+                                    let _ = events.send_scoped(
+                                        AccessibilityEvent::TextReadResult { request, context },
+                                        scope,
+                                    );
+                                } else if let Some(context) = context {
                                     let _ = events.send_scoped(
                                         AccessibilityEvent::TextContext(context),
-                                        text_origin.map(|origin| origin.epoch),
+                                        scope,
                                     );
                                 }
                             }
@@ -1686,8 +1689,25 @@ mod windows_actions {
             self.act(node, Ia2Action::DefaultAction)
         }
 
+        fn correlates_text_reads(&self) -> bool {
+            true
+        }
+
+        fn read_at_caret_tagged(
+            &self,
+            before: Option<&TextContext>,
+            in_page: bool,
+            request: u64,
+        ) -> bool {
+            self.send(Request::Text(
+                before.cloned().map(Box::new),
+                in_page,
+                Some(request),
+            ))
+        }
+
         fn read_at_caret(&self, before: Option<&TextContext>, in_page: bool) -> bool {
-            self.send(Request::Text(before.cloned().map(Box::new), in_page))
+            self.send(Request::Text(before.cloned().map(Box::new), in_page, None))
         }
 
         fn read_text(&self) -> bool {

@@ -558,3 +558,42 @@ contract still must supply a valid allocated descriptor.
 Formatting and strict OpenSpec validation pass at e5236e5d. Fresh
 native validation and strict CI are needed; no archive, release claim
 or merge to main. No reference data changed.
+
+## Ninth batch: completed soak and correlated edit reads
+
+CI 47006528845 at d54f7c4b completed all six jobs successfully.
+The controlled synthetic ingress test ran 1,800.0076 s, 84,716 rounds;
+1,355,456 critical focus events preserved in exact order, 18,976,384
+mouse moves delivered and 8,132,736 deliberately shed. Each round also
+rejects a stale page event and delivers the current one. Peak depth
+242/256, zero faults, histogram upper p50/p95/p99 127/127/127 us.
+Time -v reports maximum resident set 52,956 KiB for the test command.
+This is synthetic ingress, not native desktop/audio endurance or a
+continuously sampled reader memory profile.
+
+CI 47008464615 at combined 59ca46ec passed seven jobs; the optional
+soak was skipped because the earlier run covered it. Native run
+47008468646 passed 36/38: both performance suites and all other native
+suites passed except x64 Advanced controls and aggregate acceptance.
+The failure is real: a delayed Home read at caret 0 was handled after
+the next Right key's pending command was set, announcing X, and the
+correct subsequent caret-1 read had no pending command to announce q.
+Word and selection tests were consequently not reached in that group.
+Latest performance artifacts (30/30 each, zero observed duplicates):
+x64 fixture focus to speech log p50/p95/p99 27/40/45 ms, ARM64
+58/73/83 ms; sampled peak working sets 28,893,184 and 38,223,872 bytes.
+These are not audible latencies or controlled before/after speedups.
+
+acd95212 introduces request identities for Windows live edit reads.
+Only the latest matching completion can finish its pending command.
+Older completions and unsolicited text during a pending tagged read
+cannot consume the newer key. Focus and source-epoch changes cancel
+outstanding tokens. Untagged replay semantics stay unchanged.
+Regression tests model delayed Home versus Right and focus transitions.
+Latest-key-wins coalescing remains intentional; this does not promise
+a separate snapshot or utterance for each rapid key. Additional native
+protected-input checks and live page protection state reduce exposure
+during delayed focus transitions; same-HWND web transitions and actual
+audio remain to be tested. CI 47058391269 started. The proposed additional
+synthetic privacy fixture could not be installed through the execution
+interface; no new live privacy test result is claimed.
