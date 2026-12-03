@@ -249,12 +249,8 @@ mod tests {
         let calls = Cell::new(0);
         let dispatch = |code, flags| {
             calls.set(calls.get() + 1);
-            code == 48
-                && flags
-                    == (CGEventFlags::MaskShift
-                        | CGEventFlags::MaskControl
-                        | CGEventFlags::MaskCommand)
-                        .bits()
+            crate::commands::Command::from_native(code, flags)
+                == Some(crate::commands::Command::Focus)
         };
         let state = State {
             active: &active,
@@ -263,49 +259,56 @@ mod tests {
             disabled: Cell::new(false),
             policy: RefCell::new(TapPolicy::default()),
         };
-        let event = CGEvent::new(None).expect("synthetic unposted CGEvent");
-        CGEvent::set_integer_value_field(Some(&event), CGEventField::KeyboardEventKeycode, 48);
-        CGEvent::set_flags(
-            Some(&event),
-            CGEventFlags::MaskShift | CGEventFlags::MaskControl | CGEventFlags::MaskCommand,
+        // Generic CGEventCreate does not promise keyboard-specific fields.
+        // Use actual keyboard events, never post them into the desktop.
+        let down = CGEvent::new_keyboard_event(None, 48, true).expect("synthetic key down");
+        let up = CGEvent::new_keyboard_event(None, 48, false).expect("synthetic key up");
+        let flags = CGEventFlags::MaskShift | CGEventFlags::MaskControl | CGEventFlags::MaskCommand;
+        CGEvent::set_flags(Some(&down), flags);
+        CGEvent::set_integer_value_field(Some(&down), CGEventField::KeyboardEventAutorepeat, 0);
+        assert_eq!(
+            CGEvent::integer_value_field(Some(&down), CGEventField::KeyboardEventKeycode),
+            48
+        );
+        assert_eq!(
+            CGEvent::integer_value_field(Some(&up), CGEventField::KeyboardEventKeycode),
+            48
+        );
+        assert_eq!(
+            CGEvent::integer_value_field(Some(&down), CGEventField::KeyboardEventAutorepeat),
+            0
+        );
+        assert_eq!(
+            crate::commands::Command::from_native(48, CGEvent::flags(Some(&down)).bits()),
+            Some(crate::commands::Command::Focus)
         );
         assert!(handle_event(
             &state,
             CGEventType::KeyDown,
-            Some(&event),
+            Some(&down),
             false
         ));
-        assert!(handle_event(
-            &state,
-            CGEventType::KeyUp,
-            Some(&event),
-            false
-        ));
+        assert!(handle_event(&state, CGEventType::KeyUp, Some(&up), false));
         assert_eq!(calls.get(), 1);
         assert!(handle_event(
             &state,
             CGEventType::KeyDown,
-            Some(&event),
+            Some(&down),
             false
         ));
         assert!(!handle_event(
             &state,
             CGEventType::KeyDown,
-            Some(&event),
+            Some(&down),
             true
         ));
-        assert!(!handle_event(
-            &state,
-            CGEventType::KeyUp,
-            Some(&event),
-            false
-        ));
+        assert!(!handle_event(&state, CGEventType::KeyUp, Some(&up), false));
         assert_eq!(calls.get(), 2);
-        CGEvent::set_integer_value_field(Some(&event), CGEventField::KeyboardEventKeycode, 2);
+        let ordinary = CGEvent::new_keyboard_event(None, 2, true).expect("synthetic ordinary key");
         assert!(!handle_event(
             &state,
             CGEventType::KeyDown,
-            Some(&event),
+            Some(&ordinary),
             false
         ));
         assert_eq!(calls.get(), 2);
