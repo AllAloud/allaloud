@@ -620,3 +620,26 @@ calls themselves are not guaranteed preemptible. CI 47060913306
 dispatched; native audio/driver acceptance remains pending.
 See voice-roadmap.md for current interchangeable speech backends,
 existing CLI voice selection and separate higher-quality voice options.
+
+## Eleventh batch: same-window final focus recovery
+
+Native 47061114253 (2c8a0556) passed 36/38, including speech,
+both advanced-control suites and paced performance. ARM64 Storm
+delivered all 200 independent fixture transitions in exact order,
+but the speech log retained Beta when the fixture ended on Alpha.
+The event capture then logged an unusable final focus chain and
+subsequent deduplicated reads. The explicit Insert+Tab also spoke
+Beta, so this is a reader recovery defect, not a relaxed timing gate.
+91d8f94c extends the existing bounded recovery budget to a foreground
+and keyboard-focus HWND pair, rearms on incomplete final captures,
+and clears the stale dedup entry. It adds regression coverage for
+same-window transitions, return to an already confirmed HWND,
+and bounded exhaustion. New strict/native verification is required.
+
+The natural-voices branch is being qualified separately, then merged
+with this change into a disposable combined integration branch.
+Native 47063646531 at eefe628a confirmed selected SAPI PCM rendering
+on x64 and ARM64 with Microsoft David. Both emitted 176856 PCM bytes
+(24 kHz mono) and identical SHA256, and rejected unknown IDs.
+Render elapsed time 86 ms x64 / 108 ms ARM64 (not audible latency).
+No Narrator natural voices were installed on these runners.
