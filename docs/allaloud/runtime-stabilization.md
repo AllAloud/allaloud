@@ -308,3 +308,14 @@ Local portable checkpoint before final native/privacy/title refinements:
 Subsequent refinements require fresh CI. Formatting, strict OpenSpec and
 catalog checks pass. Reference data and expected replay output remain
 unchanged. Keep the OpenSpec acceptance tasks open.
+
+
+### Combined lab validation branch
+
+Integration branch `integration/windows-stabilization-348ceeb6-lab-02cce5f8`
+combines stabilization 348ceeb6 with laboratory 02cce5f8. The only
+implementation conflicts were native slider speech and the WinForms
+TreeView fallback. Retained localized percent speech and the stricter
+focused-child/OBJID_CLIENT checks plus both agents' regression tests.
+The expanded lab fixtures and assertions are retained unchanged. No
+merge into main or either agent's source branch.

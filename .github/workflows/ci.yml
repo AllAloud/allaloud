@@ -6,7 +6,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "openspec/establish-windows-validation-lab"]
   pull_request:
   workflow_dispatch:
 
@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -32,18 +32,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Rust (the version rust-toolchain.toml pins)
         run: rustup toolchain install
       - name: Formatting
         run: cargo fmt --all --check
       - name: Reference data and engine code in separate commits
         shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
-          before='${{ github.event.before }}'
-          if [ '${{ github.event_name }}' = 'pull_request' ]; then
-            range='origin/${{ github.base_ref }}..HEAD'
+          before="$BEFORE_SHA"
+          if [ "$EVENT_NAME" = 'pull_request' ]; then
+            range="origin/$BASE_REF..HEAD"
           elif [ -n "$before" ] && [ "$before" != '0000000000000000000000000000000000000000' ]; then
-            range="$before..${{ github.sha }}"
+            range="$before..$HEAD_SHA"
           else
             echo 'No pushed range to check.'
             exit 0
@@ -56,12 +62,21 @@ jobs:
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Rust (the version rust-toolchain.toml pins)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: No unwrap, expect or panicking macros
         shell: pwsh
         run: ./.agents/scripts/check-sources.ps1
+      - name: Crate layers and structure ratchets
+        shell: pwsh
+        run: |
+          & ./.agents/scripts/check-crate-layers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-structure.ps1
+          exit $LASTEXITCODE
       - name: Clippy (warnings, indexing and string slicing denied)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
       - name: Tests (hermetic; parity replay, corpus manifest and baselines included)
@@ -74,13 +89,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-24.04]
-    # The engine and the accessibility types must build and pass everywhere. The macOS and
-    # Linux ports themselves are not built here yet; until they are, this job reports
-    # without failing the workflow.
-    continue-on-error: true
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Rust (the version rust-toolchain.toml pins)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -95,6 +108,21 @@ jobs:
           "Testing: $($crates -join ', ')"
           cargo test @packages
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  native-platform-check:
+    name: ${{ matrix.os }} (experimental native workspace)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
       - name: Install Linux native UI and input build dependencies
         if: runner.os == 'Linux'
         shell: bash

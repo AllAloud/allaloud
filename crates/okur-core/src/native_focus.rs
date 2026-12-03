@@ -1793,6 +1793,27 @@ mod tests {
     use super::*;
     use crate::aom::NodeStates;
 
+    #[test]
+    fn native_slider_speaks_only_a_changed_known_value() {
+        let mut before = FocusEvent::new(Role::Slider).with_name("Volume");
+        before.value = Some("0".to_owned());
+        let mut after = before.clone();
+        after.value = Some("1".to_owned());
+        assert_eq!(
+            change_speech(&before, &after).map(|speech| speech.render_all()),
+            Some("1".to_owned())
+        );
+        assert!(change_speech(&after, &after).is_none());
+        before.value = Some("1".to_owned());
+        after.value = Some("2".to_owned());
+        assert_eq!(
+            change_speech(&before, &after).map(|speech| speech.render_all()),
+            Some("2".to_owned())
+        );
+        after.value = None;
+        assert!(change_speech(&before, &after).is_none());
+    }
+
     /// A menu mode that showed nothing ends silently: a system menu started and ended at once,
     /// as Alt+N with Next disabled gives in a wizard [obs, 708/s25]. Once an item was said,
     /// leaving is said.

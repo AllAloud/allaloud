@@ -2444,3 +2444,54 @@ fn a_balloon_tip_is_said_by_its_msaa_name_and_a_plain_tool_tip_is_not() {
     });
     assert_eq!(converter.convert(&shown), Vec::new());
 }
+
+#[test]
+fn winforms_tree_msaa_child_overrides_container_only_with_evidence() {
+    let mut event = focus_event(Vec::new());
+    event.hwnd = 10;
+    event.id_object = OBJID_CLIENT;
+    event.id_child = 2;
+    event.window_class = Some("WindowsForms10.SysTreeView32.app.0.fixture".into());
+    event.focus_chain = vec![
+        node(UIA_WINDOW, "Fixture", false),
+        node(UIA_TREE, "Planet tree", true),
+    ];
+    event.object = Some(TraceObject {
+        role: Some(0x24),
+        name: Some("Titan child".into()),
+        value: None,
+        states: 0x6,
+        shortcut: None,
+        location: None,
+    });
+    let focus = focus_event_from_trace(&event);
+    assert_eq!(
+        focus.as_ref().map(|f| &f.role),
+        Some(&okur_core::Role::TreeItem)
+    );
+    assert_eq!(
+        focus.as_ref().and_then(|f| f.name.as_deref()),
+        Some("Titan child")
+    );
+    assert_eq!(
+        focus.as_ref().and_then(|f| f.container_name.as_deref()),
+        Some("Planet tree")
+    );
+    assert_eq!(focus.as_ref().and_then(|f| f.states.selected), Some(true));
+    assert_eq!(focus.as_ref().and_then(|f| f.item_index), None);
+    assert_eq!(focus.as_ref().and_then(|f| f.tree_level), None);
+
+    event.id_child = 0;
+    assert_eq!(
+        focus_event_from_trace(&event).map(|focus| focus.role),
+        Some(okur_core::Role::Tree)
+    );
+    event.id_child = 2;
+    if let Some(object) = event.object.as_mut() {
+        object.role = Some(0x2b);
+    }
+    assert_eq!(
+        focus_event_from_trace(&event).map(|focus| focus.role),
+        Some(okur_core::Role::Tree)
+    );
+}

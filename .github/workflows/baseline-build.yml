@@ -2,9 +2,12 @@ name: Experimental Windows builds and live accessibility
 
 on:
   push:
-    branches: [main]
+    branches: [main, "openspec/establish-windows-validation-lab"]
     paths:
       - 'crates/**'
+      - 'openspec/changes/establish-windows-validation-lab/**'
+      - '.github/workflows/ci.yml'
+      - '.agents/scripts/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -13,6 +16,9 @@ on:
   pull_request:
     paths:
       - 'crates/**'
+      - 'openspec/changes/establish-windows-validation-lab/**'
+      - '.github/workflows/ci.yml'
+      - '.agents/scripts/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -25,7 +31,7 @@ permissions:
 
 concurrency:
   group: baseline-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 env:
   CARGO_INCREMENTAL: 0
@@ -35,10 +41,10 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  windows:
-    name: Windows ${{ matrix.arch }} build, test and live checks
+  build:
+    name: Native compilation (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -67,44 +73,567 @@ jobs:
           rustc "+$toolchain" -vV
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
-      - name: Build native screen reader and lab
-        shell: pwsh
-        run: cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked --release --bin okur --bin okur-ui --bin okur-lab
-      - name: Verify executable architecture and package portable test build
+      - name: Native build input fingerprint
+        id: inputs
         shell: pwsh
         run: |
-          ./tests/windows/package.ps1 -Machine ${{ matrix.machine }} -Architecture ${{ matrix.arch }}
+          . ./tests/windows/build-inputs.ps1
+          $fingerprint = Get-NativeBuildInputs
+          "fingerprint=$fingerprint" >> $env:GITHUB_OUTPUT
+          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Restore identical native release outputs
+        id: native-cache
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/release/okur.exe
+            target/release/okur-ui.exe
+            target/release/okur-lab.exe
+            target/release/native-build.json
+          key: native-v2-${{ matrix.target }}-${{ steps.inputs.outputs.image }}-${{ steps.inputs.outputs.fingerprint }}
+      - name: Build native binaries
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked --release --bin okur --bin okur-ui --bin okur-lab
+      - name: Verify and seal native binaries
+        shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.native-cache.outputs.cache-hit }}
+        run: |
+          $mode = if ($env:CACHE_HIT -eq 'true') { 'Reseal' } else { 'Create' }
+          ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode $mode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-binaries-${{ matrix.arch }}
+          path: |
+            target/release/okur.exe
+            target/release/okur-ui.exe
+            target/release/okur-lab.exe
+            target/release/native-build.json
+          if-no-files-found: error
+          retention-days: 14
+  tests:
+    name: Native workspace tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native Rust toolchain
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          rustc "+$toolchain" -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
+      - run: cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked --workspace
+  replay:
+    name: Recorded parity (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-binaries-${{ matrix.arch }}
+          path: target/release
+      - name: Verify same-commit native binaries
+        id: verify
+        shell: pwsh
+        run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - name: Recorded parity
+        run: |
+          New-Item -ItemType Directory -Force diagnostics | Out-Null
+          & target/release/okur-lab.exe parity 2>&1 | Tee-Object diagnostics/parity.txt
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parity-${{ matrix.arch }}
+          path: diagnostics/
+          if-no-files-found: error
+          retention-days: 14
+  desktop:
+    name: Live native desktop (${{ matrix.arch }}, ${{ matrix.group }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            group: controls
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            group: applications
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            group: reader
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            group: recovery
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            group: controls
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            group: applications
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            group: reader
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            group: recovery
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-binaries-${{ matrix.arch }}
+          path: target/release
+      - name: Verify same-commit native binaries
+        id: verify
+        shell: pwsh
+        run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - name: Desktop live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
+        run: ./tests/windows/live-smoke.ps1 -Suite Desktop
+      - name: Advanced live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
+        run: ./tests/windows/live-smoke.ps1 -Suite Advanced
+      - name: Notification live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
+        run: ./tests/windows/live-smoke.ps1 -Suite Notification
+      - name: Notepad live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'applications'
+        run: ./tests/windows/live-smoke.ps1 -Suite Notepad
+      - name: Explorer live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'applications'
+        run: ./tests/windows/live-smoke.ps1 -Suite Explorer
+      - name: Settings live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'applications'
+        run: ./tests/windows/live-smoke.ps1 -Suite Settings
+      - name: Profiles live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'reader'
+        run: ./tests/windows/live-smoke.ps1 -Suite Profiles
+      - name: OwnUi live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'reader'
+        run: ./tests/windows/live-smoke.ps1 -Suite OwnUi
+      - name: Recovery live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'recovery'
+        run: ./tests/windows/live-smoke.ps1 -Suite Recovery
+      - name: Switch live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'recovery'
+        run: ./tests/windows/live-smoke.ps1 -Suite Switch
+      - name: Crash live acceptance
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'recovery'
+        run: ./tests/windows/live-smoke.ps1 -Suite Crash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-${{ matrix.arch }}-${{ matrix.group }}
+          path: diagnostics/
+          if-no-files-found: error
+          retention-days: 14
+  browser:
+    name: Live browser (${{ matrix.arch }}, ${{ matrix.suite }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: Chrome
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: Edge
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: ChromeModes
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: EdgeModes
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: ChromeLandmarks
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+            suite: EdgeLandmarks
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: Chrome
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: Edge
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: ChromeModes
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: EdgeModes
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: ChromeLandmarks
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+            suite: EdgeLandmarks
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-binaries-${{ matrix.arch }}
+          path: target/release
+      - name: Verify same-commit native binaries
+        id: verify
+        shell: pwsh
+        run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - name: Synthetic browser interaction
+        run: ./tests/windows/live-smoke.ps1 -Suite ${{ matrix.suite }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-${{ matrix.arch }}-${{ matrix.suite }}
+          path: diagnostics/
+          if-no-files-found: error
+          retention-days: 14
+  speech:
+    name: Native speech synthesis (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-binaries-${{ matrix.arch }}
+          path: target/release
+      - name: Verify same-commit native binaries
+        id: verify
+        shell: pwsh
+        run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - run: ./tests/windows/speech-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speech-${{ matrix.arch }}
+          path: diagnostics/
+          if-no-files-found: error
+          retention-days: 14
+  performance:
+    name: Performance laboratory (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-binaries-${{ matrix.arch }}
+          path: target/release
+      - name: Verify same-commit native binaries
+        id: verify
+        shell: pwsh
+        run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - run: python -m unittest discover -s tests/windows -p test_performance_report.py
+      - run: ./tests/windows/live-smoke.ps1 -Suite Performance
+      - name: Rapid focus workload and recovery
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Storm
+      - name: Large document navigation
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite LargeDocument
+      - name: Aggregate independent workloads
+        if: always() && !cancelled()
+        run: python tests/windows/workload_report.py diagnostics diagnostics/workloads.json
+      - name: Aggregate timing measurements
+        if: always() && !cancelled()
+        run: python tests/windows/performance_report.py diagnostics/Performance/live-results.json diagnostics/performance.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-${{ matrix.arch }}
+          path: diagnostics/
+          if-no-files-found: error
+          retention-days: 14
+  package:
+    name: Portable package (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-binaries-${{ matrix.arch }}
+          path: target/release
+      - name: Verify same-commit native binaries
+        id: verify
+        shell: pwsh
+        run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - run: ./tests/windows/package.ps1 -Machine ${{ matrix.machine }} -Architecture ${{ matrix.arch }}
+      - run: ./tests/windows/package-smoke.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: allaloud-experimental-windows-${{ matrix.arch }}
-          path: dist/
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
           if-no-files-found: error
           retention-days: 30
-      - name: Native workspace tests (ARM64)
-        if: matrix.arch == 'arm64'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: package-${{ matrix.arch }}
+          path: diagnostics/
+          if-no-files-found: error
+          retention-days: 14
+
+  framework:
+    name: Desktop framework (${{ matrix.arch }}, ${{ matrix.framework }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            machine: 34404
+            framework: Electron
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            machine: 43620
+            framework: Electron
+          - arch: x64
+            runner: windows-latest
+            machine: 34404
+            framework: Tauri
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            machine: 43620
+            framework: Tauri
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-binaries-${{ matrix.arch }}
+          path: target/release
+      - name: Verify same-input native reader
+        run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - name: Build and drive native framework fixture
         shell: pwsh
-        run: cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked --workspace
-      - name: Recorded parity report
-        if: always() && !cancelled()
+        env:
+          npm_config_arch: ${{ matrix.arch }}
+        run: ./tests/windows/framework-smoke.ps1 -Framework ${{ matrix.framework }} -Machine ${{ matrix.machine }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: framework-${{ matrix.arch }}-${{ matrix.framework }}
+          path: diagnostics/
+          if-no-files-found: error
+          retention-days: 14
+
+  harness:
+    name: Lab harness static and unit checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse all lab PowerShell scripts
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force diagnostics | Out-Null
-          if (!(Test-Path target/release/okur-lab.exe)) { throw "Lab build missing" }
-          & target/release/okur-lab.exe parity 2>&1 | Tee-Object diagnostics/parity.txt
-          exit $LASTEXITCODE
-      - name: Live Windows accessibility and input
-        if: always() && !cancelled()
-        shell: pwsh
-        run: ./tests/windows/live-smoke.ps1
-      - name: Native speech engine smoke
-        if: always() && !cancelled()
-        shell: pwsh
-        run: ./tests/windows/speech-smoke.ps1
-      - name: Upload live diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
+          $errorsFound = @()
+          Get-ChildItem tests/windows -Filter *.ps1 -Recurse | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
+            $errorsFound += @($errors)
+          }
+          if ($errorsFound.Count) { $errorsFound | Format-List; throw 'PowerShell parse errors' }
+      - run: python3 -B -m unittest discover -s tests/windows -p 'test_*.py'
+      - run: node --check tests/windows/electron-fixture/main.cjs
+
+  report:
+    name: Consolidated coverage and acceptance
+    if: always() && !cancelled()
+    needs: [build, tests, replay, desktop, browser, speech, performance, package, framework, harness]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: allaloud-diagnostics-${{ matrix.arch }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: collected
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-*
+          path: collected
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: speech-*
+          path: collected
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: performance-*
+          path: collected
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: collected
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: parity-*
+          path: collected
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: framework-*
+          path: collected
+
+      - name: Render consolidated machine-readable coverage
+        if: always() && !cancelled()
+        env:
+          LAB_NEEDS: ${{ toJSON(needs) }}
+        run: python3 tests/windows/coverage_report.py collected diagnostics
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consolidated-windows-coverage
           path: diagnostics/
-          if-no-files-found: warn
-          retention-days: 14
+          if-no-files-found: error
+          retention-days: 30
