@@ -375,13 +375,61 @@ pub(super) fn installed_voices() -> Option<Vec<VoiceInfo>> {
         voice_tokens()
             .into_iter()
             .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
-            .map(|(id, name, _)| VoiceInfo {
+            .map(|(id, name, token)| VoiceInfo {
                 id,
-                name,
+                name: catalog_name(name, natural_voice_type(&token).as_deref()),
                 language: None,
             })
             .collect(),
     )
+}
+
+/// Optional metadata exposed by NaturalVoiceSAPIAdapter's public SAPI tokens.
+/// This is a provider assertion, not proof that the installed engine is offline.
+fn natural_voice_type(token: &windows::Win32::Media::Speech::ISpObjectToken) -> Option<String> {
+    use windows::core::w;
+    // SAFETY: query a valid enumerated SAPI token's attributes; no activation.
+    unsafe {
+        let attrs = token.OpenKey(w!("Attributes")).ok()?;
+        attrs.GetStringValue(w!("NaturalVoiceType")).ok().map(owned)
+    }
+}
+
+fn catalog_name(name: String, kind: Option<&str>) -> String {
+    let has = |word: &str| {
+        kind.is_some_and(|k| {
+            k.split(';')
+                .any(|part| part.trim().eq_ignore_ascii_case(word))
+        })
+    };
+    if has("Cloud") {
+        format!("{name} (online, provider-reported)")
+    } else if has("Local") {
+        format!("{name} (local, provider-reported)")
+    } else {
+        name
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::catalog_name;
+    #[test]
+    fn natural_voice_labels_distinguish_local_cloud_and_unknown() {
+        assert_eq!(
+            catalog_name("Aria".into(), Some("Narrator;Local")),
+            "Aria (local, provider-reported)"
+        );
+        assert_eq!(
+            catalog_name("Aria".into(), Some("Edge;Cloud")),
+            "Aria (online, provider-reported)"
+        );
+        assert_eq!(
+            catalog_name("Aria".into(), Some("Local;Cloud")),
+            "Aria (online, provider-reported)"
+        );
+        assert_eq!(catalog_name("David".into(), None), "David");
+    }
 }
 
 /// SAPI's voice tokens: id, description and the token, in SAPI's order.

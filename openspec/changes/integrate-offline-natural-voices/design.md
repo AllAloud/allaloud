@@ -32,3 +32,55 @@ rejection, and records a SHA256 sample hash. No actual offline status
 is inferred from the PCM result. Run only with synthetic text and a
 trusted, user-installed provider. Ordinary CI uses a preinstalled stock
 SAPI voice, not an unreviewed external adapter.
+
+## Upstream v0.2.11 source review (2026-12-03)
+
+Annotated tag fdf19d6293f300910952aac2acf4b3f881917d77 resolves to
+88e5e72a00ae6f4fb32108173a464bcfea9838cc; GitHub reports a valid tag
+signature. That does not certify the compiled release assets or proprietary
+dependencies. Official release API reports these SHA-256 digests:
+- ARM64 ZIP: 4c924250cbacacb0581cc842ca533c9063666418b2d90fa1f5edaf0113519268
+- x86/x64 ZIP: 01a0d38e4b42750af3cbd82a120215c83bea9a5b1ae133805e0f82819c911994
+
+Source files reviewed at that tag:
+- TTSEngine.rgs and VoiceTokenEnumerator.rgs register InprocServer32,
+  ThreadingModel=Both. A third-party DLL can hang or crash the hosting
+  process, including catalog enumeration; a Rust worker is not a sandbox.
+- VoiceTokenEnumerator.cpp 152–195 enumerates local Narrator voices and
+  Edge/Azure catalogues when enabled. Edge is not disabled by default.
+  Local token metadata is NaturalVoiceType=Narrator;Local; online tokens
+  are Edge;Cloud or Azure;Cloud. AllAloud labels these provider-reported
+  attributes in its provider-specific UI catalog, retaining exact IDs.
+- Installer/MainDlg.cpp 63–68, 161–163 supports enabling/disabling each
+  source independently. For an offline experiment, the owner explicitly
+  enables Narrator only and disables Edge and Azure in that installer.
+  No registry changes or automated installation are performed by AllAloud.
+- Installer/Install.cpp 77 explicitly chooses the ARM64 directory on ARM64.
+- TTSEngine.cpp 136–181 starts asynchronous synthesis and on abort waits
+  in a future for the SynthesisStarted callback. If the callback never
+  fires, cancellation may stall. Further qualification must exercise
+  interruption during cold start, missing models and rapid navigation.
+- No external installer, DLL or model was executed, copied into this
+  repository, or signed off as secure.
+
+## Playback recovery and preview
+Preview uses a separate temporary synthesizer on the guarded speech worker;
+the configured engine/profile remains intact. New speech or stop cancels
+the sample, and preview lifetime is limited to 30 seconds, subject to the
+native call watchdog. Exact selection failure announces unavailable speech
+rather than auditioning an unrelated default voice. SAPI purge failures
+are propagated; ambiguous names are rejected at the native driver too.
+Failed provider initialization/alternate recovery is latched across
+voice-context and rate changes; identity changes can request a fresh
+provider. Unrecoverable native calls still fail open rather than blocking
+keyboard input forever. In-process access violations and native calls that
+cannot return remain outside recoverable Rust error handling.
+
+## Follow-up isolation boundary
+For an optional external provider to become a recommended default, qualify
+a supervised native helper process containing both discovery and synthesis,
+bounded authenticated local IPC, startup/cancellation deadlines, explicit
+provider identity and synthetic-only diagnostic data. Terminate only our
+helper on failure and fall back to a trusted system provider. Do not claim
+this process boundary exists yet. A reviewed, user-managed optional SAPI
+provider is the current compatibility path, not a packaged neural backend.
