@@ -8,7 +8,6 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
-#import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -166,18 +165,6 @@ AXUIElementRef safe_ax_create_system_wide(void) {
         return AXUIElementCreateSystemWide();
     } @catch (NSException *e) {
         return NULL;
-    }
-}
-
-// Foreground identity only; no application content, window list or activation.
-int safe_workspace_frontmost_pid(void) {
-    @autoreleasepool {
-        @try {
-            return (int)NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-        } @catch (NSException *e) {
-            (void)e;
-            return 0;
-        }
     }
 }
 

@@ -12,11 +12,6 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use xa11y_macos::ReaderSession;
 
-extern "C" {
-    fn aa_text_pilot_allowed(pid: i32) -> bool;
-    fn aa_secure_input_active() -> bool;
-}
-
 pub struct MacEvents {
     active: Arc<AtomicBool>,
     fresh: Arc<AtomicBool>,
@@ -97,7 +92,7 @@ impl EventSource for MacEvents {
                     let window_generation = sample.window_generation;
                     let text = if text_pilot
                         && !sample.password
-                        && unsafe { aa_text_pilot_allowed(sample.application_pid) }
+                        && crate::lab_text_allowed(sample.application_pid)
                     {
                         session
                             .read_text(generation, crate::text::MAX_TEXT_UNITS)
@@ -105,8 +100,7 @@ impl EventSource for MacEvents {
                     } else {
                         None
                     };
-                    let text =
-                        text.filter(|_| unsafe { aa_text_pilot_allowed(sample.application_pid) });
+                    let text = text.filter(|_| crate::lab_text_allowed(sample.application_pid));
                     if !active.load(Ordering::Acquire) {
                         break;
                     }
@@ -161,7 +155,7 @@ impl EventSource for MacEvents {
                         last_text = text;
                     }
                     epoch.store(text_epoch, Ordering::Release);
-                    window.publish(if sample.password || unsafe { aa_secure_input_active() } {
+                    window.publish(if sample.password || crate::secure_input_active() {
                         0
                     } else {
                         window_generation
@@ -169,7 +163,7 @@ impl EventSource for MacEvents {
                     if window.take(window_generation) {
                         if let Some(elements) = session.read_window(window_generation) {
                             if active.load(Ordering::Acquire)
-                                && !unsafe { aa_secure_input_active() }
+                                && !crate::secure_input_active()
                                 && !sink.send(AccessibilityEvent::WindowControls(
                                     crate::window::controls(&elements),
                                 ))

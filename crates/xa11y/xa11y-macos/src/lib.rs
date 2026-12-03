@@ -4,6 +4,10 @@
 //! macOS accessibility backend using AXUIElement API.
 
 #[cfg(target_os = "macos")]
+mod app_identity;
+#[cfg(target_os = "macos")]
+pub use app_identity::{reader_application_matches, reader_frontmost_pid};
+#[cfg(target_os = "macos")]
 mod ax;
 #[cfg(target_os = "macos")]
 mod input;

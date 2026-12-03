@@ -13,7 +13,6 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 extern "C" {
-    fn aa_secure_input_active() -> bool;
     // objc2 0.3.2 marks the callback event NonNull. Disabled notifications
     // must be handled before dereferencing an event, including null events.
     // Use the public C ABI with a nullable pointer for this one entry point.
@@ -64,9 +63,12 @@ unsafe extern "C" fn callback(
     // Never allow Rust unwinding across the C callback. This also handles
     // unexpected dispatch panics by making the tap fail open and stop.
     let decision = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        handle_event(state, kind, unsafe { event.as_ref() }, unsafe {
-            aa_secure_input_active()
-        })
+        handle_event(
+            state,
+            kind,
+            unsafe { event.as_ref() },
+            crate::secure_input_active(),
+        )
     }));
     match decision {
         Ok(true) => std::ptr::null_mut(),

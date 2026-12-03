@@ -164,8 +164,7 @@ impl ReaderSession {
     /// transition, not permission to read an inactive application's contents.
     pub fn focused_pid(&self) -> Option<i32> {
         let ax = self.system_focused_pid();
-        let workspace = unsafe { safe_workspace_frontmost_pid() };
-        let workspace = (workspace > 0).then_some(workspace);
+        let workspace = crate::reader_frontmost_pid();
         reconcile_foreground(ax, workspace)
     }
 

@@ -25,26 +25,30 @@ pub use xa11y_macos::reader_accessibility_trusted;
 
 #[cfg(target_os = "macos")]
 pub fn lab_fixture_allowed(pid: i32) -> bool {
+    xa11y_macos::reader_application_matches(pid, &["org.allaloud.validation"])
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn secure_input_active() -> bool {
     extern "C" {
-        fn aa_lab_fixture_allowed(pid: i32) -> bool;
+        fn aa_secure_input_active() -> bool;
     }
-    unsafe { aa_lab_fixture_allowed(pid) }
+    unsafe { aa_secure_input_active() }
 }
 
 #[cfg(target_os = "macos")]
 pub fn lab_text_allowed(pid: i32) -> bool {
-    extern "C" {
-        fn aa_text_pilot_allowed(pid: i32) -> bool;
-    }
-    unsafe { aa_text_pilot_allowed(pid) }
+    !secure_input_active()
+        && xa11y_macos::reader_application_matches(
+            pid,
+            &["com.apple.TextEdit", "org.allaloud.validation"],
+        )
+        && !secure_input_active()
 }
 
 #[cfg(target_os = "macos")]
 pub fn lab_fixture_frontmost(pid: i32) -> bool {
-    extern "C" {
-        fn aa_lab_fixture_frontmost(pid: i32) -> bool;
-    }
-    unsafe { aa_lab_fixture_frontmost(pid) }
+    xa11y_macos::reader_frontmost_pid() == Some(pid)
 }
 
 /// Run the Rust host off the main thread while servicing native callbacks.

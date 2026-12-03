@@ -32,7 +32,8 @@
 - [ ] 5.3 Validate 5.2 on native CI; preserve fully green AX, window and speech gates.
 - [x] 5.4a Port event-tap lifecycle to Rust with direct C/objc2 CGEvent and CF ownership, portable policy tests and native lab coverage.
 - [ ] 5.4b Verify native callback, listen-only lifecycle, physical fail-open, secure input, pairing and teardown parity.
-- [ ] 5.5 Adopt narrow AppKit/Foundation bindings for foreground and application identity only with exception containment; no redundant CF ownership models.
+- [x] 5.5a Implement narrow Rust AppKit/Foundation identity adapter with explicit exception containment; remove duplicate wrappers.
+- [ ] 5.5b Verify native AppKit identity and synthetic fixture gates; retain AX exception boundaries.
 - [ ] 5.6 Spike Rust AVSpeech delegate, voice enumeration and native main-loop dispatch; replace proven bridge only after ordered callbacks, interruption, recovery and real audio pass.
 - [ ] 5.7 Evaluate CoreAudio for output-device changes and measurement only when a concrete requirement warrants it; no unnecessary low-level TTS stack.
 - [ ] 5.8 Evaluate verified BSD-2-Clause Vosh parameterized text acquisition and observer lifetime components for Rust ports; record exact provenance and notices for actual adaptations.

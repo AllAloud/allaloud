@@ -19,3 +19,9 @@ objc2-core-foundation 0.3.2 (Zlib OR Apache-2.0 OR MIT, Apache-2.0 selected).
 Project: https://github.com/madsmtm/objc2. The upstream licensing statement
 is preserved in docs/licenses/objc2-upstream-LICENSE.md and distributed
 as LICENSE-objc2-upstream.md. MIT license: https://opensource.org/license/MIT.
+
+
+macOS AppKit identity additionally includes objc2-app-kit 0.3.2,
+objc2-exception-helper 0.1.1 and dispatch2 0.3.1 (Zlib OR Apache-2.0 OR MIT;
+Apache-2.0 selected), and objc2-foundation 0.3.2 (MIT), from the same
+objc2 project. The existing upstream licensing statement applies.

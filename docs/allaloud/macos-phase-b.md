@@ -177,3 +177,15 @@ native tests and permission-gated listen-only lifecycle gate are included
 in CI; neither has been run locally on physical hardware. The secure-input
 query and exception-safe AppKit/AX and AVSpeech shims are retained. See
 macos-rust-first.md for explicit boundaries and remaining validation.
+
+
+## Keyboard fixture correction and Rust AppKit identity
+
+CI 47008719041: native lint passed; one synthetic keyboard event test
+failed (18/19 adapter tests); release/live gates skipped. beb7efad uses
+actual unposted keyboard events and real command modifier semantics.
+CI 47058117727 passed native lint and unit-test step; live results pending
+at this checkpoint. Rust AppKit identity consolidated in xa11y, with
+explicit objc2 exception helper, replacing four Objective-C wrappers.
+Portable tests 17/17, target-filtered locked metadata and strict portable
+lint passed. AppKit native evidence pending.

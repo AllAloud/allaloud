@@ -2,7 +2,6 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
-#import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -10,36 +9,6 @@
 
 bool aa_secure_input_active(void) {
     return IsSecureEventInputEnabled();
-}
-
-bool aa_text_pilot_allowed(int32_t pid) {
-    @autoreleasepool {
-        @try {
-            if (IsSecureEventInputEnabled()) return false;
-            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-            NSString *identifier = app.bundleIdentifier;
-            return [identifier isEqualToString:@"com.apple.TextEdit"] || [identifier isEqualToString:@"org.allaloud.validation"];
-        } @catch (NSException *exception) { (void)exception; return false; }
-    }
-}
-
-bool aa_lab_fixture_allowed(int32_t pid) {
-    @autoreleasepool {
-        @try {
-            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-            return [app.bundleIdentifier isEqualToString:@"org.allaloud.validation"];
-        } @catch (NSException *exception) { (void)exception; return false; }
-    }
-}
-
-// Fixture-only foreground diagnostic; never exports another application's identity.
-bool aa_lab_fixture_frontmost(int32_t pid) {
-    @autoreleasepool {
-        @try {
-            NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-            return app.processIdentifier == pid;
-        } @catch (NSException *exception) { (void)exception; return false; }
-    }
 }
 
 // AVSpeechSynthesizer is owned by the main native run loop.

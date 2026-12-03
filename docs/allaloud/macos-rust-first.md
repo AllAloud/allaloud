@@ -163,3 +163,37 @@ and type checks, for potentially malformed provider objects. A full
 migration must demonstrate no regression in the already-green 71/71
 foreground acquisition fixture. No additional AppKit or exception
 dependency is introduced by the keyboard migration.
+
+
+## Native keyboard test correction and AppKit consolidation
+
+CI 47008719041 at 8a7ad577 passed native strict lint but failed one of
+19 okur-macos native unit tests. The failing test built a generic CGEvent
+and assumed it supplied keyboard fields, and its closure compared the
+entire flags bitmask instead of the real command policy. Commit beb7efad
+uses CGEventCreateKeyboardEvent through objc2's test-only feature, distinct
+unposted down/up events, direct field assertions and the actual command
+matcher. CI 47058117727 passed native lint and the complete native unit-test
+step. Live gates are separate; do not infer physical interception success.
+
+The AppKit migration consolidates foreground identity and exact bundle
+matching in xa11y-macos/src/app_identity.rs. All four bespoke Objective-C
+AppKit wrappers are removed. The typed Rust NSWorkspace and
+NSRunningApplication calls are enclosed in explicit objc2::exception::catch
+and an autorelease pool, not catch-all; errors, invalid PIDs, disappeared
+processes and nonmatches fail closed. Raw application bundle strings are
+not exported. The AX foreground reconciliation remains unchanged, and
+remote AX/CF exception handling is not replaced. Secure input is checked
+both before and after the AppKit text allowlist decision. Existing AX
+rechecks remain necessary; a PID/bundle allowlist is not a code-signing
+identity or a defense against a malicious impersonating app.
+
+Dependencies: objc2-app-kit 0.3.2, objc2-foundation 0.3.2,
+objc2-exception-helper 0.1.1, dispatch2 0.3.1 (transitive). Cached Cargo
+metadata and upstream commits were reviewed; the same licensing statement
+and SDK caveat apply. No unrelated Cargo.lock changes. Locked offline
+metadata resolution for aarch64-apple-darwin passes; this is not a native
+compile. Portable adapter 17/17, strict portable Clippy passed. Native
+identity tests and synthetic fixture must pass before marking AppKit
+migration verified. No Swift or Vosh source added. AVSpeech and Carbon
+secure-input query remain in native.m.
