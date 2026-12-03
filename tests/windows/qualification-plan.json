@@ -116,7 +116,8 @@
     "fixture-close",
     "fixture-restart",
     "recovery-focus",
-    "recovery-navigation"
+    "recovery-navigation",
+    "recovery-native-effect"
   ],
   "Profiles": [
     "reader-startup",
@@ -337,5 +338,42 @@
     "path with spaces",
     "safe-start",
     "unc"
+  ],
+  "Chess": [
+    "reader-startup",
+    "graceful-stop",
+    "chess-fixture-ready",
+    "chess-board-navigation",
+    "chess-piece-selection",
+    "chess-move-delivered",
+    "chess-notification-sources",
+    "chess-move-announcement",
+    "chess-pane-navigation"
+  ],
+  "ChessHidden": [
+    "reader-startup",
+    "graceful-stop",
+    "chess-fixture-ready",
+    "chess-board-navigation",
+    "chess-piece-selection",
+    "chess-move-delivered",
+    "chess-notification-sources",
+    "chess-move-announcement",
+    "chess-pane-navigation"
+  ],
+  "Emergency": [
+    "reader-startup",
+    "graceful-stop",
+    "emergency-fixture-ready",
+    "emergency-external-stop",
+    "emergency-keyboard-restored"
+  ],
+  "Console": [
+    "reader-startup",
+    "graceful-stop",
+    "console-fixture-ready",
+    "console-input-delivered",
+    "console-independent-output",
+    "console-provenance"
   ]
 }

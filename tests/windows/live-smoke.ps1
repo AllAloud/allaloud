@@ -1,4 +1,4 @@
-param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm','Profiles','OwnUi','Notification','Switch','Crash','Settings','Electron','Tauri','ChromeLandmarks','EdgeLandmarks','ChromeAddress','EdgeAddress','Protected')][string]$Suite='Desktop',[string]$FixtureExecutable='')
+param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm','Profiles','OwnUi','Notification','Switch','Crash','Settings','Electron','Tauri','ChromeLandmarks','EdgeLandmarks','ChromeAddress','EdgeAddress','Protected','Chess','ChessHidden','Emergency','Console')][string]$Suite='Desktop',[string]$FixtureExecutable='')
 $ErrorActionPreference = 'Stop'
 $diag = (New-Item -ItemType Directory -Force "diagnostics/$Suite").FullName
 $root = (Get-Location).Path
@@ -15,6 +15,7 @@ if ($Suite -eq 'Protected') {
 }
 $results = [Collections.Generic.List[object]]::new()
 $readerProcess = $null
+$readerStopped = $false
 $fixtureProcess = $null
 $browserProcess = $null
 $applicationProcess = $null
@@ -79,10 +80,11 @@ function Read-FixtureEvents {
         }
     }
 }
-function Start-TestFixture([string]$Script,[string]$Suffix='fixture',[string]$Title='') {
+function Start-TestFixture([string]$Script,[string]$Suffix='fixture',[string]$Title='', [string[]]$Extra=@()) {
     $path = Join-Path $root "tests/windows/$Script"
     $argsForFixture = @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"' + $path + '"'),'-Journal',('"' + $journal + '"'))
     if ($Title) { $argsForFixture += @('-Title',('"' + $Title + '"')) }
+    $argsForFixture += $Extra
     $process = Start-Process $fixtureShell -ArgumentList $argsForFixture -PassThru -RedirectStandardOutput (Join-Path $diag "$Suffix-stdout.txt") -RedirectStandardError (Join-Path $diag "$Suffix-stderr.txt")
     [void](Write-LabProcessArchitecture "fixture-$Suffix" $process.Id (Join-Path $diag 'process-architecture.jsonl'))
     return $process
@@ -150,6 +152,7 @@ function Wait-LabPage([string]$Title,[string]$App,[string]$SummaryPattern,[int]$
     } "reader published virtual buffer for $Title in intended foreground" $Seconds
 }
 function Stop-Reader {
+    if ($script:readerStopped) { return }
     if (!$readerProcess) { Record 'graceful-stop' 'blocked' 'Reader was not started'; return }
     $readerProcess.Refresh()
     if ($readerProcess.HasExited) { throw "Reader exited unexpectedly: $($readerProcess.ExitCode)" }
@@ -157,6 +160,7 @@ function Stop-Reader {
     if ($LASTEXITCODE -ne 0) { throw 'Reader quit command failed' }
     Wait-Condition { $readerProcess.Refresh(); $readerProcess.HasExited } 'reader graceful stop'
     if ($readerProcess.ExitCode -ne 0) { throw "Reader exited with $($readerProcess.ExitCode)" }
+    $script:readerStopped = $true
     Record 'graceful-stop' 'passed' 'Reader exited'
 }
 function Start-LabReader([string]$Layout='desktop',[string]$Name='reader-startup') {
@@ -271,6 +275,88 @@ try {
             }
         }
         }
+    } elseif ($Suite -in @('Chess','ChessHidden')) {
+        $phase='chess-fixture-ready'
+        $title='AllAloud Chess CI'
+        $extra = if ($Suite -eq 'ChessHidden') { @('-HideNotation') } else { @() }
+        $fixtureProcess=Start-TestFixture 'chess-fixture.ps1' -Extra $extra
+        Wait-Front $title
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'ready' -and $_.pid -eq $fixtureProcess.Id }).Count -eq 1 } 'board fixture ready'
+        Record $phase 'passed' 'Independent synthetic board starts at e2'
+        $phase='chess-board-navigation'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Up' 'Down'
+        Wait-Condition { (@(Read-FixtureEvents | Where-Object kind -eq 'board-cursor' | ForEach-Object value) -join ',') -ceq 'e4,e2' } 'board cursor movement without move'
+        if (@(Read-FixtureEvents | Where-Object kind -eq 'move').Count) { throw 'Navigation unexpectedly moved the pawn' }
+        Record $phase 'passed' 'Actual cursor changed without committing a move'
+        $phase='chess-piece-selection'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Space'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'piece-selected' -and $_.value -eq 'e2' }).Count -eq 1 } 'actual selected square'
+        Record $phase 'passed' 'Fixture independently selected e2'
+        $phase='chess-move-delivered'
+        $speechBefore=@(Read-Speech).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Up' 'Space'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'move' -and $_.value -eq '1:e2e4' }).Count -eq 1 } 'actual move e2e4'
+        Record $phase 'passed' 'Independent fixture committed the expected move exactly once'
+        $phase='chess-notification-sources'
+        $expectedSources=if ($Suite -eq 'ChessHidden') {1} else {2}
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'move-notification' -and $_.value -eq '1:True' }).Count -eq $expectedSources } 'native notifications from actual move'
+        Record $phase 'passed' "Fixture independently recorded $expectedSources source notification(s) for one move"
+        $phase='chess-move-announcement'
+        Start-Sleep -Milliseconds 1200
+        $matches=@(Read-Speech | Select-Object -Skip $speechBefore | Where-Object { $_.text -match 'White\s+pawn\s+e2\s+to\s+e4' })
+        if ($matches.Count -ne 1) {
+            Record $phase 'failed' 'Expected one move announcement in bounded observation' @{matching_entries=$matches.Count}
+            $failed=$true
+        } else {Record $phase 'passed' 'One matching speech-history utterance for the fixture move; not acoustic or proof of runtime correlation'}
+        $phase='chess-pane-navigation'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
+        $nextPane=if ($Suite -eq 'ChessHidden') {'explorer'} else {'notation'}
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'focus' -and $_.control -eq $nextPane }).Count -eq 1 } 'actual next pane focus'
+        Record $phase 'passed' "Fixture observed focus on $nextPane"
+    } elseif ($Suite -eq 'Emergency') {
+        $phase='emergency-fixture-ready'
+        $title='AllAloud CI Window'
+        $fixtureProcess=Start-TestFixture 'desktop-fixture.ps1'
+        Wait-Front $title
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'Alpha action' -and $_.pid -eq $fixtureProcess.Id }).Count -ge 1 } 'initial native focus'
+        Record $phase 'passed' 'Independent native fixture focused'
+        $phase='emergency-external-stop'
+        $before=@(Read-FixtureEvents).Count
+        $stopStart=[Diagnostics.Stopwatch]::GetTimestamp()
+        Stop-Reader
+        Record $phase 'passed' 'External quit completed; no injected stop chord'
+        $phase='emergency-keyboard-restored'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
+        Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'Beta action' -and $_.pid -eq $fixtureProcess.Id }).Count -eq 1 } 'ordinary input after stop'
+        $effect=@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'Beta action' })[0]
+        $elapsed=1000.0*([long]$effect.qpc_ticks-$stopStart)/[Diagnostics.Stopwatch]::Frequency
+        Record $phase 'passed' 'Fixture independently observed ordinary Tab after external stop; not a hung-engine scenario' @{stop_to_observed_focus_ms=$elapsed;includes_process_launch=$true}
+    } elseif ($Suite -eq 'Console') {
+        $phase='console-fixture-ready'
+        $title='AllAloud Synthetic Console CI'
+        $consolePath=Join-Path $root 'tests/windows/console-fixture.ps1'
+        # Start a separate interactive console, not redirected stdin or simulated shell output.
+        $fixtureProcess=Start-Process $fixtureShell -ArgumentList @('-NoProfile','-File',('"' + $consolePath + '"'),'-Journal',('"' + $journal + '"')) -PassThru
+        try {
+            Wait-Front $title
+            Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'ready' -and $_.pid -eq $fixtureProcess.Id }).Count -eq 1 } 'console fixture ready'
+        } catch {
+            Record $phase 'blocked' 'Interactive console fixture not available in intended foreground'
+            throw 'Console readiness blocked'
+        }
+        Record $phase 'passed' 'Owned synthetic console signaled readiness'
+        $phase='console-input-delivered'
+        for ($i=1; $i -le 2; $i++) {
+            $current=Get-LabForeground
+            if ($current.title -ne $title -or $current.process -notin @('WindowsTerminal','pwsh','conhost','OpenConsole')) { throw 'Console foreground identity mismatch' }
+            Invoke-Lab keys --allow 'WindowsTerminal,pwsh,conhost,OpenConsole' --title $title 'a' 'b' 'c' 'Enter'
+            Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'input-match' -and $_.value -eq "${i}:True" }).Count -eq 1 } 'actual line read by console fixture'
+        }
+        Record $phase 'passed' 'Independent console read both exact synthetic input lines'
+        $phase='console-independent-output'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object kind -eq 'independent-output').Count -eq 2 } 'two independent application output records'
+        Record $phase 'passed' 'Independent application emitted equal output for distinct input events'
+        Record 'console-provenance' 'not-run' 'Reader-owned diagnostics versus independent output requires C1 provenance instrumentation'
     } elseif ($Suite -eq 'Protected') {
         $phase = 'protected-fixture-ready'
         $title = 'AllAloud Protected CI'
@@ -399,6 +485,10 @@ try {
             Record 'fixture-restart' 'passed' "PID=$($fixtureProcess.Id)"
             Assert-Announcement 'recovery-focus' 'Alpha\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+Tab' }
             Assert-Announcement 'recovery-navigation' 'Beta\s+action' { Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' }
+            $phase = 'recovery-native-effect'
+            Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'focus' -and $_.control -eq 'Beta action' -and $_.pid -eq $fixtureProcess.Id }).Count -ge 1 } 'replacement fixture actual native focus'
+            Record $phase 'passed' 'Independent replacement process journal confirms delivered native navigation'
+
         }
     } elseif ($Suite -in @('Profiles','OwnUi','Notification','Switch','Crash')) {
         $phase = 'fixture-startup'
@@ -742,7 +832,7 @@ try {
     }
 } catch {
     $status = if ($phase -eq 'runner-session' -and $_.Exception.Message -match 'interactive Windows session|Native input desktop readiness not established') { 'blocked' } else { 'failed' }
-    Record $phase $status $_.Exception.Message
+    if (!(@($results | Where-Object { $_.name -eq $phase -and $_.status -eq 'blocked' }).Count)) { Record $phase $status $_.Exception.Message }
     $failed = $true
 } finally {
     try { Stop-Reader } catch { Record 'graceful-stop' 'failed' $_.Exception.Message; $failed = $true }

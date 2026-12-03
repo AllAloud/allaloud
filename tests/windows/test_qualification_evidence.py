@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from qualification_evidence import validate_artifact, validate_rows
+from qualification_evidence import validate_artifact, validate_rows, validate_live_environment
 
 class EvidenceTests(unittest.TestCase):
     def test_exact_attempt_and_inventory(self):
@@ -34,3 +34,18 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing expected"):
             validate_rows([{"name":"a","status":"passed"}], ["a","b"])
         validate_rows([{"name":"a","status":"passed"},{"name":"info","status":"info"}], ["a"])
+
+    def test_running_reader_architecture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            env = dict(native_machine=43620, session=2, interactive=True, input_desktop="Default",
+                       thread_desktop="Default", os_build="26100", qpc_frequency=10_000_000)
+            (p / "native-environment.json").write_text(json.dumps(env))
+            proc = dict(role="reader", native_machine=43620, process_machine=0, effective_machine=43620,
+                        emulated=False, session=2)
+            (p / "process-architecture.jsonl").write_text(json.dumps(proc))
+            self.assertIsNone(validate_live_environment(p, "arm64"))
+            proc.update(process_machine=34404, effective_machine=34404, emulated=True)
+            (p / "process-architecture.jsonl").write_text(json.dumps(proc))
+            self.assertIn("execution architecture", validate_live_environment(p, "arm64"))
+            self.assertIn("desktop or OS", validate_live_environment(p, "x64"))

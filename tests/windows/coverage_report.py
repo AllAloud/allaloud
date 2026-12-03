@@ -4,13 +4,14 @@ import json
 import os
 from pathlib import Path
 import sys
-from qualification_evidence import validate_artifact, validate_rows
+from qualification_evidence import (validate_artifact, validate_rows, read_native_manifest,
+                                    validate_live_environment)
 
 SUITES = {
-    "desktop-controls": ["Desktop", "Advanced", "Notification", "Protected"],
+    "desktop-controls": ["Desktop", "Advanced", "Notification", "Protected", "Chess", "ChessHidden"],
     "desktop-applications": ["Notepad", "Explorer", "Settings"],
     "desktop-reader": ["Profiles", "OwnUi"],
-    "desktop-recovery": ["Recovery", "Switch", "Crash"],
+    "desktop-recovery": ["Recovery", "Switch", "Crash", "Emergency"],
     "browser": ["Chrome", "Edge", "ChromeModes", "EdgeModes", "ChromeLandmarks", "EdgeLandmarks", "ChromeAddress", "EdgeAddress"],
     "performance": ["Performance", "Storm", "LargeDocument"],
     "framework": ["Electron", "Tauri"],
@@ -32,10 +33,10 @@ def expected_reports():
         yield arch, "Package", Path(f"package-{arch}/package-results.json")
 
 
-def summarize(root, needs):
+def summarize(root, needs, *, strict=False):
     entries = []
-    strict = bool(os.environ.get('GITHUB_RUN_ID'))
     checked = {}
+    manifests = {}
     plan = json.loads(Path(__file__).with_name('qualification-plan.json').read_text())
     for arch, suite, path in expected_reports():
         full = root / path
@@ -45,6 +46,8 @@ def summarize(root, needs):
                 checked[artifact] = validate_artifact(root / artifact, arch,
                     os.environ.get("GITHUB_SHA"), os.environ["GITHUB_RUN_ID"],
                     os.environ.get("GITHUB_RUN_ATTEMPT"))
+            if not checked[artifact] and artifact not in manifests:
+                manifests[artifact] = read_native_manifest(root / artifact)
             if checked[artifact]:
                 entries.append({"arch": arch, "suite": suite, "status": "blocked",
                                 "detail": checked[artifact], "scenarios": []})
@@ -79,22 +82,55 @@ def summarize(root, needs):
                   "not-run" if counts["not-run"] else
                   "not-tested" if counts["not-tested"] else
                   "passed" if counts["passed"] else "not-reached")
-        entries.append({"arch": arch, "suite": suite, "status": status,
-                        "counts": dict(counts), "scenarios": data})
+        entry = {"arch": arch, "suite": suite, "status": status,
+                 "counts": dict(counts), "scenarios": data}
+        if strict:
+            entry["artifact"] = path.parts[0]
+            manifest = manifests[path.parts[0]]
+            entry["build"] = {k: manifest[k] for k in ("commit", "compiled_commit", "build_inputs",
+                             "executable_hashes", "machine", "compiler", "os_build", "shell_architecture")}
+            if suite not in ("Speech", "Package") and status == "passed":
+                blocker = validate_live_environment(full.parent, arch)
+                if blocker:
+                    entry["status"], entry["detail"] = "blocked", blocker
+        entries.append(entry)
+    if strict:
+        for arch in ("x64", "arm64"):
+            identities = {json.dumps({k: m[k] for k in ("compiled_commit", "build_inputs",
+                                       "executable_hashes", "compiler")}, sort_keys=True)
+                          for m in manifests.values() if m["architecture"] == arch}
+            if len(identities) > 1:
+                for entry in entries:
+                    if entry["arch"] == arch:
+                        entry["status"] = "blocked"
+                        entry["detail"] = "Mixed native executable identities within one architecture/attempt"
     classifications = {"passed":"PASS", "failed":"FAIL", "blocked":"BLOCKED",
                        "unsupported":"UNSUPPORTED", "not-tested":"NOT RUN",
                        "not-run":"NOT RUN", "not-reached":"NOT REACHED"}
     for entry in entries:
         entry["classification"] = classifications[entry["status"]]
-    return {"schema": 2, "commit": os.environ.get("GITHUB_SHA"),
+        for row in entry["scenarios"]:
+            if row.get("status") in classifications:
+                row["classification"] = classifications[row["status"]]
+        optional = {"Speech":{"default-audio-endpoint","active-audible-interruption"},
+                    "Package":{"unc"}}.get(entry["suite"], set())
+        entry["required_gate"] = (entry["status"] == "passed" or
+            (entry["status"] in ("blocked","not-tested","not-run") and not entry.get("detail")
+             and bool(entry["scenarios"])
+             and all(r.get("status") in ("passed","info") or
+                     (r.get("name") in optional and r.get("status") in ("blocked","not-tested","not-run"))
+                     for r in entry["scenarios"])))
+    return {"schema": 2, "provenance_required": strict, "commit": os.environ.get("GITHUB_SHA"),
             "run_id": os.environ.get("GITHUB_RUN_ID"), "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+            "complete_native_acceptance": strict and bool(needs) and all(v.get("result") == "success" for v in needs.values()) and all(r["status"] == "passed" for r in entries),
             "job_results": {k: v.get("result", "unknown") for k, v in needs.items()},
-            "suites": entries}
+            "suites": entries, "deferred_suites": [{"suite": "Console", "classification": "NOT RUN", "detail": "Interactive fixture exists; C1 provenance instrumentation and hosted qualification pending"}]}
 
 
 def render(report):
     lines = ["# Windows accessibility laboratory", "",
              f"Commit: {report['commit']}; run {report['run_id']}, attempt {report['run_attempt']}", "",
+             f"Complete native acceptance: {report['complete_native_acceptance']}", "",
              "| Suite | Architecture | Status | Passed | Failed | Blocked | Not reached | Not run | Unsupported |",
              "|---|---|---|---:|---:|---:|---:|---:|---:|"]
     for row in report["suites"]:
@@ -109,7 +145,8 @@ def render(report):
 if __name__ == "__main__":
     source, out = map(Path, sys.argv[1:])
     out.mkdir(parents=True, exist_ok=True)
-    report = summarize(source, json.loads(os.environ.get("LAB_NEEDS", "{}")))
+    report = summarize(source, json.loads(os.environ.get("LAB_NEEDS", "{}")),
+                       strict=bool(os.environ.get("GITHUB_RUN_ID")))
     (out / "coverage.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     markdown = render(report)
     (out / "coverage.md").write_text(markdown, encoding="utf-8")
@@ -119,8 +156,6 @@ if __name__ == "__main__":
     print(markdown)
     # A real capability block remains visible in reports. Required live suites
     # cannot be missing, failed, or blocked; Speech/Package have documented optional probes.
-    failures = [r for r in report["suites"]
-                if r.get("detail") or r["status"] not in ("passed", "blocked", "not-tested")
-                or (r["status"] in ("blocked", "not-tested") and r["suite"] not in ("Speech", "Package"))]
-    if failures or any(v != "success" for v in report["job_results"].values()):
+    failures = [r for r in report["suites"] if not r["required_gate"]]
+    if not report["provenance_required"] or failures or any(v != "success" for v in report["job_results"].values()):
         sys.exit("Lab acceptance incomplete; see coverage.json")

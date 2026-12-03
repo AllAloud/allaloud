@@ -11,6 +11,8 @@ STATUS = {"passed", "failed", "blocked", "unsupported", "not-tested", "not-run",
 def validate_artifact(root, arch, commit, run_id, attempt):
     """Return a blocker string rather than treating malformed evidence as a pass."""
     try:
+        if not isinstance(commit, str) or not SHA.fullmatch(commit) or not run_id or not attempt:
+            raise ValueError("missing expected run identity")
         m = json.loads((root / "qualification-evidence.json").read_text(encoding="utf-8-sig"))
         expected = {"schema": 1, "commit": commit, "run_id": run_id,
                     "run_attempt": attempt, "architecture": arch, "os_architecture": arch,
@@ -59,3 +61,33 @@ def validate_rows(rows, required=()):
     missing = set(required) - seen
     if missing:
         raise ValueError("missing expected scenarios: " + ", ".join(sorted(missing)))
+
+def read_native_manifest(root):
+    """Call only after validate_artifact has succeeded."""
+    return json.loads((root / "qualification-evidence.json").read_text(encoding="utf-8-sig"))
+
+def validate_live_environment(suite_dir, arch):
+    """A PE check alone does not demonstrate which process ran or which desktop was used."""
+    expected = 43620 if arch == "arm64" else 34404
+    try:
+        env = json.loads((suite_dir / "native-environment.json").read_text(encoding="utf-8-sig"))
+        if (env["native_machine"] != expected or env["session"] <= 0 or not env["interactive"]
+                or env["input_desktop"] != "Default" or env["thread_desktop"] != "Default"
+                or not env["os_build"] or env["qpc_frequency"] <= 0):
+            raise ValueError("native desktop or OS identity mismatch")
+        rows = [json.loads(line) for line in (suite_dir / "process-architecture.jsonl").read_text(
+            encoding="utf-8-sig").splitlines() if line.strip()]
+        readers = [r for r in rows if r["role"] == "reader"]
+        if not readers:
+            raise ValueError("no actual running reader architecture evidence")
+        for row in readers:
+            if (row["native_machine"] != expected or row["effective_machine"] != expected
+                    or row["process_machine"] != 0 or row["emulated"]
+                    or row["session"] != env["session"]):
+                raise ValueError("reader execution architecture/session mismatch")
+        if suite_dir.name.startswith(("Chrome", "Edge")) or suite_dir.name == "LargeDocument":
+            if not any(r["role"] == "browser-foreground" and r["native_machine"] == expected for r in rows):
+                raise ValueError("browser runtime architecture missing")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        return f"Native readiness evidence incomplete: {exc}"
+    return None
