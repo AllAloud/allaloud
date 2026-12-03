@@ -1,7 +1,7 @@
 //! Native opt-in fixture-only AX probe. No global event recording, no key injection.
 #[cfg(target_os = "macos")]
 fn main() {
-    std::process::exit(run());
+    std::process::exit(okur_macos::on_main_run_loop(run));
 }
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -61,6 +61,7 @@ fn run() -> i32 {
     let mut focus_changes = 0;
     let mut foreground_matches = 0;
     let mut foreground_unavailable = 0;
+    let mut system_unavailable = 0;
     let mut workspace_matches = 0;
     let mut direct_focus_available = false;
     let mut direct_window_available = false;
@@ -73,6 +74,7 @@ fn run() -> i32 {
         }
         let began = Instant::now();
         // Never query another application's attributes, even if it becomes active.
+        system_unavailable += usize::from(session.system_focused_pid().is_none());
         let focused_pid = session.focused_pid();
         foreground_unavailable += usize::from(focused_pid.is_none());
         workspace_matches += usize::from(okur_macos::lab_fixture_frontmost(pid));
@@ -127,7 +129,7 @@ fn run() -> i32 {
         }
         session.wait(Duration::from_millis(120));
     }
-    println!("{{\"event\":\"scope_diagnostics\",\"iterations\":{iterations},\"foreground_matches\":{foreground_matches},\"foreground_unavailable\":{foreground_unavailable},\"workspace_matches\":{workspace_matches},\"direct_window_available\":{direct_window_available},\"direct_focus_available\":{direct_focus_available},\"snapshot_failures\":{snapshot_failures}}}");
+    println!("{{\"event\":\"scope_diagnostics\",\"iterations\":{iterations},\"foreground_matches\":{foreground_matches},\"foreground_unavailable\":{foreground_unavailable},\"system_unavailable\":{system_unavailable},\"workspace_matches\":{workspace_matches},\"direct_window_available\":{direct_window_available},\"direct_focus_available\":{direct_focus_available},\"snapshot_failures\":{snapshot_failures}}}");
     samples.sort_unstable();
     let n = samples.len();
     let percentile = |p: usize| {

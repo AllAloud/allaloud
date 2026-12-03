@@ -106,3 +106,26 @@ Run 47001092373, commit 7ff6750bfcd77c78a01dbc396404428392a92349:
 - Decisions: no automatic permission changes, no raw input capture, no
   private document or arbitrary app diagnostic content. Native voice
   enumeration and real keyboard/audio/AX verification remain outstanding.
+
+## Native runtime follow-up: foreground identity and speech thread
+Run 47002692787 (78dd3222) passed native lint, unit tests, release compilation,
+packaging and executable smoke. Its live fixture and speech gates both failed.
+The fixture was actually launched: all 138 samples confirmed NSWorkspace
+foreground identity, direct per-app AX focus/window were available, but the
+system-wide AX focused PID was unavailable on every sample. No AX sample was
+accepted. Native speech produced no start markers and the worker failed.
+Follow-up:
+- Reconcile system AX and NSWorkspace foreground identities. If one source is
+  unavailable, use the other; if both disagree, discard the sample. Resolve
+  a fresh per-process AX root and recheck the foreground before subsequent
+  focus attribute queries. No application is activated by the reader.
+- Native lab distinguishes system-wide unavailability from reconciled focus.
+- The actual executable main thread now pumps the native run loop; the
+  Rust host and engine run off it, and AVSpeechSynthesizer operations marshal
+  to the native main queue. The shared core and bounded speech queue remain
+  unchanged. This addresses a plausible delegate delivery problem; native
+  evidence is required to determine whether it is sufficient.
+- Regression test covers matching, missing and conflicting foreground
+  identities. Portable tests 11/11 and strict lint passed; native tests pending.
+- Physical audible output, keyboard interaction and desktop acceptance
+  remain unverified. Do not classify CI failures as permission skips.

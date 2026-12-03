@@ -41,3 +41,29 @@ pub fn lab_fixture_frontmost(pid: i32) -> bool {
     }
     unsafe { aa_lab_fixture_frontmost(pid) }
 }
+
+/// Run the Rust host off the main thread while servicing native callbacks.
+#[cfg(target_os = "macos")]
+pub fn on_main_run_loop(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
+    extern "C" {
+        fn aa_main_pump();
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    loop {
+        match rx.try_recv() {
+            Ok(code) => {
+                let _ = worker.join();
+                return code;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let _ = worker.join();
+                return 1;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        unsafe { aa_main_pump() };
+    }
+}

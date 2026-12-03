@@ -152,11 +152,21 @@ impl ReaderSession {
     }
 
     /// Re-read the system's current focus; discard a sample if focus changed during reads.
-    pub fn focused_pid(&self) -> Option<i32> {
+    pub fn system_focused_pid(&self) -> Option<i32> {
         let app = object_attr(&self.system, "AXFocusedApplication")?;
         let mut pid = 0;
         (unsafe { safe_ax_get_pid(app.as_ptr(), &mut pid) } == AX_ERROR_SUCCESS && pid > 0)
             .then_some(pid)
+    }
+
+    /// The workspace can identify a foreground application even when the
+    /// system-wide AX query is unavailable. Conflicting identities are a
+    /// transition, not permission to read an inactive application's contents.
+    pub fn focused_pid(&self) -> Option<i32> {
+        let ax = self.system_focused_pid();
+        let workspace = unsafe { safe_workspace_frontmost_pid() };
+        let workspace = (workspace > 0).then_some(workspace);
+        reconcile_foreground(ax, workspace)
     }
 
     // The system's focused-application proxy is sufficient to identify the PID,
@@ -237,10 +247,12 @@ impl ReaderSession {
             .as_ref()
             .and_then(|w| ax_string(w.as_ptr(), "AXTitle"));
         let (current_pid, current_app) = self.focused_application()?;
+        if current_pid != pid {
+            return None;
+        }
         let current_focus = object_attr(&current_app, "AXFocusedUIElement")?;
         let current_window = object_attr(&current_app, "AXFocusedWindow");
-        if current_pid != pid
-            || !same(Some(&focus), Some(&current_focus))
+        if !same(Some(&focus), Some(&current_focus))
             || !same(window.as_ref(), current_window.as_ref())
         {
             return None;
@@ -311,8 +323,11 @@ impl ReaderSession {
         }
         let old = self.previous_focus.as_ref()?;
         let (pid, app) = self.focused_application()?;
+        if pid != self.previous_pid {
+            return None;
+        }
         let focus = object_attr(&app, "AXFocusedUIElement")?;
-        if pid != self.previous_pid || !same(Some(old), Some(&focus)) {
+        if !same(Some(old), Some(&focus)) {
             return None;
         }
         if ax_string(focus.as_ptr(), "AXRole")?.as_str() != "AXTextArea" {
@@ -332,8 +347,11 @@ impl ReaderSession {
         }
         let after = selected_range(&focus)?;
         let (now_pid, now_app) = self.focused_application()?;
+        if now_pid != pid {
+            return None;
+        }
         let now_focus = object_attr(&now_app, "AXFocusedUIElement")?;
-        if before != after || pid != now_pid || !same(Some(&focus), Some(&now_focus)) {
+        if before != after || !same(Some(&focus), Some(&now_focus)) {
             return None;
         }
         let start = usize::try_from(after.location).ok()?;
@@ -352,5 +370,27 @@ impl ReaderSession {
 impl Drop for ReaderSession {
     fn drop(&mut self) {
         self.remove_observer();
+    }
+}
+
+fn reconcile_foreground(ax: Option<i32>, workspace: Option<i32>) -> Option<i32> {
+    match (ax, workspace) {
+        (Some(a), Some(b)) if a != b => None,
+        (Some(a), _) => Some(a),
+        (_, Some(b)) => Some(b),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn foreground_identity_fallback_and_conflict() {
+        assert_eq!(reconcile_foreground(None, Some(42)), Some(42));
+        assert_eq!(reconcile_foreground(Some(42), None), Some(42));
+        assert_eq!(reconcile_foreground(Some(42), Some(42)), Some(42));
+        assert_eq!(reconcile_foreground(Some(42), Some(43)), None);
+        assert_eq!(reconcile_foreground(None, None), None);
     }
 }

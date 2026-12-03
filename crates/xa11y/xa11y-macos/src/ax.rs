@@ -96,6 +96,7 @@ extern "C" {
     fn safe_ax_create_application(pid: i32) -> AXUIElementRef;
     fn safe_ax_create_system_wide() -> AXUIElementRef;
     fn safe_ax_get_pid(element: AXUIElementRef, out_pid: *mut i32) -> i32;
+    fn safe_workspace_frontmost_pid() -> i32;
     fn safe_ax_set_messaging_timeout(element: AXUIElementRef, timeout_seconds: f32) -> i32;
     fn safe_ax_value_get_value(value: CFTypeRef, the_type: i32, value_ptr: *mut c_void) -> bool;
     fn safe_cg_window_list_copy(option: u32, relative_to: u32) -> CFArrayRef;

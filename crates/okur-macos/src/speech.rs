@@ -1,4 +1,4 @@
-//! Native AVSpeechSynthesizer, kept on a single worker with its own run loop.
+//! Native AVSpeechSynthesizer: bounded Rust worker, native main-run-loop ownership.
 use crate::speech_queue::{Message, Queue, Utterance};
 use okur_core::settings::Synthesizer;
 use okur_runtime::host::{ExitReason, ExitSender};
@@ -130,6 +130,7 @@ impl NativeSpeech {
                 }
                 let status = unsafe { aa_speech_status(handle) };
                 if status < 0 {
+                    eprintln!("AllAloud: native speech status query failed.");
                     failed = true;
                     break;
                 }
@@ -140,6 +141,7 @@ impl NativeSpeech {
                         .elapsed()
                         >= Duration::from_secs(5)
                     {
+                        eprintln!("AllAloud: native speech start/finish callback timed out.");
                         failed = true;
                         break;
                     }

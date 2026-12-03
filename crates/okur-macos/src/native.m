@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#import <dispatch/dispatch.h>
 
 typedef bool (*AAKey)(void *, uint16_t, uint64_t);
 typedef bool (*AARunning)(void *);
@@ -123,7 +124,7 @@ void aa_run_tap(void *context, AAKey key, AARunning running, AAReady ready) {
     }
 }
 
-// AVSpeechSynthesizer is owned by a dedicated native run-loop thread.
+// AVSpeechSynthesizer is owned by the main native run loop.
 // Delegate callbacks may arrive on another thread; synchronize metadata only,
 // never hold a lock while calling the synthesizer.
 @interface AASpeechSession : NSObject <AVSpeechSynthesizerDelegate>
@@ -156,7 +157,7 @@ void aa_run_tap(void *context, AAKey key, AARunning running, AAReady ready) {
 }
 @end
 
-void *aa_speech_new(void) {
+static void *aa_speech_new_main(void) {
     @autoreleasepool {
         @try {
             AASpeechSession *session = [[AASpeechSession alloc] init];
@@ -167,7 +168,7 @@ void *aa_speech_new(void) {
         } @catch (NSException *exception) { (void)exception; return NULL; }
     }
 }
-bool aa_speech_say(void *handle, const uint8_t *bytes, size_t len, int32_t rate,
+static bool aa_speech_say_main(void *handle, const uint8_t *bytes, size_t len, int32_t rate,
                    uint16_t volume, int32_t pitch, bool interrupt, bool has_mark, uint64_t mark) {
     @autoreleasepool {
         @try {
@@ -204,7 +205,7 @@ bool aa_speech_say(void *handle, const uint8_t *bytes, size_t len, int32_t rate,
         } @catch (NSException *exception) { (void)exception; return false; }
     }
 }
-bool aa_speech_control(void *handle, int action) {
+static bool aa_speech_control_main(void *handle, int action) {
     @autoreleasepool {
         @try {
             AASpeechSession *session = (__bridge AASpeechSession *)handle;
@@ -222,7 +223,7 @@ bool aa_speech_control(void *handle, int action) {
         } @catch (NSException *exception) { (void)exception; return false; }
     }
 }
-int aa_speech_status(void *handle) {
+static int aa_speech_status_main(void *handle) {
     @autoreleasepool {
         @try {
             AASpeechSession *session = (__bridge AASpeechSession *)handle;
@@ -234,7 +235,7 @@ int aa_speech_status(void *handle) {
         } @catch (NSException *exception) { (void)exception; return -1; }
     }
 }
-bool aa_speech_take_mark(void *handle, uint64_t *out) {
+static bool aa_speech_take_mark_main(void *handle, uint64_t *out) {
     @autoreleasepool {
         @try {
             AASpeechSession *session = (__bridge AASpeechSession *)handle;
@@ -248,10 +249,17 @@ bool aa_speech_take_mark(void *handle, uint64_t *out) {
         } @catch (NSException *exception) { (void)exception; return false; }
     }
 }
-void aa_speech_pump(void) {
-    @autoreleasepool { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false); }
+void aa_main_pump(void) {
+    @autoreleasepool {
+        SInt32 result = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+        if (result == kCFRunLoopRunFinished) [NSThread sleepForTimeInterval:0.005];
+    }
 }
-void aa_speech_free(void *handle) {
+void aa_speech_pump(void) {
+    // The actual native run loop is serviced by the main executable thread.
+    [NSThread sleepForTimeInterval:0.005];
+}
+static void aa_speech_free_main(void *handle) {
     @autoreleasepool {
         @try {
             AASpeechSession *session = (__bridge_transfer AASpeechSession *)handle;
@@ -260,3 +268,34 @@ void aa_speech_free(void *handle) {
         } @catch (NSException *exception) { (void)exception; }
     }
 }
+
+
+// Native calls never execute on a keyboard or AX callback thread. The
+// dedicated Rust speech worker marshals only synthesizer operations here.
+#define AA_ON_MAIN(type, expression) \
+    if ([NSThread isMainThread]) return (expression); \
+    __block type result; \
+    dispatch_sync(dispatch_get_main_queue(), ^{ result = (expression); }); \
+    return result
+
+void *aa_speech_new(void) {
+    AA_ON_MAIN(void *, aa_speech_new_main());
+}
+bool aa_speech_say(void *handle, const uint8_t *bytes, size_t len, int32_t rate,
+                   uint16_t volume, int32_t pitch, bool interrupt, bool has_mark, uint64_t mark) {
+    AA_ON_MAIN(bool, aa_speech_say_main(handle, bytes, len, rate, volume, pitch, interrupt, has_mark, mark));
+}
+bool aa_speech_control(void *handle, int action) {
+    AA_ON_MAIN(bool, aa_speech_control_main(handle, action));
+}
+int aa_speech_status(void *handle) {
+    AA_ON_MAIN(int, aa_speech_status_main(handle));
+}
+bool aa_speech_take_mark(void *handle, uint64_t *out) {
+    AA_ON_MAIN(bool, aa_speech_take_mark_main(handle, out));
+}
+void aa_speech_free(void *handle) {
+    if ([NSThread isMainThread]) { aa_speech_free_main(handle); return; }
+    dispatch_sync(dispatch_get_main_queue(), ^{ aa_speech_free_main(handle); });
+}
+#undef AA_ON_MAIN
