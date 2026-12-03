@@ -667,3 +667,16 @@ after removing its hook, with bounded mouse-worker join. This is
 best-effort cleanup, not a guarantee after forced process termination,
 a secure-desktop switch, or failed native SendInput. Manual mouse
 lock/drag and coexistence testing remains required.
+
+## Twelfth batch follow-up: native evidence
+Strict stabilization 47066117741 at 9623ba1a passed all five
+applicable jobs; combined strict 47066389153 at 778ee20b passed all
+seven applicable jobs. Native 47066384355 at 778ee20b passed 35/38,
+including both performance/storm suites and the newly added stock
+voice rendering diagnostic. ARM64 ChromeLandmarks could not bring
+the fixture foreground (repeated SearchHost takeover); ARM64 Edge
+failed the guarded Ctrl+Home injection at table navigation (runner
+journal includes Microsoft account popup, SearchHost, WSL).
+Neither failed check established an actual reader navigation result.
+Retain both failures and aggregate failure; rerun failed jobs at
+the same SHA, without relaxing foreground guards.
