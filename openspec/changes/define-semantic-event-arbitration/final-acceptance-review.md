@@ -124,24 +124,70 @@ and reports retained high-water and page counts.
 
 ## GitHub evidence ledger
 
-* 47214079090, exact reviewed baseline 16b37a93: all seven required
-  standard jobs succeeded (format/reference, Linux and macOS portable,
-  Linux and macOS native workspace check, Windows gate/clippy/tests,
-  RustSec). Optional Controlled synthetic ingress soak job
-  144638823906 started 2026-12-03T22:07:53Z; status in_progress when
-  queried at 22:35:20Z. GitHub does not provide completed logs before
-  run completion. Final 30-minute event counts, ordering, depth,
-  RSS and failure status are NOT yet evidence. Do not infer measured
-  counts from duration. Append the exact job output when available.
-* Baseline OpenSpec 47214084970 succeeded. Previous full C1 checkpoints
-  63dcee2f and ba8433e8 passed all standard cross-platform CI gates.
-  Preserve corpus/recorded references; no trace, divergence allowance
-  or reference-data changes in this review.
-* Final corrected source: dispatch full CI (including optional soak)
-  and OpenSpec against the exact pushed commit. Record run IDs and
-  results separately. No full final GitHub CI or final extended
-  soak claim until actual job completion. Standard CI on previous
-  SHA cannot qualify changed production source.
+### Reviewed baseline — completed
+
+CI run 47214079090, exact SHA
+16b37a930184b8a40fdb3baeb61368b8bc3699cc: SUCCESS, all eight
+jobs including optional soak. Baseline OpenSpec run 47214084970:
+SUCCESS. Earlier full checkpoints 63dcee2f and ba8433e8 also passed
+all seven standard CI jobs. No trace, divergence allowance or reference
+data changes in this review.
+
+- Ubuntu portable: success, 1,427 passed / 0 failed / 9 ignored
+  across the reported test binaries and doctests, including core 781,
+  runtime 97 and historical corpus 64 passed. This aggregate is
+  the sum of the Ubuntu job's nonzero test-result lines.
+- Windows workspace/gate/clippy/tests: success; macOS portable:
+  success; macOS native workspace check: success; Linux native
+  workspace check, RustSec and format/reference: success.
+- Controlled synthetic ingress soak, job 144638823906:
+  started 2026-12-03T22:07:53Z, finished 22:40:01Z, SUCCESS.
+
+Actual completed soak output (2026-12-03T22:39:58.4840802Z):
+
+    mixed ingress: elapsed=1800.016449642s rounds=84673 critical=1354768 mouse_delivered=18966752 mouse_shed=8128608 max_depth=242 queue_wait_us_upper_p50/p95/p99=127/127/127
+
+Test result: 1 passed, 0 failed, 0 ignored, 97 filtered out;
+finished in 1800.02s. GNU time: user 15.41 s, system 1.13 s,
+wall clock 30:00.09, maximum resident set size 52,968 KiB,
+exit status 0. 27,095,360 total mouse offers (delivered + shed).
+Per-round asserted ordering: 16 essential focus events in
+sequence, one retired page discarded, one current page delivered,
+queue empty after drain; therefore 84,673 retired pages and
+84,673 current pages, zero observed essential ordering failures
+and zero faults. Queue high-water 242/256. The test is a controlled
+legacy-compatible mixed ingress synthetic workload; typed source,
+pair and lifecycle tests are separate. No per-round retained-byte
+logging or RSS time series in this baseline soak; GNU time's peak
+covers the measured Cargo test command, not just the runtime in
+isolation. The corrected soak adds retained-byte release checks
+and peak charged bytes, without changing the workload.
+
+Source: https://github.com/AllAloud/allaloud/actions/runs/47214079090/job/144638823906
+
+### Corrected production source — evidence in progress
+
+Final implementation commit:
+ac28210b147f4567906691b49921ba8010dccf70.
+Dedicated handoff's Rust examples independently compiled as one
+metadata-only crate against newly compiled corrected okur-core
+and okur-runtime rlibs; all examples type-check.
+
+Full CI including extended soak:
+https://github.com/AllAloud/allaloud/actions/runs/47219580284
+(exact SHA ac28210b). At inspection format/reference and RustSec
+succeeded; Linux portable/native, macOS portable and Windows
+were running, macOS native queued, extended soak running.
+Corrected OpenSpec CI 47219584793 SUCCESS:
+https://github.com/AllAloud/allaloud/actions/runs/47219584793
+
+The final local core/runtime unit and lint results above apply to
+the corrected production source; final full workspace/corpus/soak
+results are still pending. This evidence-only follow-up does not
+change any production code or test workload. The implementation SHA
+is the source identity under test, not the later documentation-only
+evidence commit. D0 must inspect the completed corrected run before
+accepting integration. No claim of full final CI success until then.
 
 ## D0 integration and rollback
 
@@ -174,6 +220,6 @@ Rollback is versioned/restart-based, not in-process resurrection.
 
 Recommendation: ACCEPT C1 interface handoff for W1-COMMAND development;
 HOLD final production/integration acceptance pending corrected SHA CI,
-baseline/final soak evidence, W1 command ownership and W2 final output
+final soak evidence, W1 command ownership and W2 final output
 fences, actual native adapters and physical safety/availability tests.
 No archive and no merge into main.
