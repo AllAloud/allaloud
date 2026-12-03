@@ -411,27 +411,6 @@ fn catalog_name(name: String, kind: Option<&str>) -> String {
     }
 }
 
-#[cfg(test)]
-mod catalog_tests {
-    use super::catalog_name;
-    #[test]
-    fn natural_voice_labels_distinguish_local_cloud_and_unknown() {
-        assert_eq!(
-            catalog_name("Aria".into(), Some("Narrator;Local")),
-            "Aria (local, provider-reported)"
-        );
-        assert_eq!(
-            catalog_name("Aria".into(), Some("Edge;Cloud")),
-            "Aria (online, provider-reported)"
-        );
-        assert_eq!(
-            catalog_name("Aria".into(), Some("Local;Cloud")),
-            "Aria (online, provider-reported)"
-        );
-        assert_eq!(catalog_name("David".into(), None), "David");
-    }
-}
-
 /// SAPI's voice tokens: id, description and the token, in SAPI's order.
 fn voice_tokens() -> Vec<(
     String,
@@ -508,4 +487,25 @@ fn pitched_xml(text: &str, pitch: i32) -> String {
         "<pitch middle=\"{}\">{escaped}</pitch>",
         pitch.clamp(-10, 10)
     )
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::catalog_name;
+    #[test]
+    fn natural_voice_labels_distinguish_local_cloud_and_unknown() {
+        assert_eq!(
+            catalog_name("Aria".into(), Some("Narrator;Local")),
+            "Aria (local, provider-reported)"
+        );
+        assert_eq!(
+            catalog_name("Aria".into(), Some("Edge;Cloud")),
+            "Aria (online, provider-reported)"
+        );
+        assert_eq!(
+            catalog_name("Aria".into(), Some("Local;Cloud")),
+            "Aria (online, provider-reported)"
+        );
+        assert_eq!(catalog_name("David".into(), None), "David");
+    }
 }
