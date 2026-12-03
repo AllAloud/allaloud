@@ -28,6 +28,19 @@ verification guidance remains useful where consistent with this file.
   Familiar JAWS-style defaults and documented ARIA-AT improvements are goals;
   do not claim universal parity, nor sacrifice access and safety to imitate a defect.
 
+## macOS implementation policy
+
+The founder's Rust-first architecture decision governs macOS development:
+prefer public Apple C APIs and feature-minimal objc2 bindings; retain xa11y
+and the shared Rust engine. Keep small Objective-C exception-safety or
+interop shims where demonstrably safer. No Swift source, packages or runtime
+dependencies without a specific documented Rust limitation and founder
+approval. Port useful verified permissively licensed Vosh components to Rust
+with exact attribution; never copy incompatible GPL material. See
+[macOS Rust-first architecture](docs/allaloud/macos-rust-first.md) and the
+active OpenSpec change. Correctness and native regression gates outrank
+language purity.
+
 ## Reference integrity and privacy
 
 - Never ingest proprietary JAWS code, scripts, binaries or disassembly. Use public

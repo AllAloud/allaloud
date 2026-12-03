@@ -28,3 +28,26 @@ The laboratory SHALL distinguish deterministic replay, native API execution, per
 #### Scenario: Synthetic probe
 - **WHEN** a user explicitly runs the probe against the native fixture process
 - **THEN** it reports structural focus and caret events and AX snapshot timing without dumping arbitrary application contents.
+
+
+### Requirement: Rust-first native runtime
+The native macOS runtime SHALL be authored in Rust using public Apple C APIs
+and feature-minimal objc2 bindings when appropriate, retaining xa11y as its AX
+infrastructure and sharing the cross-platform engine. Small Objective-C
+interop and exception-safety shims MAY remain when safer than direct bindings.
+
+#### Scenario: New native capability
+- **WHEN** a native macOS capability is implemented or migrated
+- **THEN** the implementation evaluates direct Apple APIs and the relevant objc2 bindings first, documents native thread, ownership, exception and callback safety, and preserves existing native acceptance gates.
+
+#### Scenario: Swift dependency proposed
+- **WHEN** a contributor proposes a Swift source, bridge, package or runtime dependency
+- **THEN** a specific technical limitation of Rust bindings, evidence of materially better reliability or maintainability, and founder approval are required before implementation.
+
+#### Scenario: Permissive Vosh reuse
+- **WHEN** an independently verified permissively licensed Vosh component is useful
+- **THEN** its relevant behavior may be ported to Rust with exact source provenance, required notices, independently tested invariants and no Swift dependency merely for code reuse.
+
+#### Scenario: Exception boundary
+- **WHEN** an Apple API can throw Objective-C exceptions or supply malformed foreign objects
+- **THEN** the adapter MUST contain failures at a safe native boundary rather than allowing an exception or panic to terminate the screen reader, and retain a small Objective-C shim where needed.

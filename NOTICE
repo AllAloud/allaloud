@@ -12,3 +12,10 @@ This product includes color names from X.Org's rgb.txt
 (https://gitlab.freedesktop.org/xorg/app/rgb), Copyright 1985, 1989, 1998 The Open Group and
 Copyright (c) 1994, 2008, Oracle and/or its affiliates. They are in
 crates/okur-core/locales/en-US/colors.txt, whose header holds their permission notice.
+
+macOS builds include objc2 0.6.4 and objc2-encode 4.1.0 (MIT; upstream
+author Mads Marquart and contributors), and objc2-core-graphics 0.3.2 and
+objc2-core-foundation 0.3.2 (Zlib OR Apache-2.0 OR MIT, Apache-2.0 selected).
+Project: https://github.com/madsmtm/objc2. The upstream licensing statement
+is preserved in docs/licenses/objc2-upstream-LICENSE.md and distributed
+as LICENSE-objc2-upstream.md. MIT license: https://opensource.org/license/MIT.

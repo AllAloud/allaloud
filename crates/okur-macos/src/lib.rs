@@ -46,9 +46,14 @@ pub fn lab_fixture_frontmost(pid: i32) -> bool {
 /// Run the Rust host off the main thread while servicing native callbacks.
 #[cfg(target_os = "macos")]
 pub fn on_main_run_loop(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
-    extern "C" {
-        fn aa_main_pump();
-    }
+    use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopRunResult};
+    use std::time::Duration;
+    // A worker-owned loop previously lost AVSpeech callbacks. Keep this
+    // native loop on the actual process main thread, not a Tokio worker.
+    let Some(_main_thread) = objc2::MainThreadMarker::new() else {
+        eprintln!("AllAloud: native main run loop must run on the main thread");
+        return 1;
+    };
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || {
         let _ = tx.send(work());
@@ -65,6 +70,16 @@ pub fn on_main_run_loop(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
-        unsafe { aa_main_pump() };
+        objc2::rc::autoreleasepool(|_| {
+            // SAFETY: kCFRunLoopDefaultMode is an Apple-owned static CFString.
+            let result = CFRunLoop::run_in_mode(
+                unsafe { kCFRunLoopDefaultMode },
+                Duration::from_millis(20),
+                false,
+            );
+            if matches!(result, CFRunLoopRunResult::Finished) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
     }
 }

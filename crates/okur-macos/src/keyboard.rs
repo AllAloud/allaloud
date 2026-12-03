@@ -12,7 +12,6 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 extern "C" {
-    fn aa_input_permission() -> bool;
     fn aa_run_tap(
         context: *mut c_void,
         key: extern "C" fn(*mut c_void, u16, u64) -> bool,
@@ -21,7 +20,7 @@ extern "C" {
     );
 }
 pub fn input_permission() -> bool {
-    unsafe { aa_input_permission() }
+    objc2_core_graphics::CGPreflightListenEventAccess()
 }
 
 enum Dispatch {

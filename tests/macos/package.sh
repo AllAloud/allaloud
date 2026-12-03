@@ -17,6 +17,7 @@ fi
 if test -d dist/AllAloudValidation.app; then cp -R dist/AllAloudValidation.app dist/allaloud-macos-arm64/; fi
 cp tests/macos/browser-fixture.html tests/macos/run-fixture-scenario.sh dist/allaloud-macos-arm64/
 cp LICENSE NOTICE dist/allaloud-macos-arm64/
+cp docs/licenses/objc2-upstream-LICENSE.md dist/allaloud-macos-arm64/LICENSE-objc2-upstream.md
 cp crates/xa11y/LICENSE dist/allaloud-macos-arm64/LICENSE-xa11y
 chmod 755 dist/allaloud-macos-arm64/allaloud
 codesign --force --sign - dist/allaloud-macos-arm64/allaloud

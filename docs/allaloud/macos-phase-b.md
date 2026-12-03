@@ -157,3 +157,13 @@ coalesced request avoids replaying a prior window command after a switch.
 The lab requires actual fixture traversal in addition to prior AX checks.
 Portable tests 13/13, strict portable Clippy passed. Native follow-up not yet
 verified. Arbitrary object navigation/activation is still outstanding.
+
+
+## Window walk and Rust-first direction
+Run 47005887778 at f79d7954 fully green: 70 native tests passed, four
+ignored; native fixture window walk passed with 13 nodes; 68 foreground
+samples, no snapshot failures; speech stop-to-idle 100 ms, not audible.
+The founder approved Rust-first architecture and explicit Swift exception
+policy. See macos-rust-first.md and OpenSpec tasks section 5. Initial direct
+CoreGraphics permission query and Rust CFRunLoop pump implemented, portable
+13/13 tests and strict lint passed; native migration validation pending.

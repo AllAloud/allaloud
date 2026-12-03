@@ -25,10 +25,6 @@ bool aa_secure_input_active(void) {
     return IsSecureEventInputEnabled();
 }
 
-bool aa_input_permission(void) {
-    return CGPreflightListenEventAccess();
-}
-
 bool aa_text_pilot_allowed(int32_t pid) {
     @autoreleasepool {
         @try {
@@ -252,12 +248,6 @@ static bool aa_speech_take_mark_main(void *handle, uint64_t *out) {
                 return true;
             }
         } @catch (NSException *exception) { (void)exception; return false; }
-    }
-}
-void aa_main_pump(void) {
-    @autoreleasepool {
-        SInt32 result = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-        if (result == kCFRunLoopRunFinished) [NSThread sleepForTimeInterval:0.005];
     }
 }
 void aa_speech_pump(void) {
