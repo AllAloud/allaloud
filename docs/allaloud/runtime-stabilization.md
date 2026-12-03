@@ -680,3 +680,26 @@ journal includes Microsoft account popup, SearchHost, WSL).
 Neither failed check established an actual reader navigation result.
 Retain both failures and aggregate failure; rerun failed jobs at
 the same SHA, without relaxing foreground guards.
+
+## Independent rerun and package verification
+
+Native 47066384355 attempt 2: all 37 individual jobs successful,
+aggregate incorrectly consumed old Edge artifact (duplicate names from
+two attempts). Independently downloaded 30 latest diagnostic artifacts by
+creation timestamp and explicit artifact ID, then ran unmodified coverage
+report: 46 passed suites, 2 speech suites blocked solely on unavailable
+render endpoints, 510 passed scenario checks, 4 blocked checks, 0 failed
+or missing scenarios. Evidence retained in
+/tmp/allaloud-beta-verified-778ee20b/{artifact-selection.json,report/coverage.json}.
+Not represented as a green Actions aggregate.
+Verified both packaged ZIP SHA256 digests, internal checksums, BUILD.json
+compiled/resealed SHA 778ee20b7a1336e0af25ca848ffb65a6614094ff, and PE machine
+for both executables. ARM64 ZIP 5072877 bytes SHA256
+2811b99594e95ded913a93ca79511c11e95de4dd6a1a396bc1f6c722d280c54a;
+x64 ZIP 5306728 bytes SHA256
+7f4f16c3e0afb72564c6f19649835bc470192b06daa443b9f8540390c8fce226.
+This is a qualified fallback checkpoint, not the latest voice candidate.
+abf10ea3 integrates voice improvements and explicit overwrite for each
+job-owned artifact; new strict and native runs 47068522967 / 47068517794.
+Actual audio onset, natural voice playback, and manual acceptance remain
+unverified. No proprietary models or adapter binaries included.
