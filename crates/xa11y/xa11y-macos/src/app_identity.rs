@@ -55,12 +55,16 @@ mod tests {
         assert!(!reader_application_matches(1, &[]));
     }
     #[test]
-    fn current_process_identity_is_exact() {
+    fn command_line_identity_may_be_unregistered() {
         autoreleasepool(|_| {
             let pid = NSRunningApplication::currentApplication().processIdentifier();
-            assert_eq!(u32::try_from(pid).ok(), Some(std::process::id()));
+            // LaunchServices does not guarantee an application PID for a
+            // command-line executable. The positive identity gate is the
+            // running, bundled AppKit fixture in macos-lab.
+            assert!(pid == -1 || u32::try_from(pid).ok() == Some(std::process::id()));
+            let os_pid = i32::try_from(std::process::id()).unwrap_or(0);
             assert!(!reader_application_matches(
-                pid,
+                os_pid,
                 &["org.allaloud.test.nonexistent"]
             ));
         });
