@@ -146,6 +146,8 @@ pub struct ScreenReaderEngine {
     native_focus: crate::native_focus::NativeFocus,
     /// The page node that last had focus, to drop repeated focus events on it.
     last_page_focus: Option<usize>,
+    /// Live focus protection may be newer than the virtual buffer's attributes.
+    page_focus_protected: bool,
     /// The page node that had the focus as the last key went down.
     focus_at_key: Option<usize>,
     /// The last key routed the focus to the virtual cursor (Ctrl+Insert+Delete).
@@ -320,6 +322,8 @@ pub struct ScreenReaderEngine {
     page_said_for: Option<usize>,
     /// The edit key whose effect is spoken when the field next reports its text.
     pending_edit: Option<crate::editing::EditKey>,
+    edit_read_sequence: u64,
+    pending_text_read: Option<u64>,
     /// Ctrl+Home (true) or Ctrl+End (false) pressed in an application's grid: the cell it
     /// reaches is followed by "top of file" or "Bottom of file" and the cell again.
     pending_file_edge: Option<bool>,
@@ -690,6 +694,7 @@ impl ScreenReaderEngine {
             last_window_kind: None,
             native_focus: crate::native_focus::NativeFocus::default(),
             last_page_focus: None,
+            page_focus_protected: false,
             focus_at_key: None,
             routed: false,
             select_opened: false,
@@ -748,6 +753,8 @@ impl ScreenReaderEngine {
             pass_next_key: false,
             menus: crate::native_focus::Menus::default(),
             pending_edit: None,
+            edit_read_sequence: 0,
+            pending_text_read: None,
             pending_file_edge: None,
             forms_mode_by_enter: false,
             forms_mode_by_delay: None,
@@ -1251,7 +1258,11 @@ impl ScreenReaderEngine {
                 self.reload_asked = Some(std::time::Instant::now());
             }
         }
-        self.last_typed = event.text;
+        self.last_typed = if self.protected_edit() {
+            None
+        } else {
+            event.text
+        };
         self.edit_read_in_console = false;
         self.last_key_tabs = event.key == Key::Tab && !event.modifiers.ctrl && !event.modifiers.alt;
         self.last_key_escapes =
@@ -1897,9 +1908,7 @@ impl ScreenReaderEngine {
                         // The field's known text kept current with no speech, so that the
                         // next key read finds its own change (Escape after Ctrl+Left read the
                         // line before it was cleared).
-                        if let Some(actions) = &self.actions {
-                            actions.read_at_caret(self.last_text.as_ref(), false);
-                        }
+                        self.request_edit_read(None);
                     }
                 }
             }
@@ -2199,11 +2208,31 @@ impl ScreenReaderEngine {
             AccessibilityEvent::Menu(menu) => self.handle_menu_event(menu.clone()),
             AccessibilityEvent::Change { kind, control } => self.handle_change(*kind, control),
             AccessibilityEvent::TextContext(context) => {
+                // A spontaneous or older untagged result cannot finish an
+                // outstanding correlated command.
+                if self.pending_text_read.is_some() {
+                    return None;
+                }
                 let shown = crate::document::as_shown(context);
                 self.handle_text_context(shown.as_ref().unwrap_or(context))
             }
+            AccessibilityEvent::TextReadResult { request, context } => {
+                if self.pending_text_read != Some(*request) {
+                    return None;
+                }
+                self.pending_text_read = None;
+                if let Some(context) = context {
+                    let shown = crate::document::as_shown(context);
+                    self.handle_text_context(shown.as_ref().unwrap_or(context))
+                } else {
+                    self.pending_edit = None;
+                    None
+                }
+            }
             AccessibilityEvent::FieldText(context) => {
-                self.field_text(context);
+                if self.pending_text_read.is_none() {
+                    self.field_text(context);
+                }
                 None
             }
             AccessibilityEvent::ConsoleText(text) => self.console_text(text),

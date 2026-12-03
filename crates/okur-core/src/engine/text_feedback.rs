@@ -15,9 +15,10 @@ impl ScreenReaderEngine {
                 .is_some_and(|focus| focus.password);
         }
         (self.forms_mode || self.virtual_cursor_off)
-            && self
-                .last_page_focus
-                .is_some_and(|id| self.page_field_protected(id))
+            && (self.page_focus_protected
+                || self
+                    .last_page_focus
+                    .is_some_and(|id| self.page_field_protected(id)))
     }
 
     pub(super) fn page_field_protected(&self, id: usize) -> bool {
@@ -31,6 +32,7 @@ impl ScreenReaderEngine {
     fn clear_protected_text(&mut self) {
         self.last_text = None;
         self.pending_edit = None;
+        self.pending_text_read = None;
         self.typed_word.clear();
     }
 
@@ -183,12 +185,7 @@ impl ScreenReaderEngine {
             self.echo_typed(c);
             // Keep the field's known text current (no speech follows), so the next edit key
             // (Backspace) is spoken from the text as typed.
-            if let Some(actions) = &self.actions {
-                actions.read_at_caret(
-                    self.last_text.as_ref(),
-                    self.app_mode == super::AppMode::VirtualBuffer,
-                );
-            }
+            self.request_edit_read(None);
         }
     }
 
@@ -393,12 +390,31 @@ impl ScreenReaderEngine {
             return;
         }
         tracing::debug!(?key, "edit key; reading the field");
-        self.pending_edit = Some(key);
-        if let Some(actions) = &self.actions {
-            actions.read_at_caret(
-                self.last_text.as_ref(),
-                self.app_mode == super::AppMode::VirtualBuffer,
-            );
+        self.request_edit_read(Some(key));
+    }
+
+    pub(super) fn request_edit_read(&mut self, key: Option<crate::editing::EditKey>) {
+        let Some(actions) = &self.actions else {
+            if key.is_some() {
+                self.pending_edit = key;
+            }
+            return;
+        };
+        let in_page = self.app_mode == super::AppMode::VirtualBuffer;
+        if actions.correlates_text_reads() {
+            self.edit_read_sequence = self.edit_read_sequence.wrapping_add(1);
+            let request = self.edit_read_sequence;
+            self.pending_edit = key;
+            self.pending_text_read = Some(request);
+            if !actions.read_at_caret_tagged(self.last_text.as_ref(), in_page, request) {
+                self.pending_edit = None;
+                self.pending_text_read = None;
+            }
+        } else {
+            if key.is_some() {
+                self.pending_edit = key;
+            }
+            actions.read_at_caret(self.last_text.as_ref(), in_page);
         }
     }
 

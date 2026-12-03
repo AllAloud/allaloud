@@ -122,7 +122,9 @@ pub fn event_kind(event: &okur_core::AccessibilityEvent) -> &'static str {
         AccessibilityEvent::Focus(_) => "focus",
         AccessibilityEvent::Menu(_) => "menu",
         AccessibilityEvent::Change { .. } => "change",
-        AccessibilityEvent::TextContext(_) => "text context",
+        AccessibilityEvent::TextContext(_) | AccessibilityEvent::TextReadResult { .. } => {
+            "text context"
+        }
         AccessibilityEvent::FieldText(_) => "field text",
         AccessibilityEvent::ConsoleText(_) => "console text",
         AccessibilityEvent::Selected(_) => "selected",

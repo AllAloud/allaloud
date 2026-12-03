@@ -151,6 +151,7 @@ impl ScreenReaderEngine {
         }
         self.page_stale = false;
         self.last_page_focus = None;
+        self.page_focus_protected = false;
         self.cursor_moved_since_load = false;
         // A new page: the old one's frame goes; the cursor's next move draws one again.
         self.hide_reading_highlight();
@@ -688,6 +689,7 @@ impl ScreenReaderEngine {
             .map(str::trim)
             .filter(|n| !n.is_empty())?;
         self.pending_edit = None;
+        self.pending_text_read = None;
         // The same result selected again as the results change (Windows search, typing):
         // JAWS says its name alone ("Settings, System, Press right to view options" after
         // "… | 1 of 4"; dev box, 2026-10-17).
@@ -732,6 +734,9 @@ impl ScreenReaderEngine {
         let previous = self.source_document_epoch.replace(epoch);
         if previous.is_none_or(|old| old == epoch) {
             return;
+        }
+        if self.pending_text_read.take().is_some() {
+            self.pending_edit = None;
         }
         if let Some(old) = self.pending_page.take() {
             crate::retire::retire(old);

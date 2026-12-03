@@ -4513,6 +4513,87 @@ fn a_page_menu_opened_from_a_field_takes_its_keys() {
     assert!(engine.forms_mode);
 }
 
+#[test]
+fn tagged_edit_read_cannot_complete_a_newer_key_or_leak_after_focus() {
+    struct Tagged;
+    impl crate::actions::ApplicationActions for Tagged {
+        fn focus(&self, _: &AomNode) -> bool {
+            false
+        }
+        fn activate(&self, _: &AomNode) -> bool {
+            false
+        }
+        fn correlates_text_reads(&self) -> bool {
+            true
+        }
+        fn read_at_caret_tagged(
+            &self,
+            _: Option<&crate::event::TextContext>,
+            _: bool,
+            _: u64,
+        ) -> bool {
+            true
+        }
+    }
+    let speech = SharedSpeech::default();
+    let mut engine = ScreenReaderEngine::new(
+        VirtualCursor::new(create_test_buffer()),
+        Box::new(speech.clone()),
+    );
+    echo_off(&mut engine);
+    engine.set_actions(Box::new(Tagged));
+    let context = |caret| crate::event::TextContext {
+        text: "Xq Bravo Cedar".into(),
+        caret,
+        selection: None,
+        font: None,
+        word: None,
+        misspelled: Vec::new(),
+        structure: None,
+        line: None,
+    };
+    let mut focus = FocusEvent::new(Role::Edit).with_name("Editor");
+    focus.text = Some(context(14));
+    engine.handle_focus_event(&focus);
+    speech.take();
+    engine.handle_key_event(&key(Key::Home));
+    let first = engine.pending_text_read.unwrap_or_default();
+    engine.handle_key_event(&key(Key::RightArrow));
+    let second = engine.pending_text_read.unwrap_or_default();
+    assert_ne!(first, second);
+    assert!(engine
+        .handle_accessibility_event(&AccessibilityEvent::TextReadResult {
+            request: first,
+            context: Some(context(0)),
+        })
+        .is_none());
+    assert!(engine
+        .handle_accessibility_event(&AccessibilityEvent::TextContext(context(0)))
+        .is_none());
+    assert_eq!(engine.pending_text_read, Some(second));
+    let said = engine
+        .handle_accessibility_event(&AccessibilityEvent::TextReadResult {
+            request: second,
+            context: Some(context(1)),
+        })
+        .unwrap_or_default();
+    assert_eq!(norm(&said), "q");
+    assert!(engine.pending_text_read.is_none());
+    engine.handle_key_event(&key(Key::RightArrow));
+    let old = engine.pending_text_read.unwrap_or_default();
+    let mut password = FocusEvent::new(Role::Edit).with_name("Password");
+    password.password = true;
+    engine.handle_focus_event(&password);
+    assert!(engine
+        .handle_accessibility_event(&AccessibilityEvent::TextReadResult {
+            request: old,
+            context: Some(context(2)),
+        })
+        .is_none());
+    assert!(engine.last_text.is_none());
+    assert!(engine.pending_text_read.is_none());
+}
+
 /// A plain multi-line edit (Windows 10 Notepad's, a WinForms text box) says nothing for Home,
 /// as JAWS there [obs, 504/s5, 664/s9, 406/s8], and "top of file" for Ctrl+Home as a
 /// document does [obs, 660/s4].
