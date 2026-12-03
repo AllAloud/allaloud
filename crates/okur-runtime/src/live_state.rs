@@ -69,6 +69,9 @@ impl SourceOrder {
             gaps: AtomicU64::new(0),
         }
     }
+    pub(crate) fn can_offer(&self, sequence: SourceSequence) -> bool {
+        sequence.get() > self.offered.load(Ordering::Acquire)
+    }
     pub(crate) fn offer(&self, sequence: SourceSequence) -> bool {
         let sequence = sequence.get();
         let Ok(previous) = self

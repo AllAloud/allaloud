@@ -78,11 +78,6 @@ fn validates_observation(
     event: &AccessibilityEvent,
     current: &ScopeState,
 ) -> bool {
-    // The producer's declared policy is conjunctive with the runtime's policy.
-    let required = LiveMetadata {
-        matching: minimum_scope(event),
-        ..metadata
-    };
     let focus_relative = matches!(
         event,
         AccessibilityEvent::TextContext(_)
@@ -90,6 +85,20 @@ fn validates_observation(
             | AccessibilityEvent::TextReadResult { .. }
             | AccessibilityEvent::Change { .. }
     );
+    validates_scope(metadata, minimum_scope(event), focus_relative, current)
+}
+
+fn validates_scope(
+    metadata: LiveMetadata,
+    minimum: ScopeMatch,
+    focus_relative: bool,
+    current: &ScopeState,
+) -> bool {
+    // The producer's declared policy is conjunctive with runtime policy.
+    let required = LiveMetadata {
+        matching: minimum,
+        ..metadata
+    };
     metadata.validate(current).is_ok()
         && required.validate(current).is_ok()
         && (!focus_relative || metadata.scope.matches(current.scope, ScopeMatch::Focus))
@@ -170,6 +179,15 @@ pub(crate) struct PairedRegion {
 }
 
 impl PairedRegion {
+    fn validates(&self, state: &LiveState) -> bool {
+        state
+            .context(self.first.source.provider)
+            .is_some_and(|context| {
+                context.sensitivity == self.first.sensitivity
+                    && validates_scope(self.first, ScopeMatch::Window, false, &context.resolved)
+            })
+    }
+
     fn bytes(&self) -> Option<usize> {
         self.region
             .retained_bytes()?
@@ -222,7 +240,6 @@ impl LiveEnvelope {
         };
         let a = first.metadata;
         let b = second.metadata;
-        let capture_generation = first.capture_generation;
         let same_anchor = a
             == (LiveMetadata {
                 source_seq: a.source_seq,
@@ -230,6 +247,23 @@ impl LiveEnvelope {
                 enqueued_at: a.enqueued_at,
                 ..b
             });
+        if !same_anchor
+            || a.source_seq.checked_next() != Some(b.source_seq)
+            || a.observed_at.clock != b.observed_at.clock
+            || a.enqueued_at.clock != b.enqueued_at.clock
+        {
+            return Err(Box::new((first, second)));
+        }
+        Self::build_attested_pair(first, second)
+    }
+
+    // For independent sources, the foreground-group resolver must have
+    // positively correlated both reports. Numeric provider-local causal
+    // IDs and timestamps are intentionally NOT compared across sources.
+    fn build_attested_pair(first: Self, second: Self) -> Result<Self, Box<(Self, Self)>> {
+        let a = first.metadata;
+        let b = second.metadata;
+        let capture_generation = first.capture_generation;
         let eligible = |live: &LiveRegionEvent, text: &str, politeness: Politeness| {
             live.atomic
                 && live.region_id.as_ref().is_some_and(|id| !id.is_empty())
@@ -241,17 +275,15 @@ impl LiveEnvelope {
         };
         if first.paired_region.is_some()
             || second.paired_region.is_some()
-            || !same_anchor
             || capture_generation != second.capture_generation
-            || a.causal.is_none()
-            || a.target.is_none()
-            || a.revision.is_none()
-            || a.sensitivity != Sensitivity::Ordinary
-            || a.source_seq.checked_next() != Some(b.source_seq)
-            || a.observed_at.clock != b.observed_at.clock
-            || a.enqueued_at.clock != b.enqueued_at.clock
-            || !a.enqueued_at.at_or_after(a.observed_at)
-            || !b.enqueued_at.at_or_after(b.observed_at)
+            || a.scope.session != b.scope.session
+            || [a, b].iter().any(|metadata| {
+                metadata.causal.is_none()
+                    || metadata.target.is_none()
+                    || metadata.revision.is_none()
+                    || metadata.sensitivity != Sensitivity::Ordinary
+                    || !metadata.enqueued_at.at_or_after(metadata.observed_at)
+            })
             || !match (&first.event, &second.event) {
                 (
                     AccessibilityEvent::LiveRegion(live),
@@ -270,6 +302,18 @@ impl LiveEnvelope {
         {
             return Err(Box::new((first, second)));
         }
+        // Canonical metadata must belong to the actual notification when
+        // sources differ. Same-source bundles retain the later sequence as
+        // their canonical high-water mark.
+        let (first, second) = if a.source != b.source
+            && matches!(&first.event, AccessibilityEvent::AppNotification { .. })
+        {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        let a = first.metadata;
+        let b = second.metadata;
         let (mut region, event) = match (first.event, second.event) {
             (
                 AccessibilityEvent::LiveRegion(region),
@@ -395,15 +439,25 @@ impl EventReceiver {
                                                 metadata,
                                                 &item.event,
                                                 &context.resolved,
-                                            ) && item.paired_region.as_ref().is_none_or(|pair| {
-                                                pair.first.validate(&context.resolved).is_ok()
-                                            }) && state.source(metadata.source).is_some_and(
-                                                |order| {
-                                                    item.paired_region.as_ref().is_none_or(|pair| {
-                                                        order.reduce(pair.first.source_seq)
-                                                    }) && order.reduce(metadata.source_seq)
-                                                },
-                                            )
+                                            ) && item
+                                                .paired_region
+                                                .as_ref()
+                                                .is_none_or(|pair| pair.validates(&state))
+                                                && state.source(metadata.source).is_some_and(
+                                                    |order| {
+                                                        item.paired_region.as_ref().is_none_or(
+                                                            |pair| {
+                                                                state
+                                                                    .source(pair.first.source)
+                                                                    .is_some_and(|first| {
+                                                                        first.reduce(
+                                                                            pair.first.source_seq,
+                                                                        )
+                                                                    })
+                                                            },
+                                                        ) && order.reduce(metadata.source_seq)
+                                                    },
+                                                )
                                         })
                                 })
                         })
@@ -865,6 +919,50 @@ impl EventSink {
         })
     }
 
+    /// Trusted foreground resolver's opt-in positive cross-source proof.
+    /// Call only when independent native evidence establishes ONE actual
+    /// transition. The caller must already possess both observations;
+    /// no matching-text heuristic, timer or global causal-ID namespace.
+    /// Failure returns the original envelopes for independent delivery.
+    pub fn pair_confirmed_foreground_reports(
+        &self,
+        expected_generation: u64,
+        first: LiveEnvelope,
+        second: LiveEnvelope,
+    ) -> Result<LiveEnvelope, Box<(LiveEnvelope, LiveEnvelope)>> {
+        let Ok(state) = self.live.try_read() else {
+            return Err(Box::new((first, second)));
+        };
+        if self.is_closed()
+            || state.generation != expected_generation
+            || !state.fresh(std::time::Instant::now())
+            || first.capture_generation != expected_generation
+            || second.capture_generation != expected_generation
+            || first.metadata.source == second.metadata.source
+            || [&first, &second].iter().any(|envelope| {
+                state
+                    .source(envelope.metadata.source)
+                    .is_none_or(|source| !source.can_offer(envelope.metadata.source_seq))
+                    || state
+                        .context(envelope.metadata.source.provider)
+                        .is_none_or(|context| {
+                            context.sensitivity != envelope.metadata.sensitivity
+                                || !validates_observation(
+                                    envelope.metadata,
+                                    &envelope.event,
+                                    &context.resolved,
+                                )
+                        })
+            })
+        {
+            return Err(Box::new((first, second)));
+        }
+        // Content comparison must not extend the lifecycle read lock.
+        // Admission revalidates both original captures and source sequences.
+        drop(state);
+        LiveEnvelope::build_attested_pair(first, second)
+    }
+
     /// An observation cannot establish foreground or source authority. The C0
     /// owner snapshot remains an independent check against published state.
     pub fn send_live(
@@ -909,7 +1007,7 @@ impl EventSink {
             || envelope
                 .paired_region
                 .as_ref()
-                .is_some_and(|pair| pair.first.validate(current).is_err())
+                .is_some_and(|pair| !pair.validates(&state))
             || !self.document.accepts(legacy_document_epoch)
         {
             return Admission::Stale;
@@ -925,13 +1023,54 @@ impl EventSink {
             self.fault("concurrent critical source publication");
             return Admission::FullFault;
         };
-        if envelope
-            .paired_region
+        let first_order = match envelope.paired_region.as_ref() {
+            Some(pair) => match state.source(pair.first.source) {
+                Some(first) => Some(first),
+                None => return Admission::Stale,
+            },
+            None => None,
+        };
+        let _first_publication = if let Some(first) = first_order
             .as_ref()
-            .is_some_and(|pair| !order.offer(pair.first.source_seq))
-            || !order.offer(envelope.metadata.source_seq)
+            .filter(|first| !Arc::ptr_eq(first, &order))
         {
+            match first.publication.try_lock() {
+                Ok(guard) => Some(guard),
+                Err(_) => {
+                    drop(state);
+                    self.fault("concurrent paired critical source publication");
+                    return Admission::FullFault;
+                }
+            }
+        } else {
+            None
+        };
+        // Both source locks and the lifecycle guard are held. Validate
+        // both watermarks before consuming either sequence. A partly
+        // stale bundle cannot silently discard its still-fresh report.
+        let canonical_fresh = order.can_offer(envelope.metadata.source_seq);
+        let paired_fresh = envelope.paired_region.as_ref().map(|pair| {
+            first_order
+                .as_ref()
+                .is_some_and(|first| first.can_offer(pair.first.source_seq))
+        });
+        if paired_fresh.is_some_and(|fresh| fresh != canonical_fresh) {
+            drop(state);
+            self.fault("partially superseded critical observation pair");
+            return Admission::FullFault;
+        }
+        if !canonical_fresh {
             return Admission::Stale;
+        }
+        if envelope.paired_region.as_ref().is_some_and(|pair| {
+            first_order
+                .as_ref()
+                .is_none_or(|first| !first.offer(pair.first.source_seq))
+        }) || !order.offer(envelope.metadata.source_seq)
+        {
+            drop(state);
+            self.fault("paired source sequence commit failed");
+            return Admission::FullFault;
         }
         let generation = state.generation;
         let epoch = legacy_document_epoch.or(Some(self.document.current()));
@@ -1524,6 +1663,190 @@ mod tests {
             legacy.send_live(LiveEnvelope::new(1, metadata, event)?, &state, None),
             Admission::Closed
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cross_provider_pair_checks_each_identity_and_sequence() -> Result<(), ErrorCode> {
+        use okur_core::semantic_contract::*;
+        let (sink, mut rx) = EventSink::bounded(8, || {});
+        let make_context = |provider| {
+            let scope = Scope {
+                provider: Some(provider),
+                process: Some(ProcessIncarnation::FIRST),
+                window: Some(WindowIncarnation::FIRST),
+                focus: Some(FocusGeneration::FIRST),
+                ..Scope::session(SessionId::FIRST)
+            };
+            let object = ObjectRef {
+                scope: ObjectScope {
+                    session: scope.session,
+                    provider,
+                    process: ProcessIncarnation::FIRST,
+                    window: WindowIncarnation::FIRST,
+                    root: None,
+                    generation: ObjectGeneration::FIRST,
+                },
+                token: ObjectToken::FIRST,
+            };
+            LiveContext {
+                resolved: ScopeState {
+                    scope,
+                    object: Some(object),
+                    revision: Some(RevisionRef {
+                        object,
+                        revision: Revision::FIRST,
+                    }),
+                    text_revision: None,
+                },
+                permission: Permission::Granted,
+                sensitivity: Sensitivity::Ordinary,
+                editable: Fact::Known(false),
+                health: ProviderHealth::Healthy,
+            }
+        };
+        let a = make_context(ProviderInstanceId::FIRST);
+        let b = make_context(
+            ProviderInstanceId::FIRST
+                .checked_next()
+                .ok_or(ErrorCode::Fault)?,
+        );
+        let generation = sink.publish_live_contexts(0, &[a, b])?;
+        let source = |context: LiveContext| SourceRef {
+            session: context.resolved.scope.session,
+            provider: context.resolved.scope.provider,
+            source: SourceId::FIRST,
+        };
+        sink.register_live_source(generation, source(a))?;
+        sink.register_live_source(generation, source(b))?;
+        let meta = |context: LiveContext, seq, causal, clock| LiveMetadata {
+            schema: LIVE_VERSION,
+            source: source(context),
+            source_seq: seq,
+            scope: context.resolved.scope,
+            matching: ScopeMatch::ObjectRevision,
+            observed_at: MonoInstant { clock, nanos: 5 },
+            enqueued_at: MonoInstant { clock, nanos: 6 },
+            causal: Some(causal),
+            target: context.resolved.object,
+            revision: context.resolved.revision,
+            text_revision: None,
+            sensitivity: Sensitivity::Ordinary,
+        };
+        let mut region = LiveRegionEvent::new("Knight f3", Politeness::Assertive);
+        region.atomic = true;
+        region.region_id = Some("notation".into());
+        let alert = AccessibilityEvent::AppNotification {
+            text: "Knight f3".into(),
+            politeness: Politeness::Assertive,
+            app: Some("fixture".into()),
+        };
+        let region_event = AccessibilityEvent::LiveRegion(region);
+        let mut seq = SourceSequence::FIRST;
+        let clock_b = ClockId::FIRST.checked_next().ok_or(ErrorCode::Fault)?;
+        let causal_b = CausalId::FIRST.checked_next().ok_or(ErrorCode::Fault)?;
+        for reverse in [false, true] {
+            // Coincident object tokens are NOT object identity. Each metadata
+            // anchor validates in its own namespace, including unrelated clocks.
+            let ma = meta(a, seq, CausalId::FIRST, ClockId::FIRST);
+            let mb = meta(b, seq, causal_b, clock_b);
+            let first = LiveEnvelope::new(generation, ma, region_event.clone())?;
+            let second = LiveEnvelope::new(generation, mb, alert.clone())?;
+            let (first, second) = if reverse {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            let pair = sink
+                .pair_confirmed_foreground_reports(generation, first, second)
+                .map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(pair.metadata(), &mb);
+            assert!(matches!(
+                sink.send_live(pair, &b.resolved, None),
+                Admission::Accepted(_)
+            ));
+            let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+            assert_eq!(item.live_metadata, Some(mb));
+            assert_eq!(item.event, alert);
+            assert_eq!(item.paired_region.as_ref().map(|p| p.first), Some(ma));
+            seq = seq.checked_next().ok_or(ErrorCode::Fault)?;
+        }
+        // If either sequence was already consumed, pairing returns both
+        // originals for ordinary admission; it does not consume either.
+        let ma = meta(a, seq, CausalId::FIRST, ClockId::FIRST);
+        let mb = meta(b, SourceSequence::FIRST, causal_b, clock_b);
+        let originals = sink.pair_confirmed_foreground_reports(
+            generation,
+            LiveEnvelope::new(generation, ma, region_event.clone())?,
+            LiveEnvelope::new(generation, mb, alert.clone())?,
+        );
+        let (fresh, stale) = *originals.err().ok_or(ErrorCode::Fault)?;
+        assert_eq!(sink.send_live(stale, &b.resolved, None), Admission::Stale);
+        assert!(matches!(
+            sink.send_live(fresh, &a.resolved, None),
+            Admission::Accepted(_)
+        ));
+        let item = rx.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+        assert_eq!(item.event, region_event);
+        assert!(item.paired_region.is_none());
+        // Same text, no positive proof: independent application alert survives.
+        let mb = meta(b, seq, causal_b, clock_b);
+        assert!(matches!(
+            sink.send_live(
+                LiveEnvelope::new(generation, mb, alert.clone())?,
+                &b.resolved,
+                None
+            ),
+            Admission::Accepted(_)
+        ));
+        assert_eq!(rx.recv().await, Some(alert.clone()));
+        drop(item);
+        assert_eq!(sink.ingress_bytes().map(|v| v.0), Some(0));
+        assert_eq!(sink.live_source_gaps(), Some(0));
+
+        let seq = seq.checked_next().ok_or(ErrorCode::Fault)?;
+        let ma = meta(a, seq, CausalId::FIRST, ClockId::FIRST);
+        let mb = meta(b, seq, causal_b, clock_b);
+        let pair = sink
+            .pair_confirmed_foreground_reports(
+                generation,
+                LiveEnvelope::new(generation, ma, region_event)?,
+                LiveEnvelope::new(generation, mb, alert)?,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        sink.publish_live_contexts(generation, &[b])?;
+        assert_eq!(sink.send_live(pair, &b.resolved, None), Admission::Stale);
+        assert!(!sink.is_closed());
+        // A partner may be delivered after proof construction. A partial
+        // supersession is an explicit fault, not loss of the other report.
+        let generation =
+            sink.publish_live_contexts(sink.live_generation().ok_or(ErrorCode::Fault)?, &[a, b])?;
+        let ma = meta(a, seq, CausalId::FIRST, ClockId::FIRST);
+        let mb = meta(b, seq, causal_b, clock_b);
+        let mut region = LiveRegionEvent::new("Knight f3", Politeness::Assertive);
+        region.atomic = true;
+        region.region_id = Some("notation".into());
+        let alert = AccessibilityEvent::AppNotification {
+            text: "Knight f3".into(),
+            politeness: Politeness::Assertive,
+            app: Some("fixture".into()),
+        };
+        let pair = sink
+            .pair_confirmed_foreground_reports(
+                generation,
+                LiveEnvelope::new(generation, ma, AccessibilityEvent::LiveRegion(region))?,
+                LiveEnvelope::new(generation, mb, alert.clone())?,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        assert!(matches!(
+            sink.send_live(LiveEnvelope::new(generation, mb, alert)?, &b.resolved, None),
+            Admission::Accepted(_)
+        ));
+        assert_eq!(
+            sink.send_live(pair, &b.resolved, None),
+            Admission::FullFault
+        );
+        assert!(sink.is_closed());
         Ok(())
     }
 

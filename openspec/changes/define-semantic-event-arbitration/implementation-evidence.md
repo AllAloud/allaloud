@@ -352,3 +352,52 @@ completed successfully across Windows, macOS and Linux (optional
 Native adapter migration, cross-provider asynchronous causal
 correlation and final output fencing remain separate integration and
 qualification obligations. No acceptance checkbox closed.
+
+## Sixth checkpoint — explicit independent-source correlation
+
+Parent ba8433e8506e13f8a69c8c9bf731600dfa133a46. Trusted foreground
+group resolver can now call EventSink::pair_confirmed_foreground_reports
+with the original generation and two independently obtained reports of
+one positively established transition, including reports from separate
+providers and clocks. Each must be in the current explicitly resolved
+foreground group, with independently valid provider, source, object,
+revision, scope and ordinary sensitivity. Local causal IDs are not
+compared across independent sources. The resolver must establish the
+actual shared transition; neither group membership, equal text, numeric
+object identifiers nor clock coincidence suffices. Both original
+envelopes are returned if proof construction is ineligible. Content
+comparison happens outside the lifecycle lock; admission validates
+the tickets again.
+
+The paired notification owns presentation/rules while the region retains
+its state-only update. Both registered sources retain their own
+high-water marks. Independent source publication guards are nonblocking;
+both sequence watermarks are preflighted before either is consumed.
+A partially superseded already-constructed critical bundle faults
+explicitly rather than silently discarding the remaining fresh report.
+A wholly stale capture is rejected. Ingress still uses one charged slot
+for the two reports and validates both metadata anchors at dequeue.
+The cross-provider regression covers both report orders, unrelated
+clocks and causal IDs, independent equal text, duplicate-sequence
+preflight, stale foreground generation, partial supersession and
+release of retained ingress bytes.
+
+This is the bounded positive paired-report path, not an autonomous
+asynchronous join index. The adapter/coordinator must possess both
+reports and independently prove equivalence before submission; no
+speculative waiting, inferred identity, or retrospective cancellation
+of already-spoken output is added. Native capture/proof acquisition,
+arbitrary focus/selection/alert triple correlation, background urgency
+policy and physical acceptance still require integration. No changes to
+other agents' files or acceptance checkboxes.
+
+Portable targeted tests: 97 passed, 0 failed, 1 existing ignored soak.
+Strict targeted Clippy, formatting, whitespace, OpenSpec 29/29 and
+reconciliation passed. All required GitHub CI gates passed for
+63dcee2f (47209938001) and ba8433e8 (47211307375), including both macOS
+jobs, Windows workspace/clippy, Linux portable/native and RustSec;
+OpenSpec runs 47209943539 and 47211313951 passed. These are previous
+checkpoint results. Dispatch fresh full CI for this commit with the
+existing opt-in 30-minute synthetic ingress soak enabled on Ubuntu.
+The soak is a controlled synthetic test, not native or physical
+qualification.
