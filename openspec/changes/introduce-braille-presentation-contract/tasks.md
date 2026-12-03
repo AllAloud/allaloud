@@ -23,3 +23,9 @@
 - [ ] Implement only assigned scope using contract-implementation.md; preserve legacy adapters and corpus.
 - [ ] Run every applicable concrete case and distinct source obligation in acceptance.md; record exact result per provider.
 - [ ] Verify rollback, performance and privacy gates; no unsupported feature counts as pass.
+
+## W0 feasibility handoff (design only)
+- [ ] Review documented technology candidates, preliminary license/transport decisions, shared interface proposals and synthetic F6 fixture specifications.
+- [ ] D0 and port owners approve proposed interface, acknowledgement/correlation constraints and distinct latency metrics.
+- [ ] Founder approves dependency distribution and actual device qualification plan; independently audit exact table closure and verify native architecture builds.
+- [ ] W4 implement and execute F6 variants, independent multilingual golden review, native transport qualification and protected lifecycle tests; W5 obtain real-user evidence.

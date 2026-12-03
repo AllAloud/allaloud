@@ -41,3 +41,31 @@ The reader SHALL gate supported device claims on actual hardware routing, input,
 #### Scenario: Real transport and revision qualification fixture
 - **WHEN** On supported 20/40-cell hardware, disable speech, present contracted text, route an acknowledged current frame, change revision and repeat old frame routing, then disconnect while composing.
 - **THEN** Current routing reaches correct source position; old frame rejected, composition cannot leak into next target, device ownership released and reconnect obtains new session, no phantom keys. Viewer-only result cannot satisfy hardware gate.
+
+### Requirement: Bounded independent Braille delivery
+
+The reader SHALL bound per-display delivery to one pending replacement and one in-flight frame, invalidate stale routing on generation changes, and distinguish transport completion, device acknowledgement and physical observation.
+
+#### Scenario: Write completes without correlated acknowledgement
+- **WHEN** a transport reports successful write but cannot establish current frame acknowledgement or routing-event correlation
+- **THEN** the reader reports only transport completion, refuses routing, and does not claim tactile qualification.
+
+#### Scenario: Pending frame supersession and late acknowledgement
+- **WHEN** a newer frame replaces a pending frame while an older frame is in flight and an old acknowledgement arrives
+- **THEN** pending work remains bounded, the stale acknowledgement cannot authorize routing, and speech and ordinary keyboard access remain independent.
+
+### Requirement: Protected Braille lifecycle
+
+The reader SHALL invalidate pending inappropriate frames and routing authority on protected or unknown lifecycle transitions and exclude protected content and derived content from translation buffers, diagnostics and exports.
+
+#### Scenario: Protection changes while transport is stalled
+- **WHEN** a protected or uncertain focus transition occurs during a stalled write and pending composition
+- **THEN** the reader cancels pending composition, prevents stale routing, attempts safe blanking where possible and reports residual tactile exposure if physical clearing cannot be confirmed.
+
+### Requirement: Translation provenance and coordinates
+
+The reader SHALL validate versioned table resources and preserve explicit native text coordinates, grapheme boundaries and conservative translation-cell relations for routing.
+
+#### Scenario: Multilingual or non-bijective translation
+- **WHEN** translation contains a contraction, multi-cell expansion, mixed direction text, combining character or generated label
+- **THEN** only a verified original source boundary in the current revision is routable; ambiguous or generated targets are rejected and table errors retain the last valid configuration.

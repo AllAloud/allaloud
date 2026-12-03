@@ -22,3 +22,7 @@ Normative decisions and migration: docs/allaloud/architecture/contracts.md; safe
 
 ## Canonical implementation boundaries
 The normative detailed interface, budget and migration decisions are in docs/allaloud/architecture/contract-implementation.md, contracts.md, safety-performance.md, work-packages.csv and qualification-protocol.md. Follow the concrete acceptance.md for this change; do not redefine shared ports or duplicate existing runtime implementation.
+
+## W0-BRL-DESIGN feasibility refinement (proposed, owner approval pending)
+
+See docs/allaloud/braille/{technology,architecture,fixtures,handoff}.md. Prioritize louis-rs evaluation with Liblouis C reference/fallback and optional replaceable licensed adapter; initial descriptor-driven USB HID path and independently installed BrlAPI Linux option. Do not assume LGPL static linking or table redistribution is approved. Separate frame preparation, submission, completion, protocol acknowledgement and independently observed tactile output. Current acknowledged frame and conjunctive C0 revision evidence remain required for routing; if hardware cannot prove correlation, routing is unsupported pending architecture review. W0 has no runtime or hardware changes. Existing budgets and acceptance remain authoritative; the proposed preparation metric is distinct from existing acknowledgement metric.
