@@ -1,0 +1,55 @@
+{
+  "production_sha": "c0504c40a3f3b1edd154a76ad3b397748cc5335b",
+  "run_id": 47346011021,
+  "comparison": "parity::check_baseline exact rendered baseline comparison; no baseline changes",
+  "baselines": [
+    {
+      "api": "IA2",
+      "path": "corpus/parity-baseline.json",
+      "sha256": "e2d412a89f7c41568063475cd9331d9526614073233af826327da156773eb9b9",
+      "matched_steps": 12818,
+      "total_steps": 13414,
+      "accepted_divergences": 392,
+      "errors": []
+    },
+    {
+      "api": "AT-SPI",
+      "path": "corpus/parity-baseline-atspi.json",
+      "sha256": "81067530252dfb4081b0a2dbcf24cd4037cbd4379db5ac332f0290e25352ec47",
+      "matched_steps": 12549,
+      "total_steps": 13414,
+      "accepted_divergences": 392,
+      "errors": []
+    }
+  ],
+  "jobs": [
+    {
+      "job_id": 145086237328,
+      "platform": "Windows",
+      "conclusion": "success",
+      "assertions": {
+        "jaws_parity_matches_baseline": "passed",
+        "atspi_parity_matches_baseline": "passed",
+        "the_written_list_names_every_divergence": "passed"
+      },
+      "test_summaries": 47,
+      "total_passed_across_reported_test_summaries": 2058,
+      "total_failed": 0,
+      "total_ignored": 205
+    },
+    {
+      "job_id": 145086237931,
+      "platform": "Linux",
+      "conclusion": "success",
+      "assertions": {
+        "jaws_parity_matches_baseline": "passed",
+        "atspi_parity_matches_baseline": "passed",
+        "the_written_list_names_every_divergence": "passed"
+      },
+      "test_summaries": 17,
+      "total_passed_across_reported_test_summaries": 1504,
+      "total_failed": 0,
+      "total_ignored": 10
+    }
+  ]
+}

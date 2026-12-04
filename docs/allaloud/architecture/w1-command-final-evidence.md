@@ -1,6 +1,7 @@
 # W1-COMMAND routing preparation — production evidence
 
-Status: **corrected candidate local verification passed; exact hosted CI pending**.
+Status: **corrected candidate local verification and hosted Windows/Linux,
+command stress and OpenSpec passed; macOS and ingress gates outstanding**.
 This is a provisional evidence record, not a declaration of final production
 qualification or permission to enable interception.
 
@@ -133,14 +134,28 @@ Corrected production candidate c0504c40:
   p50 430–450 ns, p95 441–481 ns, p99 481–681 ns;
   largest observed offer duration 270,427 ns. No aggregate percentile,
   native effect, or acoustic timing inference.
-- No final ingress soak result, total ingress RSS or final hosted parity
-  result is claimed. Results from 58d00451 are not substituted for corrected
+- Windows job 145086237328 passed full workspace Clippy, source and
+  structure gates and tests; 2,058 passed / 0 failed / 205 ignored across
+  reported test summaries. Linux portable job 145086237931 passed:
+  1,504 passed / 0 failed / 10 ignored. IA2 and AT-SPI replay both match
+  their exact committed baselines (byte-for-byte rendered comparison):
+  IA2 12,818/13,414, AT-SPI 12,549/13,414; 392 accepted divergences each,
+  zero errors. [Parity evidence with baseline hashes](evidence/w1-command/c0504c40-hosted-parity.json).
+  Linux native workspace, format/reference integrity and RustSec passed.
+- Both macOS jobs (145086237826 and 145086237885) were canceled by
+  GitHub runner allocation, with no steps started. GitHub's annotations
+  identify hosted macOS ARM64 capacity constraints. These are not code
+  failures and not passes. A job-only rerun was rejected while the parent
+  workflow remained in progress.
+- C1 ingress soak job 145086237844 is running; no final result or RSS
+  claimed. Results from 58d00451 are not substituted for corrected
   exact-SHA qualification even though executable code is unchanged.
 
 ## D0 interface freeze and open dependencies
 
 Use [the canonical runtime handoff](w1-command-runtime-handoff.md), not
-historical summaries. Four dedicated native/W2 handoffs now refer to
+historical summaries. The [D0 checklist](w1-command-d0-checklist.md)
+contains the dependency/rollback gates and [full profile coverage](evidence/w1-command/c0504c40-profile-coverage.json). Four dedicated native/W2 handoffs now refer to
 the same command inventory, foreground-resync protocol and route gates.
 The C0/C1 frozen signatures are retained, with additive dispatch progress,
 resync and exact command-accounting surfaces. Keep one engine/reducer/
