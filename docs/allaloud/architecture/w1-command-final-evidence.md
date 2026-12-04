@@ -126,6 +126,13 @@ Corrected production candidate c0504c40:
 - [CI 47346011021](https://github.com/AllAloud/allaloud/actions/runs/47346011021)
   dispatched with soak=true and command_soak=true. Standard matrix and
   both extended jobs must complete successfully on this SHA.
+- Hosted command stress job 145086237819 passed on the corrected exact
+  SHA in 3.05 s; [all 20 measured rounds](evidence/w1-command/c0504c40-hosted-command-soak.json).
+  2,000,000 offers; 1,660,000 commitments and exact terminal count;
+  340,000 passes. Peak 64 slots / 53,784 charged bytes. Per-round
+  p50 430–450 ns, p95 441–481 ns, p99 481–681 ns;
+  largest observed offer duration 270,427 ns. No aggregate percentile,
+  native effect, or acoustic timing inference.
 - No final ingress soak result, total ingress RSS or final hosted parity
   result is claimed. Results from 58d00451 are not substituted for corrected
   exact-SHA qualification even though executable code is unchanged.

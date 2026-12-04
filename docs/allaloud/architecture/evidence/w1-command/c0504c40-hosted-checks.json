@@ -1,0 +1,76 @@
+{
+  "production_sha": "c0504c40a3f3b1edd154a76ad3b397748cc5335b",
+  "observed_at_utc": "2026-12-04T13:43:01.661376+00:00",
+  "checks": [
+    {
+      "conclusion": "success",
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086239429",
+      "id": 145086239429,
+      "name": "RustSec advisories",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086238008",
+      "id": 145086238008,
+      "name": "ubuntu-24.04 (experimental native workspace)",
+      "status": "completed"
+    },
+    {
+      "conclusion": null,
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237931",
+      "id": 145086237931,
+      "name": "ubuntu-24.04 (platform-neutral crates)",
+      "status": "in_progress"
+    },
+    {
+      "conclusion": null,
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237885",
+      "id": 145086237885,
+      "name": "macos-latest (experimental native workspace)",
+      "status": "queued"
+    },
+    {
+      "conclusion": null,
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237844",
+      "id": 145086237844,
+      "name": "Controlled synthetic ingress soak",
+      "status": "in_progress"
+    },
+    {
+      "conclusion": null,
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237826",
+      "id": 145086237826,
+      "name": "macos-latest (platform-neutral crates)",
+      "status": "queued"
+    },
+    {
+      "conclusion": "success",
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237819",
+      "id": 145086237819,
+      "name": "Shared command admission stress",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237524",
+      "id": 145086237524,
+      "name": "Format and reference data",
+      "status": "completed"
+    },
+    {
+      "conclusion": null,
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237328",
+      "id": 145086237328,
+      "name": "Windows (gate, clippy, tests)",
+      "status": "in_progress"
+    },
+    {
+      "conclusion": "success",
+      "details_url": "https://github.com/AllAloud/allaloud/actions/runs/47346017603/job/145085811321",
+      "id": 145085811321,
+      "name": "validate",
+      "status": "completed"
+    }
+  ]
+}
