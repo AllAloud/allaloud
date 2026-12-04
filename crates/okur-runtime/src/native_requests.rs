@@ -173,6 +173,7 @@ struct ProviderLane {
     id: ProviderInstanceId,
     owner: Option<ThreadId>,
     last_id: Option<RequestId>,
+    command_waker: Option<std::task::Waker>,
     entries: Vec<Entry>,
 }
 #[derive(Default)]
@@ -349,6 +350,7 @@ impl NativeBroker {
                     id: provider,
                     owner: Some(thread::current().id()),
                     last_id: None,
+                    command_waker: None,
                     entries: Vec::new(),
                 });
             })?;
@@ -359,6 +361,20 @@ impl NativeBroker {
             _local: PhantomData,
         })
     }
+    pub(crate) fn command_owner_ready(&self, provider: ProviderInstanceId) -> bool {
+        self.registry
+            .ledger
+            .try_lock()
+            .ok()
+            .and_then(|mut ledger| {
+                ledger
+                    .lane(provider)
+                    .ok()
+                    .map(|lane| lane.owner.is_some() && lane.command_waker.is_some())
+            })
+            .unwrap_or(false)
+    }
+
     /// Request payloads stay with the submitter/native operation; only bounded
     /// structural metadata enters the ledger. IDs increase within provider.
     /// The generation belongs to the original intent/command snapshot,
@@ -369,10 +385,11 @@ impl NativeBroker {
         meta: RequestMeta,
         operation: NativeOperation,
     ) -> Result<(), ErrorCode> {
-        self.submit_inner(expected_generation, meta, operation, None, false)
+        self.submit_inner(expected_generation, meta, operation, None, false, false)
             .map(|_| ())
     }
 
+    #[cfg(test)]
     pub(crate) fn submit_command(
         &self,
         origin: CommandOrigin,
@@ -382,8 +399,15 @@ impl NativeBroker {
         if origin.scope() != meta.scope || !origin.current() {
             return Err(ErrorCode::Stale);
         }
-        self.submit_inner(origin.generation(), meta, operation, Some(origin), false)
-            .map(|_| ())
+        self.submit_inner(
+            origin.generation(),
+            meta,
+            operation,
+            Some(origin),
+            false,
+            false,
+        )
+        .map(|_| ())
     }
 
     /// Allocate the provider-local ID atomically with C1 admission. Legacy
@@ -405,6 +429,35 @@ impl NativeBroker {
             NativeOperation::Query,
             Some(origin),
             true,
+            true,
+        )
+    }
+
+    /// Fixed explicit activation plan from the original committed intent.
+    /// Native owner receives only structural C0 metadata and independently
+    /// observes the resulting effect. No legacy arbitrary action port.
+    pub(crate) fn submit_planned_activation(
+        &self,
+        origin: CommandOrigin,
+        meta: RequestMeta,
+    ) -> Result<RequestId, ErrorCode> {
+        if origin.command() != &okur_core::command::Command::Activate
+            || origin.scope() != meta.scope
+            || !origin.current()
+            || meta.capability != Capability::Activate
+            || !matches!(meta.target, RequestTarget::Object(_))
+            || meta.required_match != ScopeMatch::ObjectRevision
+            || meta.revision.is_none()
+        {
+            return Err(ErrorCode::Stale);
+        }
+        self.submit_inner(
+            origin.generation(),
+            meta,
+            NativeOperation::Action,
+            Some(origin),
+            false,
+            true,
         )
     }
 
@@ -415,6 +468,7 @@ impl NativeBroker {
         operation: NativeOperation,
         origin: Option<CommandOrigin>,
         typed_query: bool,
+        assign_id: bool,
     ) -> Result<RequestId, ErrorCode> {
         self.reconcile();
         let provider = meta.scope.provider.ok_or(ErrorCode::Stale)?;
@@ -464,7 +518,7 @@ impl NativeBroker {
         if lane.owner.is_none() {
             return Err(ErrorCode::ProviderLost);
         }
-        if typed_query {
+        if assign_id {
             meta.id = match lane.last_id {
                 Some(last) => last.checked_next().ok_or(ErrorCode::Fault)?,
                 None => RequestId::FIRST,
@@ -483,7 +537,13 @@ impl NativeBroker {
         {
             return Err(ErrorCode::Busy);
         }
-        self.sink
+        let wake = if assign_id {
+            lane.command_waker.clone()
+        } else {
+            None
+        };
+        let id = self
+            .sink
             .fence_query_result(lease.generation, lease.context, |_| {
                 if origin.as_ref().is_some_and(|origin| !origin.current()) {
                     return Err(ErrorCode::Stale);
@@ -503,7 +563,16 @@ impl NativeBroker {
                     typed_facts: None,
                 });
                 Ok(id)
-            })?
+            })??;
+        drop(ledger);
+        // Registered by the real owner, not supplied by the keyboard
+        // callback. No provider work, lock or new queue in this signal.
+        if let Some(wake) = wake {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wake.wake())).is_err() {
+                self.sink.fault("native command owner wake failed");
+            }
+        }
+        Ok(id)
     }
     pub fn cancel(&self, provider: ProviderInstanceId, id: RequestId) -> Result<(), ErrorCode> {
         let mut ledger = self
@@ -713,6 +782,28 @@ pub struct PendingCommandRequest {
 }
 
 impl NativeOwner {
+    /// Register the actual native loop's nonblocking scheduler wake.
+    /// The owner must drain/discover pending entries after registration
+    /// and after each wake, and must not call providers inside the waker.
+    /// No second request queue is introduced.
+    pub fn register_command_waker(&self, waker: &std::task::Waker) -> Result<(), ErrorCode> {
+        if self.thread != thread::current().id() {
+            return Err(ErrorCode::PermissionDenied);
+        }
+        let mut ledger = self
+            .broker
+            .registry
+            .ledger
+            .try_lock()
+            .map_err(|_| ErrorCode::Busy)?;
+        let lane = ledger.lane(self.provider)?;
+        if lane.owner != Some(self.thread) {
+            return Err(ErrorCode::PermissionDenied);
+        }
+        lane.command_waker = Some(waker.clone());
+        Ok(())
+    }
+
     /// Discover the oldest pending command request for this owner. No
     /// parallel command queue, ownership transfer or native call occurs.
     /// Call from the owner's normal event loop, never from a keyboard hook.
@@ -1049,6 +1140,7 @@ impl Drop for NativeOwner {
         if let Ok(mut ledger) = self.broker.registry.ledger.lock() {
             if let Ok(lane) = ledger.lane(self.provider) {
                 lane.owner = None;
+                lane.command_waker = None;
                 for entry in &mut lane.entries {
                     cancel_entry(entry, ErrorCode::ProviderLost);
                 }

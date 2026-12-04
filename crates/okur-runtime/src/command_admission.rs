@@ -27,7 +27,9 @@ const GENERATION_STEP: u64 = 8;
 const MAX_PAIRS: usize = 256;
 
 mod focus_read;
+mod lab_evidence;
 pub use focus_read::{FocusRead, FocusReadPoll};
+pub use lab_evidence::{LabCommandEvidence, LabEvidenceError};
 
 /// A native owner must advance this witness on input-context, permission,
 /// secure-input, composition and layout transitions before offering keys.
@@ -58,6 +60,39 @@ pub enum OutputAvailability {
     Unknown,
 }
 
+/// W2-selected feedback epoch, not a speech receipt. The epoch must
+/// strictly increase for every modality/availability transition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OutputState {
+    pub epoch: u64,
+    pub availability: OutputAvailability,
+}
+impl OutputState {
+    fn word(self) -> Option<u64> {
+        if self.epoch == 0 || self.epoch > u64::MAX >> 2 {
+            return None;
+        }
+        let state = match self.availability {
+            OutputAvailability::Usable => 0,
+            OutputAvailability::MutedWithoutAlternative => 1,
+            OutputAvailability::Unavailable => 2,
+            OutputAvailability::Unknown => 3,
+        };
+        Some((self.epoch << 2) | state)
+    }
+    fn from_word(word: u64) -> Self {
+        Self {
+            epoch: word >> 2,
+            availability: match word & 3 {
+                0 => OutputAvailability::Usable,
+                1 => OutputAvailability::MutedWithoutAlternative,
+                2 => OutputAvailability::Unavailable,
+                _ => OutputAvailability::Unknown,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Eligibility {
     /// Monotonic time of independent native observation, not cached focus.
@@ -68,6 +103,12 @@ pub struct Eligibility {
     pub mode: ReaderMode,
     pub composition: Composition,
     pub output: OutputAvailability,
+    /// Independent owner attestation that the original ordinary focused
+    /// object supports the scalar role/name query route. Not an effect.
+    pub focus_read_supported: bool,
+    /// Independently attested ordinary focused-object default action.
+    /// Does not authorize ordinary Space/Enter or arbitrary native mutation.
+    pub native_activate_supported: bool,
     pub expires_at: Instant,
 }
 
@@ -77,6 +118,7 @@ pub struct Preparation {
     started_at: Instant,
     pub profile_revision: u64,
     pub binding_revision: u64,
+    output_word: u64,
 }
 
 impl Preparation {
@@ -133,6 +175,8 @@ impl EligibilitySnapshot {
             && a.mode == b.mode
             && a.composition == b.composition
             && a.output == b.output
+            && a.focus_read_supported == b.focus_read_supported
+            && a.native_activate_supported == b.native_activate_supported
     }
 }
 
@@ -142,6 +186,8 @@ pub enum ActivationState {
     Preparing,
     Armed,
     Disarmed,
+    Faulted,
+    Sleeping,
     Stopped,
 }
 
@@ -152,6 +198,7 @@ pub enum ActivationError {
     InvalidContext,
     InvalidRevision,
     Stopped,
+    Sleeping,
     Exhausted,
     OwnerAlreadyClaimed,
 }
@@ -227,6 +274,7 @@ pub enum PassReason {
     NativeOwned,
     Uncertain,
     PairingLost,
+    Bypass,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -234,6 +282,32 @@ pub enum InputDecision {
     Pass(PassReason),
     ConsumeLocal(PairId),
     ConsumeCommand { command: CommandId, pair: PairId },
+}
+
+impl InputDecision {
+    /// Native suppression is still an OS effect, not proved by this value.
+    pub fn key_action(self) -> okur_core::input::KeyAction {
+        match self {
+            Self::Pass(_) => okur_core::input::KeyAction::PassThrough,
+            _ => okur_core::input::KeyAction::Consume,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModifierUse {
+    Standalone,
+    Repeated,
+    ReaderChord,
+    NativeChord,
+    Revoked,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModifierRelease {
+    pub pair: PairId,
+    pub logical_modifier: Key,
+    pub usage: ModifierUse,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -340,14 +414,76 @@ struct Inner {
     sink: EventSink,
     state: Mutex<State>,
     activation: AtomicU64,
+    output_word: AtomicU64,
+    sleeping: AtomicBool,
     owner_claimed: AtomicBool,
     reducer_claimed: AtomicBool,
     pairing_uncertain: AtomicBool,
     wake: CommandWake,
     // The first host executor is explicitly restricted to isolated fixtures.
-    fixture_only: bool,
+    routes: ExecutionRoutes,
     fixture_ready_generation: AtomicU64,
+    emergency_exit: std::sync::OnceLock<crate::host::ExitSender>,
+    terminal_observer: std::sync::OnceLock<Arc<TerminalObserver>>,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExecutionRoutes {
+    /// No qualified reducer/output contract: observe only, never own input.
+    Passive,
+    DetachedFixture,
+    TypedFocus,
+    #[cfg(test)]
+    ContractTest,
+}
+
+impl ExecutionRoutes {
+    fn permits(self, command: &Command, snapshot: EligibilitySnapshot) -> bool {
+        match self {
+            Self::Passive => false,
+            Self::DetachedFixture => {
+                command == &Command::PassKeyThrough
+                    || crate::command_profile::fixture_read_command(command)
+            }
+            Self::TypedFocus => {
+                Self::focus_eligible(snapshot)
+                    && match command {
+                        Command::SayCurrentFocus => snapshot.eligibility.focus_read_supported,
+                        Command::Activate => snapshot.eligibility.native_activate_supported,
+                        Command::PassKeyThrough => true,
+                        _ => false,
+                    }
+            }
+            #[cfg(test)]
+            Self::ContractTest => true,
+        }
+    }
+
+    fn focus_eligible(snapshot: EligibilitySnapshot) -> bool {
+        let e = snapshot.eligibility;
+        let resolved = e.lease.context.resolved;
+        e.mode == ReaderMode::NativeFocus
+            && (e.focus_read_supported || e.native_activate_supported)
+            && e.lease.context.editable == Fact::Known(false)
+            && resolved.object.is_some()
+            && resolved
+                .revision
+                .is_some_and(|r| Some(r.object) == resolved.object)
+    }
+
+    fn ready(self, generation: u64, reducer_generation: u64) -> bool {
+        match self {
+            Self::Passive => false,
+            Self::DetachedFixture | Self::TypedFocus => generation == reducer_generation,
+            #[cfg(test)]
+            Self::ContractTest => true,
+        }
+    }
+}
+
+/// Structural reducer-side diagnostics only. Must return promptly and
+/// must not perform native work or retain an unbounded inventory.
+pub type TerminalObserver = dyn Fn(&TerminalRecord) + Send + Sync;
 
 /// Shared handle. Preparation, profile updates and terminal drains are
 /// control/reducer operations, never native keyboard callback operations.
@@ -385,6 +521,9 @@ impl CommandOrigin {
             let now = Instant::now();
             admission.0.activation.load(Ordering::Acquire) == self.snapshot.armed_token()
                 && !admission.0.sink.is_closed()
+                && !admission.0.sleeping.load(Ordering::Acquire)
+                && admission.0.output_word.load(Ordering::Acquire)
+                    == self.snapshot.preparation.output_word
                 && now < e.expires_at
                 && now < e.lease.expires_at
         })
@@ -409,18 +548,40 @@ impl CommandOrigin {
 }
 
 impl CommandAdmission {
+    /// Unattached runtime is deliberately passive. Only the host may
+    /// install a qualified execution policy; an adapter cannot grant it.
     pub fn new(sink: EventSink, profile: CommandProfile) -> Result<Self, LaneError> {
-        Self::new_with_policy(sink, profile, false)
+        Self::new_with_policy(sink, profile, ExecutionRoutes::Passive)
     }
 
     pub(crate) fn new_fixture(sink: EventSink, profile: CommandProfile) -> Result<Self, LaneError> {
-        Self::new_with_policy(sink, profile, true)
+        Self::new_with_policy(sink, profile, ExecutionRoutes::DetachedFixture)
+    }
+
+    #[cfg(test)]
+    fn new_contract_test(sink: EventSink, profile: CommandProfile) -> Result<Self, LaneError> {
+        Self::new_with_policy(sink, profile, ExecutionRoutes::ContractTest)
+    }
+
+    pub(crate) fn new_typed_focus(
+        sink: EventSink,
+        profile: CommandProfile,
+    ) -> Result<Self, LaneError> {
+        Self::new_with_policy(sink, profile, ExecutionRoutes::TypedFocus)
+    }
+
+    pub(crate) fn typed_focus(&self) -> bool {
+        self.0.routes == ExecutionRoutes::TypedFocus
+    }
+
+    pub(crate) fn connect_emergency_exit(&self, exit: crate::host::ExitSender) {
+        let _ = self.0.emergency_exit.set(exit);
     }
 
     fn new_with_policy(
         sink: EventSink,
         profile: CommandProfile,
-        fixture_only: bool,
+        routes: ExecutionRoutes,
     ) -> Result<Self, LaneError> {
         let admission = Self(Arc::new(Inner {
             sink: sink.clone(),
@@ -431,12 +592,27 @@ impl CommandAdmission {
                 last_input_epoch: 0,
             }),
             activation: AtomicU64::new(0),
+            // Only isolated fixture policies have a synthetic usable
+            // output epoch. Production unattached admission is passive.
+            output_word: AtomicU64::new(
+                if matches!(
+                    routes,
+                    ExecutionRoutes::Passive | ExecutionRoutes::TypedFocus
+                ) {
+                    3
+                } else {
+                    4
+                },
+            ),
+            sleeping: AtomicBool::new(false),
             owner_claimed: AtomicBool::new(false),
             reducer_claimed: AtomicBool::new(false),
             pairing_uncertain: AtomicBool::new(false),
             wake: CommandWake::new(),
-            fixture_only,
+            routes,
             fixture_ready_generation: AtomicU64::new(0),
+            emergency_exit: std::sync::OnceLock::new(),
+            terminal_observer: std::sync::OnceLock::new(),
         }));
         if !sink.register_command_admission(WeakCommandAdmission(Arc::downgrade(&admission.0))) {
             return Err(LaneError::AlreadyRegistered);
@@ -457,19 +633,33 @@ impl CommandAdmission {
             .store(generation, Ordering::Release);
     }
 
+    /// Informational only; the callback must still commit through offer.
+    pub fn ready_for_generation(&self, generation: u64) -> bool {
+        generation != 0
+            && self.0.routes.ready(
+                generation,
+                self.0.fixture_ready_generation.load(Ordering::Acquire),
+            )
+    }
+
     pub fn activation_state(&self) -> ActivationState {
         let state = self.0.activation.load(Ordering::Acquire);
         if state & STOPPED != 0 {
             ActivationState::Stopped
-        } else if self.0.sink.is_closed() || state & INVALID != 0 {
+        } else if self.0.sink.is_closed() {
+            ActivationState::Faulted
+        } else if self.0.sleeping.load(Ordering::Acquire) {
+            ActivationState::Sleeping
+        } else if state & INVALID != 0 || self.0.routes == ExecutionRoutes::Passive {
             ActivationState::Disarmed
         } else if state & ARMED != 0 {
             // A published flag alone does not establish current authority:
             // C1 revocation or lease expiry can occur without a key event.
             if self.0.state.try_lock().ok().is_some_and(|guard| {
-                guard
-                    .snapshot
-                    .is_some_and(|snapshot| self.authority(snapshot, state))
+                guard.snapshot.is_some_and(|snapshot| {
+                    self.ready_for_generation(snapshot.eligibility.lease.generation)
+                        && self.authority(snapshot, state)
+                })
             }) {
                 ActivationState::Armed
             } else {
@@ -503,6 +693,10 @@ impl CommandAdmission {
             .activation
             .fetch_or(INVALID | STOPPED, Ordering::AcqRel);
         if previous & STOPPED == 0 {
+            // The dedicated exit lane is independent of semantic capacity.
+            if let Some(exit) = self.0.emergency_exit.get() {
+                exit.send(crate::host::ExitReason::EmergencyStop);
+            }
             self.0.wake.signal();
         }
     }
@@ -531,6 +725,9 @@ impl CommandAdmission {
         if old & STOPPED != 0 || self.0.sink.is_closed() || self.pairing_uncertain() {
             return Err(ActivationError::Stopped);
         }
+        if self.0.sleeping.load(Ordering::Acquire) {
+            return Err(ActivationError::Sleeping);
+        }
         let token = (old & !(GENERATION_STEP - 1))
             .checked_add(GENERATION_STEP)
             .ok_or(ActivationError::Exhausted)?;
@@ -544,6 +741,7 @@ impl CommandAdmission {
             started_at: Instant::now(),
             profile_revision: state.profile.revision(),
             binding_revision: state.profile.binding_revision(),
+            output_word: self.0.output_word.load(Ordering::Acquire),
         })
     }
 
@@ -587,7 +785,17 @@ impl CommandAdmission {
         if current != armed && current != preparation.token {
             return Err(ActivationError::Stale);
         }
-        if !snapshot.locally_valid() {
+        if !snapshot.locally_valid()
+            || self.0.routes == ExecutionRoutes::Passive
+            || (self.typed_focus()
+                && (!self.ready_for_generation(eligibility.lease.generation)
+                    || !ExecutionRoutes::focus_eligible(snapshot)
+                    || !eligibility.native.scope.provider.is_some_and(|provider| {
+                        self.0.sink.native_broker().command_owner_ready(provider)
+                    })))
+            || OutputState::from_word(preparation.output_word).availability != eligibility.output
+            || self.0.output_word.load(Ordering::Acquire) != preparation.output_word
+        {
             self.disarm();
             return Err(ActivationError::InvalidContext);
         }
@@ -632,7 +840,60 @@ impl CommandAdmission {
             &self.0.activation,
             expected,
             e.expires_at,
-        )
+        ) && !self.0.sleeping.load(Ordering::Acquire)
+            && self.0.output_word.load(Ordering::Acquire) == snapshot.preparation.output_word
+    }
+
+    /// Distinct from emergency stop. Existing pairs drain, new input is
+    /// native-owned, and queued work loses its activation ticket.
+    pub fn sleep(&self) {
+        self.0.sleeping.store(true, Ordering::Release);
+        self.disarm();
+    }
+
+    /// Clears only the sleep flag; a new preparation and independent
+    /// native observation are still required before any ownership.
+    pub fn resume_from_sleep(&self) -> Result<(), ActivationError> {
+        if self.0.sink.is_closed() || self.0.activation.load(Ordering::Acquire) & STOPPED != 0 {
+            return Err(ActivationError::Stopped);
+        }
+        self.disarm();
+        self.0.sleeping.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn output_state(&self) -> OutputState {
+        OutputState::from_word(self.0.output_word.load(Ordering::Acquire))
+    }
+
+    /// W2 owner publishes a monotonic modality epoch. Loss, deliberate
+    /// mute and recovery all revoke old command/output origin authority.
+    /// This path does not wait for the engine, queue or native provider.
+    /// An equal/stale epoch cannot revive output or input; rearm still
+    /// requires fresh independent context and a new preparation.
+    pub fn publish_output_state(&self, next: OutputState) -> Result<(), ActivationError> {
+        let word = next.word().ok_or(ActivationError::InvalidRevision)?;
+        if self.0.activation.load(Ordering::Acquire) & STOPPED != 0 || self.0.sink.is_closed() {
+            return Err(ActivationError::Stopped);
+        }
+        let mut old = self.0.output_word.load(Ordering::Acquire);
+        loop {
+            if next.epoch <= old >> 2 {
+                return Err(ActivationError::InvalidRevision);
+            }
+            match self.0.output_word.compare_exchange_weak(
+                old,
+                word,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.disarm();
+                    return Ok(());
+                }
+                Err(changed) => old = changed,
+            }
+        }
     }
 
     pub fn claim_input_owner(&self) -> Result<InputOwner, ActivationError> {
@@ -644,6 +905,8 @@ impl CommandAdmission {
             pairs: [None; MAX_PAIRS],
             next_pair: 1,
             witnessed: None,
+            modifier_release: None,
+            bypass: BypassState::Idle,
             #[cfg(test)]
             commit_probe: None,
         })
@@ -695,15 +958,35 @@ impl CommandAdmission {
             .cancel_ready(|intent| self.stale_outcome(intent.snapshot))
     }
 
+    /// Install one bounded terminal diagnostics consumer before activation.
+    /// Observers receive content-free records only after lane consumption
+    /// and outside the mutex. This does not establish fixture evidence.
+    pub fn register_terminal_observer(
+        &self,
+        observer: Arc<TerminalObserver>,
+    ) -> Result<(), ActivationError> {
+        self.0
+            .terminal_observer
+            .set(observer)
+            .map_err(|_| ActivationError::OwnerAlreadyClaimed)
+    }
+
     pub(crate) fn take_terminal(&self) -> Option<TerminalRecord> {
         let (id, intent, outcome, evidence) = self.lock_state().lane.next_terminal()?;
-        Some(TerminalRecord {
+        let record = TerminalRecord {
             id,
             intent,
             outcome,
             native: evidence.native,
             scalar_queries: evidence.scalar_queries,
-        })
+        };
+        if let Some(observer) = self.0.terminal_observer.get() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(&record))).is_err()
+            {
+                self.0.sink.fault("command diagnostics consumer failed");
+            }
+        }
+        Some(record)
     }
 
     pub fn occupied(&self) -> usize {
@@ -711,6 +994,31 @@ impl CommandAdmission {
     }
     pub fn charged_bytes(&self) -> usize {
         self.lock_state().lane.charged_bytes()
+    }
+}
+
+/// Independent recovery gesture/control-pipe capability. A native adapter
+/// must still acknowledge physical removal/drain independently.
+#[derive(Clone)]
+pub struct EmergencyControl(CommandAdmission);
+impl EmergencyControl {
+    pub fn stop(&self) {
+        self.0.emergency_stop();
+    }
+    pub fn state(&self) -> ActivationState {
+        self.0.activation_state()
+    }
+    pub fn sleep(&self) {
+        self.0.sleep();
+    }
+    pub fn resume(&self) -> Result<(), ActivationError> {
+        self.0.resume_from_sleep()
+    }
+}
+
+impl CommandAdmission {
+    pub fn emergency_control(&self) -> EmergencyControl {
+        EmergencyControl(self.clone())
     }
 }
 
@@ -733,6 +1041,31 @@ impl CommandReducer {
 
     pub(crate) fn take_terminal(&mut self) -> Option<TerminalRecord> {
         self.admission.take_terminal()
+    }
+}
+
+/// W2 gets structural command origin and an invalidation check, never
+/// permission to speak merely because a command was accepted. Final
+/// publication, cancellation and acoustic evidence remain W2 obligations.
+#[derive(Clone)]
+pub struct CommandOutputOrigin {
+    origin: CommandOrigin,
+}
+impl CommandOutputOrigin {
+    pub fn command_id(&self) -> CommandId {
+        self.origin.command_id()
+    }
+    pub fn scope(&self) -> Scope {
+        self.origin.scope()
+    }
+    pub fn generation(&self) -> u64 {
+        self.origin.generation()
+    }
+    pub fn output_epoch(&self) -> u64 {
+        OutputState::from_word(self.origin.snapshot.preparation.output_word).epoch
+    }
+    pub fn is_current(&self) -> bool {
+        self.origin.current()
     }
 }
 
@@ -765,6 +1098,17 @@ impl CommandWork {
         self.intent
     }
 
+    pub fn output_origin(&self) -> CommandOutputOrigin {
+        CommandOutputOrigin {
+            origin: CommandOrigin {
+                admission: WeakCommandAdmission(Arc::downgrade(&self.admission.0)),
+                snapshot: self.intent.snapshot,
+                command_id: self.id,
+                command: self.intent.command,
+            },
+        }
+    }
+
     pub fn stale_outcome(&self) -> Option<TerminalOutcome> {
         self.admission.stale_outcome(self.intent.snapshot)
     }
@@ -773,6 +1117,7 @@ impl CommandWork {
     /// actual operation must be delivered on the registered native owner.
     /// No native effect is inferred from submission. The work stays charged
     /// until its broker terminal is consumed. Never retry an uncertain action.
+    #[cfg(test)]
     pub fn submit_native(
         &mut self,
         meta: RequestMeta,
@@ -808,6 +1153,84 @@ impl CommandWork {
             .submit_command(origin, meta, operation)?;
         self.native = Some(link);
         Ok(())
+    }
+
+    /// One explicitly bound Activate command, restricted to the original
+    /// noneditable ordinary focused object and exact original revision.
+    /// No retry or target re-resolution by the reducer. The native owner
+    /// independently resolves the target and reports actual postconditions.
+    pub(crate) fn begin_native_activation(mut self) -> Result<Self, ErrorCode> {
+        use okur_core::semantic_contract::*;
+        let snapshot = self.intent.snapshot;
+        let e = snapshot.eligibility;
+        let result = (|| {
+            if self.intent.command != &Command::Activate
+                || !e.native_activate_supported
+                || !ExecutionRoutes::focus_eligible(snapshot)
+            {
+                return Err(ErrorCode::Unsupported);
+            }
+            if self.stale_outcome().is_some() {
+                return Err(ErrorCode::Stale);
+            }
+            let resolved = e.lease.context.resolved;
+            let provider = resolved.scope.provider.ok_or(ErrorCode::Stale)?;
+            let target = resolved.object.ok_or(ErrorCode::Stale)?;
+            let revision = resolved
+                .revision
+                .filter(|r| r.object == target)
+                .ok_or(ErrorCode::Stale)?;
+            let remaining = e
+                .expires_at
+                .min(e.lease.expires_at)
+                .saturating_duration_since(Instant::now());
+            let broker = self.admission.0.sink.native_broker();
+            let deadline = broker
+                .deadline_after(remaining.min(std::time::Duration::from_millis(75)))
+                .ok_or(ErrorCode::Deadline)?;
+            let cancellation = CancellationToken::new();
+            let meta = RequestMeta {
+                id: RequestId::FIRST,
+                scope: resolved.scope,
+                target: RequestTarget::Object(target),
+                required_match: ScopeMatch::ObjectRevision,
+                revision: Some(revision),
+                text_revision: None,
+                deadline,
+                budget: Budget {
+                    max_items: 1,
+                    max_bytes: 1024,
+                    max_depth: 1,
+                },
+                cancellation: cancellation.clone(),
+                capability: Capability::Activate,
+            };
+            let origin = CommandOrigin {
+                admission: WeakCommandAdmission(Arc::downgrade(&self.admission.0)),
+                snapshot,
+                command_id: self.id,
+                command: self.intent.command,
+            };
+            let id = broker.submit_planned_activation(origin, meta)?;
+            self.native = Some(NativeLink {
+                provider,
+                id,
+                operation: NativeOperation::Action,
+                cancellation,
+                scalar_step: None,
+            });
+            Ok(())
+        })();
+        if let Err(code) = result {
+            let outcome = self.stale_outcome().unwrap_or(match code {
+                ErrorCode::Unsupported => TerminalOutcome::Unsupported,
+                ErrorCode::Stale => TerminalOutcome::CancelledStale,
+                _ => TerminalOutcome::Failed,
+            });
+            self.finish(outcome).map_err(|_| ErrorCode::Fault)?;
+            return Err(code);
+        }
+        Ok(self)
     }
 
     /// Returns the independently produced C1 terminal once. Action and
@@ -972,12 +1395,21 @@ struct Owned {
     snapshot: EligibilitySnapshot,
     command: Option<&'static Command>,
     modifier: Option<Key>,
+    modifier_use: ModifierUse,
 }
 
 #[derive(Clone, Copy)]
 struct Held {
     physical: PhysicalKey,
     owned: Option<Owned>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BypassState {
+    Idle,
+    WaitingForClear,
+    Armed,
+    Passing,
 }
 
 /// Exclusive, fixed-size physical ledger. No lock is needed to drain already
@@ -989,6 +1421,8 @@ pub struct InputOwner {
     // Cached only after matching the immutable published activation. No
     // provider access, allocation, or blocking lock on the input path.
     witnessed: Option<(u64, NativeWitness)>,
+    modifier_release: Option<ModifierRelease>,
+    bypass: BypassState,
     #[cfg(test)]
     commit_probe: Option<Box<dyn FnMut(bool) + Send>>,
 }
@@ -1002,6 +1436,15 @@ impl InputOwner {
         self.admission.emergency_stop();
     }
 
+    /// Adapter calls this on an actual native observation that a requested
+    /// suppression could not be applied. No late callback may turn a
+    /// committed intent into Pass or manufacture a matching key-up.
+    pub fn suppression_failed(&self, decision: InputDecision) {
+        if !matches!(decision, InputDecision::Pass(_)) {
+            self.mark_suppression_lost();
+        }
+    }
+
     pub fn held_owned(&self) -> usize {
         self.pairs
             .iter()
@@ -1010,10 +1453,77 @@ impl InputOwner {
             .count()
     }
 
+    /// Native control owner requests a one-shot bypass, independent of
+    /// command capacity. Wait until all existing held pairs have drained;
+    /// then the next complete physical chord is application-owned. No
+    /// synthetic replay or attempt to recover a swallowed modifier.
+    pub fn pass_next_gesture(&mut self) -> Result<(), ActivationError> {
+        if self.admission.pairing_uncertain()
+            || self.admission.0.activation.load(Ordering::Acquire) & STOPPED != 0
+        {
+            return Err(ActivationError::Stopped);
+        }
+        if self.bypass != BypassState::Idle {
+            return Err(ActivationError::Busy);
+        }
+        self.bypass = if self.pairs.iter().all(Option::is_none) {
+            BypassState::Armed
+        } else {
+            BypassState::WaitingForClear
+        };
+        Ok(())
+    }
+
+    pub fn bypass_state(&self) -> BypassState {
+        self.bypass
+    }
+
     /// Called for each observed physical event, before the native callback
     /// returns. A missing/uncertain witness never authorizes a new owned down.
     pub fn offer(&mut self, event: &NativeInput) -> InputDecision {
+        self.modifier_release = None;
+        if self.bypass == BypassState::Armed
+            && event.origin == InputOrigin::Physical
+            && event.logical.is_down
+            && !event.logical.is_repeat
+        {
+            self.bypass = BypassState::Passing;
+        }
         let result = self.offer_inner(event);
+        if self.bypass != BypassState::Idle && self.pairs.iter().all(Option::is_none) {
+            self.bypass = match self.bypass {
+                BypassState::WaitingForClear => BypassState::Armed,
+                BypassState::Passing => BypassState::Idle,
+                other => other,
+            };
+        }
+        if event.origin == InputOrigin::Physical && event.logical.is_down {
+            // Track use only for already held local modifiers, with no
+            // content or native reinjection. A passed chord precludes a
+            // standalone-toggle interpretation even if flags were missing.
+            for held in self.pairs.iter_mut().flatten() {
+                let Some(owned) = held.owned.as_mut() else {
+                    continue;
+                };
+                if owned.modifier.is_none() {
+                    continue;
+                }
+                if held.physical == event.physical {
+                    if event.logical.is_repeat && owned.modifier_use == ModifierUse::Standalone {
+                        owned.modifier_use = ModifierUse::Repeated;
+                    }
+                } else {
+                    match result {
+                        InputDecision::ConsumeCommand { .. }
+                            if owned.modifier_use != ModifierUse::NativeChord =>
+                        {
+                            owned.modifier_use = ModifierUse::ReaderChord;
+                        }
+                        _ => owned.modifier_use = ModifierUse::NativeChord,
+                    }
+                }
+            }
+        }
         // A passed address shortcut can change the native context even when
         // a reader modifier happened to be held. Disarm before OS delivery.
         if matches!(result, InputDecision::Pass(_))
@@ -1023,6 +1533,14 @@ impl InputOwner {
             self.admission.disarm();
         }
         result
+    }
+
+    /// Inspect immediately after the matching native modifier up. A local
+    /// standalone release is not permission to synthesize a native event.
+    /// An adapter may apply a separately qualified OS-specific toggle only
+    /// when its physical/local semantics are known. Revoked means no toggle.
+    pub fn take_modifier_release(&mut self) -> Option<ModifierRelease> {
+        self.modifier_release.take()
     }
 
     /// Check every witnessed event, including native-owned releases and
@@ -1108,6 +1626,25 @@ impl InputOwner {
             };
             if !event.logical.is_down {
                 *slot = None;
+                if let Some(owned) = held.owned {
+                    if let Some(logical_modifier) = owned.modifier {
+                        let usage = if self
+                            .admission
+                            .authority(owned.snapshot, owned.snapshot.armed_token())
+                            && event.authority
+                                == NativeAuthority::Current(owned.snapshot.eligibility.native)
+                        {
+                            owned.modifier_use
+                        } else {
+                            ModifierUse::Revoked
+                        };
+                        self.modifier_release = Some(ModifierRelease {
+                            pair: owned.pair,
+                            logical_modifier,
+                            usage,
+                        });
+                    }
+                }
                 return held.owned.map_or(Pass(PassReason::NativeOwned), |owned| {
                     ConsumeLocal(owned.pair)
                 });
@@ -1157,6 +1694,12 @@ impl InputOwner {
         if self.admission.pairing_uncertain() {
             return Pass(PassReason::PairingLost);
         }
+        if matches!(
+            self.bypass,
+            BypassState::Passing | BypassState::WaitingForClear
+        ) {
+            return Pass(PassReason::Bypass);
+        }
         if event.system != SystemGesture::Eligible || event.composition != Composition::Idle {
             return Pass(PassReason::NativeOwned);
         }
@@ -1174,14 +1717,13 @@ impl InputOwner {
             self.admission.disarm();
             return Pass(PassReason::Stale);
         }
-        if self.admission.0.fixture_only
-            && self
-                .admission
+        if !self.admission.0.routes.ready(
+            snapshot.eligibility.lease.generation,
+            self.admission
                 .0
                 .fixture_ready_generation
-                .load(Ordering::Acquire)
-                != snapshot.eligibility.lease.generation
-        {
+                .load(Ordering::Acquire),
+        ) {
             return Pass(PassReason::NotArmed);
         }
         let keyboard = state.profile.keyboard;
@@ -1213,6 +1755,7 @@ impl InputOwner {
                     snapshot,
                     command: None,
                     modifier: Some(event.logical.key),
+                    modifier_use: ModifierUse::Standalone,
                 }),
             });
             self.next_pair = next_pair;
@@ -1229,13 +1772,15 @@ impl InputOwner {
             }
             BindingContext::BrowseDocument
         };
-        let Some(command) = state
-            .profile
-            .resolve(&resolved, context, snapshot.eligibility.mode)
-        else {
+        let Some(command) = state.profile.resolve_in(
+            &resolved,
+            context,
+            snapshot.eligibility.mode,
+            Some(snapshot.eligibility.native.scope),
+        ) else {
             return Pass(PassReason::Unbound);
         };
-        if self.admission.0.fixture_only && !crate::command_profile::fixture_read_command(command) {
+        if !self.admission.0.routes.permits(command, snapshot) {
             return Pass(PassReason::Unbound);
         }
         let Ok(reservation) = state.lane.reserve() else {
@@ -1262,16 +1807,30 @@ impl InputOwner {
                 snapshot,
                 command: Some(command),
                 modifier: None,
+                modifier_use: ModifierUse::Standalone,
             }),
         });
         self.next_pair = next_pair;
-        let id = reservation.commit(CommandIntent {
+        let intent = CommandIntent {
             command,
             snapshot,
             pair,
             accepted_at: Instant::now(),
             repeat: false,
-        });
+        };
+        let id = if command == &Command::PassKeyThrough {
+            // The triggering chord is still held. No subsequent initial
+            // down may become reader-owned until it has drained and the
+            // next full physical gesture has passed.
+            self.bypass = BypassState::WaitingForClear;
+            reservation.commit_terminal(
+                intent,
+                TerminalOutcome::Completed,
+                CommandEvidence::default(),
+            )
+        } else {
+            reservation.commit(intent)
+        };
         drop(state);
         self.admission.0.wake.signal();
         ConsumeCommand { command: id, pair }
@@ -1296,13 +1855,14 @@ impl InputOwner {
         // same activation/context; never rebind an old physical pair.
         let snapshot = state.snapshot?;
         if !snapshot.same_context(owned.snapshot)
-            || (self.admission.0.fixture_only
-                && self
-                    .admission
+            || !self.admission.0.routes.ready(
+                snapshot.eligibility.lease.generation,
+                self.admission
                     .0
                     .fixture_ready_generation
-                    .load(Ordering::Acquire)
-                    != snapshot.eligibility.lease.generation)
+                    .load(Ordering::Acquire),
+            )
+            || !self.admission.0.routes.permits(command, snapshot)
         {
             return None;
         }
@@ -1416,7 +1976,7 @@ mod tests {
         let admission = if detached {
             CommandAdmission::new_fixture(sink.clone(), profile)
         } else {
-            CommandAdmission::new(sink.clone(), profile)
+            CommandAdmission::new_contract_test(sink.clone(), profile)
         }
         .checked()?;
         let owner = admission.claim_input_owner().checked()?;
@@ -1436,6 +1996,8 @@ mod tests {
             mode: ReaderMode::BrowseDocument,
             composition: Composition::Idle,
             output: OutputAvailability::Usable,
+            focus_read_supported: true,
+            native_activate_supported: false,
             expires_at: lease.expires_at,
         };
         admission.publish(prep, eligibility).checked()?;
@@ -1520,6 +2082,344 @@ mod tests {
         assert_eq!(f.admission.occupied(), 0);
         let down = input(&f, Key::Alpha('H'), 1, true);
         let _ = committed(f.owner.offer(&down))?;
+        Ok(())
+    }
+
+    #[test]
+    fn unattached_production_lane_cannot_capture_any_key() -> Result<(), String> {
+        let (sink, _receiver) = EventSink::bounded(4, || {});
+        let profile = CommandProfile::inherited(1, KeyboardSettings::default()).checked()?;
+        let admission = CommandAdmission::new(sink.clone(), profile).checked()?;
+        let mut owner = admission.claim_input_owner().checked()?;
+        let reference = fixture(Fact::Known(false))?;
+        let generation = sink
+            .publish_live_contexts(0, &[reference.context])
+            .checked()?;
+        let lease = sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+        admission
+            .publish_output_state(OutputState {
+                epoch: 1,
+                availability: OutputAvailability::Usable,
+            })
+            .checked()?;
+        let prep = admission.begin_prepare().checked()?;
+        let eligibility = Eligibility {
+            observed_at: Instant::now(),
+            lease,
+            document_epoch: sink.document_epoch().current(),
+            expires_at: lease.expires_at,
+            ..reference.eligibility
+        };
+        assert_eq!(generation, lease.generation);
+        assert_eq!(
+            admission.publish(prep, eligibility),
+            Err(ActivationError::InvalidContext)
+        );
+        for (key, code) in [(Key::Insert, 50), (Key::Alpha('H'), 1), (Key::Tab, 2)] {
+            let down = input(&reference, key, code, true);
+            let up = input(&reference, key, code, false);
+            assert!(matches!(owner.offer(&down), InputDecision::Pass(_)));
+            assert!(matches!(owner.offer(&up), InputDecision::Pass(_)));
+        }
+        assert_eq!(admission.occupied(), 0);
+        assert_eq!(owner.held_owned(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_pass_key_command_commits_local_terminal_once() -> Result<(), String> {
+        let mut f = fixture_with_policy(Fact::Known(false), true)?;
+        f.admission.fixture_ready(f.eligibility.lease.generation);
+        let observer_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = observer_count.clone();
+        // Observer runs after the lane slot is freed; it may safely inspect
+        // accounting without re-entering the native input path.
+        let inspect = WeakCommandAdmission(Arc::downgrade(&f.admission.0));
+        f.admission
+            .register_terminal_observer(Arc::new(move |record| {
+                assert_eq!(record.intent.command, &Command::PassKeyThrough);
+                assert_eq!(inspect.upgrade().map(|a| a.occupied()), Some(0));
+                count.fetch_add(1, Ordering::Relaxed);
+            }))
+            .checked()?;
+        let modifier = input(&f, Key::Insert, 50, true);
+        assert!(matches!(
+            f.owner.offer(&modifier),
+            InputDecision::ConsumeLocal(_)
+        ));
+        let mut down = input(&f, Key::Digit(3), 1, true);
+        down.logical.modifiers.insert = true;
+        let (id, pair) = committed(f.owner.offer(&down))?;
+        assert!(f.reducer.take_next().is_none());
+        let record = f.reducer.take_terminal().checked()?;
+        assert_eq!(record.id, id);
+        assert_eq!(record.outcome, TerminalOutcome::Completed);
+        assert!(record.native.is_none());
+        assert_eq!(observer_count.load(Ordering::Relaxed), 1);
+        assert!(f.reducer.take_terminal().is_none());
+        let up = input(&f, Key::Digit(3), 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let up = input(&f, Key::Insert, 50, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+        assert_eq!(f.owner.bypass_state(), BypassState::Armed);
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert_eq!(
+            f.owner.offer(&down),
+            InputDecision::Pass(PassReason::Bypass)
+        );
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        assert_eq!(f.owner.bypass_state(), BypassState::Idle);
+        Ok(())
+    }
+
+    #[test]
+    fn one_shot_bypass_waits_for_held_reader_modifier_and_passes_complete_next_chord(
+    ) -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let modifier = input(&f, Key::Insert, 50, true);
+        let InputDecision::ConsumeLocal(pair) = f.owner.offer(&modifier) else {
+            return Err("modifier missing".into());
+        };
+        f.owner.pass_next_gesture().checked()?;
+        assert_eq!(f.owner.bypass_state(), BypassState::WaitingForClear);
+        let up = input(&f, Key::Insert, 50, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        assert_eq!(f.owner.bypass_state(), BypassState::Armed);
+        let modifier = input(&f, Key::Insert, 50, true);
+        assert_eq!(
+            f.owner.offer(&modifier),
+            InputDecision::Pass(PassReason::Bypass)
+        );
+        let mut down = input(&f, Key::Tab, 1, true);
+        down.logical.modifiers.insert = true;
+        assert_eq!(
+            f.owner.offer(&down),
+            InputDecision::Pass(PassReason::Bypass)
+        );
+        down.logical.is_repeat = true;
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        let up = input(&f, Key::Tab, 1, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        assert_eq!(f.owner.bypass_state(), BypassState::Passing);
+        let up = input(&f, Key::Insert, 50, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        assert_eq!(f.owner.bypass_state(), BypassState::Idle);
+        assert_eq!(f.admission.occupied(), 0);
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        Ok(())
+    }
+
+    #[test]
+    fn sleep_is_recoverable_but_emergency_is_not() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        let control = f.admission.emergency_control();
+        control.sleep();
+        assert_eq!(control.state(), ActivationState::Sleeping);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        assert_eq!(f.admission.begin_prepare(), Err(ActivationError::Sleeping));
+        assert_eq!(f.admission.cancel_queued(), 1);
+        assert_eq!(
+            f.reducer.take_terminal().checked()?.outcome,
+            TerminalOutcome::CancelledStale
+        );
+        control.resume().checked()?;
+        assert_eq!(control.state(), ActivationState::Disarmed);
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        rearm(&mut f)?;
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        control.stop();
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        assert_eq!(control.resume(), Err(ActivationError::Stopped));
+        Ok(())
+    }
+
+    #[test]
+    fn reader_modifier_release_distinguishes_standalone_chord_repeat_and_revocation(
+    ) -> Result<(), String> {
+        for expected in [
+            ModifierUse::Standalone,
+            ModifierUse::Repeated,
+            ModifierUse::ReaderChord,
+            ModifierUse::NativeChord,
+            ModifierUse::Revoked,
+        ] {
+            let mut f = fixture(Fact::Known(false))?;
+            let modifier = input(&f, Key::Insert, 50, true);
+            let InputDecision::ConsumeLocal(pair) = f.owner.offer(&modifier) else {
+                return Err("modifier not captured".into());
+            };
+            match expected {
+                ModifierUse::Standalone => {}
+                ModifierUse::Repeated => {
+                    let mut repeat = input(&f, Key::Insert, 50, true);
+                    repeat.logical.is_repeat = true;
+                    assert_eq!(f.owner.offer(&repeat), InputDecision::ConsumeLocal(pair));
+                }
+                ModifierUse::ReaderChord => {
+                    let mut down = input(&f, Key::Tab, 1, true);
+                    down.logical.modifiers.insert = true;
+                    let (_, command_pair) = committed(f.owner.offer(&down))?;
+                    let up = input(&f, Key::Tab, 1, false);
+                    assert_eq!(
+                        f.owner.offer(&up),
+                        InputDecision::ConsumeLocal(command_pair)
+                    );
+                }
+                ModifierUse::NativeChord => {
+                    let mut down = input(&f, Key::Alpha('Z'), 1, true);
+                    down.system = SystemGesture::Reserved;
+                    down.logical.modifiers.insert = true;
+                    assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+                    let up = input(&f, Key::Alpha('Z'), 1, false);
+                    assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+                }
+                ModifierUse::Revoked => f.admission.disarm(),
+            }
+            let up = input(&f, Key::Insert, 50, false);
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            assert_eq!(
+                f.owner.take_modifier_release(),
+                Some(ModifierRelease {
+                    pair,
+                    logical_modifier: Key::Insert,
+                    usage: expected
+                })
+            );
+            assert!(f.owner.take_modifier_release().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn output_epoch_revokes_commit_and_original_w2_ticket_without_runtime_fault(
+    ) -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        let work = f.reducer.take_next().checked()?;
+        let origin = work.output_origin();
+        assert_eq!(origin.output_epoch(), 1);
+        assert!(origin.is_current());
+        let admission = f.admission.clone();
+        let hold = admission.lock_state();
+        admission
+            .publish_output_state(OutputState {
+                epoch: 2,
+                availability: OutputAvailability::MutedWithoutAlternative,
+            })
+            .checked()?;
+        assert!(!origin.is_current());
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        assert_eq!(
+            admission.output_state().availability,
+            OutputAvailability::MutedWithoutAlternative
+        );
+        assert!(!f.sink.is_closed());
+        drop(hold);
+        work.finish(TerminalOutcome::CancelledStale).checked()?;
+        assert_eq!(
+            f.reducer.take_terminal().checked()?.outcome,
+            TerminalOutcome::CancelledStale
+        );
+        assert_eq!(
+            admission.publish_output_state(OutputState {
+                epoch: 1,
+                availability: OutputAvailability::Usable
+            }),
+            Err(ActivationError::InvalidRevision)
+        );
+        assert!(rearm(&mut f).is_err());
+        admission
+            .publish_output_state(OutputState {
+                epoch: 3,
+                availability: OutputAvailability::Usable,
+            })
+            .checked()?;
+        rearm(&mut f)?;
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let new = f.reducer.take_next().checked()?;
+        assert_eq!(new.output_origin().output_epoch(), 3);
+        assert!(new.output_origin().is_current());
+        assert!(!origin.is_current());
+        new.finish(TerminalOutcome::Completed).checked()?;
+        Ok(())
+    }
+
+    #[test]
+    fn output_revocation_between_reservation_and_commit_passes_input() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let admission = f.admission.clone();
+        f.owner.commit_probe = Some(Box::new(move |after| {
+            if !after {
+                assert_eq!(
+                    admission.publish_output_state(OutputState {
+                        epoch: 2,
+                        availability: OutputAvailability::Unavailable
+                    }),
+                    Ok(())
+                );
+            }
+        }));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        assert_eq!(f.admission.occupied(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn independent_emergency_exit_bypasses_full_command_and_event_lanes() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let mut exits = crate::host::Exits::new();
+        f.admission.connect_emergency_exit(exits.sender());
+        for _ in 0..MAX_COMMANDS {
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            let (_, pair) = committed(f.owner.offer(&down))?;
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        }
+        // All ordinary capacity is held, but no fault is induced by an extra
+        // event. The stop must not acquire either the lane or an engine lock.
+        for _ in 0..4 {
+            assert!(f.sink.send(okur_core::AccessibilityEvent::Focus(
+                okur_core::event::FocusEvent::new(okur_core::Role::Button)
+            )));
+        }
+        let emergency = f.admission.emergency_control();
+        let hold = f.admission.lock_state();
+        emergency.stop();
+        emergency.stop();
+        assert_eq!(
+            exits.try_reason(),
+            Some(crate::host::ExitReason::EmergencyStop)
+        );
+        assert_eq!(exits.try_reason(), None);
+        assert_eq!(emergency.state(), ActivationState::Stopped);
+        drop(hold);
+        assert_eq!(f.admission.cancel_queued(), MAX_COMMANDS);
+        let mut count = 0;
+        while let Some(record) = f.reducer.take_terminal() {
+            assert_eq!(record.outcome, TerminalOutcome::CancelledStop);
+            count += 1;
+        }
+        assert_eq!(count, MAX_COMMANDS);
         Ok(())
     }
 
@@ -2172,6 +3072,373 @@ mod tests {
     }
 
     #[test]
+    fn actual_host_focus_driver_requires_owner_wake_w2_and_reducer_readiness() -> Result<(), String>
+    {
+        use crate::host::{FocusRouteDriver, SharedFocusOutput};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::{Wake, Waker};
+        struct NativeWake(AtomicUsize);
+        impl Wake for NativeWake {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        struct Output(Arc<AtomicUsize>);
+        impl SharedFocusOutput for Output {
+            fn attach(&mut self, admission: &CommandAdmission) -> Result<(), crate::RuntimeError> {
+                admission
+                    .publish_output_state(OutputState {
+                        epoch: 1,
+                        availability: OutputAvailability::Usable,
+                    })
+                    .map_err(|_| crate::RuntimeError::Speech("invalid synthetic output".into()))
+            }
+            fn submit(
+                &mut self,
+                origin: &CommandOutputOrigin,
+                role: &ProviderFact<okur_core::Role>,
+                name: &ProviderFact<String>,
+            ) -> Result<(), ErrorCode> {
+                assert!(origin.is_current());
+                assert_eq!(origin.output_epoch(), 1);
+                assert_eq!(role.fact, Fact::Known(okur_core::Role::Button));
+                assert_eq!(name.fact, Fact::Known("Fixture".into()));
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+        struct Silent;
+        impl okur_core::speech::SpeechOutput for Silent {
+            fn speak(&mut self, _: &str, _: bool) {}
+            fn stop(&mut self) {}
+        }
+        let (reference, source) = native_focus_fixture()?;
+        let (sink, receiver) = EventSink::bounded(4, || {});
+        let generation = sink
+            .publish_live_contexts(0, &[reference.context])
+            .checked()?;
+        sink.register_live_source(generation, source).checked()?;
+        let profile = CommandProfile::inherited(1, KeyboardSettings::default()).checked()?;
+        let admission = CommandAdmission::new_typed_focus(sink.clone(), profile).checked()?;
+        let owner = admission.claim_input_owner().checked()?;
+        let reducer = admission.claim_reducer().checked()?;
+        let lease = sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+        let mut f = Fixture {
+            sink,
+            _receiver: receiver,
+            admission,
+            owner,
+            reducer,
+            context: reference.context,
+            eligibility: Eligibility {
+                lease,
+                document_epoch: 1,
+                expires_at: lease.expires_at,
+                ..reference.eligibility
+            },
+        };
+        f.eligibility.document_epoch = f.sink.document_epoch().current();
+        let broker = f.sink.native_broker();
+        let native = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+        assert!(rearm(&mut f).is_err()); // unknown W2 epoch
+        let output_count = Arc::new(AtomicUsize::new(0));
+        let mut output = Output(output_count.clone());
+        output.attach(&f.admission).checked()?;
+        assert!(rearm(&mut f).is_err()); // no registered wake or reducer readiness
+        let wake_count = Arc::new(NativeWake(AtomicUsize::new(0)));
+        native
+            .register_command_waker(&Waker::from(wake_count.clone()))
+            .checked()?;
+        assert!(rearm(&mut f).is_err()); // reducer not yet current
+        f.admission.fixture_ready(generation);
+        rearm(&mut f)?;
+        assert!(f.admission.ready_for_generation(generation));
+        let mut driver = FocusRouteDriver::new(Box::new(output));
+        let mut engine = okur_core::ScreenReaderEngine::new(
+            okur_core::VirtualCursor::new(okur_core::VirtualBuffer::from_aom(
+                &okur_core::AomNode::new(0, okur_core::Role::Document),
+            )),
+            Box::new(Silent),
+        );
+        engine.app_mode = okur_core::engine::AppMode::NativeControl;
+        let engine = Mutex::new(engine);
+        // No ordinary quick key or unsupported explicit chord can commit.
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        let modifier = input(&f, Key::Insert, 50, true);
+        assert!(matches!(
+            f.owner.offer(&modifier),
+            InputDecision::ConsumeLocal(_)
+        ));
+        let mut down = input(&f, Key::Alpha('T'), 1, true);
+        down.logical.modifiers.insert = true;
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        let up = input(&f, Key::Alpha('T'), 1, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        let mut down = input(&f, Key::Tab, 2, true);
+        down.logical.modifiers.insert = true;
+        let (id, pair) = committed(f.owner.offer(&down))?;
+        let up = input(&f, Key::Tab, 2, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let up = input(&f, Key::Insert, 50, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+        let mut records = Vec::new();
+        assert!(
+            driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
+                records.push(r)
+            }) > 0
+        );
+        assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
+        assert!(records.is_empty());
+        let first = native.pending_command_request().checked()?.checked()?;
+        native
+            .query_command(
+                first.request.id,
+                f.context,
+                CapabilityState::Supported,
+                |_| {
+                    (
+                        f.context,
+                        Usage {
+                            items: 1,
+                            bytes: 1024,
+                            depth: 1,
+                        },
+                        QueryResult::Complete {
+                            facts: typed_role(source),
+                            revision: f.context.resolved.revision,
+                        },
+                    )
+                },
+            )
+            .checked()?;
+        driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
+            records.push(r)
+        });
+        assert_eq!(wake_count.0.load(Ordering::Relaxed), 2);
+        let second = native.pending_command_request().checked()?.checked()?;
+        native
+            .query_command(
+                second.request.id,
+                f.context,
+                CapabilityState::Supported,
+                |_| {
+                    (
+                        f.context,
+                        Usage {
+                            items: 1,
+                            bytes: 1024,
+                            depth: 1,
+                        },
+                        QueryResult::Complete {
+                            facts: typed_name(source, "Fixture".into()),
+                            revision: f.context.resolved.revision,
+                        },
+                    )
+                },
+            )
+            .checked()?;
+        driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
+            records.push(r)
+        });
+        assert_eq!(records.len(), 1);
+        let record = records.first().checked()?;
+        assert_eq!(record.id, id);
+        assert_eq!(record.outcome, TerminalOutcome::Completed);
+        assert_eq!(output_count.load(Ordering::Relaxed), 1);
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+        assert_eq!(f.admission.occupied(), 0);
+
+        // The same production driver can perform the explicit, independently
+        // supported default action, without introducing a second executor.
+        use crate::command_profile::{BindingOverride, Gesture};
+        let profile = CommandProfile::new(
+            2,
+            2,
+            KeyboardSettings::default(),
+            vec![BindingOverride {
+                gesture: Gesture {
+                    key: Key::Alpha('E'),
+                    modifiers: Modifiers {
+                        insert: true,
+                        ..Modifiers::none()
+                    },
+                },
+                context: BindingContext::ExplicitReader,
+                command: Command::Activate,
+            }],
+        )
+        .checked()?;
+        f.admission.replace_profile(profile).checked()?;
+        f.eligibility.native_activate_supported = true;
+        rearm(&mut f)?;
+        for key in [Key::Enter, Key::Space] {
+            let down = input(&f, key, 3, true);
+            let up = input(&f, key, 3, false);
+            assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+            assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        }
+        let modifier = input(&f, Key::Insert, 50, true);
+        assert!(matches!(
+            f.owner.offer(&modifier),
+            InputDecision::ConsumeLocal(_)
+        ));
+        let mut down = input(&f, Key::Alpha('E'), 1, true);
+        down.logical.modifiers.insert = true;
+        let (action_id, pair) = committed(f.owner.offer(&down))?;
+        let up = input(&f, Key::Alpha('E'), 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let up = input(&f, Key::Insert, 50, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+        driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
+            records.push(r)
+        });
+        assert_eq!(wake_count.0.load(Ordering::Relaxed), 3);
+        assert_eq!(records.len(), 1);
+        let pending = native.pending_command_request().checked()?.checked()?;
+        let target = f.context.resolved.object.checked()?;
+        assert_eq!(pending.command_id, action_id);
+        assert_eq!(pending.request.target, RequestTarget::Object(target));
+        assert_eq!(pending.request.capability, Capability::Activate);
+        assert!(!pending.typed_query);
+        native
+            .action(
+                pending.request.id,
+                NativeOperation::Action,
+                f.context,
+                CapabilityState::Supported,
+                ActionAuthorization::Ordinary,
+                |_| {
+                    (
+                        f.context,
+                        NativeReceipt::ReportedSuccess,
+                        Some(EffectEvidence {
+                            request: pending.request.id,
+                            target,
+                            observed_at: broker.now(),
+                            revision: f.context.resolved.revision,
+                            text_revision: None,
+                        }),
+                    )
+                },
+            )
+            .checked()?;
+        driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
+            records.push(r)
+        });
+        assert_eq!(records.len(), 2);
+        let action = records.last().checked()?;
+        assert_eq!(action.id, action_id);
+        assert_eq!(action.outcome, TerminalOutcome::Completed);
+        assert_eq!(output_count.load(Ordering::Relaxed), 1);
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+        assert_eq!(f.admission.occupied(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_activation_plan_uses_original_target_and_actual_native_effect() -> Result<(), String>
+    {
+        use crate::command_profile::{BindingOverride, Gesture};
+        for effect_observed in [false, true] {
+            let (mut f, _) = native_focus_fixture()?;
+            let profile = CommandProfile::new(
+                2,
+                2,
+                KeyboardSettings::default(),
+                vec![BindingOverride {
+                    gesture: Gesture {
+                        key: Key::Alpha('E'),
+                        modifiers: Modifiers {
+                            insert: true,
+                            ..Modifiers::none()
+                        },
+                    },
+                    context: BindingContext::ExplicitReader,
+                    command: Command::Activate,
+                }],
+            )
+            .checked()?;
+            f.admission.replace_profile(profile).checked()?;
+            f.eligibility.native_activate_supported = true;
+            rearm(&mut f)?;
+            for key in [Key::Enter, Key::Space] {
+                let down = input(&f, key, 2, true);
+                let up = input(&f, key, 2, false);
+                assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+                assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+            }
+            let modifier = input(&f, Key::Insert, 50, true);
+            assert!(matches!(
+                f.owner.offer(&modifier),
+                InputDecision::ConsumeLocal(_)
+            ));
+            let mut down = input(&f, Key::Alpha('E'), 1, true);
+            down.logical.modifiers.insert = true;
+            let (id, pair) = committed(f.owner.offer(&down))?;
+            let up = input(&f, Key::Alpha('E'), 1, false);
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            let up = input(&f, Key::Insert, 50, false);
+            assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+            let broker = f.sink.native_broker();
+            let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+            let work = f.reducer.take_next().checked()?;
+            let mut work = work.begin_native_activation().checked()?;
+            let pending = owner.pending_command_request().checked()?.checked()?;
+            let target = f.context.resolved.object.checked()?;
+            assert_eq!(pending.command_id, id);
+            assert_eq!(pending.command, &Command::Activate);
+            assert_eq!(pending.operation, NativeOperation::Action);
+            assert_eq!(pending.request.capability, Capability::Activate);
+            assert_eq!(pending.request.target, RequestTarget::Object(target));
+            assert_eq!(pending.request.revision, f.context.resolved.revision);
+            assert!(!pending.typed_query);
+            let mut calls = 0;
+            let terminal = owner
+                .action(
+                    pending.request.id,
+                    NativeOperation::Action,
+                    f.context,
+                    CapabilityState::Supported,
+                    ActionAuthorization::Ordinary,
+                    |_| {
+                        calls += 1;
+                        (
+                            f.context,
+                            NativeReceipt::ReportedSuccess,
+                            effect_observed.then(|| EffectEvidence {
+                                request: pending.request.id,
+                                target,
+                                observed_at: broker.now(),
+                                revision: f.context.resolved.revision,
+                                text_revision: None,
+                            }),
+                        )
+                    },
+                )
+                .checked()?;
+            assert_eq!(calls, 1);
+            assert_eq!(work.poll_native().checked()?, Some(terminal));
+            assert!(work.poll_native().is_err());
+            let record = f.reducer.take_terminal().checked()?;
+            assert_eq!(record.id, id);
+            assert_eq!(
+                record.outcome,
+                if effect_observed {
+                    TerminalOutcome::Completed
+                } else {
+                    TerminalOutcome::OutcomeUnknown
+                }
+            );
+            assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+            assert!(f.reducer.take_terminal().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn typed_focus_route_two_requests_share_original_authority_and_charges() -> Result<(), String> {
         let (mut f, source) = native_focus_fixture()?;
         let broker = f.sink.native_broker();
@@ -2334,6 +3601,20 @@ mod tests {
             ]
         );
         assert_eq!(record.outcome, TerminalOutcome::Completed);
+        let lab = LabCommandEvidence::normalize(&record, source, &[]).checked()?;
+        assert_eq!(lab.action_outcome, "not-applied");
+        assert_eq!(lab.outcome, "executed");
+        assert!(matches!(
+            LabCommandEvidence::normalize(
+                &record,
+                SourceRef {
+                    source: source.source.checked_next().checked()?,
+                    ..source
+                },
+                &[]
+            ),
+            Err(LabEvidenceError::WrongSource)
+        ));
         assert_eq!(f.admission.occupied(), 0);
         assert!(f.reducer.take_terminal().is_none());
         assert!(route.poll(|_, _| Err(ErrorCode::Fault)).is_err());
@@ -2741,6 +4022,31 @@ mod tests {
             assert!(matches!(terminal, RequestTerminal::ActionObserved(_)) == effect_observed);
             let record = f.reducer.take_terminal().checked()?;
             assert_eq!(record.id, id);
+            let source = SourceRef {
+                session: f.context.resolved.scope.session,
+                provider: f.context.resolved.scope.provider,
+                source: SourceId::FIRST,
+            };
+            let event_ids = vec!["independent-fixture-event".to_string()];
+            if effect_observed {
+                assert!(matches!(
+                    LabCommandEvidence::normalize(&record, source, &[]),
+                    Err(LabEvidenceError::MissingIndependentEffect)
+                ));
+                let lab = LabCommandEvidence::normalize(&record, source, &event_ids).checked()?;
+                assert_eq!(lab.action_outcome, "applied");
+                assert_eq!(lab.fixture_event_ids, event_ids);
+                assert_eq!(lab.scope_revision, f.eligibility.lease.generation);
+                let serialized = serde_json::to_value(lab).checked()?;
+                assert_eq!(serialized.as_object().map(|o| o.len()), Some(9));
+            } else {
+                assert!(matches!(
+                    LabCommandEvidence::normalize(&record, source, &event_ids),
+                    Err(LabEvidenceError::ContradictoryEffect)
+                ));
+                let lab = LabCommandEvidence::normalize(&record, source, &[]).checked()?;
+                assert_eq!(lab.action_outcome, "unknown");
+            }
             assert_eq!(
                 record.outcome,
                 if effect_observed {
@@ -2915,6 +4221,98 @@ mod tests {
             let up = input(&f, Key::Alpha('H'), 1, false);
             assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
             assert!(!f.sink.is_closed());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_foreground_mode_profile_recovery_preserves_terminals() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let a = f.context.resolved.scope;
+        let b = Scope {
+            window: Some(WindowIncarnation::FIRST.checked_next().checked()?),
+            ..a
+        };
+        let mut prepare_times = Vec::with_capacity(1000);
+        let mut publish_times = Vec::with_capacity(1000);
+        let mut disarm_times = Vec::with_capacity(1000);
+        let mut cancel_times = Vec::with_capacity(1000);
+        let mut terminal_times = Vec::with_capacity(1000);
+        for i in 0..1000 {
+            // The same physical pair survives A/B and the next activation.
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let (id, pair) = committed(f.owner.offer(&down))?;
+            let start = Instant::now();
+            f.admission.disarm();
+            disarm_times.push(start.elapsed().as_nanos());
+            if i % 10 == 0 {
+                let profile = CommandProfile::inherited(i as u64 + 2, KeyboardSettings::default())
+                    .checked()?;
+                f.admission.replace_profile(profile).checked()?;
+            }
+            let start = Instant::now();
+            let prep = f.admission.begin_prepare().checked()?;
+            prepare_times.push(start.elapsed().as_nanos());
+            f.context.resolved.scope = if i % 2 == 0 { b } else { a };
+            f.sink
+                .publish_live_contexts(f.eligibility.lease.generation, &[f.context])
+                .checked()?;
+            f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+            f.eligibility.native.scope = f.context.resolved.scope;
+            f.eligibility.native.input_epoch += 1;
+            f.eligibility.document_epoch = f.sink.document_epoch().current();
+            f.eligibility.expires_at = f.eligibility.lease.expires_at;
+            f.eligibility.observed_at = Instant::now();
+            let start = Instant::now();
+            f.admission.publish(prep, f.eligibility).checked()?;
+            publish_times.push(start.elapsed().as_nanos());
+            let start = Instant::now();
+            assert_eq!(f.admission.cancel_queued(), 1);
+            cancel_times.push(start.elapsed().as_nanos());
+            let start = Instant::now();
+            let terminal = f.admission.take_terminal().checked()?;
+            terminal_times.push(start.elapsed().as_nanos());
+            assert_eq!(terminal.id, id);
+            assert_eq!(terminal.outcome, TerminalOutcome::CancelledStale);
+            assert!(f.admission.take_terminal().is_none());
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            assert_eq!(f.owner.held_owned(), 0);
+            // A mode change cannot inherit browse authority; return to
+            // browse only through another fresh preparation.
+            f.eligibility.mode = ReaderMode::NativeFocus;
+            rearm(&mut f)?;
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+            assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+            f.eligibility.mode = ReaderMode::BrowseDocument;
+            rearm(&mut f)?;
+            assert_eq!(f.admission.occupied(), 0);
+            assert!(!f.sink.is_closed());
+        }
+        for (label, samples) in [
+            ("prepare", &mut prepare_times),
+            ("publish", &mut publish_times),
+            ("disarm", &mut disarm_times),
+            ("cancel", &mut cancel_times),
+            ("terminal", &mut terminal_times),
+        ] {
+            samples.sort_unstable();
+            let value = |p| {
+                samples
+                    .get((samples.len() - 1) * p / 100)
+                    .copied()
+                    .checked()
+            };
+            println!(
+                "transition {label} ns: n={} p50={} p95={} p99={} max={}",
+                samples.len(),
+                value(50)?,
+                value(95)?,
+                value(99)?,
+                samples.last().checked()?
+            );
         }
         Ok(())
     }

@@ -103,6 +103,10 @@ impl CommandWork {
 }
 
 impl FocusRead {
+    pub(crate) fn output_origin(&self) -> Option<CommandOutputOrigin> {
+        self.work.as_ref().map(CommandWork::output_origin)
+    }
+
     fn submit(&mut self, step: usize, capability: Capability) -> Result<(), ErrorCode> {
         let work = self.work.as_mut().ok_or(ErrorCode::Stale)?;
         if work.native.is_some() || work.stale_outcome().is_some() {

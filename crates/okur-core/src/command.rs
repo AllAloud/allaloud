@@ -1546,6 +1546,47 @@ mod tests {
     }
 
     #[test]
+    fn static_registry_matches_all_inherited_desktop_and_laptop_chords() {
+        use crate::settings::OkurKey;
+        let mut keys = Vec::new();
+        for binding in BINDINGS.iter().chain(LAPTOP_BINDINGS) {
+            if !keys.contains(&binding.key) {
+                keys.push(binding.key);
+            }
+        }
+        let mut samples = 0;
+        for layout in [KeyboardLayout::Desktop, KeyboardLayout::Laptop] {
+            for okur_key in [OkurKey::Insert, OkurKey::CapsLock, OkurKey::ScrollLock] {
+                let keyboard = KeyboardSettings { layout, okur_key };
+                for key in &keys {
+                    for bits in 0..128 {
+                        let has = |bit| bits & (1 << bit) != 0;
+                        let event = KeyEvent::new(
+                            *key,
+                            Modifiers {
+                                ctrl: has(0),
+                                alt: has(1),
+                                shift: has(2),
+                                win: has(3),
+                                insert: has(4),
+                                caps_lock: has(5),
+                                scroll_lock: has(6),
+                            },
+                            true,
+                        );
+                        let event = keyboard.resolve(&event);
+                        let expected =
+                            layout_command_for(&keyboard, &event).or_else(|| command_for(&event));
+                        assert_eq!(static_command_for(&keyboard, &event), expected.as_ref());
+                        samples += 1;
+                    }
+                }
+            }
+        }
+        println!("inherited binding equivalence: {samples} resolved chords");
+    }
+
+    #[test]
     fn keys_run_their_commands() {
         use Command::*;
         let none = Modifiers::none();

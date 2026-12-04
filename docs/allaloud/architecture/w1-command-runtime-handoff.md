@@ -419,3 +419,71 @@ enable shared interception.
   W2 output commit, and physical hook/recovery qualification remain open.
   The old detached fixture route is still the only host-enabled shared
   admission mode.
+
+## W1-COMMAND implementation supplement
+
+The preceding C1 contract remains authoritative. The shared command
+implementation builds on D0 baseline b73de64a265558817ffd4e8a1d5b21a3463df117.
+The prior C1-only descriptions above are not the final command implementation.
+
+- The host owns exactly one CommandAdmission and CommandReducer; the hook
+  receives the exclusive InputOwner through KeyboardHook::start_shared.
+  CommandAdmission::new alone is passive. Adapters must select
+  SharedHookMode explicitly; Passive never captures ordinary input.
+  DetachedFixture is a headless qualification route, not live browse
+  authorization. TypedFocus requires run_with_shared_focus_output, an actual
+  W2 port, independently attested NativeControl context, a current
+  reducer-generation watermark and a registered owner-loop waker.
+  The existing host refuses contradictory mode/port combinations.
+- Begin preparation before independent foreground acquisition. Publish
+  Eligibility with its original LiveLease, observed_at, native witness,
+  document epoch, mode, composition, selected output availability, capability
+  attestations and expiry. The preparation captures profile/binding/output
+  revisions. Renew only the identical unexpired context; otherwise disarm
+  and prepare afresh. Unknown context, permission, editability or output is
+  not positive authority. NativeWitness::input_epoch advances on relevant
+  foreground, composition, secure-input, permission and layout transitions.
+  Do not derive this witness merely from delayed accessibility events.
+- InputOwner::offer is the sole shared disposition/commit boundary; no native
+  call, engine lock, waiting, dynamic key-label formatting or channel send
+  in the callback. InputDecision::key_action translates the result without
+  changing its authority. Existing owned releases survive ordinary
+  disarm; report actual loss of suppression/pairing and stop instead of
+  synthesizing missing input. take_modifier_release supplies classification
+  only, not permission to reinject. Unknown/injected/reserved input is native.
+- One-shot pass-through drains existing held pairs first, then passes one
+  complete chord. Sleep is reversible but rearm requires fresh preparation.
+  EmergencyControl::stop uses the independent host exit path even when
+  ordinary lanes are full; physical removal is the adapter's responsibility.
+- NativeOwner::register_command_waker installs an actual nonblocking
+  owner-loop signal. Discover pending entries with pending_command_request,
+  resolve original object/revision independently immediately before
+  dispatch, then query_command for role/name or action for the explicit
+  Activate route. IDs are allocated within C1's existing provider lane,
+  not another queue. The same host reducer drives both routes serially.
+  Role/name output is only the scalar subset of Say Current Focus;
+  explicit activation requires its own capability and binding. No live
+  browse route, arbitrary action closure, or ordinary Enter/Space capture.
+  Unsupported routes pass before commit; partial execution cannot claim
+  full legacy functionality. No action retry on unknown effect.
+- SharedFocusOutput and CommandOutputOrigin are W2 seams, not an actual
+  synthesizer. Use publish_output_state on modality change; increasing epoch
+  invalidates old origin. W2 must fence final output and tag callbacks.
+- TerminalObserver is optional, structural and invoked on terminal
+  consumption outside the command ledger lock. Keep observer bounded and
+  avoid a strong reference cycle with CommandAdmission. For the existing
+  Windows lab use LabCommandEvidence::normalize with actual independently
+  correlated fixture journal IDs and source; never invent native effects.
+- Compile-check the illustrative platform patterns:
+  cargo check --locked -p okur-runtime --example shared_command_adapter.
+  This example does not provide a real OS hook or acquire native authority.
+
+Separate migration instructions:
+[Windows](w1-command-handoff-windows.md),
+[macOS](w1-command-handoff-macos.md),
+[Linux](w1-command-handoff-linux.md),
+[W2 output](w1-command-handoff-w2-output.md).
+The host routes, C1 fences, disposition, terminal inventory and original
+scope are shared contracts; native acquisition, owner scheduling,
+suppression, input identity, permission and physical recovery are
+platform-specific. D0 must approve incompatible changes.

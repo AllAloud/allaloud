@@ -379,3 +379,109 @@ available on aiserver and must be confirmed on the hosted Windows runner.
   application context, native action planning, general command routing,
   native owner-loop notification, W2 output fencing, and native lab
   acceptance remain open. No task acceptance checkboxes closed.
+
+### Production shared host seam, recovery controls, profiles and native handoff
+
+Supersedes earlier descriptions of a fixture-only reducer. The shared
+production host has an explicitly negotiated, fail-open native pilot:
+scalar Say Current Focus (role/name), explicitly bound and independently
+attested default activation, and local PassKeyThrough. The legacy run()
+and native adapters remain selectable and unchanged. No live OS adapter
+is automatically promoted; live browse commands and full focus state/value
+semantics remain gated. The pilot requires a genuine W2 port and current
+noneditable NativeControl scope, object revision, selected feedback epoch,
+capability attestation, reducer readiness and actual provider-owner wake.
+
+Implementation:
+- Passive unattached admission; explicit host modes Legacy, Passive,
+  DetachedFixture and TypedFocus. Existing reducer services one active
+  native continuation without another queue/engine. The fixed activation
+  plan binds original committed target/revision/generation/deadline and
+  uses the existing C1 ActionDispatch fence. Native owner discovery and
+  wake after publication are real shared code. Unknown effect is terminal
+  and never retried. Ordinary Enter/Space remain application-owned.
+  Arbitrary command-to-native submission is test-only.
+- OutputState increasing epoch invalidates original command authority,
+  independent of the engine. CommandOutputOrigin and SharedFocusOutput
+  give W2 the original command identity and availability seam. W2 final
+  commit, tags and acoustic qualification remain outstanding.
+- Independent emergency exit channel, reversible sleep with fresh rearm,
+  complete-chord one-shot bypass, local PassKeyThrough terminal, explicit
+  modifier release classification, suppression-loss fault and bounded
+  shutdown drain. No synthesized uncertain input. The shared route never
+  calls the legacy engine callback from the hook.
+- Provider/process-incarnation-specific binding precedence, inherited
+  desktop/laptop compatibility, candidate NVDA desktop/laptop and Mac
+  logical three-command presets, and non-executing help preview. Candidate
+  maps are not full platform profile parity.
+- Structural terminal observer and LabCommandEvidence normalize existing
+  schema-1 Windows lab fields; actual fixture journal evidence and source
+  must be independently supplied, not invented. Native observed action
+  is distinct from API success and speech acceptance.
+- Separate platform and W2 handoffs in docs/allaloud/architecture/
+  w1-command-handoff-{windows,macos,linux,w2-output}.md and common
+  compile-checked crates/okur-runtime/examples/shared_command_adapter.rs.
+  Mac pilot inspected read-only. No native adapter files or corpus changed.
+
+Final local optimized Linux x64 verification:
+- 784 core and 160 runtime unit tests passed (5 ignored by default);
+  one runtime doctest and adapter example compilation passed.
+- 57,600 inherited desktop/laptop binding comparisons; native-focus host
+  driver test delivers role/name then observes explicit native activation
+  via the same reducer. Tests distinguish unknown action effect, capability
+  gating, output epoch races, full independent emergency lane, sleep,
+  whole-gesture bypass, modifier release and passive refusal.
+- 2,000,000 initial-down stress offers (6.01 s), 1,660,000 commitments and
+  exactly 1,660,000 terminals, 340,000 passed; peak 64 slots, 53,256
+  charged inline bytes < 65,536. Last equivalent 100,000-offer round
+  p50/p95/p99/max 0.967/1.497/1.751/24.955 us. These are offer durations,
+  not end-to-end native latency; complete round results retained in local
+  run log. Timing variation between rounds is expected.
+- 24,000 committed commands and 3,000 typed observations: acceptance to
+  terminal drain p50/p95/p99/max 53.654/96.086/125.908/6850.300 us;
+  3,000 eight-command batches 17.720/31.392/40.770/6728.019 us.
+- 1,000 A/B foreground transitions, 100 profile changes and repeated mode
+  changes, preserving owned release and exact cancelled terminal.
+  Each stage n=1000, p50/p95/p99/max (ns):
+  preparation 69/71/76/10957; eligibility publication 308/326/375/711;
+  disarm signal 33/34/34/56; queued cancellation 133/137/160/334;
+  terminal consumption 350/357/412/4620. These measure portable methods,
+  excluding native acquisition, OS suppression/removal, or acoustic effects.
+  Gesture resolution, reservation and commitment included in aggregate
+  offer timing, not separately instrumented. No allocator-counter claim.
+- Strict targeted Clippy all targets/features, formatting, OpenSpec
+  29/29, reconciliation validator and Windows lab Python 33/33 passed.
+  Last previously pushed checkpoint 26221ce8 has full hosted CI
+  (47249051524) and OpenSpec (47249055799) success. Exact final SHA hosted
+  verification requested separately; do not transfer previous CI to new code.
+
+Acceptance mapping (portable evidence only; native Q2/physical/acoustic
+cases remain NOT RUN for each platform until its migration owner qualifies):
+- AC-AA-KEY-01 / PROFILE: registry, deterministic scope precedence,
+  compatibility matrix, limited candidate presets and preview tested.
+  Full NVDA/Mac mappings, accessible interactive help/configuration and
+  actual OS shortcut conflicts still require qualification.
+- AC-AA-KEY-02: owned/native pairs, repeats, capacity, invalidation races,
+  modifier classification, suppression-loss recovery tested in portable
+  ledger; actual key effects and native removal outstanding.
+- AC-AA-KEY-03 / CTX: fail-open composition/edit/protected/unknown context,
+  profile/output/witness revocation and stale capture tested; real layout,
+  IME and exact application text evidence outstanding.
+- AC-AA-KEY-04: pointer/touch/alternate input not enabled; separate
+  capability, not a pass.
+- AC-AA-KEY-05: independent stop under saturation, reversible sleep,
+  whole-chord bypass and safe rearm tested; actual incumbent reader
+  coexistence, provider hang physical recovery and native control path
+  outstanding.
+- AC-AA-ADDR: synthetic delayed address shortcut invalidation and h123
+  native dispositions covered; real Edge/Chrome exact native delivery and
+  return-to-heading live browse effect not yet qualified.
+
+D0 review: the shared contract and bounded production pilot are available
+for integration review and independent platform work. Full live inherited
+feature routing, W2 output implementation and platform qualification remain
+explicit gates. Existing legacy busy hook policy is not removed by this
+shared change; no claim that unmigrated hooks are nonblocking or fail-open.
+No native qualification or physical/acoustic timing inferred from tests.
+Do not archive or mark complete the broader cross-platform OpenSpec change
+until all applicable source-specific acceptance and chief approval pass.

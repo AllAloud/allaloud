@@ -3,6 +3,7 @@
 
 use okur_core::command::{registered_static_command, static_command_for, Command, Element};
 use okur_core::input::{Key, KeyEvent, Modifiers};
+use okur_core::semantic_contract::{ProcessIncarnation, ProviderInstanceId, Scope, SessionId};
 use okur_core::settings::KeyboardSettings;
 
 const MAX_OVERRIDES: usize = 128;
@@ -13,7 +14,30 @@ pub enum BindingContext {
     /// An explicit reader chord that overrides the global explicit binding
     /// only in the independently attested mode. Unknown is never valid.
     ExplicitIn(ReaderMode),
+    /// Runtime application incarnation, not a mutable title, PID, URL,
+    /// or permanent application preference. Resolve preferences off-hook.
+    ExplicitApplication(ApplicationBindingScope, Option<ReaderMode>),
     BrowseDocument,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ApplicationBindingScope {
+    pub session: SessionId,
+    pub provider: ProviderInstanceId,
+    pub process: ProcessIncarnation,
+}
+
+impl ApplicationBindingScope {
+    pub fn from_scope(scope: Scope) -> Option<Self> {
+        if !scope.is_well_formed() {
+            return None;
+        }
+        Some(Self {
+            session: scope.session,
+            provider: scope.provider?,
+            process: scope.process?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +57,16 @@ pub enum ProfileBase {
     /// Native owners may supply a platform-specific or alternative map.
     /// No accidental fallback to Windows-oriented legacy gestures.
     ExplicitOnly,
+}
+
+/// Presets are semantic binding tables, not native qualification claims.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProfilePreset {
+    CompatibilityDesktop,
+    CompatibilityLaptop,
+    NvdaStyleDesktopCandidate,
+    NvdaStyleLaptopCandidate,
+    MacNativeCandidate,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -143,7 +177,8 @@ impl CommandProfile {
                 // inherited laptop-specific bindings.
                 || m.scroll_lock
                 || (m.caps_lock && (!m.insert || !keyboard.is_okur_key(Key::CapsLock)))
-                || matches!(item.context, BindingContext::ExplicitIn(ReaderMode::Unknown))
+                || matches!(item.context, BindingContext::ExplicitIn(ReaderMode::Unknown)
+                    | BindingContext::ExplicitApplication(_, Some(ReaderMode::Unknown)))
                 || (item.context != BindingContext::BrowseDocument && !m.insert)
                 || (item.context == BindingContext::BrowseDocument
                     && (m.insert || m.caps_lock || m.ctrl || m.alt || !safe_browse_key(gesture.key)))
@@ -176,6 +211,106 @@ impl CommandProfile {
         })
     }
 
+    /// Independently specified candidate presets: three shared reading
+    /// commands to establish profile identity and extension precedence.
+    /// The native agent maps the physical reader modifier to logical
+    /// Insert/CapsLock; this does not install a global OS shortcut.
+    pub fn preset(
+        revision: u64,
+        binding_revision: u64,
+        preset: ProfilePreset,
+        mut overrides: Vec<BindingOverride>,
+    ) -> Result<Self, ProfileError> {
+        use okur_core::settings::KeyboardLayout;
+        let (base, layout, line) = match preset {
+            ProfilePreset::CompatibilityDesktop => (
+                ProfileBase::InheritedCompatibility,
+                KeyboardLayout::Desktop,
+                None,
+            ),
+            ProfilePreset::CompatibilityLaptop => (
+                ProfileBase::InheritedCompatibility,
+                KeyboardLayout::Laptop,
+                None,
+            ),
+            ProfilePreset::NvdaStyleDesktopCandidate => (
+                ProfileBase::ExplicitOnly,
+                KeyboardLayout::Desktop,
+                Some(Key::UpArrow),
+            ),
+            ProfilePreset::NvdaStyleLaptopCandidate => (
+                ProfileBase::ExplicitOnly,
+                KeyboardLayout::Laptop,
+                Some(Key::Alpha('L')),
+            ),
+            ProfilePreset::MacNativeCandidate => (
+                ProfileBase::ExplicitOnly,
+                KeyboardLayout::Desktop,
+                Some(Key::Alpha('L')),
+            ),
+        };
+        if let Some(line) = line {
+            for (key, command) in [
+                (line, Command::SayLine),
+                (Key::Tab, Command::SayCurrentFocus),
+                (Key::Alpha('T'), Command::SayWindowTitle),
+            ] {
+                let gesture = Gesture {
+                    key,
+                    modifiers: Modifiers {
+                        insert: true,
+                        caps_lock: layout == KeyboardLayout::Laptop,
+                        ..Modifiers::none()
+                    },
+                };
+                // User override at the same context wins; scoped overrides
+                // are retained and checked independently.
+                if !overrides.iter().any(|item| {
+                    item.context == BindingContext::ExplicitReader
+                        && item.gesture.normalized() == gesture
+                }) {
+                    overrides.push(BindingOverride {
+                        gesture,
+                        context: BindingContext::ExplicitReader,
+                        command,
+                    });
+                }
+            }
+        }
+        Self::with_base(
+            revision,
+            binding_revision,
+            KeyboardSettings::for_layout(layout),
+            base,
+            overrides,
+        )
+    }
+
+    /// Help/settings can inspect a normalized binding without executing it.
+    /// This is never a native interception permit and does not assess scope
+    /// freshness, output availability or execution-route qualification.
+    pub fn preview_binding(
+        &self,
+        event: &KeyEvent,
+        mode: ReaderMode,
+        scope: Option<Scope>,
+    ) -> Option<&'static Command> {
+        let raw = event.modifiers;
+        if (raw.insert && !self.keyboard.is_okur_key(Key::Insert))
+            || (raw.caps_lock && !self.keyboard.is_okur_key(Key::CapsLock))
+            || (raw.scroll_lock && !self.keyboard.is_okur_key(Key::ScrollLock))
+        {
+            return None;
+        }
+        let event = self.keyboard.resolve(event);
+        let context = if event.modifiers.insert {
+            BindingContext::ExplicitReader
+        } else {
+            BindingContext::BrowseDocument
+        };
+        self.resolve_in(&event, context, mode, scope)
+    }
+
     pub fn inherited(revision: u64, keyboard: KeyboardSettings) -> Result<Self, ProfileError> {
         Self::new(revision, revision, keyboard, Vec::new())
     }
@@ -187,14 +322,32 @@ impl CommandProfile {
         self.binding_revision
     }
 
-    pub(crate) fn resolve(
+    #[cfg(test)]
+    fn resolve(
         &self,
         resolved: &KeyEvent,
         context: BindingContext,
         mode: ReaderMode,
     ) -> Option<&'static Command> {
+        self.resolve_in(resolved, context, mode, None)
+    }
+
+    pub(crate) fn resolve_in(
+        &self,
+        resolved: &KeyEvent,
+        context: BindingContext,
+        mode: ReaderMode,
+        scope: Option<Scope>,
+    ) -> Option<&'static Command> {
         let m = resolved.modifiers;
-        if !resolved.is_down || mode == ReaderMode::Unknown || m.win || (m.ctrl && m.alt) {
+        if !matches!(
+            context,
+            BindingContext::ExplicitReader | BindingContext::BrowseDocument
+        ) || !resolved.is_down
+            || mode == ReaderMode::Unknown
+            || m.win
+            || (m.ctrl && m.alt)
+        {
             return None;
         }
         if (context != BindingContext::BrowseDocument && !m.insert)
@@ -204,7 +357,8 @@ impl CommandProfile {
                     || m.caps_lock
                     || m.scroll_lock
                     || m.ctrl
-                    || m.alt))
+                    || m.alt
+                    || !safe_browse_key(Gesture::of(resolved).key)))
         {
             return None;
         }
@@ -216,7 +370,13 @@ impl CommandProfile {
                 .map(|b| b.command)
         };
         let scoped = if context == BindingContext::ExplicitReader {
-            lookup(BindingContext::ExplicitIn(mode))
+            scope
+                .and_then(ApplicationBindingScope::from_scope)
+                .and_then(|app| {
+                    lookup(BindingContext::ExplicitApplication(app, Some(mode)))
+                        .or_else(|| lookup(BindingContext::ExplicitApplication(app, None)))
+                })
+                .or_else(|| lookup(BindingContext::ExplicitIn(mode)))
         } else {
             None
         };
@@ -414,6 +574,173 @@ mod tests {
                 &l,
                 BindingContext::BrowseDocument,
                 ReaderMode::BrowseDocument
+            ),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn candidate_presets_preserve_three_semantic_ids_without_legacy_fallback(
+    ) -> Result<(), ProfileError> {
+        for (preset, modifier, line) in [
+            (
+                ProfilePreset::NvdaStyleDesktopCandidate,
+                Modifiers {
+                    insert: true,
+                    ..Modifiers::none()
+                },
+                Key::UpArrow,
+            ),
+            (
+                ProfilePreset::NvdaStyleLaptopCandidate,
+                Modifiers {
+                    caps_lock: true,
+                    ..Modifiers::none()
+                },
+                Key::Alpha('L'),
+            ),
+            (
+                ProfilePreset::MacNativeCandidate,
+                Modifiers {
+                    insert: true,
+                    ..Modifiers::none()
+                },
+                Key::Alpha('L'),
+            ),
+        ] {
+            let profile = CommandProfile::preset(1, 1, preset, Vec::new())?;
+            for (key, command) in [
+                (line, Command::SayLine),
+                (Key::Tab, Command::SayCurrentFocus),
+                (Key::Alpha('T'), Command::SayWindowTitle),
+            ] {
+                let event = KeyEvent::new(key, modifier, true);
+                assert_eq!(
+                    profile.preview_binding(&event, ReaderMode::NativeFocus, None),
+                    Some(&command)
+                );
+            }
+            assert_eq!(
+                profile.preview_binding(
+                    &KeyEvent::new(Key::F(4), modifier, true),
+                    ReaderMode::NativeFocus,
+                    None
+                ),
+                None
+            );
+            assert_eq!(
+                profile.preview_binding(
+                    &KeyEvent::new(Key::Alpha('H'), Modifiers::none(), true),
+                    ReaderMode::BrowseDocument,
+                    None
+                ),
+                None
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn application_overrides_are_incarnation_bound() -> Result<(), ProfileError> {
+        let scope = Scope {
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            ..Scope::session(SessionId::FIRST)
+        };
+        let app = ApplicationBindingScope {
+            session: scope.session,
+            provider: ProviderInstanceId::FIRST,
+            process: ProcessIncarnation::FIRST,
+        };
+        let profile = CommandProfile::with_base(
+            1,
+            1,
+            KeyboardSettings::default(),
+            ProfileBase::ExplicitOnly,
+            vec![
+                binding(
+                    Key::Alpha('T'),
+                    BindingContext::ExplicitReader,
+                    Command::SayLine,
+                ),
+                binding(
+                    Key::Alpha('T'),
+                    BindingContext::ExplicitIn(ReaderMode::Menu),
+                    Command::SayWord,
+                ),
+                binding(
+                    Key::Alpha('T'),
+                    BindingContext::ExplicitApplication(app, None),
+                    Command::SayCharacter,
+                ),
+                binding(
+                    Key::Alpha('T'),
+                    BindingContext::ExplicitApplication(app, Some(ReaderMode::Menu)),
+                    Command::SayWindowTitle,
+                ),
+            ],
+        )?;
+        let event = KeyEvent::new(
+            Key::Alpha('T'),
+            gesture(Key::Alpha('T'), true).modifiers,
+            true,
+        );
+        assert_eq!(
+            profile.resolve_in(
+                &event,
+                BindingContext::ExplicitReader,
+                ReaderMode::Menu,
+                Some(scope)
+            ),
+            Some(&Command::SayWindowTitle)
+        );
+        assert_eq!(
+            profile.resolve_in(
+                &event,
+                BindingContext::ExplicitReader,
+                ReaderMode::NativeFocus,
+                Some(scope)
+            ),
+            Some(&Command::SayCharacter)
+        );
+        let replaced = Scope {
+            process: ProcessIncarnation::FIRST.checked_next(),
+            ..scope
+        };
+        assert_eq!(
+            profile.resolve_in(
+                &event,
+                BindingContext::ExplicitReader,
+                ReaderMode::Menu,
+                Some(replaced)
+            ),
+            Some(&Command::SayWord)
+        );
+        assert_eq!(
+            profile.resolve_in(
+                &event,
+                BindingContext::ExplicitReader,
+                ReaderMode::NativeFocus,
+                Some(replaced)
+            ),
+            Some(&Command::SayLine)
+        );
+        assert_eq!(
+            profile.resolve_in(
+                &event,
+                BindingContext::ExplicitReader,
+                ReaderMode::Menu,
+                None
+            ),
+            Some(&Command::SayWord)
+        );
+        assert_eq!(
+            profile.resolve_in(
+                &event,
+                BindingContext::ExplicitApplication(app, None),
+                ReaderMode::Menu,
+                Some(replaced)
             ),
             None
         );

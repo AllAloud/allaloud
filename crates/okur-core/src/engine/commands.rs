@@ -39,6 +39,23 @@ impl ScreenReaderEngine {
             && self.quick_keys == super::toggles::QuickKeys::On
     }
 
+    /// Narrow live native scalar focus-read readiness. This route does not
+    /// use a legacy action port or pretend a role/name pair is full focus
+    /// state, and it cannot speak through the legacy speech port.
+    pub fn shared_native_focus_ready(&self) -> bool {
+        self.actions.is_none()
+            && self.app_mode == AppMode::NativeControl
+            && !self.page_focus_protected
+            && self.viewer.is_none()
+            && self.pending_viewer.is_none()
+            && !self.keyboard_help
+            && !self.layer_open
+            && !self.table_layer
+            && !self.mouse_echo_layer
+            && !self.ocr_layer
+            && self.say_all.is_none()
+    }
+
     /// Runs the command a name calls ([`Command::from_name`]): a JAWS script name or the key
     /// notation of JAWS's key maps. Speaks the result and returns it.
     pub fn execute_command(&mut self, name: &str) -> Option<String> {

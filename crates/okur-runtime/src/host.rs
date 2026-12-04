@@ -10,7 +10,10 @@ use okur_core::settings_layers::SettingsLayers;
 use okur_core::{input::KeyAction, AccessibilityEvent, AomNode, ScreenReaderEngine, VirtualBuffer};
 use std::sync::{Arc, Mutex};
 
-use crate::command_admission::{CommandAdmission, CommandReducer, TerminalOutcome, TerminalRecord};
+use crate::command_admission::{
+    CommandAdmission, CommandOutputOrigin, CommandReducer, CommandWork, FocusRead, FocusReadPoll,
+    TerminalOutcome, TerminalRecord,
+};
 use crate::command_profile::CommandProfile;
 use crate::settings_file::{BackgroundStore, SettingsFolder};
 use crate::ui_host::{ProcessUiHost, UiSpawner};
@@ -37,6 +40,25 @@ pub struct Platform {
     pub sounds: Option<Box<dyn okur_core::sound::SoundOutput>>,
     /// Settings Center's start options (Okur after sign-in, at the sign-in screen).
     pub start_options: Option<Box<dyn StartOptions>>,
+}
+
+/// W2-owned narrow semantic output integration. The host does not route
+/// these facts into the old untagged SpeechThread. A successful submit
+/// means W2 accepted bounded semantic output, never an acoustic effect.
+pub trait SharedFocusOutput: Send {
+    /// Register the shared output epoch publisher and independent stop
+    /// observer before input may arm. Do not publish synthetic availability.
+    fn attach(&mut self, admission: &CommandAdmission) -> Result<(), RuntimeError>;
+
+    /// Must be bounded, nonblocking and original-origin fenced by W2.
+    /// These scalar facts are partial focus information, not a complete
+    /// state/value/hint announcement. Never retain borrowed data or log it.
+    fn submit(
+        &mut self,
+        origin: &CommandOutputOrigin,
+        role: &okur_core::semantic_contract::ProviderFact<okur_core::Role>,
+        name: &okur_core::semantic_contract::ProviderFact<String>,
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode>;
 }
 
 /// What a run starts with.
@@ -69,6 +91,8 @@ pub enum ExitReason {
     EndSession,
     /// A required runtime worker failed or a critical queue was exhausted.
     RuntimeFault,
+    /// Independently requested stop; do not enqueue a farewell.
+    EmergencyStop,
 }
 
 /// Every way out of the screen reader: [`run`] takes the first that comes.
@@ -89,6 +113,11 @@ impl Exits {
     /// What tells the runtime to stop, and why.
     pub fn sender(&self) -> ExitSender {
         self.sender.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_reason(&mut self) -> Option<ExitReason> {
+        self.received.try_recv().ok()
     }
 }
 
@@ -481,6 +510,119 @@ pub(crate) fn service_fixture_commands_with(
     serviced
 }
 
+/// One in-flight native command route in the existing reducer. There is
+/// no second work queue, concurrent semantic engine, or native dispatch
+/// from here. Pending work yields to observations and C1 owner progress.
+// Exactly one bounded inline route per reducer; avoid an allocation per command.
+#[allow(clippy::large_enum_variant)]
+enum ActiveNativeCommand {
+    Focus(FocusRead),
+    Activation(CommandWork),
+}
+
+pub(crate) struct FocusRouteDriver {
+    active: Option<ActiveNativeCommand>,
+    output: Box<dyn SharedFocusOutput>,
+}
+
+impl FocusRouteDriver {
+    pub(crate) fn new(output: Box<dyn SharedFocusOutput>) -> Self {
+        Self {
+            active: None,
+            output,
+        }
+    }
+    fn pending(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(crate) fn service(
+        &mut self,
+        reducer: &mut CommandReducer,
+        sink: &EventSink,
+        engine: &Mutex<ScreenReaderEngine>,
+        reduced_generation: Option<u64>,
+        mut record: impl FnMut(TerminalRecord),
+    ) -> usize {
+        let mut serviced = 0;
+        while serviced < COMMAND_BATCH_LIMIT {
+            if let Some(active) = self.active.as_mut() {
+                serviced += 1;
+                match active {
+                    ActiveNativeCommand::Focus(route) => {
+                        let Some(origin) = route.output_origin() else {
+                            self.active = None;
+                            sink.fault("missing running focus output origin");
+                            break;
+                        };
+                        let poll = route.poll(|role, name| {
+                            if !origin.is_current() {
+                                return Err(okur_core::semantic_contract::ErrorCode::Stale);
+                            }
+                            self.output.submit(&origin, role, name)
+                        });
+                        match poll {
+                            Ok(FocusReadPoll::Pending | FocusReadPoll::Progress) => break,
+                            Ok(FocusReadPoll::Finished(_)) => self.active = None,
+                            Err(_) => {
+                                self.active = None;
+                                sink.fault("typed focus coordinator failed");
+                                break;
+                            }
+                        }
+                    }
+                    ActiveNativeCommand::Activation(work) => match work.poll_native() {
+                        Ok(None) | Err(okur_core::semantic_contract::ErrorCode::Busy) => break,
+                        Ok(Some(_)) => self.active = None,
+                        Err(_) => {
+                            self.active = None;
+                            sink.fault("typed activation coordinator failed");
+                            break;
+                        }
+                    },
+                }
+                continue;
+            }
+            let Some(work) = reducer.take_next() else {
+                break;
+            };
+            serviced += 1;
+            let e = work.intent().snapshot.eligibility;
+            let terminal = if let Some(outcome) = work.stale_outcome() {
+                Some(outcome)
+            } else if reduced_generation != Some(e.lease.generation) {
+                Some(TerminalOutcome::CancelledStale)
+            } else if !lock_engine(engine).shared_native_focus_ready() {
+                reducer.revoke_readiness();
+                Some(TerminalOutcome::Unsupported)
+            } else {
+                None
+            };
+            if let Some(outcome) = terminal {
+                if work.finish(outcome).is_err() {
+                    sink.fault("focus command terminal publication failed");
+                    break;
+                }
+                continue;
+            }
+            let active = if work.intent().command == &okur_core::command::Command::Activate {
+                work.begin_native_activation()
+                    .map(ActiveNativeCommand::Activation)
+            } else {
+                work.begin_focus_read().map(ActiveNativeCommand::Focus)
+            };
+            match active {
+                Ok(active) => self.active = Some(active),
+                Err(_) => continue,
+            }
+        }
+        while let Some(terminal) = reducer.take_terminal() {
+            record(terminal);
+        }
+        serviced
+    }
+}
+
 /// Logical cancellation of a blocking build before it begins and before it
 /// publishes. Rust cannot forcibly interrupt a running blocking closure.
 fn build_off_engine(
@@ -584,6 +726,28 @@ pub async fn run(
     config: Config,
     exits: Exits,
 ) -> Result<ExitReason, RuntimeError> {
+    run_inner(platform, config, exits, None).await
+}
+
+/// Explicit shared pilot entry for the native and W2 integration owners.
+/// This enables only the bounded scalar native-focus route, explicitly
+/// bound and attested activation, and local bypass; other gestures pass. It does not qualify native providers, OS hooks,
+/// or W2's final publication and acoustic path on their behalf.
+pub async fn run_with_shared_focus_output(
+    platform: Platform,
+    config: Config,
+    exits: Exits,
+    output: Box<dyn SharedFocusOutput>,
+) -> Result<ExitReason, RuntimeError> {
+    run_inner(platform, config, exits, Some(output)).await
+}
+
+async fn run_inner(
+    platform: Platform,
+    config: Config,
+    exits: Exits,
+    mut shared_output: Option<Box<dyn SharedFocusOutput>>,
+) -> Result<ExitReason, RuntimeError> {
     let Platform {
         keyboard_hook: mut hook,
         event_source: mut event_listener,
@@ -645,21 +809,48 @@ pub async fn run(
     // Deliberate fail-closed gate until all live command effects use typed
     // ports and W2's output fencing is available. No native adapter in the
     // baseline opts in. The fixture path exercises the real single reducer.
-    let shared_admission = if hook.supports_shared_admission() {
-        if !is_fixture || actions.is_some() {
-            return Err(RuntimeError::Hook(
-                "Live shared command execution not yet qualified".into(),
-            ));
+    let hook_mode = hook.shared_hook_mode();
+    if (hook_mode == crate::hook::SharedHookMode::TypedFocus) != shared_output.is_some() {
+        return Err(RuntimeError::Hook(
+            "Typed focus requires explicit native and W2 opt-in".into(),
+        ));
+    }
+    if hook_mode == crate::hook::SharedHookMode::TypedFocus && (actions.is_some() || is_fixture) {
+        return Err(RuntimeError::Hook(
+            "Typed native focus excludes legacy actions and detached fixtures".into(),
+        ));
+    }
+    let shared_admission = match hook_mode {
+        crate::hook::SharedHookMode::Legacy => None,
+        mode => {
+            if mode == crate::hook::SharedHookMode::DetachedFixture
+                && (!is_fixture || actions.is_some())
+            {
+                return Err(RuntimeError::Hook(
+                    "Live shared command execution not yet qualified".into(),
+                ));
+            }
+            let profile = CommandProfile::inherited(1, settings.keyboard)
+                .map_err(|_| RuntimeError::Hook("Invalid shared command profile".into()))?;
+            let admission = match mode {
+                crate::hook::SharedHookMode::DetachedFixture => {
+                    CommandAdmission::new_fixture(event_tx.clone(), profile)
+                }
+                crate::hook::SharedHookMode::TypedFocus => {
+                    CommandAdmission::new_typed_focus(event_tx.clone(), profile)
+                }
+                _ => CommandAdmission::new(event_tx.clone(), profile),
+            }
+            .map_err(|_| RuntimeError::Hook("Cannot allocate shared command lane".into()))?;
+            Some(admission)
         }
-        let profile = CommandProfile::inherited(1, settings.keyboard)
-            .map_err(|_| RuntimeError::Hook("Invalid fixture command profile".into()))?;
-        Some(
-            CommandAdmission::new_fixture(event_tx.clone(), profile)
-                .map_err(|_| RuntimeError::Hook("Cannot allocate shared command lane".into()))?,
-        )
-    } else {
-        None
     };
+    if let Some(admission) = &shared_admission {
+        admission.connect_emergency_exit(exit_tx.clone());
+        if let Some(output) = shared_output.as_mut() {
+            output.attach(admission)?;
+        }
+    }
     let command_reducer = shared_admission
         .as_ref()
         .map(CommandAdmission::claim_reducer)
@@ -887,10 +1078,11 @@ pub async fn run(
 
     let event_health = healthy.clone();
     let event_fault = event_tx.clone();
-    let event_task = {
+    let mut event_task = {
         let engine_events = Arc::clone(&engine);
         let commands = shared_admission.clone();
         let mut command_reducer = command_reducer;
+        let mut focus_route = shared_output.map(FocusRouteDriver::new);
         let console_lines = console.then(spawn_console);
         tokio::spawn(async move {
             let build_budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
@@ -940,30 +1132,50 @@ pub async fn run(
                 let serviced = if let (Some(admission), Some(reducer)) =
                     (commands.as_ref(), command_reducer.as_mut())
                 {
-                    // Do not advertise a document merely because it was
-                    // built. Require the matching completed reduction and
-                    // the actual engine's browse mode.
-                    let ready_generation = match last_reduced_live {
-                        Some((generation, Some(epoch)))
-                            if document_live_generation == Some(generation)
-                                && source_document.accepts(Some(epoch)) =>
-                        {
-                            let eng = lock_engine(&engine_events);
-                            if eng.shared_detached_browse_ready() {
+                    // Reducer readiness is a separate gate from native
+                    // authority and W2 output. No unscoped cached focus.
+                    if let Some(driver) = focus_route.as_mut() {
+                        let ready_generation = match last_reduced_live {
+                            Some((generation, scope))
+                                if source_document.accepts(scope)
+                                    && event_fault.live_is_current(Some(generation))
+                                    && lock_engine(&engine_events).shared_native_focus_ready() =>
+                            {
                                 generation
-                            } else {
-                                0
                             }
-                        }
-                        _ => 0,
-                    };
-                    admission.fixture_ready(ready_generation);
-                    service_fixture_commands(
-                        reducer,
-                        &event_fault,
-                        &engine_events,
-                        last_reduced_live,
-                    )
+                            _ => 0,
+                        };
+                        admission.fixture_ready(ready_generation);
+                        driver.service(
+                            reducer,
+                            &event_fault,
+                            &engine_events,
+                            (ready_generation != 0).then_some(ready_generation),
+                            log_command_terminal,
+                        )
+                    } else {
+                        let ready_generation = match last_reduced_live {
+                            Some((generation, Some(epoch)))
+                                if document_live_generation == Some(generation)
+                                    && source_document.accepts(Some(epoch)) =>
+                            {
+                                let eng = lock_engine(&engine_events);
+                                if eng.shared_detached_browse_ready() {
+                                    generation
+                                } else {
+                                    0
+                                }
+                            }
+                            _ => 0,
+                        };
+                        admission.fixture_ready(ready_generation);
+                        service_fixture_commands(
+                            reducer,
+                            &event_fault,
+                            &engine_events,
+                            last_reduced_live,
+                        )
+                    }
                 } else {
                     0
                 };
@@ -1079,6 +1291,8 @@ pub async fn run(
                             received
                         }
                         _ = std::future::ready(()), if serviced == COMMAND_BATCH_LIMIT => { continue; }
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(2)),
+                            if focus_route.as_ref().is_some_and(FocusRouteDriver::pending) => { continue; }
                         _ = async {
                             if let Some(admission) = commands.as_ref() {
                                 admission.wait_for_commands().await;
@@ -1290,6 +1504,16 @@ pub async fn run(
                             last_reduced_live = Some((generation, scope));
                         }
                     }
+                    if let Some(admission) = commands.as_ref() {
+                        let ready = if focus_route.is_some() {
+                            eng.shared_native_focus_ready()
+                        } else {
+                            eng.shared_detached_browse_ready()
+                        };
+                        if !ready {
+                            admission.fixture_ready(0);
+                        }
+                    }
                     let spoken = reduced.flatten();
                     let held = started.elapsed();
                     if held > SLOW_ENGINE {
@@ -1435,6 +1659,14 @@ pub async fn run(
         tracing::error!(%error, "event listener stop failed");
     }
     if let Some(admission) = &shared_admission {
+        // Native hook removal is deliberately first. Give an aborted reducer
+        // a bounded opportunity to drop its in-flight token before draining.
+        if tokio::time::timeout(std::time::Duration::from_millis(50), &mut event_task)
+            .await
+            .is_err()
+        {
+            tracing::error!("shared reducer did not retire within shutdown bound");
+        }
         admission.cancel_queued();
         while let Some(terminal) = admission.take_terminal() {
             log_command_terminal(terminal);
@@ -1448,7 +1680,7 @@ pub async fn run(
             eng.shutdown_actions();
             // The settings applied last are kept before Okur goes.
             eng.flush_settings();
-            if reason == ExitReason::EndSession {
+            if matches!(reason, ExitReason::EndSession | ExitReason::EmergencyStop) {
                 eng.speech.stop();
                 false
             } else {

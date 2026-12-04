@@ -202,6 +202,20 @@ impl<T: Copy, E: Copy> Reservation<'_, T, E> {
         self.id
     }
 
+    /// An infallible local control transition is already semantically
+    /// complete at commitment. Retain its exact identity and charge until
+    /// the same reducer drains the terminal; never dequeue it as new work.
+    pub fn commit_terminal(
+        mut self,
+        payload: T,
+        outcome: TerminalOutcome,
+        evidence: E,
+    ) -> CommandId {
+        *self.slot = Slot::Terminal(self.id, payload, outcome, evidence);
+        self.committed = true;
+        self.id
+    }
+
     /// The admission owner calls this only after authority and pairing have
     /// been validated. Publication itself is infallible.
     pub fn commit(mut self, payload: T) -> CommandId {

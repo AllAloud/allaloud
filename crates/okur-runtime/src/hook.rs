@@ -7,16 +7,39 @@ use std::sync::{Arc, Mutex};
 /// What the hook calls with each key, and whether the key goes on to the application.
 pub type HookCallback = Box<dyn FnMut(KeyEvent) -> KeyAction + Send>;
 
+/// Host-negotiated shared migration mode. Passive adapters can exercise
+/// native observation and ownership bookkeeping without suppressing input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SharedHookMode {
+    Legacy,
+    Passive,
+    DetachedFixture,
+    /// Narrow native role/name and explicit activation pilot. Requires a W2 port and
+    /// independently qualified native owner; never enabled by legacy run().
+    TypedFocus,
+}
+
 /// A system's low-level keyboard hook.
 pub trait KeyboardHook: Send + Sync {
     /// Starts intercepting keyboard events, invoking the given callback for each event.
     fn start(&mut self, callback: HookCallback) -> Result<(), RuntimeError>;
 
     /// Explicit migration opt-in; legacy hooks do not implicitly gain C1
-    /// authority. The initial shared host path is fixture-only until typed
-    /// action and output routing is qualified.
+    /// authority. This compatibility opt-in selects the detached fixture route.
+    /// Native agents must explicitly select their negotiated mode.
     fn supports_shared_admission(&self) -> bool {
         false
+    }
+
+    /// Native migration agents explicitly select Passive to begin using
+    /// the common hook contract before their live executor is qualified.
+    /// Existing opt-in adapters retain the fixture-only behavior.
+    fn shared_hook_mode(&self) -> SharedHookMode {
+        if self.supports_shared_admission() {
+            SharedHookMode::DetachedFixture
+        } else {
+            SharedHookMode::Legacy
+        }
     }
 
     /// Transfer the exclusive physical ledger to the native callback owner.
