@@ -176,3 +176,43 @@ hosted CI. Native adapter qualification and W2 output qualification remain
 separate. The fixture gate is an intentional safety decision, not final
 approval; D0 must review these interfaces before native owners depend on
 them. Preserve legacy replay and existing source/corpus integrity.
+
+## Follow-up: witness, reducer and query-terminal hardening
+
+- Every independently witnessed input event (including repeats, injected
+  events and releases) checks native context against the current activation.
+  After an initial successful match the input owner caches the immutable
+  witness for that token; mismatches revoke the exact token even while the
+  admission lock is held. A first witness that cannot be verified during
+  contention conservatively disarms; this may require an additional rearm
+  during contention, rather than accepting stale context. Unknown origin or
+  system classification disarms. Physical code zero is valid (macOS ANSI A);
+  native owners must explicitly attest identity or report uncertainty.
+- Activation reporting checks current C1 authority and conservatively reports
+  disarmed on contention; it is an observation, not an OS suppression
+  acknowledgement. Same-context renewed eligibility may be used by a new
+  repeat intent without modifying the original command or rebinding the
+  physical sequence. No repeat can cross activation/profile/scope changes.
+- Exactly one non-cloneable CommandReducer can be claimed by the runtime.
+  Dequeue is no longer public on the shared admission handle. The host
+  transfers the reducer into its existing event task. Fixture readiness now
+  requires matching completed document reduction, current epoch and actual
+  virtual-buffer/non-forms mode, rather than document build generation alone.
+- C1 command-linked request terminals are exclusively drained by the matching
+  CommandWork command ID, not by ordinary broker terminal consumers.
+  QueryComplete/QueryPartial is not semantic completion: the command stays
+  charged until the reducer processes current facts and explicitly finishes;
+  stale authority before completion yields CancelledStale/CancelledStop.
+  Observed action and error terminals still settle through C1. Finished work
+  and work that already drained a successful query cannot submit a second
+  request. The caller still needs a guarded semantic transaction for query
+  application. The manual native-dispatch marker is test-only.
+- Latest Linux x64 verification: 133 runtime tests passed, 2 opt-in ignored;
+  separately the extended 2,000,000-offer test passed in 6.38 s, each
+  100,000-offer batch preserving 83,000 committed and drained terminals
+  and 17,000 passes. Strict core/runtime Clippy, formatting and 29/29
+  strict OpenSpec items passed. No native hardware latency or effect claims.
+- These fixes do not qualify the production host route. Existing live hooks
+  still use legacy handling; native action routing, output fences, full
+  profiles, independent laboratory and physical recovery qualification
+  remain open. No acceptance tasks are closed by this checkpoint.

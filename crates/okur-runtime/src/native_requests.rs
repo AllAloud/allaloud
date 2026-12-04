@@ -1,6 +1,6 @@
 //! Bounded shared request ledger. Native calls remain synchronous on the
 //! registered native owner thread; the ledger never holds a lock across them.
-use crate::command_admission::CommandOrigin;
+use crate::command_admission::{CommandId, CommandOrigin};
 pub use crate::event_budget::MeasuredQueryFacts;
 use crate::events::{EventSink, LiveContext, LiveEnvelope};
 use okur_core::semantic_contract::*;
@@ -393,6 +393,24 @@ impl NativeBroker {
         provider: ProviderInstanceId,
         id: RequestId,
     ) -> Result<Option<RequestTerminal>, ErrorCode> {
+        self.take_terminal_for(provider, id, None)
+    }
+
+    pub(crate) fn take_command_terminal(
+        &self,
+        provider: ProviderInstanceId,
+        id: RequestId,
+        command: CommandId,
+    ) -> Result<Option<RequestTerminal>, ErrorCode> {
+        self.take_terminal_for(provider, id, Some(command))
+    }
+
+    fn take_terminal_for(
+        &self,
+        provider: ProviderInstanceId,
+        id: RequestId,
+        command: Option<CommandId>,
+    ) -> Result<Option<RequestTerminal>, ErrorCode> {
         self.reconcile();
         let mut ledger = self
             .registry
@@ -401,6 +419,9 @@ impl NativeBroker {
             .map_err(|_| ErrorCode::Busy)?;
         let lane = ledger.lane(provider)?;
         let entry = find(lane, id)?;
+        if entry.origin.as_ref().map(CommandOrigin::command_id) != command {
+            return Err(ErrorCode::Stale);
+        }
         if entry.consumed {
             return Ok(None);
         }

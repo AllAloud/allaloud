@@ -269,6 +269,7 @@ struct Inner {
     state: Mutex<State>,
     activation: AtomicU64,
     owner_claimed: AtomicBool,
+    reducer_claimed: AtomicBool,
     pairing_uncertain: AtomicBool,
     // The first host executor is explicitly restricted to isolated fixtures.
     fixture_only: bool,
@@ -294,6 +295,7 @@ impl WeakCommandAdmission {
 pub(crate) struct CommandOrigin {
     admission: WeakCommandAdmission,
     snapshot: EligibilitySnapshot,
+    command_id: CommandId,
 }
 impl CommandOrigin {
     pub(crate) fn current(&self) -> bool {
@@ -312,6 +314,9 @@ impl CommandOrigin {
                 && now < e.expires_at
                 && now < e.lease.expires_at
         })
+    }
+    pub(crate) fn command_id(&self) -> CommandId {
+        self.command_id
     }
     pub(crate) fn generation(&self) -> u64 {
         self.snapshot.eligibility.lease.generation
@@ -345,6 +350,7 @@ impl CommandAdmission {
             }),
             activation: AtomicU64::new(0),
             owner_claimed: AtomicBool::new(false),
+            reducer_claimed: AtomicBool::new(false),
             pairing_uncertain: AtomicBool::new(false),
             fixture_only,
             fixture_ready_generation: AtomicU64::new(0),
@@ -368,7 +374,17 @@ impl CommandAdmission {
         } else if self.0.sink.is_closed() || state & INVALID != 0 {
             ActivationState::Disarmed
         } else if state & ARMED != 0 {
-            ActivationState::Armed
+            // A published flag alone does not establish current authority:
+            // C1 revocation or lease expiry can occur without a key event.
+            if self.0.state.try_lock().ok().is_some_and(|guard| {
+                guard
+                    .snapshot
+                    .is_some_and(|snapshot| self.authority(snapshot, state))
+            }) {
+                ActivationState::Armed
+            } else {
+                ActivationState::Disarmed
+            }
         } else if state == 0 {
             ActivationState::Inactive
         } else {
@@ -526,6 +542,7 @@ impl CommandAdmission {
             admission: self.clone(),
             pairs: [None; MAX_PAIRS],
             next_pair: 1,
+            witnessed: None,
             #[cfg(test)]
             commit_probe: None,
         })
@@ -541,9 +558,18 @@ impl CommandAdmission {
         }
     }
 
-    /// One reducer owns this entry point. Queued stale work is terminalized,
-    /// not executed. Revalidate again at semantic entry and native dispatch.
-    pub fn take_next(&self) -> Option<CommandWork> {
+    /// Exactly one non-cloneable token for the host's existing reducer.
+    /// Neither native hooks nor asynchronous native owners may dequeue.
+    pub(crate) fn claim_reducer(&self) -> Result<CommandReducer, ActivationError> {
+        if self.0.reducer_claimed.swap(true, Ordering::AcqRel) {
+            return Err(ActivationError::OwnerAlreadyClaimed);
+        }
+        Ok(CommandReducer {
+            admission: self.clone(),
+        })
+    }
+
+    fn take_next(&self) -> Option<CommandWork> {
         let mut state = self.lock_state();
         state
             .lane
@@ -556,17 +582,18 @@ impl CommandAdmission {
             finished: false,
             dispatched: false,
             native: None,
+            query_completed: false,
         })
     }
 
-    pub fn cancel_queued(&self) -> usize {
+    pub(crate) fn cancel_queued(&self) -> usize {
         let mut state = self.lock_state();
         state
             .lane
             .cancel_ready(|intent| self.stale_outcome(intent.snapshot))
     }
 
-    pub fn take_terminal(&self) -> Option<TerminalRecord> {
+    pub(crate) fn take_terminal(&self) -> Option<TerminalRecord> {
         let (id, intent, outcome) = self.lock_state().lane.next_terminal()?;
         Some(TerminalRecord {
             id,
@@ -585,6 +612,22 @@ impl CommandAdmission {
 
 /// Owns a running reservation until the actual executor/native coordinator
 /// reports a terminal. Dropping an unfinished work token cannot leak capacity.
+/// Transfer once into the existing semantic reducer, never into a second
+/// engine or native worker. Mutable access serializes dequeuing.
+pub(crate) struct CommandReducer {
+    admission: CommandAdmission,
+}
+
+impl CommandReducer {
+    pub(crate) fn take_next(&mut self) -> Option<CommandWork> {
+        self.admission.take_next()
+    }
+
+    pub(crate) fn take_terminal(&mut self) -> Option<TerminalRecord> {
+        self.admission.take_terminal()
+    }
+}
+
 pub struct CommandWork {
     admission: CommandAdmission,
     id: CommandId,
@@ -592,6 +635,9 @@ pub struct CommandWork {
     finished: bool,
     dispatched: bool,
     native: Option<NativeLink>,
+    // A query terminal is not a semantic command terminal. The reducer
+    // must actually apply current facts before it can finish the command.
+    query_completed: bool,
 }
 
 struct NativeLink {
@@ -621,12 +667,18 @@ impl CommandWork {
         meta: RequestMeta,
         operation: NativeOperation,
     ) -> Result<(), ErrorCode> {
-        if self.native.is_some() || self.dispatched || self.stale_outcome().is_some() {
+        if self.finished
+            || self.query_completed
+            || self.native.is_some()
+            || self.dispatched
+            || self.stale_outcome().is_some()
+        {
             return Err(ErrorCode::Stale);
         }
         let origin = CommandOrigin {
             admission: WeakCommandAdmission(Arc::downgrade(&self.admission.0)),
             snapshot: self.intent.snapshot,
+            command_id: self.id,
         };
         let provider = meta.scope.provider.ok_or(ErrorCode::Stale)?;
         let link = NativeLink {
@@ -643,9 +695,11 @@ impl CommandWork {
         Ok(())
     }
 
-    /// Returns the independently produced C1 terminal once. The command
-    /// terminal is published at the same drain, and cannot be overwritten.
-    /// The caller retains responsibility for delivering any current query facts.
+    /// Returns the independently produced C1 terminal once. Action and
+    /// rejection terminals settle this command. Successful query terminals
+    /// keep the command charged until the reducer explicitly finishes
+    /// processing current query facts. A native owner cannot drain the
+    /// linked broker terminal through its ordinary request interface.
     pub fn poll_native(&mut self) -> Result<Option<RequestTerminal>, ErrorCode> {
         let link = self.native.as_ref().ok_or(ErrorCode::Stale)?;
         let Some(terminal) = self
@@ -653,14 +707,23 @@ impl CommandWork {
             .0
             .sink
             .native_broker()
-            .take_terminal(link.provider, link.id)?
+            .take_command_terminal(link.provider, link.id, self.id)?
         else {
             return Ok(None);
         };
+        if matches!(
+            terminal,
+            RequestTerminal::QueryComplete | RequestTerminal::QueryPartial
+        ) {
+            self.native = None;
+            self.query_completed = true;
+            return Ok(Some(terminal));
+        }
         let outcome = match terminal {
-            RequestTerminal::QueryComplete
-            | RequestTerminal::QueryPartial
-            | RequestTerminal::ActionObserved(_) => TerminalOutcome::Completed,
+            RequestTerminal::QueryComplete | RequestTerminal::QueryPartial => {
+                TerminalOutcome::Failed
+            }
+            RequestTerminal::ActionObserved(_) => TerminalOutcome::Completed,
             RequestTerminal::CancelledBeforeDispatch => self
                 .stale_outcome()
                 .unwrap_or(TerminalOutcome::CancelledBeforeExecution),
@@ -683,14 +746,22 @@ impl CommandWork {
 
     /// Native coordinator calls this only after actual dispatch. A dropped
     /// in-flight token cannot then imply that the OS did not act.
-    pub fn note_native_dispatch(&mut self) {
+    #[cfg(test)]
+    fn note_native_dispatch(&mut self) {
         self.dispatched = true;
     }
 
     pub fn finish(mut self, outcome: TerminalOutcome) -> Result<(), LaneError> {
-        if self.native.is_some() {
+        if self.finished || self.native.is_some() {
             return Err(LaneError::InvalidTransition);
         }
+        // Query completion is not permission to apply facts after revocation.
+        // Pure semantic reducers must also guard their execution transaction.
+        let outcome = if self.query_completed && outcome == TerminalOutcome::Completed {
+            self.stale_outcome().unwrap_or(outcome)
+        } else {
+            outcome
+        };
         self.admission.lock_state().lane.finish(self.id, outcome)?;
         self.finished = true;
         Ok(())
@@ -741,6 +812,9 @@ pub struct InputOwner {
     admission: CommandAdmission,
     pairs: [Option<Held>; MAX_PAIRS],
     next_pair: u64,
+    // Cached only after matching the immutable published activation. No
+    // provider access, allocation, or blocking lock on the input path.
+    witnessed: Option<(u64, NativeWitness)>,
     #[cfg(test)]
     commit_probe: Option<Box<dyn FnMut(bool) + Send>>,
 }
@@ -777,6 +851,39 @@ impl InputOwner {
         result
     }
 
+    /// Check every witnessed event, including native-owned releases and
+    /// repeats. A different witness invalidates the old activation even
+    /// when the reducer holds the admission lock.
+    fn observe_witness(&mut self, witness: NativeWitness) {
+        let active = self.admission.0.activation.load(Ordering::Acquire);
+        if active & (ARMED | INVALID | STOPPED) != ARMED {
+            self.witnessed = None;
+            return;
+        }
+        let expected = match self.witnessed {
+            Some((token, expected)) if token == active => Some(expected),
+            _ => self.admission.0.state.try_lock().ok().and_then(|state| {
+                state
+                    .snapshot
+                    .filter(|snapshot| snapshot.armed_token() == active)
+                    .map(|snapshot| snapshot.eligibility.native)
+            }),
+        };
+        if expected == Some(witness) {
+            self.witnessed = Some((active, witness));
+        } else {
+            // Unknown on contention is fail-open, not permission to use
+            // the old context. Do not invalidate a newer preparation token.
+            let _ = self.admission.0.activation.compare_exchange(
+                active,
+                active | INVALID,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            self.witnessed = None;
+        }
+    }
+
     fn offer_inner(&mut self, event: &NativeInput) -> InputDecision {
         use InputDecision::*;
         if event.authority == NativeAuthority::SuppressionLost {
@@ -788,8 +895,13 @@ impl InputOwner {
         if (event.logical.is_down && event.context_transition)
             || event.composition != Composition::Idle
             || event.authority == NativeAuthority::Uncertain
+            || event.system == SystemGesture::Unknown
+            || event.origin == InputOrigin::Unknown
         {
             self.admission.disarm();
+        }
+        if let NativeAuthority::Current(witness) = event.authority {
+            self.observe_witness(witness);
         }
         // Injected input must never consume or release a physical pair.
         if event.origin != InputOrigin::Physical {
@@ -798,10 +910,9 @@ impl InputOwner {
             }
             return Pass(PassReason::NativeOwned);
         }
-        if event.physical.code == 0 {
-            self.mark_suppression_lost();
-            return Pass(PassReason::PairingLost);
-        }
+        // Zero is a valid native physical key code (e.g. macOS ANSI A).
+        // Unavailable identity must be represented by uncertain origin or
+        // suppression loss, never by an invented numeric sentinel.
         if let Some(index) = self
             .pairs
             .iter()
@@ -984,18 +1095,28 @@ impl InputOwner {
             return None;
         }
         let mut state = self.admission.0.state.try_lock().ok()?;
-        // Repeats do not revive the old sequence after a new activation,
-        // profile, native epoch or original lease expiry.
-        let reservation = state.lane.reserve().ok()?;
-        if !self
-            .admission
-            .authority(owned.snapshot, owned.snapshot.armed_token())
+        // A repeat is a new semantic intent, not renewal of the original
+        // committed command. Permit a fresh heartbeat only in the exact
+        // same activation/context; never rebind an old physical pair.
+        let snapshot = state.snapshot?;
+        if !snapshot.same_context(owned.snapshot)
+            || (self.admission.0.fixture_only
+                && self
+                    .admission
+                    .0
+                    .fixture_ready_generation
+                    .load(Ordering::Acquire)
+                    != snapshot.eligibility.lease.generation)
         {
+            return None;
+        }
+        let reservation = state.lane.reserve().ok()?;
+        if !self.admission.authority(snapshot, snapshot.armed_token()) {
             return None;
         }
         Some(reservation.commit(CommandIntent {
             command,
-            snapshot: owned.snapshot,
+            snapshot,
             pair: owned.pair,
             accepted_at: Instant::now(),
             repeat: true,
@@ -1042,6 +1163,7 @@ mod tests {
         _receiver: EventReceiver,
         admission: CommandAdmission,
         owner: InputOwner,
+        reducer: CommandReducer,
         context: LiveContext,
         eligibility: Eligibility,
     }
@@ -1075,6 +1197,7 @@ mod tests {
         )
         .unwrap();
         let owner = admission.claim_input_owner().unwrap();
+        let reducer = admission.claim_reducer().unwrap();
         let prep = admission.begin_prepare().unwrap();
         sink.publish_live_contexts(0, &[context]).unwrap();
         let lease = sink.live_lease(ProviderInstanceId::FIRST).unwrap();
@@ -1098,6 +1221,7 @@ mod tests {
             _receiver: receiver,
             admission,
             owner,
+            reducer,
             context,
             eligibility,
         }
@@ -1147,7 +1271,7 @@ mod tests {
         assert_eq!(f.owner.offer(&repeat), InputDecision::ConsumeLocal(pair));
         let up = input(&f, Key::Alpha('H'), 1, false);
         assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
-        assert!(f.admission.take_next().is_none());
+        assert!(f.reducer.take_next().is_none());
         let terminal = f.admission.take_terminal().unwrap();
         assert_eq!(terminal.id, id);
         assert_eq!(terminal.outcome, TerminalOutcome::CancelledStop);
@@ -1221,7 +1345,7 @@ mod tests {
         f.sink
             .publish_live_contexts(f.eligibility.lease.generation, &[changed])
             .unwrap();
-        assert!(f.admission.take_next().is_none());
+        assert!(f.reducer.take_next().is_none());
         let terminal = f.admission.take_terminal().unwrap();
         assert_eq!(terminal.id, id);
         assert_eq!(terminal.outcome, TerminalOutcome::CancelledStale);
@@ -1245,6 +1369,96 @@ mod tests {
         assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
         admission.emergency_stop();
         assert_eq!(admission.activation_state(), ActivationState::Stopped);
+    }
+
+    #[test]
+    fn changed_witness_on_contended_release_revokes_old_authority() {
+        let mut f = fixture(Fact::Known(false));
+        let down = input(&f, Key::Alpha('H'), 0, true);
+        let (_, pair) = committed(f.owner.offer(&down));
+        let mut up = input(&f, Key::Alpha('H'), 0, false);
+        let mut changed = f.eligibility.native;
+        changed.layout_revision += 1;
+        up.authority = NativeAuthority::Current(changed);
+        let admission = f.admission.clone();
+        let hold = admission.lock_state();
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        assert_eq!(admission.activation_state(), ActivationState::Disarmed);
+        drop(hold);
+        assert_eq!(admission.cancel_queued(), 1);
+        assert_eq!(
+            admission.take_terminal().unwrap().outcome,
+            TerminalOutcome::CancelledStale
+        );
+        assert!(!admission.pairing_uncertain());
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+    }
+
+    #[test]
+    fn first_witness_under_contention_cannot_leave_unverified_activation_armed() {
+        let mut f = fixture(Fact::Known(false));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let admission = f.admission.clone();
+        let hold = admission.lock_state();
+        assert_eq!(f.owner.offer(&down), InputDecision::Pass(PassReason::Busy));
+        drop(hold);
+        assert_eq!(admission.activation_state(), ActivationState::Disarmed);
+        assert_eq!(admission.occupied(), 0);
+    }
+
+    #[test]
+    fn only_one_reducer_can_claim_command_consumption() {
+        let f = fixture(Fact::Known(false));
+        assert!(matches!(
+            f.admission.claim_reducer(),
+            Err(ActivationError::OwnerAlreadyClaimed)
+        ));
+    }
+
+    #[test]
+    fn repeat_uses_renewed_snapshot_without_rebinding_initial_intent() {
+        let mut f = fixture(Fact::Known(false));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (_, pair) = committed(f.owner.offer(&down));
+        let original = f.reducer.take_next().unwrap();
+        let prep = original.intent().snapshot.preparation;
+        let mut renewed = f.eligibility;
+        renewed.observed_at = Instant::now();
+        f.admission.publish(prep, renewed).unwrap();
+        let mut repeat = input(&f, Key::Alpha('H'), 1, true);
+        repeat.logical.is_repeat = true;
+        let (_, repeat_pair) = committed(f.owner.offer(&repeat));
+        assert_eq!(pair, repeat_pair);
+        let next = f.reducer.take_next().unwrap();
+        assert!(next.intent().repeat);
+        assert_eq!(
+            next.intent().snapshot.eligibility.observed_at,
+            renewed.observed_at
+        );
+        assert_eq!(
+            original.intent().snapshot.eligibility.observed_at,
+            f.eligibility.observed_at
+        );
+        original.finish(TerminalOutcome::Completed).unwrap();
+        next.finish(TerminalOutcome::Completed).unwrap();
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+    }
+
+    #[test]
+    fn reporting_activation_checks_c1_revocation() {
+        let f = fixture(Fact::Known(false));
+        assert_eq!(f.admission.activation_state(), ActivationState::Armed);
+        let mut changed = f.context;
+        changed.resolved.scope.focus = changed
+            .resolved
+            .scope
+            .focus
+            .and_then(|focus| focus.checked_next());
+        f.sink
+            .publish_live_contexts(f.eligibility.lease.generation, &[changed])
+            .unwrap();
+        assert_eq!(f.admission.activation_state(), ActivationState::Disarmed);
     }
 
     #[test]
@@ -1309,7 +1523,7 @@ mod tests {
         let mut f = fixture(Fact::Known(false));
         let down = input(&f, Key::Alpha('H'), 1, true);
         let (id, _) = committed(f.owner.offer(&down));
-        let mut work = f.admission.take_next().unwrap();
+        let mut work = f.reducer.take_next().unwrap();
         work.note_native_dispatch();
         drop(work);
         let terminal = f.admission.take_terminal().unwrap();
@@ -1427,46 +1641,71 @@ mod tests {
 
     #[test]
     fn native_bridge_preserves_original_authority_and_terminal() {
-        let mut f = fixture(Fact::Known(false));
-        let broker = f.sink.native_broker();
-        let owner = broker.register_owner(ProviderInstanceId::FIRST).unwrap();
-        let down = input(&f, Key::Alpha('H'), 1, true);
-        let (id, _) = committed(f.owner.offer(&down));
-        let mut work = f.admission.take_next().unwrap();
-        work.submit_native(request_meta(&f), NativeOperation::Query)
-            .unwrap();
-        assert_eq!(f.admission.occupied(), 1);
-        assert_eq!(work.poll_native().unwrap(), None);
-        let result = owner
-            .query(
-                RequestId::FIRST,
-                f.context,
-                CapabilityState::Supported,
-                |_| {
-                    (
-                        f.context,
-                        Usage {
-                            items: 1,
-                            bytes: 4,
-                            depth: 1,
-                        },
-                        QueryResult::Complete {
-                            facts: 7u32,
-                            revision: None,
-                        },
-                    )
-                },
-            )
-            .unwrap();
-        assert!(matches!(result, QueryResult::Complete { facts: 7, .. }));
-        assert_eq!(
-            work.poll_native().unwrap(),
-            Some(RequestTerminal::QueryComplete)
-        );
-        assert_eq!(work.poll_native(), Err(ErrorCode::Stale));
-        assert_eq!(f.admission.take_terminal().unwrap().id, id);
-        assert!(f.admission.take_terminal().is_none());
-        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).unwrap(), 0);
+        for revoked in [false, true] {
+            let mut f = fixture(Fact::Known(false));
+            let broker = f.sink.native_broker();
+            let owner = broker.register_owner(ProviderInstanceId::FIRST).unwrap();
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let (id, _) = committed(f.owner.offer(&down));
+            let mut work = f.reducer.take_next().unwrap();
+            work.submit_native(request_meta(&f), NativeOperation::Query)
+                .unwrap();
+            assert_eq!(f.admission.occupied(), 1);
+            assert_eq!(work.poll_native().unwrap(), None);
+            let result = owner
+                .query(
+                    RequestId::FIRST,
+                    f.context,
+                    CapabilityState::Supported,
+                    |_| {
+                        (
+                            f.context,
+                            Usage {
+                                items: 1,
+                                bytes: 4,
+                                depth: 1,
+                            },
+                            QueryResult::Complete {
+                                facts: 7u32,
+                                revision: None,
+                            },
+                        )
+                    },
+                )
+                .unwrap();
+            assert!(matches!(result, QueryResult::Complete { facts: 7, .. }));
+            assert_eq!(
+                broker.take_terminal(ProviderInstanceId::FIRST, RequestId::FIRST),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(
+                work.poll_native().unwrap(),
+                Some(RequestTerminal::QueryComplete)
+            );
+            assert_eq!(work.poll_native(), Err(ErrorCode::Stale));
+            assert_eq!(f.admission.occupied(), 1);
+            assert!(f.admission.take_terminal().is_none());
+            assert_eq!(
+                work.submit_native(request_meta(&f), NativeOperation::Query),
+                Err(ErrorCode::Stale)
+            );
+            if revoked {
+                f.admission.disarm();
+            }
+            work.finish(TerminalOutcome::Completed).unwrap();
+            let terminal = f.admission.take_terminal().unwrap();
+            assert_eq!(terminal.id, id);
+            assert_eq!(
+                terminal.outcome,
+                if revoked {
+                    TerminalOutcome::CancelledStale
+                } else {
+                    TerminalOutcome::Completed
+                }
+            );
+            assert!(f.admission.take_terminal().is_none());
+            assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).unwrap(), 0);
+        }
     }
 
     #[test]
@@ -1477,7 +1716,7 @@ mod tests {
             let owner = broker.register_owner(ProviderInstanceId::FIRST).unwrap();
             let down = input(&f, Key::Alpha('H'), 1, true);
             let (id, _) = committed(f.owner.offer(&down));
-            let mut work = f.admission.take_next().unwrap();
+            let mut work = f.reducer.take_next().unwrap();
             work.submit_native(request_meta(&f), NativeOperation::Query)
                 .unwrap();
             if !during {
@@ -1569,7 +1808,7 @@ mod tests {
                 // Intentionally saturate the lane for part of each cycle.
                 if index % 100 >= 80 {
                     for _ in 0..8 {
-                        if let Some(work) = f.admission.take_next() {
+                        if let Some(work) = f.reducer.take_next() {
                             work.finish(TerminalOutcome::Completed).unwrap();
                         }
                     }
@@ -1690,12 +1929,12 @@ mod tests {
             Some(f.eligibility.document_epoch),
         ));
         assert_eq!(
-            crate::host::service_fixture_commands(&f.admission, &f.sink, &engine, reduced),
+            crate::host::service_fixture_commands(&mut f.reducer, &f.sink, &engine, reduced),
             8
         );
         assert_eq!(f.admission.occupied(), 2);
         assert_eq!(
-            crate::host::service_fixture_commands(&f.admission, &f.sink, &engine, reduced),
+            crate::host::service_fixture_commands(&mut f.reducer, &f.sink, &engine, reduced),
             2
         );
         assert_eq!(f.admission.occupied(), 0);

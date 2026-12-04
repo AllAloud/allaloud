@@ -10,7 +10,7 @@ use okur_core::settings_layers::SettingsLayers;
 use okur_core::{input::KeyAction, AccessibilityEvent, AomNode, ScreenReaderEngine, VirtualBuffer};
 use std::sync::{Arc, Mutex};
 
-use crate::command_admission::{CommandAdmission, TerminalOutcome};
+use crate::command_admission::{CommandAdmission, CommandReducer, TerminalOutcome};
 use crate::command_profile::CommandProfile;
 use crate::settings_file::{BackgroundStore, SettingsFolder};
 use crate::ui_host::{ProcessUiHost, UiSpawner};
@@ -373,14 +373,14 @@ const COMMAND_BATCH_LIMIT: usize = 8;
 /// application action or claim that generated speech was physically heard.
 /// Native action coordinators use CommandWork's C1 bridge instead.
 pub(crate) fn service_fixture_commands(
-    admission: &CommandAdmission,
+    reducer: &mut CommandReducer,
     sink: &EventSink,
     engine: &Mutex<ScreenReaderEngine>,
     reduced: Option<(u64, Option<u64>)>,
 ) -> usize {
     let mut serviced = 0;
     for _ in 0..COMMAND_BATCH_LIMIT {
-        let Some(work) = admission.take_next() else {
+        let Some(work) = reducer.take_next() else {
             break;
         };
         serviced += 1;
@@ -439,7 +439,7 @@ pub(crate) fn service_fixture_commands(
         }
     }
     // Structural, bounded drain. No input text, physical key, or speech.
-    while let Some(terminal) = admission.take_terminal() {
+    while let Some(terminal) = reducer.take_terminal() {
         tracing::debug!(command_id = terminal.id.get(), ?terminal.outcome,
             "shared command terminal");
     }
@@ -625,6 +625,11 @@ pub async fn run(
     } else {
         None
     };
+    let command_reducer = shared_admission
+        .as_ref()
+        .map(CommandAdmission::claim_reducer)
+        .transpose()
+        .map_err(|_| RuntimeError::Hook("Cannot claim shared command reducer".into()))?;
     let source_document = event_tx.document_epoch();
     // What tells the exit path that Okur's last words were said.
     let speech_idle = speech.idle();
@@ -850,6 +855,7 @@ pub async fn run(
     let event_task = {
         let engine_events = Arc::clone(&engine);
         let commands = shared_admission.clone();
+        let mut command_reducer = command_reducer;
         let console_lines = console.then(spawn_console);
         tokio::spawn(async move {
             let build_budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
@@ -898,15 +904,38 @@ pub async fn run(
             command_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             while event_health.load(std::sync::atomic::Ordering::Acquire) {
                 let _work = engine_watch.as_ref().map(|watch| watch.begin());
-                let serviced = commands.as_ref().map_or(0, |admission| {
-                    admission.fixture_ready(document_live_generation.unwrap_or(0));
+                let serviced = if let (Some(admission), Some(reducer)) =
+                    (commands.as_ref(), command_reducer.as_mut())
+                {
+                    // Do not advertise a document merely because it was
+                    // built. Require the matching completed reduction and
+                    // the actual engine's browse mode.
+                    let ready_generation = match last_reduced_live {
+                        Some((generation, Some(epoch)))
+                            if document_live_generation == Some(generation)
+                                && source_document.accepts(Some(epoch)) =>
+                        {
+                            let eng = lock_engine(&engine_events);
+                            if eng.app_mode == okur_core::engine::AppMode::VirtualBuffer
+                                && !eng.forms_mode
+                            {
+                                generation
+                            } else {
+                                0
+                            }
+                        }
+                        _ => 0,
+                    };
+                    admission.fixture_ready(ready_generation);
                     service_fixture_commands(
-                        admission,
+                        reducer,
                         &event_fault,
                         &engine_events,
                         last_reduced_live,
                     )
-                });
+                } else {
+                    0
+                };
                 // Force an ordinary observation poll after at most eight
                 // commands, even if another async result or timer is ready.
                 let ordinary = if serviced == COMMAND_BATCH_LIMIT {
