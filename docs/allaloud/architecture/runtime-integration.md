@@ -169,3 +169,111 @@ W1/W2/native commits, then revert D0 acceptance record and
 git revert -m 1 024491a9894e7f71b59b59b16bd7f16ba72b85fd, after checking
 first-parent ancestry. Rebuild/requalify and restart from a known safe
 artifact; no force push, in-process resurrection or other worktree reset.
+
+## D0 acceptance — W0-LAB (2026-12-04)
+
+Chief architecture accepted lab engineering at 8fd3dbd15a89a9a1d160481710aee445e5fa7582;
+final handoff 35d9c1e7e936ddcbe480a9fb0e21375b8eaabeb3 is documentation only.
+Normal two-parent merge cc4d59996043e7985b30b3d91a475c6587bc1358 preserves
+first parent c7969d033038073a7d689346d0c589aa3e67a40f and second parent
+35d9c1e7e936ddcbe480a9fb0e21375b8eaabeb3. No conflicts. Production crates,
+Cargo manifests/lock, reference corpus, C1 handoff/evidence and Braille
+documentation/specifications unchanged from first parent; all Windows lab
+tests and baseline-build workflow exactly match qualified lab SHA.
+Fresh 33 Python lab tests PASS, strict OpenSpec 29/29, reconciliation,
+whitespace and reference separation PASS. No heavyweight local build.
+
+Exact run 47231780386 attempt 1 at qualified lab SHA: 35/44 jobs success,
+nine failed including required consolidated gate. D0 retrieved the archived
+consolidated ZIP 15787089472 and verified its published SHA256
+3a2744851cc79b3d0864d47e750c6ca797ed864f777245672213c2149e0557a0
+and inner coverage.json SHA256
+159630b5d98e5a6cb594a9e775458028f3dee62bb9163fb392496960ac0714ce.
+Recounted 68 suites: 56 passed, six failed, two blocked, two not-run,
+two not-reached. Assertions: 640 passed, 10 failed, six blocked, two not-run,
+36 not-reached, plus 84 informational rows. Both configured_suites_complete
+and complete_native_acceptance false. This is laboratory acceptance, not
+product qualification; no gate weakened or canonical acceptance checkbox
+changed. Keyboard, Settings, protected, synthetic chess and graceful quit
+evidence on x64 and ARM64 remain hosted, not physical or hung-provider
+certification. See windows-native-qualification-closure.md for original
+reproduction steps and full artifact provenance.
+
+### Open production defect register — mandatory downstream handoff
+
+All items OPEN; current versus historical incidents remain distinct.
+No root cause declared from temporal correlation alone.
+
+| ID | Severity / evidence | Accountable package and coordination | Required closure evidence |
+|---|---|---|---|
+| LAB-P01 | P1 current ARM64 UIA registration/startup failures | W1-WINDOWS (C2), W1-COMMAND for disarm/recovery | Reproduce exact startup stages/deadline; diagnose acquisition/stall/late registration/shutdown; exact native ARM64 and physical recovery; no timeout relaxation alone |
+| LAB-P02 | P1 current distinct equal-text UIA notification lost both architectures | W1-WINDOWS with C1 correlation owner and W2-OUTPUT | Two independent fixture actions, two callbacks, distinct source/causal tickets and two matching outputs; one move/two provider notifications still yields one; no broad string dedup |
+| LAB-P03 | P2 historical OneCore initialization failure, latest probes pass | W2-VOICE Windows voice owner with W1-WINDOWS | Repeated native ARM64 backend initialization and independent SAPI/OneCore probes, bounded recovery; acoustic tests separate |
+| LAB-P04 | P1 historical portable launcher readiness failure, latest package passes | W1-WINDOWS and packaging owner (W0-IDENTITY coordination where applicable) | Phase-specific exact package start/stop readiness, failure and rollback evidence; no relaxed deadline or physical claim |
+| LAB-P05 | P2 historical initial focus announcement absent, latest Desktop passes | W1-WINDOWS with C1 event-arbitration owner and W2-OUTPUT as needed | Independent initial focus effect, original lifecycle ticket, admission/dequeue/history and final publication correlation; not wrong-foreground refusal |
+
+W1-COMMAND: use existing tests/windows/migration_evidence.py normalized
+lab interface, preserve independent fixture journal UUID/sequence and plan.
+Map original provider/process/window/document/focus revisions, reservation,
+owned key pairing, terminal status and actual independent native effect.
+Do not infer causal links from text/timestamps; canceled/rejected/invalidated
+commands cannot claim effect, protected payload must stay excluded, acoustic
+proof separate. Do not freeze this lab export as production schema. W1-COMMAND
+continues from already authorized c7969d03 if started; later integration
+must preserve this lab merge. New downstream work should use latest
+published D0 integration SHA. No command-lane restart or rebase required.
+Native Windows safety launch still requires accepted W1-COMMAND; W0-LAB
+prerequisite is now satisfied. W4 Braille remains on hold.
+
+### Private evidence retention
+
+D0 retained all 43 final run ZIP archives (33,273,517 bytes, including
+diagnostics, native binary/package and consolidated report) plus seven
+selected historical diagnostics: run 47229377000 speech-arm64 and
+package-arm64, 47224355369 desktop-arm64-controls, 47225939932
+performance-arm64, framework-arm64-Tauri, desktop-arm64-recovery,
+browser-arm64-EdgeModes. Archived original ZIPs and per-run manifests
+outside source checkout, access restricted to server owner; archive SHA256
+matched GitHub digests and ZIP CRC checked. Final run inventory matched
+committed IDs/digests and inner coverage hash matched. Private server
+retention is not off-site backup or public redistribution. Earlier
+C1 integration CI 47230566924 and OpenSpec 47230571391 succeeded;
+native 47230575926 failed. Distinct historical run, not current lab test.
+
+### W0-MAC-PILOT integration review completed — hold native merge
+
+Exact pilot 252eb385489e84b4362fda20e24b338dd0dd16f5, clean worktree;
+run 47190383585 success. D0 independently retrieved and retained package
+15768893581 and diagnostic 15768724416; both digests and ZIP CRC verified.
+Native classifier: eleven synthetic capability rows PASS; physical keyboard,
+acoustics, application compatibility and VoiceOver NOT RUN. Restart fixture
+observed old lease retired at 105 ms, original process exited, replacement
+lease observed at 440 ms, all PASS; not PID reuse or hung provider proof.
+Default ObjC and opt-in Rust speech evidence remains callback-only.
+Non-mutating merge-tree probe against integrated lab found conflicts only
+in implement-macos-native-foundation design, spec and tasks; Cargo.lock,
+CLI and run source auto-merged but this does not establish runtime safety.
+
+Decision: preserve qualified pilot as separate legacy experimental branch,
+do not merge its production activation into authoritative C1 now. Source
+review: MacEventSource still calls untyped EventSink::send using local
+epoch/fresh flags; MacKeyboard consumes via local sync_channel(8) try_send,
+then invokes legacy callback down/up asynchronously; not atomic W1
+reservation/owned-down/terminal protocol. TapPolicy uses key-code bitset
+and clears pairing on secure transition, requiring native pairing/disarm
+review rather than carrying this behavior forward as qualified. Preserve
+AX owner/session/text/observer recovery, narrow native APIs and speech
+backends; migrate original C1 lifecycle tickets, actual provider authority,
+protected content-free invalidation, W1 keyboard ownership and W2 final
+output fences. Mac adapter owner to resolve OpenSpec conflicts preserving
+canonical historical checked tasks and requalify merged native source
+after W1-COMMAND acceptance; physical Mac/VoiceOver/acoustic gates separate.
+No new dependency approval or change of speech default. Review complete;
+integration/activation not authorized by existing pilot evidence.
+
+Rollback: for published lab rollback first revert dependent lab-only
+changes and this D0 acceptance record, then git revert -m 1
+cc4d59996043e7985b30b3d91a475c6587bc1358 after verifying first parent.
+This preserves C1 and Braille at c7969d03. Do not discard evidence archives,
+force push, reset another worktree or falsely promote qualification. Re-run
+exact integrated gates; no main merge or archive.
