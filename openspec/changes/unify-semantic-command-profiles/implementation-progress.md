@@ -327,3 +327,55 @@ available on aiserver and must be confirmed on the hosted Windows runner.
   preparatory infrastructure. One linked request per command remains
   the current limit. W2 output and platform ownership obligations remain.
   No acceptance checkboxes closed.
+
+### Typed scalar delivery and bounded multi-request focus-read slice
+
+- Extended the C1 ledger with an exclusive typed scalar query path (role
+  and name, C0 ProviderFact provenance) without a separate result queue.
+  The native owner uses query_command on the registered owner thread.
+  Generic query/terminal methods cannot claim or drain these typed entries.
+  Validate actual registered source, provider namespace, capability,
+  ordinary sensitivity, usage, retained allocation, original object and
+  revision, deadline, cancellation and C1 result fence. No paginated
+  scalar reads. No fact payloads in command terminal records or logs.
+- Added atomic provider-local request ID assignment under the same ledger
+  as existing explicit IDs. Added FocusRead coordinator for explicit
+  Say Current Focus in an independently attested native mode. Both
+  sequential requests retain the original object/revision, generation,
+  activation and at-most-75-ms overall deadline. Each step reserves
+  4 KiB of result budget; the delivered first result remains charged
+  in C1 until the second result is delivered and both facts consumed.
+  Borrowed consumption is fenced by the existing C1 reduction guard,
+  checks freshness and deadline, and faults on consumer panic or
+  conflicting authority. No speech or native effect is inferred.
+  Scalar complete/failed/cancelled evidence includes both request IDs and
+  actual source when acquired, even if completed facts later became stale.
+- Exclusive delivery guard releases owned payload before releasing its
+  broker charge. Abandoning a route drops the earlier result and settles
+  its active request using the original cancellation path. No replay or
+  generic terminal drain may bypass ownership. Explicit scalar source
+  and provider-kind declarations are still trusted native-owner
+  attestations; the common source registry does not independently
+  establish provider-kind mapping.
+- Tests cover two-request success, existing explicit-ID coordination,
+  original request identity/revision/deadline, both charges held during
+  consumption, exactly-once terminal evidence, rejection of generic
+  typed request dispatch, revocation before second request and before
+  eventual consumption, unregistered source, wrong capability, oversized
+  payload and abandonment of second pending request. Source reference
+  retained even when a successful original query is stale at delivery.
+- Local optimized Linux x64 147 runtime tests passed, 2 ignored by
+  default, extended 2-million-offer stress passed (5.34s). Last 100,000
+  sample: p50/p95/p99/max 0.718/0.778/0.804/32.096 us, 83,000 commits and
+  terminals, 17,000 passed, peak 64 slots and 52,744 inline bytes, below
+  65,536 bytes. Mixed 24,000 commands and 3,000 observations: terminal
+  drain p50/p95/p99/max 44.848/54.578/70.965/2481.946 us; eight-command
+  batch 13.945/18.023/26.179/2420.067 us. These are synthetic measurements,
+  not physical input-to-speech latency. Strict targeted Clippy, format
+  and OpenSpec 29/29 passed. Prior exact checkpoint db22cb16 hosted CI
+  run 47245766577 and OpenSpec run 47245770490 passed.
+- The native-mode scalar route is an experimental reducer continuation,
+  not host-enabled production execution. Full Say Focus state/value/
+  application context, native action planning, general command routing,
+  native owner-loop notification, W2 output fencing, and native lab
+  acceptance remain open. No task acceptance checkboxes closed.

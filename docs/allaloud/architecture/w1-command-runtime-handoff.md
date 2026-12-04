@@ -366,3 +366,56 @@ Recommendation: W1-COMMAND can implement against these frozen surfaces
 now. Do not arm interception, merge into main or declare production
 acceptance until D0 integrates W1 and W2, final CI is green and native
 physical input/output/provenance/recovery gates pass.
+
+## Additive W1 scalar query integration (experimental)
+
+The shared broker now has an owner-only pending-command view and an
+exclusive typed result path for the native-mode Say Current Focus
+role/name slice. These are real bounded interfaces, not permission to
+enable shared interception.
+
+- `PendingCommandRequest` exposes command ID, static semantic command,
+  original generation, request metadata, operation, and `typed_query`.
+  A typed query is handled through `NativeOwner::query_command`, never
+  the generic `query` method. The native owner still independently
+  resolves the original object/revision immediately before invocation.
+  The compiled Rustdoc example on `query_command` describes the
+  common owner-loop pattern. Call on the registered actual owner thread;
+  do not impersonate that thread or run provider work in the input hook.
+- `CommandQueryFacts::{Role, Name}` wraps a C0 `ProviderFact`.
+  Use the actual registered source and actual provider kind; a
+  `Fact::Unknown`, `Absent`, `Denied`, or `Unsupported` is not a
+  fabricated value. Only ordinary sensitivity is eligible, protected
+  payloads are rejected, and scalar reads cannot use paging. Actual
+  acquisition must enforce a one-item, 4 KiB, depth-one budget before
+  acquiring or allocating provider data. The broker also checks retained
+  allocation size, source registration, request capability, revision,
+  scope, usage, cancellation, and deadline before publication.
+- The reducer transfers an admitted native-mode Say Current Focus work
+  token into `CommandWork::begin_focus_read`. `FocusRead::poll` advances
+  one original-target role request followed by one original-target name
+  request, sharing one deadline (at most 75 ms) and original activation.
+  The provider-local request IDs are allocated atomically in the C1 ledger;
+  existing explicit IDs share that high-water mark. No new result queue.
+  The first result remains charged until the second is available and
+  both borrowed facts are consumed inside the C1 reduction guard.
+  A pending result does not complete a command. Busy submission may
+  require bounded scheduler retry; no native-terminal failure is retried.
+- The final consumer is an existing reducer integration point, not an
+  output port. Do not call legacy native actions or publish speech
+  directly from the native owner, or use the consumer to bypass W2's
+  original output/scope ticket. A scalar role/name read is not the full
+  inherited Say Current Focus behavior: state, value, hints and
+  application-specific context remain unqualified.
+- Windows UIA/IA2/MSAA must supply provider-qualified role and name from
+  the actual owner, preserving the existing source identity distinctions.
+  macOS AX must use its independently resolved AX object, revision and
+  permission; Linux AT-SPI must use the original bus/object incarnation.
+  No use of legacy AOM/replay node IDs as C0 native object identity.
+  Unsupported or unknown provider capability must not trigger a substitute
+  native action or automatic fallback to a less restrictive provider.
+- These additions do not enable live shared host execution on any OS.
+  Native-loop signaling, native action planning, full semantic routing,
+  W2 output commit, and physical hook/recovery qualification remain open.
+  The old detached fixture route is still the only host-enabled shared
+  admission mode.

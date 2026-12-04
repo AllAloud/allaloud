@@ -1046,6 +1046,17 @@ impl EventSink {
         result
     }
 
+    /// The typed scalar query's source is registered independently of the
+    /// request. This preflight never grants dispatch or result authority.
+    pub(crate) fn registered_query_source(&self, source: SourceRef, after: LiveContext) -> bool {
+        !self.is_closed()
+            && self.live.try_read().is_ok_and(|state| {
+                state.fresh(std::time::Instant::now())
+                    && state.context(source.provider) == Some(after)
+                    && state.source(source).is_some()
+            })
+    }
+
     pub fn live_lease(&self, provider: ProviderInstanceId) -> Option<LiveLease> {
         if self.is_closed() {
             return None;

@@ -719,6 +719,30 @@ impl Retained for AccessibilityEvent {
     }
 }
 
+impl Retained for crate::native_requests::CommandQueryFacts {
+    fn retained(&self, counter: &mut Counter) -> Option<()> {
+        use crate::native_requests::CommandQueryFacts;
+        use okur_core::semantic_contract::{Fact, ProviderFact};
+        // The typed result is stored in a single broker-owned box.
+        counter.add(ALLOCATION_OVERHEAD)?;
+        match self {
+            CommandQueryFacts::Role(ProviderFact {
+                source: _,
+                provider_kind: _,
+                capability: _,
+                fact: Fact::Known(role),
+            }) => role.retained(counter),
+            CommandQueryFacts::Name(ProviderFact {
+                source: _,
+                provider_kind: _,
+                capability: _,
+                fact: Fact::Known(name),
+            }) => name.retained(counter),
+            _ => Some(()),
+        }
+    }
+}
+
 // Sealed: a provider cannot supply a custom measurement which understates
 // retained heap storage. Extend this allowlist alongside shared payload types.
 mod measured {

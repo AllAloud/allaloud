@@ -70,6 +70,88 @@ impl NativeOperation {
     }
 }
 
+/// First bounded scalar command-query slice. Each fact retains its actual
+/// acquisition source and distinguishes absent/unknown/denied from known.
+#[derive(Debug)]
+pub enum CommandQueryFacts {
+    Role(ProviderFact<okur_core::Role>),
+    Name(ProviderFact<String>),
+}
+
+impl CommandQueryFacts {
+    fn source(&self) -> SourceRef {
+        match self {
+            Self::Role(f) => f.source,
+            Self::Name(f) => f.source,
+        }
+    }
+    fn valid_for(&self, meta: &RequestMeta) -> bool {
+        let (capability, declared, protected) = match self {
+            Self::Role(f) => (
+                Capability::Role,
+                f.capability,
+                matches!(f.fact, Fact::Protected),
+            ),
+            Self::Name(f) => (
+                Capability::Name,
+                f.capability,
+                matches!(f.fact, Fact::Protected),
+            ),
+        };
+        capability == meta.capability
+            && declared == capability
+            && !protected
+            && self.source().session == meta.scope.session
+            && self.source().provider == meta.scope.provider
+    }
+}
+
+/// The broker reservation remains charged until the reducer drops this
+/// exclusive delivered result. No clone or public extraction of owned facts.
+pub(crate) struct CommandQueryDelivery {
+    broker: NativeBroker,
+    provider: ProviderInstanceId,
+    request: RequestId,
+    command: CommandId,
+    facts: Option<Box<CommandQueryFacts>>,
+}
+
+impl CommandQueryDelivery {
+    pub(crate) fn facts(&self) -> Option<&CommandQueryFacts> {
+        self.facts.as_deref()
+    }
+}
+
+impl Drop for CommandQueryDelivery {
+    fn drop(&mut self) {
+        drop(self.facts.take());
+        let Ok(mut ledger) = self.broker.registry.ledger.lock() else {
+            self.broker
+                .sink
+                .fault("command query delivery ledger poisoned");
+            return;
+        };
+        let Ok(lane) = ledger.lane(self.provider) else {
+            return;
+        };
+        if let Ok(entry) = find(lane, self.request) {
+            if entry.origin.as_ref().map(CommandOrigin::command_id) == Some(self.command)
+                && entry.delivery_claimed
+            {
+                entry.consumed = true;
+                lane.entries
+                    .retain(|entry| entry.running || !entry.consumed);
+            }
+        }
+    }
+}
+
+pub(crate) struct DeliveredCommandQuery {
+    pub(crate) terminal: RequestTerminal,
+    pub(crate) source: Option<SourceRef>,
+    pub(crate) delivery: Option<CommandQueryDelivery>,
+}
+
 struct Entry {
     meta: RequestMeta,
     operation: NativeOperation,
@@ -78,6 +160,9 @@ struct Entry {
     running: bool,
     terminal: Option<RequestTerminal>,
     consumed: bool,
+    typed_query: bool,
+    delivery_claimed: bool,
+    typed_facts: Option<Box<CommandQueryFacts>>,
 }
 impl Entry {
     fn reserved_bytes(&self) -> usize {
@@ -87,7 +172,7 @@ impl Entry {
 struct ProviderLane {
     id: ProviderInstanceId,
     owner: Option<ThreadId>,
-    last_id: u64,
+    last_id: Option<RequestId>,
     entries: Vec<Entry>,
 }
 #[derive(Default)]
@@ -263,7 +348,7 @@ impl NativeBroker {
                 ledger.providers.push(ProviderLane {
                     id: provider,
                     owner: Some(thread::current().id()),
-                    last_id: 0,
+                    last_id: None,
                     entries: Vec::new(),
                 });
             })?;
@@ -284,7 +369,8 @@ impl NativeBroker {
         meta: RequestMeta,
         operation: NativeOperation,
     ) -> Result<(), ErrorCode> {
-        self.submit_inner(expected_generation, meta, operation, None)
+        self.submit_inner(expected_generation, meta, operation, None, false)
+            .map(|_| ())
     }
 
     pub(crate) fn submit_command(
@@ -296,16 +382,40 @@ impl NativeBroker {
         if origin.scope() != meta.scope || !origin.current() {
             return Err(ErrorCode::Stale);
         }
-        self.submit_inner(origin.generation(), meta, operation, Some(origin))
+        self.submit_inner(origin.generation(), meta, operation, Some(origin), false)
+            .map(|_| ())
+    }
+
+    /// Allocate the provider-local ID atomically with C1 admission. Legacy
+    /// caller-assigned IDs still share the same high-water mark.
+    pub(crate) fn submit_typed_command_query(
+        &self,
+        origin: CommandOrigin,
+        meta: RequestMeta,
+    ) -> Result<RequestId, ErrorCode> {
+        if origin.scope() != meta.scope || !origin.current() {
+            return Err(ErrorCode::Stale);
+        }
+        if !matches!(meta.capability, Capability::Role | Capability::Name) {
+            return Err(ErrorCode::Unsupported);
+        }
+        self.submit_inner(
+            origin.generation(),
+            meta,
+            NativeOperation::Query,
+            Some(origin),
+            true,
+        )
     }
 
     fn submit_inner(
         &self,
         expected_generation: u64,
-        meta: RequestMeta,
+        mut meta: RequestMeta,
         operation: NativeOperation,
         origin: Option<CommandOrigin>,
-    ) -> Result<(), ErrorCode> {
+        typed_query: bool,
+    ) -> Result<RequestId, ErrorCode> {
         self.reconcile();
         let provider = meta.scope.provider.ok_or(ErrorCode::Stale)?;
         let lease = self
@@ -354,7 +464,12 @@ impl NativeBroker {
         if lane.owner.is_none() {
             return Err(ErrorCode::ProviderLost);
         }
-        if meta.id.get() <= lane.last_id {
+        if typed_query {
+            meta.id = match lane.last_id {
+                Some(last) => last.checked_next().ok_or(ErrorCode::Fault)?,
+                None => RequestId::FIRST,
+            };
+        } else if lane.last_id.is_some_and(|last| meta.id.get() <= last.get()) {
             return Err(ErrorCode::Stale);
         }
         if lane.entries.len() >= MAX_PROVIDER_REQUESTS
@@ -373,7 +488,8 @@ impl NativeBroker {
                 if origin.as_ref().is_some_and(|origin| !origin.current()) {
                     return Err(ErrorCode::Stale);
                 }
-                lane.last_id = meta.id.get();
+                let id = meta.id;
+                lane.last_id = Some(id);
                 lane.entries.push(Entry {
                     meta,
                     operation,
@@ -382,8 +498,11 @@ impl NativeBroker {
                     running: false,
                     terminal: None,
                     consumed: false,
+                    typed_query,
+                    delivery_claimed: false,
+                    typed_facts: None,
                 });
-                Ok(())
+                Ok(id)
             })?
     }
     pub fn cancel(&self, provider: ProviderInstanceId, id: RequestId) -> Result<(), ErrorCode> {
@@ -431,7 +550,10 @@ impl NativeBroker {
             .map_err(|_| ErrorCode::Busy)?;
         let lane = ledger.lane(provider)?;
         let entry = find(lane, id)?;
-        if entry.origin.as_ref().map(CommandOrigin::command_id) != Some(command) || entry.consumed {
+        if entry.origin.as_ref().map(CommandOrigin::command_id) != Some(command)
+            || entry.consumed
+            || entry.delivery_claimed
+        {
             return Err(ErrorCode::Stale);
         }
         cancel_entry(entry, ErrorCode::Cancelled);
@@ -465,7 +587,7 @@ impl NativeBroker {
             .map_err(|_| ErrorCode::Busy)?;
         let lane = ledger.lane(provider)?;
         let entry = find(lane, id)?;
-        if entry.origin.as_ref().map(CommandOrigin::command_id) != command {
+        if entry.origin.as_ref().map(CommandOrigin::command_id) != command || entry.typed_query {
             return Err(ErrorCode::Stale);
         }
         if entry.consumed {
@@ -479,6 +601,65 @@ impl NativeBroker {
             .retain(|entry| entry.running || !entry.consumed);
         Ok(terminal)
     }
+    pub(crate) fn take_typed_command_query(
+        &self,
+        provider: ProviderInstanceId,
+        id: RequestId,
+        command: CommandId,
+    ) -> Result<Option<DeliveredCommandQuery>, ErrorCode> {
+        self.reconcile();
+        let mut ledger = self
+            .registry
+            .ledger
+            .try_lock()
+            .map_err(|_| ErrorCode::Busy)?;
+        let lane = ledger.lane(provider)?;
+        let entry = find(lane, id)?;
+        if !entry.typed_query
+            || entry.origin.as_ref().map(CommandOrigin::command_id) != Some(command)
+            || entry.consumed
+            || entry.delivery_claimed
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let Some(terminal) = entry.terminal else {
+            return Ok(None);
+        };
+        let source = entry.typed_facts.as_ref().map(|facts| facts.source());
+        let delivery = if terminal == RequestTerminal::QueryComplete {
+            // A successful payload that became stale before reducer delivery
+            // is never exposed, even though the original native read completed.
+            if entry.origin.as_ref().is_some_and(CommandOrigin::current)
+                && self.now().before(entry.meta.deadline)
+            {
+                let facts = entry.typed_facts.take().ok_or(ErrorCode::Fault)?;
+                entry.delivery_claimed = true;
+                Some(CommandQueryDelivery {
+                    broker: self.clone(),
+                    provider,
+                    request: id,
+                    command,
+                    facts: Some(facts),
+                })
+            } else {
+                entry.typed_facts = None;
+                None
+            }
+        } else {
+            None
+        };
+        if delivery.is_none() {
+            entry.consumed = true;
+            lane.entries
+                .retain(|entry| entry.running || !entry.consumed);
+        }
+        Ok(Some(DeliveredCommandQuery {
+            terminal,
+            source,
+            delivery,
+        }))
+    }
+
     pub fn reserved_bytes(&self, provider: ProviderInstanceId) -> Result<usize, ErrorCode> {
         self.reconcile();
         let mut ledger = self
@@ -528,6 +709,7 @@ pub struct PendingCommandRequest {
     pub original_generation: u64,
     pub request: RequestMeta,
     pub operation: NativeOperation,
+    pub typed_query: bool,
 }
 
 impl NativeOwner {
@@ -563,6 +745,7 @@ impl NativeOwner {
                 original_generation: origin.generation(),
                 request: entry.meta.clone(),
                 operation: entry.operation,
+                typed_query: entry.typed_query,
             })
         }))
     }
@@ -611,6 +794,7 @@ impl NativeOwner {
         operation: NativeOperation,
         current: LiveContext,
         capability: CapabilityState,
+        typed_query: bool,
     ) -> Result<(Running<'_>, RequestMeta), ErrorCode> {
         self.broker.reconcile();
         let lease = self
@@ -632,7 +816,10 @@ impl NativeOwner {
             return Err(ErrorCode::Busy);
         }
         let entry = find(lane, id)?;
-        if entry.operation != operation || entry.terminal.is_some() {
+        if entry.operation != operation
+            || entry.typed_query != typed_query
+            || entry.terminal.is_some()
+        {
             return Err(ErrorCode::Stale);
         }
         let result = if current != lease.context
@@ -679,7 +866,107 @@ impl NativeOwner {
         capability: CapabilityState,
         invoke: impl FnOnce(&DispatchPermit) -> (LiveContext, Usage, QueryResult<T>),
     ) -> Result<QueryResult<T>, ErrorCode> {
-        let (flight, meta) = self.claim(id, NativeOperation::Query, current, capability)?;
+        self.query_with(id, current, capability, false, invoke, |_, result| result)
+    }
+
+    /// Only for a discovered typed scalar command query. Owner supplies
+    /// real acquisition facts; validation and publication share C1's fence.
+    ///
+    /// The adapter must independently resolve the target before dispatch,
+    /// enforce acquisition limits inside the provider call, and independently
+    /// resolve the post-state. This compile-checked owner-loop pattern is
+    /// shared by Windows UIA/IA2, macOS AX and Linux AT-SPI adapters:
+    ///
+    /// ```no_run
+    /// use okur_runtime::events::LiveContext;
+    /// use okur_runtime::native_requests::{
+    ///     NativeOwner, CommandQueryFacts, PendingCommandRequest,
+    /// };
+    /// use okur_core::semantic_contract::*;
+    ///
+    /// fn service_scalar(
+    ///     owner: &NativeOwner,
+    ///     resolve: impl FnOnce(&PendingCommandRequest)
+    ///         -> Result<(LiveContext, CapabilityState), ErrorCode>,
+    ///     acquire: impl FnOnce(&DispatchPermit)
+    ///         -> (LiveContext, Usage, QueryResult<CommandQueryFacts>),
+    /// ) -> Result<bool, ErrorCode> {
+    ///     let Some(pending) = owner.pending_command_request()? else {
+    ///         return Ok(false);
+    ///     };
+    ///     if !pending.typed_query {
+    ///         return Ok(false);
+    ///     }
+    ///     let (current, capability) = resolve(&pending)?;
+    ///     owner.query_command(pending.request.id, current, capability, acquire)?;
+    ///     Ok(true)
+    /// }
+    /// ```
+    pub fn query_command(
+        &self,
+        id: RequestId,
+        current: LiveContext,
+        capability: CapabilityState,
+        invoke: impl FnOnce(&DispatchPermit) -> (LiveContext, Usage, QueryResult<CommandQueryFacts>),
+    ) -> Result<(), ErrorCode> {
+        self.query_with(
+            id,
+            current,
+            capability,
+            true,
+            |permit| {
+                let (after, usage, result) = invoke(permit);
+                let result = match result {
+                    QueryResult::Complete { facts, revision } => {
+                        if usage.items != 1 || usage.depth != 1 {
+                            QueryResult::Error {
+                                code: ErrorCode::InvalidBudget,
+                            }
+                        } else if after.sensitivity != Sensitivity::Ordinary
+                            || !facts.valid_for(permit.request())
+                            || !self
+                                .broker
+                                .sink
+                                .registered_query_source(facts.source(), after)
+                        {
+                            QueryResult::Error {
+                                code: ErrorCode::Stale,
+                            }
+                        } else {
+                            QueryResult::Complete { facts, revision }
+                        }
+                    }
+                    // Role/name are scalar, never a paginated traversal.
+                    QueryResult::Partial { .. } => QueryResult::Error {
+                        code: ErrorCode::Unsupported,
+                    },
+                    other => other,
+                };
+                (after, usage, result)
+            },
+            |entry, result| match result {
+                QueryResult::Complete { facts, .. } => {
+                    entry.typed_facts = Some(Box::new(facts));
+                    Ok(())
+                }
+                QueryResult::Error { code } => Err(code),
+                QueryResult::Partial { .. } => Err(ErrorCode::Unsupported),
+            },
+        )?
+    }
+
+    fn query_with<T: MeasuredQueryFacts, R>(
+        &self,
+        id: RequestId,
+        current: LiveContext,
+        capability: CapabilityState,
+        typed_query: bool,
+        invoke: impl FnOnce(&DispatchPermit) -> (LiveContext, Usage, QueryResult<T>),
+        publish: impl FnOnce(&mut Entry, QueryResult<T>) -> R,
+    ) -> Result<R, ErrorCode> {
+        let (flight, meta) =
+            self.claim(id, NativeOperation::Query, current, capability, typed_query)?;
+
         let permit = match self
             .broker
             .sink
@@ -708,7 +995,7 @@ impl NativeOwner {
             }
             _ => result,
         };
-        flight.finish_query(current, after, permit, usage, result)
+        flight.finish_query(current, after, permit, usage, result, publish)
     }
 
     pub fn action(
@@ -723,7 +1010,7 @@ impl NativeOwner {
         if operation == NativeOperation::Query {
             return Err(ErrorCode::Unsupported);
         }
-        let (flight, meta) = self.claim(id, operation, current, capability)?;
+        let (flight, meta) = self.claim(id, operation, current, capability, false)?;
         let dispatch = match self
             .broker
             .sink
@@ -780,14 +1067,15 @@ impl Running<'_> {
         self.origin.as_ref().is_none_or(CommandOrigin::current)
     }
 
-    fn finish_query<T>(
+    fn finish_query<T, R>(
         &self,
         before: LiveContext,
         after: LiveContext,
         permit: DispatchPermit,
         usage: Usage,
         result: QueryResult<T>,
-    ) -> Result<QueryResult<T>, ErrorCode> {
+        publish: impl FnOnce(&mut Entry, QueryResult<T>) -> R,
+    ) -> Result<R, ErrorCode> {
         let broker = &self.owner.broker;
         let mut ledger = broker
             .registry
@@ -826,7 +1114,7 @@ impl Running<'_> {
                         QueryResult::Partial { .. } => RequestTerminal::QueryPartial,
                         QueryResult::Error { code } => RequestTerminal::Rejected(*code),
                     });
-                    Ok(result)
+                    Ok(publish(entry, result))
                 })
                 .and_then(std::convert::identity)
         };

@@ -399,7 +399,7 @@ pub(crate) fn service_fixture_commands(
 
 fn log_command_terminal(terminal: TerminalRecord) {
     tracing::debug!(command_id = terminal.id.get(), ?terminal.outcome,
-        native = ?terminal.native, "shared command terminal");
+        native = ?terminal.native, scalar_queries = ?terminal.scalar_queries, "shared command terminal");
 }
 
 /// Terminal consumption is still in the one reducer. The callback lets the

@@ -26,6 +26,9 @@ const STOPPED: u64 = 4;
 const GENERATION_STEP: u64 = 8;
 const MAX_PAIRS: usize = 256;
 
+mod focus_read;
+pub use focus_read::{FocusRead, FocusReadPoll};
+
 /// A native owner must advance this witness on input-context, permission,
 /// secure-input, composition and layout transitions before offering keys.
 /// Cached document focus alone is not independent input authority.
@@ -250,6 +253,31 @@ pub struct TerminalRecord {
     /// Structural native request correlation, never private input or output.
     /// None means no linked native terminal was recorded, not proof of effect.
     pub native: Option<NativeTerminalRecord>,
+    /// At most two scalar steps in the first typed route, no content.
+    pub scalar_queries: [Option<ScalarQueryRecord>; 2],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScalarQueryOutcome {
+    Complete,
+    Rejected(ErrorCode),
+    CancelledBeforeDispatch,
+    Unknown(ErrorCode),
+    Unresolved,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScalarQueryRecord {
+    pub request: RequestId,
+    pub capability: okur_core::semantic_contract::Capability,
+    pub source: Option<okur_core::semantic_contract::SourceRef>,
+    pub outcome: ScalarQueryOutcome,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CommandEvidence {
+    native: Option<NativeTerminalRecord>,
+    scalar_queries: [Option<ScalarQueryRecord>; 2],
 }
 
 /// A real C1 terminal, with request identity. Abandoned coordinators may
@@ -264,7 +292,7 @@ pub struct NativeTerminalRecord {
 }
 
 struct State {
-    lane: CommandLane<CommandIntent, Option<NativeTerminalRecord>>,
+    lane: CommandLane<CommandIntent, CommandEvidence>,
     profile: CommandProfile,
     snapshot: Option<EligibilitySnapshot>,
     last_input_epoch: u64,
@@ -656,7 +684,7 @@ impl CommandAdmission {
             dispatched: false,
             native: None,
             query_completed: false,
-            native_terminal: None,
+            evidence: CommandEvidence::default(),
         })
     }
 
@@ -668,12 +696,13 @@ impl CommandAdmission {
     }
 
     pub(crate) fn take_terminal(&self) -> Option<TerminalRecord> {
-        let (id, intent, outcome, native) = self.lock_state().lane.next_terminal()?;
+        let (id, intent, outcome, evidence) = self.lock_state().lane.next_terminal()?;
         Some(TerminalRecord {
             id,
             intent,
             outcome,
-            native,
+            native: evidence.native,
+            scalar_queries: evidence.scalar_queries,
         })
     }
 
@@ -717,7 +746,7 @@ pub struct CommandWork {
     // A query terminal is not a semantic command terminal. The reducer
     // must actually apply current facts before it can finish the command.
     query_completed: bool,
-    native_terminal: Option<NativeTerminalRecord>,
+    evidence: CommandEvidence,
 }
 
 struct NativeLink {
@@ -725,6 +754,7 @@ struct NativeLink {
     id: RequestId,
     operation: NativeOperation,
     cancellation: CancellationToken,
+    scalar_step: Option<(usize, okur_core::semantic_contract::Capability)>,
 }
 
 impl CommandWork {
@@ -748,7 +778,8 @@ impl CommandWork {
         meta: RequestMeta,
         operation: NativeOperation,
     ) -> Result<(), ErrorCode> {
-        if self.finished
+        if self.intent.command == &Command::SayCurrentFocus
+            || self.finished
             || self.query_completed
             || self.native.is_some()
             || self.dispatched
@@ -768,6 +799,7 @@ impl CommandWork {
             id: meta.id,
             operation,
             cancellation: meta.cancellation.clone(),
+            scalar_step: None,
         };
         self.admission
             .0
@@ -794,7 +826,7 @@ impl CommandWork {
         else {
             return Ok(None);
         };
-        self.native_terminal = Some(NativeTerminalRecord {
+        self.evidence.native = Some(NativeTerminalRecord {
             provider: link.provider,
             request: link.id,
             operation: link.operation,
@@ -826,7 +858,7 @@ impl CommandWork {
         self.admission
             .lock_state()
             .lane
-            .finish_with_evidence(self.id, outcome, self.native_terminal)
+            .finish_with_evidence(self.id, outcome, self.evidence)
             .map_err(|_| ErrorCode::Fault)?;
         self.finished = true;
         self.native = None;
@@ -851,11 +883,10 @@ impl CommandWork {
         } else {
             outcome
         };
-        self.admission.lock_state().lane.finish_with_evidence(
-            self.id,
-            outcome,
-            self.native_terminal,
-        )?;
+        self.admission
+            .lock_state()
+            .lane
+            .finish_with_evidence(self.id, outcome, self.evidence)?;
         self.finished = true;
         Ok(())
     }
@@ -879,7 +910,17 @@ impl Drop for CommandWork {
                     link.cancellation.cancel();
                 }
                 let terminal = result.ok();
-                self.native_terminal = Some(NativeTerminalRecord {
+                if let Some((index, capability)) = link.scalar_step {
+                    if let Some(slot) = self.evidence.scalar_queries.get_mut(index) {
+                        *slot = Some(ScalarQueryRecord {
+                            request: link.id,
+                            capability,
+                            source: None,
+                            outcome: focus_read::scalar_outcome(terminal),
+                        });
+                    }
+                }
+                self.evidence.native = Some(NativeTerminalRecord {
                     provider: link.provider,
                     request: link.id,
                     operation: link.operation,
@@ -919,7 +960,7 @@ impl Drop for CommandWork {
             let _ = self.admission.lock_state().lane.finish_with_evidence(
                 self.id,
                 outcome,
-                self.native_terminal,
+                self.evidence,
             );
         }
     }
@@ -2053,6 +2094,460 @@ mod tests {
             0
         );
         assert!(f.reducer.take_terminal().is_none());
+        Ok(())
+    }
+
+    fn native_focus_fixture() -> Result<(Fixture, SourceRef), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        f.admission.disarm();
+        let scope = f.context.resolved.scope;
+        let target = ObjectRef {
+            scope: ObjectScope {
+                session: scope.session,
+                provider: scope.provider.checked()?,
+                process: scope.process.checked()?,
+                window: scope.window.checked()?,
+                root: scope.root,
+                generation: ObjectGeneration::FIRST,
+            },
+            token: ObjectToken::FIRST,
+        };
+        f.context.resolved.object = Some(target);
+        f.context.resolved.revision = Some(RevisionRef {
+            object: target,
+            revision: Revision::FIRST,
+        });
+        let generation = f
+            .sink
+            .publish_live_contexts(f.eligibility.lease.generation, &[f.context])
+            .checked()?;
+        f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+        f.eligibility.expires_at = f.eligibility.lease.expires_at;
+        f.eligibility.document_epoch = f.sink.document_epoch().current();
+        f.eligibility.mode = ReaderMode::NativeFocus;
+        let source = SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        };
+        f.sink.register_live_source(generation, source).checked()?;
+        rearm(&mut f)?;
+        Ok((f, source))
+    }
+
+    fn commit_focus(f: &mut Fixture) -> Result<CommandWork, String> {
+        let modifier = input(f, Key::Insert, 50, true);
+        assert!(matches!(
+            f.owner.offer(&modifier),
+            InputDecision::ConsumeLocal(_)
+        ));
+        let mut down = input(f, Key::Tab, 1, true);
+        down.logical.modifiers.insert = true;
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        let up = input(f, Key::Tab, 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let up = input(f, Key::Insert, 50, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+        let work = f.reducer.take_next().checked()?;
+        assert_eq!(work.intent().command, &Command::SayCurrentFocus);
+        Ok(work)
+    }
+
+    fn typed_role(source: SourceRef) -> crate::native_requests::CommandQueryFacts {
+        crate::native_requests::CommandQueryFacts::Role(ProviderFact {
+            source,
+            provider_kind: ProviderKind::Application,
+            capability: Capability::Role,
+            fact: Fact::Known(okur_core::Role::Button),
+        })
+    }
+
+    fn typed_name(source: SourceRef, name: String) -> crate::native_requests::CommandQueryFacts {
+        crate::native_requests::CommandQueryFacts::Name(ProviderFact {
+            source,
+            provider_kind: ProviderKind::Application,
+            capability: Capability::Name,
+            fact: Fact::Known(name),
+        })
+    }
+
+    #[test]
+    fn typed_focus_route_two_requests_share_original_authority_and_charges() -> Result<(), String> {
+        let (mut f, source) = native_focus_fixture()?;
+        let broker = f.sink.native_broker();
+        let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+        // A pre-existing explicit ID occupies the same high-water mark.
+        let mut meta = request_meta(&f)?;
+        meta.id = RequestId::FIRST.checked_next().checked()?;
+        broker
+            .submit(
+                f.eligibility.lease.generation,
+                meta.clone(),
+                NativeOperation::Query,
+            )
+            .checked()?;
+        broker
+            .cancel(ProviderInstanceId::FIRST, meta.id)
+            .checked()?;
+        assert_eq!(
+            broker
+                .take_terminal(ProviderInstanceId::FIRST, meta.id)
+                .checked()?,
+            Some(RequestTerminal::CancelledBeforeDispatch)
+        );
+        let work = commit_focus(&mut f)?;
+        let id = work.id();
+        let mut route = work.begin_focus_read().checked()?;
+        let first = owner.pending_command_request().checked()?.checked()?;
+        assert!(first.typed_query);
+        assert_eq!(first.command_id, id);
+        assert_eq!(first.request.id, meta.id.checked_next().checked()?);
+        assert_eq!(first.request.capability, Capability::Role);
+        assert_eq!(
+            first.request.target,
+            RequestTarget::Object(f.context.resolved.object.checked()?)
+        );
+        assert_eq!(first.request.revision, f.context.resolved.revision);
+        assert_eq!(first.original_generation, f.eligibility.lease.generation);
+        assert_eq!(
+            route.poll(|_, _| Err(ErrorCode::Fault)).checked()?,
+            FocusReadPoll::Pending
+        );
+        // The older generic native query cannot claim this typed request.
+        assert!(owner
+            .query(
+                first.request.id,
+                f.context,
+                CapabilityState::Supported,
+                |_| (
+                    f.context,
+                    Usage {
+                        items: 1,
+                        bytes: 4,
+                        depth: 1
+                    },
+                    QueryResult::Complete {
+                        facts: 1u32,
+                        revision: f.context.resolved.revision
+                    }
+                )
+            )
+            .is_err());
+        owner
+            .query_command(
+                first.request.id,
+                f.context,
+                CapabilityState::Supported,
+                |_| {
+                    (
+                        f.context,
+                        Usage {
+                            items: 1,
+                            bytes: 1024,
+                            depth: 1,
+                        },
+                        QueryResult::Complete {
+                            facts: typed_role(source),
+                            revision: f.context.resolved.revision,
+                        },
+                    )
+                },
+            )
+            .checked()?;
+        assert!(broker
+            .take_terminal(ProviderInstanceId::FIRST, first.request.id)
+            .is_err());
+        assert_eq!(
+            route.poll(|_, _| Err(ErrorCode::Fault)).checked()?,
+            FocusReadPoll::Progress
+        );
+        // First result is still charged while the second is in flight.
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 2);
+        assert_eq!(f.admission.occupied(), 1);
+        let second = owner.pending_command_request().checked()?.checked()?;
+        assert_eq!(
+            second.request.id,
+            first.request.id.checked_next().checked()?
+        );
+        assert_eq!(second.request.capability, Capability::Name);
+        assert_eq!(second.request.target, first.request.target);
+        assert_eq!(second.request.scope, first.request.scope);
+        assert_eq!(second.request.deadline, first.request.deadline);
+        assert_eq!(second.request.revision, first.request.revision);
+        owner
+            .query_command(
+                second.request.id,
+                f.context,
+                CapabilityState::Supported,
+                |_| {
+                    (
+                        f.context,
+                        Usage {
+                            items: 1,
+                            bytes: 1024,
+                            depth: 1,
+                        },
+                        QueryResult::Complete {
+                            facts: typed_name(source, "Fixture button".into()),
+                            revision: f.context.resolved.revision,
+                        },
+                    )
+                },
+            )
+            .checked()?;
+        let mut invoked = 0;
+        assert_eq!(
+            route
+                .poll(|role, name| {
+                    invoked += 1;
+                    assert_eq!(role.fact, Fact::Known(okur_core::Role::Button));
+                    assert_eq!(name.fact, Fact::Known("Fixture button".into()));
+                    assert_eq!(broker.outstanding(ProviderInstanceId::FIRST), Ok(2));
+                    Ok(())
+                })
+                .checked()?,
+            FocusReadPoll::Finished(TerminalOutcome::Completed)
+        );
+        assert_eq!(invoked, 1);
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+        assert_eq!(
+            broker.reserved_bytes(ProviderInstanceId::FIRST).checked()?,
+            0
+        );
+        let record = f.reducer.take_terminal().checked()?;
+        assert_eq!(record.id, id);
+        assert_eq!(
+            record.scalar_queries,
+            [
+                Some(ScalarQueryRecord {
+                    request: first.request.id,
+                    capability: Capability::Role,
+                    source: Some(source),
+                    outcome: ScalarQueryOutcome::Complete
+                }),
+                Some(ScalarQueryRecord {
+                    request: second.request.id,
+                    capability: Capability::Name,
+                    source: Some(source),
+                    outcome: ScalarQueryOutcome::Complete
+                }),
+            ]
+        );
+        assert_eq!(record.outcome, TerminalOutcome::Completed);
+        assert_eq!(f.admission.occupied(), 0);
+        assert!(f.reducer.take_terminal().is_none());
+        assert!(route.poll(|_, _| Err(ErrorCode::Fault)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn typed_focus_route_does_not_deliver_revoked_facts() -> Result<(), String> {
+        for before_second in [true, false] {
+            let (mut f, source) = native_focus_fixture()?;
+            let broker = f.sink.native_broker();
+            let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+            let work = commit_focus(&mut f)?;
+            let mut route = work.begin_focus_read().checked()?;
+            let first = owner.pending_command_request().checked()?.checked()?;
+            owner
+                .query_command(
+                    first.request.id,
+                    f.context,
+                    CapabilityState::Supported,
+                    |_| {
+                        (
+                            f.context,
+                            Usage {
+                                items: 1,
+                                bytes: 1024,
+                                depth: 1,
+                            },
+                            QueryResult::Complete {
+                                facts: typed_role(source),
+                                revision: f.context.resolved.revision,
+                            },
+                        )
+                    },
+                )
+                .checked()?;
+            if !before_second {
+                assert_eq!(
+                    route.poll(|_, _| Err(ErrorCode::Fault)).checked()?,
+                    FocusReadPoll::Progress
+                );
+                let second = owner.pending_command_request().checked()?.checked()?;
+                owner
+                    .query_command(
+                        second.request.id,
+                        f.context,
+                        CapabilityState::Supported,
+                        |_| {
+                            (
+                                f.context,
+                                Usage {
+                                    items: 1,
+                                    bytes: 1024,
+                                    depth: 1,
+                                },
+                                QueryResult::Complete {
+                                    facts: typed_name(source, "Old scope".into()),
+                                    revision: f.context.resolved.revision,
+                                },
+                            )
+                        },
+                    )
+                    .checked()?;
+            }
+            // Same object token, different focus incarnation. Native result
+            // success is historical, never permission for stale delivery.
+            let mut changed = f.context;
+            changed.resolved.scope.focus = changed
+                .resolved
+                .scope
+                .focus
+                .and_then(|focus| focus.checked_next());
+            f.sink
+                .publish_live_contexts(f.eligibility.lease.generation, &[changed])
+                .checked()?;
+            let mut invoked = false;
+            assert_eq!(
+                route
+                    .poll(|_, _| {
+                        invoked = true;
+                        Ok(())
+                    })
+                    .checked()?,
+                FocusReadPoll::Finished(TerminalOutcome::CancelledStale)
+            );
+            assert!(!invoked);
+            assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+            assert_eq!(
+                f.reducer.take_terminal().checked()?.outcome,
+                TerminalOutcome::CancelledStale
+            );
+            assert!(!f.sink.is_closed());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn typed_focus_route_rejects_unregistered_source_wrong_fact_and_oversize() -> Result<(), String>
+    {
+        for scenario in 0..3 {
+            let (mut f, source) = native_focus_fixture()?;
+            let broker = f.sink.native_broker();
+            let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+            let work = commit_focus(&mut f)?;
+            let mut route = work.begin_focus_read().checked()?;
+            let first = owner.pending_command_request().checked()?.checked()?;
+            let fact = match scenario {
+                0 => typed_role(SourceRef {
+                    source: source.source.checked_next().checked()?,
+                    ..source
+                }),
+                1 => typed_name(source, "Wrong capability".into()),
+                _ => crate::native_requests::CommandQueryFacts::Role(ProviderFact {
+                    source,
+                    provider_kind: ProviderKind::Application,
+                    capability: Capability::Role,
+                    fact: Fact::Known(okur_core::Role::Landmark {
+                        landmark_type: "x".repeat(8192),
+                    }),
+                }),
+            };
+            assert!(owner
+                .query_command(
+                    first.request.id,
+                    f.context,
+                    CapabilityState::Supported,
+                    |_| (
+                        f.context,
+                        Usage {
+                            items: 1,
+                            bytes: 1024,
+                            depth: 1
+                        },
+                        QueryResult::Complete {
+                            facts: fact,
+                            revision: f.context.resolved.revision
+                        }
+                    )
+                )
+                .is_err());
+            let mut invoked = false;
+            let finished = route
+                .poll(|_, _| {
+                    invoked = true;
+                    Ok(())
+                })
+                .checked()?;
+            assert!(matches!(
+                finished,
+                FocusReadPoll::Finished(TerminalOutcome::CancelledStale | TerminalOutcome::Failed)
+            ));
+            assert!(!invoked);
+            assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+            let record = f.reducer.take_terminal().checked()?;
+            assert!(record
+                .scalar_queries
+                .first()
+                .and_then(|step| *step)
+                .is_some_and(|step| matches!(step.outcome, ScalarQueryOutcome::Rejected(_))));
+            assert!(record.scalar_queries.get(1).is_some_and(Option::is_none));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn abandoned_second_typed_query_releases_first_delivery_and_pending_charge(
+    ) -> Result<(), String> {
+        let (mut f, source) = native_focus_fixture()?;
+        let broker = f.sink.native_broker();
+        let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+        let work = commit_focus(&mut f)?;
+        let mut route = work.begin_focus_read().checked()?;
+        let first = owner.pending_command_request().checked()?.checked()?;
+        owner
+            .query_command(
+                first.request.id,
+                f.context,
+                CapabilityState::Supported,
+                |_| {
+                    (
+                        f.context,
+                        Usage {
+                            items: 1,
+                            bytes: 1024,
+                            depth: 1,
+                        },
+                        QueryResult::Complete {
+                            facts: typed_role(source),
+                            revision: f.context.resolved.revision,
+                        },
+                    )
+                },
+            )
+            .checked()?;
+        assert_eq!(
+            route.poll(|_, _| Err(ErrorCode::Fault)).checked()?,
+            FocusReadPoll::Progress
+        );
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 2);
+        drop(route);
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+        let record = f.reducer.take_terminal().checked()?;
+        assert_eq!(record.outcome, TerminalOutcome::CancelledBeforeExecution);
+        assert!(record
+            .scalar_queries
+            .first()
+            .and_then(|s| *s)
+            .is_some_and(|s| s.outcome == ScalarQueryOutcome::Complete));
+        assert!(record
+            .scalar_queries
+            .get(1)
+            .and_then(|s| *s)
+            .is_some_and(|s| s.outcome == ScalarQueryOutcome::CancelledBeforeDispatch));
+        assert!(!f.sink.is_closed());
         Ok(())
     }
 
