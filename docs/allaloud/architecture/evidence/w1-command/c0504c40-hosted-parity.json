@@ -50,6 +50,21 @@
       "total_passed_across_reported_test_summaries": 1504,
       "total_failed": 0,
       "total_ignored": 10
+    },
+    {
+      "job_id": 145105218052,
+      "run_attempt": 2,
+      "platform": "macOS",
+      "conclusion": "success",
+      "assertions": {
+        "jaws_parity_matches_baseline": "passed",
+        "atspi_parity_matches_baseline": "passed",
+        "the_written_list_names_every_divergence": "passed"
+      },
+      "test_summaries": 17,
+      "total_passed_across_reported_test_summaries": 1504,
+      "total_failed": 0,
+      "total_ignored": 10
     }
   ]
 }

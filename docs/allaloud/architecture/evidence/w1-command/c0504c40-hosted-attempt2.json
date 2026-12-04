@@ -1,0 +1,96 @@
+{
+  "production_sha": "c0504c40a3f3b1edd154a76ad3b397748cc5335b",
+  "run_id": 47346011021,
+  "run": {
+    "conclusion": "success",
+    "head_sha": "c0504c40a3f3b1edd154a76ad3b397748cc5335b",
+    "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021",
+    "run_attempt": 2,
+    "status": "completed"
+  },
+  "jobs": [
+    {
+      "completed_at": "2026-12-04T14:14:25Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145105217427",
+      "id": 145105217427,
+      "name": "macos-latest (experimental native workspace)",
+      "started_at": "2026-12-04T14:13:16Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T14:16:41Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145105218052",
+      "id": 145105218052,
+      "name": "macos-latest (platform-neutral crates)",
+      "started_at": "2026-12-04T14:13:15Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:42:08Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145105219552",
+      "id": 145105219552,
+      "name": "ubuntu-24.04 (experimental native workspace)",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:43:55Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145105220078",
+      "id": 145105220078,
+      "name": "ubuntu-24.04 (platform-neutral crates)",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:51:01Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145105221167",
+      "id": 145105221167,
+      "name": "Windows (gate, clippy, tests)",
+      "started_at": "2026-12-04T13:41:00Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:41:25Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145105221667",
+      "id": 145105221667,
+      "name": "Format and reference data",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:42:12Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145105309640",
+      "id": 145105309640,
+      "name": "Shared command admission stress",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:41:26Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145105313256",
+      "id": 145105313256,
+      "name": "RustSec advisories",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T14:12:56Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145105315696",
+      "id": 145105315696,
+      "name": "Controlled synthetic ingress soak",
+      "started_at": "2026-12-04T13:41:00Z",
+      "status": "completed"
+    }
+  ],
+  "original_attempt_evidence": "c0504c40-hosted-attempt1.json",
+  "note": "Successful jobs carried forward from attempt 1; macOS jobs executed on attempt 2. Both extended test results are original actual execution evidence, not repeated workloads."
+}

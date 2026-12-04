@@ -519,3 +519,21 @@ canceled to release branch concurrency; no completed ingress soak
 claimed. Corrected SHA OpenSpec 47346017603 passed; standard and both
 extended checks dispatched in CI 47346011021. Current evidence file
 supersedes the provisional record; final qualification is still open.
+
+### Final shared verification and D0 handoff
+
+The shared production revision c0504c40a3f3b1edd154a76ad3b397748cc5335b
+passed OpenSpec 47346017603 and complete hosted CI 47346011021, attempt 2
+(all nine jobs success). Both macOS jobs initially canceled because no
+hosted ARM64 runner was allocated; rerun of the unsuccessful jobs on the
+same SHA passed without executable changes. Windows, Linux and macOS
+historical replay matched the unchanged IA2 and AT-SPI baselines.
+Both extended jobs completed on attempt 1 and were carried forward:
+2,000,000 command offers with 1,660,000 committed and exact terminals;
+30-minute ingress, 84,688 rounds and 1,355,008 ordered critical events,
+zero faults, 242/256 peak queue depth, 542,710 charged peak bytes.
+See docs/allaloud/architecture/w1-command-final-evidence.md and
+w1-command-d0-checklist.md, with complete structured evidence under
+evidence/w1-command/. The shared interface is frozen for D0 integration.
+This closes shared implementation verification, not native or W2 release
+qualification, chief acceptance, or the broader OpenSpec change.

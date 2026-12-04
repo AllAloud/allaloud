@@ -1,9 +1,9 @@
 # W1-COMMAND routing preparation — production evidence
 
-Status: **corrected candidate local verification and hosted Windows/Linux,
-both extended soaks and OpenSpec passed; macOS runner retry outstanding**.
-This is a provisional evidence record, not a declaration of final production
-qualification or permission to enable interception.
+Status: **shared production candidate fully CI-qualified and ready for D0
+handoff**. All nine hosted CI jobs and hosted OpenSpec passed at the exact
+production SHA. This does not authorize physical native interception or
+release; downstream qualification and chief acceptance remain required.
 
 ## Exact identity
 
@@ -33,7 +33,7 @@ qualification or permission to enable interception.
 | Reconciliation validator | Pass |
 | Windows laboratory Python assertions | 33/33 |
 | First-party forbidden-call scan | 0 |
-| Reference separation | 8 commits checked, pass |
+| Reference separation | Passed (initial 8-commit check; final range rechecked) |
 
 Unit counts were repeated on both exact revisions. Full core/runtime
 package tests (including localization integration and doctest) passed
@@ -41,7 +41,7 @@ on the corrected SHA.
 Doctest, core Clippy and inventory generation passed before the final
 repeat-only route-readiness recheck; runtime Clippy and adapter example
 were rerun after that change. No historical fixture or acceptance baseline
-was regenerated. Full hosted replay parity remains an exact-SHA CI gate.
+was regenerated. Full hosted replay parity passed on Windows, Linux and macOS at the exact candidate SHA.
 
 ## Inventory and bindings
 
@@ -125,8 +125,8 @@ Corrected production candidate c0504c40:
 - [OpenSpec 47346017603](https://github.com/AllAloud/allaloud/actions/runs/47346017603)
   passed.
 - [CI 47346011021](https://github.com/AllAloud/allaloud/actions/runs/47346011021)
-  dispatched with soak=true and command_soak=true. Standard matrix and
-  both extended jobs must complete successfully on this SHA.
+  dispatched with soak=true and command_soak=true. Final attempt 2
+  concluded success, all nine jobs green at the exact candidate SHA.
 - Hosted command stress job 145086237819 passed on the corrected exact
   SHA in 3.05 s; [all 20 measured rounds](evidence/w1-command/c0504c40-hosted-command-soak.json).
   2,000,000 offers; 1,660,000 commitments and exact terminal count;
@@ -158,7 +158,13 @@ Corrected production candidate c0504c40:
   exit status zero. [Structured ingress evidence](evidence/w1-command/c0504c40-hosted-ingress-soak.json).
 - Attempt 1 concluded failure due solely to the two canceled macOS jobs.
   After both extended soaks completed, a failed-job retry was submitted
-  on the same exact SHA. No code changes or new soak required.
+  on the same exact SHA. Both macOS jobs acquired runners and passed:
+  native workspace job 145105217427, portable tests and IA2/AT-SPI replay
+  job 145105218052. The final workflow concluded success (attempt 2);
+  previously successful jobs were carried forward without re-execution.
+  [Attempt 1](evidence/w1-command/c0504c40-hosted-attempt1.json) and
+  [final attempt 2](evidence/w1-command/c0504c40-hosted-attempt2.json)
+  preserve exact job status and identities. No code changes or new soak required.
   Results from 58d00451 are not substituted for corrected exact-SHA
   qualification even though executable code is unchanged.
 
@@ -176,7 +182,8 @@ mandatory. Full interactive configuration/help, platform operations
 and complete competitor profile parity remain deferred. No main merge,
 native adapter work, mixed production mode, or release approval.
 
-Chief acceptance and final exact-SHA hosted results remain required.
+All required shared exact-SHA hosted verification is complete. Chief acceptance
+and subsequent integration/native qualification remain required.
 The broader OpenSpec acceptance tasks remain open; native tests are
 not passed by synthetic evidence. Rollback is passive or separately
 qualified previous configuration after independent removal/drain.
