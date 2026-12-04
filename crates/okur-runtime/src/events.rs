@@ -22,6 +22,8 @@ pub struct EventSink {
     admission_sequence: Arc<AtomicU64>,
     console_echoes: Arc<AtomicU64>,
     live: Arc<RwLock<LiveState>>,
+    command_generation: Arc<AtomicU64>,
+    command_admission: Arc<std::sync::OnceLock<crate::command_admission::WeakCommandAdmission>>,
     requests: crate::native_requests::RequestRegistry,
     mouse_tail: MouseTail,
     reduction: Arc<AtomicU8>,
@@ -610,13 +612,17 @@ impl std::fmt::Debug for EventSink {
 impl EventSink {
     /// Compatibility constructor for standalone consumers, not the live host.
     pub fn new(sender: UnboundedSender<AccessibilityEvent>) -> Self {
+        let live = LiveState::default();
+        let command_generation = live.command_generation.clone();
         Self {
             sender: EventSender::Unbounded(sender),
             document: DocumentEpoch::default(),
             workers: crate::watchdog::Registry::default(),
             admission_sequence: Arc::new(AtomicU64::new(0)),
             console_echoes: Arc::new(AtomicU64::new(0)),
-            live: Arc::new(RwLock::new(LiveState::default())),
+            live: Arc::new(RwLock::new(live)),
+            command_generation,
+            command_admission: Default::default(),
             requests: Default::default(),
             mouse_tail: Default::default(),
             reduction: Arc::new(AtomicU8::new(REDUCTION_IDLE)),
@@ -632,7 +638,9 @@ impl EventSink {
     ) -> (Self, EventReceiver) {
         let (sender, receiver) = tokio::sync::mpsc::channel(capacity);
         let document = DocumentEpoch::default();
-        let live = Arc::new(RwLock::new(LiveState::default()));
+        let live = LiveState::default();
+        let command_generation = live.command_generation.clone();
+        let live = Arc::new(RwLock::new(live));
         let failed = Arc::new(AtomicBool::new(false));
         let reduction = Arc::new(AtomicU8::new(REDUCTION_IDLE));
         let requests: crate::native_requests::RequestRegistry = Default::default();
@@ -668,6 +676,8 @@ impl EventSink {
                 admission_sequence: Arc::new(AtomicU64::new(0)),
                 console_echoes: Arc::new(AtomicU64::new(0)),
                 live: live.clone(),
+                command_generation,
+                command_admission: Default::default(),
                 requests,
                 mouse_tail: Default::default(),
                 reduction: reduction.clone(),
@@ -773,6 +783,69 @@ impl EventSink {
                 Ordering::Acquire,
             )
             .is_ok()
+    }
+
+    pub(crate) fn register_command_admission(
+        &self,
+        admission: crate::command_admission::WeakCommandAdmission,
+    ) -> bool {
+        self.command_admission.set(admission).is_ok()
+    }
+
+    /// The one command admission lane for this session, if installed.
+    /// Native owners must not create competing lanes.
+    pub fn command_admission(&self) -> Option<crate::command_admission::CommandAdmission> {
+        self.command_admission.get()?.upgrade()
+    }
+
+    /// Validate a supplied lease off the callback. Public LiveLease values
+    /// are not unforgeable permits; the original deadline must not exceed
+    /// the authoritative C1 deadline.
+    pub(crate) fn validate_command_snapshot(&self, original: LiveLease) -> bool {
+        let Ok(state) = self.live.try_read() else {
+            return false;
+        };
+        let Some(provider) = original.context.resolved.scope.provider else {
+            return false;
+        };
+        let Some(current) = state.lease(provider, std::time::Instant::now()) else {
+            return false;
+        };
+        !self.is_closed()
+            && current.generation == original.generation
+            && current.context == original.context
+            && original.expires_at <= current.expires_at
+    }
+
+    /// Dedicated W1 logical command-commit authority. The caller holds the
+    /// unpublished reservation, exclusive pair slot and validated snapshot.
+    /// No lifecycle lock is acquired by this callback path.
+    ///
+    /// The activation read is the linearization point of a successful commit.
+    /// Later monotonic C1 revocation, closure and document checks prove that
+    /// the original ticket was still valid at that read. C1 advances its
+    /// watermark BEFORE changing authority; activation and document tickets
+    /// never repeat. The original validated expiry can only be shortened
+    /// by a generation change, not an unchanged heartbeat.
+    /// After success there is no fallible operation before publishing both
+    /// pair and command; no later health check may turn Consume into Pass.
+    pub(crate) fn command_commit_authority(
+        &self,
+        original: LiveLease,
+        document_epoch: u64,
+        activation: &AtomicU64,
+        expected_activation: u64,
+        expires_at: std::time::Instant,
+    ) -> bool {
+        if activation.load(Ordering::Acquire) != expected_activation {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        self.command_generation.load(Ordering::Acquire) == original.generation
+            && !self.is_closed()
+            && self.document.accepts(Some(document_epoch))
+            && now < original.expires_at
+            && now < expires_at
     }
 
     /// Logical dispatch fence, not an OS effect guarantee. Only bounded C0

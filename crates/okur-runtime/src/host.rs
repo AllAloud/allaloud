@@ -10,6 +10,8 @@ use okur_core::settings_layers::SettingsLayers;
 use okur_core::{input::KeyAction, AccessibilityEvent, AomNode, ScreenReaderEngine, VirtualBuffer};
 use std::sync::{Arc, Mutex};
 
+use crate::command_admission::{CommandAdmission, TerminalOutcome};
+use crate::command_profile::CommandProfile;
 use crate::settings_file::{BackgroundStore, SettingsFolder};
 use crate::ui_host::{ProcessUiHost, UiSpawner};
 use crate::{
@@ -364,6 +366,86 @@ fn guard_reduction<R>(
     result
 }
 
+const COMMAND_BATCH_LIMIT: usize = 8;
+
+/// The existing reducer is the only command executor. This first slice is
+/// limited to isolated read-only fixtures: never execute a legacy native
+/// application action or claim that generated speech was physically heard.
+/// Native action coordinators use CommandWork's C1 bridge instead.
+pub(crate) fn service_fixture_commands(
+    admission: &CommandAdmission,
+    sink: &EventSink,
+    engine: &Mutex<ScreenReaderEngine>,
+    reduced: Option<(u64, Option<u64>)>,
+) -> usize {
+    let mut serviced = 0;
+    for _ in 0..COMMAND_BATCH_LIMIT {
+        let Some(work) = admission.take_next() else {
+            break;
+        };
+        serviced += 1;
+        let intent = work.intent();
+        let e = intent.snapshot.eligibility;
+        let scope = Some(e.document_epoch);
+        let queued_us = intent.accepted_at.elapsed().as_micros();
+        let mut eng = lock_engine(engine);
+        let started = std::time::Instant::now();
+        let outcome = if let Some(outcome) = work.stale_outcome() {
+            outcome
+        } else if reduced != Some((e.lease.generation, scope)) {
+            TerminalOutcome::CancelledStale
+        } else if eng.app_mode != okur_core::engine::AppMode::VirtualBuffer
+            || eng.forms_mode
+            || !crate::command_profile::fixture_read_command(intent.command)
+        {
+            TerminalOutcome::Unsupported
+        } else {
+            match guard_reduction(
+                sink,
+                Some(e.lease.generation),
+                scope,
+                "fixture command",
+                || {
+                    if let Some(outcome) = work.stale_outcome() {
+                        return outcome;
+                    }
+                    eng.sync_source_document_epoch(e.document_epoch);
+                    let _ = eng.execute(intent.command.clone());
+                    TerminalOutcome::Completed
+                },
+            ) {
+                Some(outcome) => {
+                    if outcome == TerminalOutcome::Completed && work.stale_outcome().is_some() {
+                        sink.fault("fixture command authority changed during reduction");
+                        TerminalOutcome::OutcomeUnknown
+                    } else {
+                        outcome
+                    }
+                }
+                None => TerminalOutcome::OutcomeUnknown,
+            }
+        };
+        drop(eng);
+        tracing::debug!(
+            command_id = work.id().get(),
+            queue_wait_us = queued_us,
+            execution_us = started.elapsed().as_micros(),
+            ?outcome,
+            "shared fixture command"
+        );
+        if work.finish(outcome).is_err() {
+            sink.fault("command terminal publication failed");
+            break;
+        }
+    }
+    // Structural, bounded drain. No input text, physical key, or speech.
+    while let Some(terminal) = admission.take_terminal() {
+        tracing::debug!(command_id = terminal.id.get(), ?terminal.outcome,
+            "shared command terminal");
+    }
+    serviced
+}
+
 /// Logical cancellation of a blocking build before it begins and before it
 /// publishes. Rust cannot forcibly interrupt a running blocking closure.
 fn build_off_engine(
@@ -525,6 +607,24 @@ pub async fn run(
         fault_health.store(false, std::sync::atomic::Ordering::Release);
         fault_exit.send(ExitReason::RuntimeFault);
     });
+    // Deliberate fail-closed gate until all live command effects use typed
+    // ports and W2's output fencing is available. No native adapter in the
+    // baseline opts in. The fixture path exercises the real single reducer.
+    let shared_admission = if hook.supports_shared_admission() {
+        if !is_fixture || actions.is_some() {
+            return Err(RuntimeError::Hook(
+                "Live shared command execution not yet qualified".into(),
+            ));
+        }
+        let profile = CommandProfile::inherited(1, settings.keyboard)
+            .map_err(|_| RuntimeError::Hook("Invalid fixture command profile".into()))?;
+        Some(
+            CommandAdmission::new_fixture(event_tx.clone(), profile)
+                .map_err(|_| RuntimeError::Hook("Cannot allocate shared command lane".into()))?,
+        )
+    } else {
+        None
+    };
     let source_document = event_tx.document_epoch();
     // What tells the exit path that Okur's last words were said.
     let speech_idle = speech.idle();
@@ -660,71 +760,83 @@ pub async fn run(
     let hook_fault = event_tx.clone();
     let hook_document = source_document.clone();
     let hook_speech = speech_idle.clone();
-    let hook_result = hook.start(Box::new(move |event| {
-        let _work = key_watch.as_ref().map(|watch| watch.begin());
-        if !hook_health.load(std::sync::atomic::Ordering::Acquire) || !hook_speech.is_healthy() {
-            return KeyAction::PassThrough;
+    let hook_result = if let Some(admission) = &shared_admission {
+        match admission.claim_input_owner() {
+            Ok(owner) => hook.start_shared(owner),
+            Err(_) => Err(RuntimeError::Hook(
+                "Shared input owner already claimed".into(),
+            )),
         }
-        // Windows silently removes a low-level keyboard hook that once exceeds
-        // LowLevelHooksTimeout, so the hook never waits long for the engine: a key
-        // that finds it busy for 150 ms passes to the application, unless it is Okur's.
-        let arrived = std::time::Instant::now();
-        let guard = take_for_key(&engine_cb, arrived);
-        let Some(mut eng) = guard else {
+    } else {
+        hook.start(Box::new(move |event| {
+            let _work = key_watch.as_ref().map(|watch| watch.begin());
             if !hook_health.load(std::sync::atomic::Ordering::Acquire) || !hook_speech.is_healthy()
             {
                 return KeyAction::PassThrough;
             }
-            let action =
-                busy_key_action(&event, OKUR_KEYS.load(std::sync::atomic::Ordering::Relaxed));
-            tracing::warn!(?action, "engine busy: key not handled");
-            return action;
-        };
-        {
-            if !hook_health.load(std::sync::atomic::Ordering::Acquire) || !hook_speech.is_healthy()
+            // Windows silently removes a low-level keyboard hook that once exceeds
+            // LowLevelHooksTimeout, so the hook never waits long for the engine: a key
+            // that finds it busy for 150 ms passes to the application, unless it is Okur's.
+            let arrived = std::time::Instant::now();
+            let guard = take_for_key(&engine_cb, arrived);
+            let Some(mut eng) = guard else {
+                if !hook_health.load(std::sync::atomic::Ordering::Acquire)
+                    || !hook_speech.is_healthy()
+                {
+                    return KeyAction::PassThrough;
+                }
+                let action =
+                    busy_key_action(&event, OKUR_KEYS.load(std::sync::atomic::Ordering::Relaxed));
+                tracing::warn!(?action, "engine busy: key not handled");
+                return action;
+            };
             {
-                return KeyAction::PassThrough;
-            }
-            let waited = arrived.elapsed();
-            let started = std::time::Instant::now();
-            let action = guard_live(&hook_fault, "key handling panic", || {
-                eng.sync_source_document_epoch(hook_document.current());
-                eng.handle_key_event(&event)
-            })
-            .unwrap_or(KeyAction::PassThrough);
-            OKUR_KEYS.store(
-                okur_keys(&eng.settings.keyboard),
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            let held = started.elapsed();
-            if waited > SLOW_ENGINE || held > SLOW_ENGINE {
-                tracing::warn!(
-                    waited_ms = waited.as_millis(),
-                    held_ms = held.as_millis(),
-                    "slow key handling"
+                if !hook_health.load(std::sync::atomic::Ordering::Acquire)
+                    || !hook_speech.is_healthy()
+                {
+                    return KeyAction::PassThrough;
+                }
+                let waited = arrived.elapsed();
+                let started = std::time::Instant::now();
+                let action = guard_live(&hook_fault, "key handling panic", || {
+                    eng.sync_source_document_epoch(hook_document.current());
+                    eng.handle_key_event(&event)
+                })
+                .unwrap_or(KeyAction::PassThrough);
+                OKUR_KEYS.store(
+                    okur_keys(&eng.settings.keyboard),
+                    std::sync::atomic::Ordering::Relaxed,
                 );
+                let held = started.elapsed();
+                if waited > SLOW_ENGINE || held > SLOW_ENGINE {
+                    tracing::warn!(
+                        waited_ms = waited.as_millis(),
+                        held_ms = held.as_millis(),
+                        "slow key handling"
+                    );
+                }
+                if event.is_down {
+                    tracing::debug!(
+                        ctrl = event.modifiers.ctrl,
+                        shift = event.modifiers.shift,
+                        alt = event.modifiers.alt,
+                        insert = event.modifiers.insert,
+                        ?action,
+                        mode = ?eng.app_mode,
+                        forms = eng.forms_mode,
+                        waited_us = waited.as_micros(),
+                        held_us = held.as_micros(),
+                        "key"
+                    );
+                }
+                if hook_health.load(std::sync::atomic::Ordering::Acquire) {
+                    action
+                } else {
+                    KeyAction::PassThrough
+                }
             }
-            if event.is_down {
-                tracing::debug!(
-                    ctrl = event.modifiers.ctrl,
-                    shift = event.modifiers.shift,
-                    alt = event.modifiers.alt,
-                    insert = event.modifiers.insert,
-                    ?action,
-                    mode = ?eng.app_mode,
-                    forms = eng.forms_mode,
-                    waited_us = waited.as_micros(),
-                    held_us = held.as_micros(),
-                    "key"
-                );
-            }
-            if hook_health.load(std::sync::atomic::Ordering::Acquire) {
-                action
-            } else {
-                KeyAction::PassThrough
-            }
-        }
-    }));
+        }))
+    };
     if let Err(error) = hook_result {
         healthy.store(false, std::sync::atomic::Ordering::Release);
         event_tx.retire_on_shutdown();
@@ -737,6 +849,7 @@ pub async fn run(
     let event_fault = event_tx.clone();
     let event_task = {
         let engine_events = Arc::clone(&engine);
+        let commands = shared_admission.clone();
         let console_lines = console.then(spawn_console);
         tokio::spawn(async move {
             let build_budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
@@ -781,110 +894,137 @@ pub async fn run(
             )>(MAX_PAGE_BUILDS);
             // Every engine call is guarded: a panic releases the keyboard and
             // ends this session, rather than continuing with inconsistent state.
+            let mut command_tick = tokio::time::interval(std::time::Duration::from_millis(2));
+            command_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             while event_health.load(std::sync::atomic::Ordering::Acquire) {
                 let _work = engine_watch.as_ref().map(|watch| watch.begin());
-                let received = tokio::select! {
-                    biased;
-                    Some(mark) = marks_rx.recv() => {
-                        // W2 must carry original output/utterance and scope
-                        // tickets. An untagged legacy mark cannot safely move
-                        // a cursor once typed authority has been published.
-                        if event_fault.live_generation() != Some(0) {
+                let serviced = commands.as_ref().map_or(0, |admission| {
+                    admission.fixture_ready(document_live_generation.unwrap_or(0));
+                    service_fixture_commands(
+                        admission,
+                        &event_fault,
+                        &engine_events,
+                        last_reduced_live,
+                    )
+                });
+                // Force an ordinary observation poll after at most eight
+                // commands, even if another async result or timer is ready.
+                let ordinary = if serviced == COMMAND_BATCH_LIMIT {
+                    tokio::select! {
+                        biased;
+                        item = event_rx.recv_scoped() => Some(Ok(item)),
+                        _ = std::future::ready(()) => None,
+                    }
+                } else {
+                    None
+                };
+                let received = if let Some(ordinary) = ordinary {
+                    ordinary
+                } else {
+                    tokio::select! {
+                        biased;
+                        Some(mark) = marks_rx.recv() => {
+                            // W2 must carry original output/utterance and scope
+                            // tickets. An untagged legacy mark cannot safely move
+                            // a cursor once typed authority has been published.
+                            if event_fault.live_generation() != Some(0) {
+                                continue;
+                            }
+                            give_way_to_keys();
+                            let mut eng = lock_engine(&engine_events);
+                            guard_live(&event_fault, "speech mark", || {
+                                if event_fault.live_generation() != Some(0) { return; }
+                                eng.sync_source_document_epoch(source_document.current());
+                                eng.speech_reached(mark);
+                            });
                             continue;
                         }
-                        give_way_to_keys();
-                        let mut eng = lock_engine(&engine_events);
-                        guard_live(&event_fault, "speech mark", || {
-                            if event_fault.live_generation() != Some(0) { return; }
-                            eng.sync_source_document_epoch(source_document.current());
-                            eng.speech_reached(mark);
-                        });
-                        continue;
-                    }
-                    Some((number, scope, live_generation, title, buffer, _permit)) = built_rx.recv() => {
-                        if number == document && source_document.accepts(scope) {
+                        Some((number, scope, live_generation, title, buffer, _permit)) = built_rx.recv() => {
+                            if number == document && source_document.accepts(scope) {
+                                give_way_to_keys();
+                                let mut eng = lock_engine(&engine_events);
+                                if !source_document.accepts(scope) { continue; }
+                                let installed = guard_reduction(&event_fault, live_generation, scope, "page refreshed", || {
+                                    eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
+                                    if source_document.accepts(scope) {
+                                        eng.handle_page_refreshed(&title, buffer);
+                                    }
+                                });
+                                if installed.is_some() {
+                                    document_scope = scope;
+                                    document_live_generation = live_generation;
+                                    if let Some(generation) = live_generation {
+                                        last_reduced_live = Some((generation, scope));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        Some((number, scope, live_generation, generation, buffer, _permit)) = rebuilt_rx.recv() => {
+                            if number != document || !source_document.accepts(scope) {
+                                continue;
+                            }
                             give_way_to_keys();
                             let mut eng = lock_engine(&engine_events);
                             if !source_document.accepts(scope) { continue; }
-                            let installed = guard_reduction(&event_fault, live_generation, scope, "page refreshed", || {
+                            guard_reduction(&event_fault, live_generation, scope, "page rebuilt", || {
                                 eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
                                 if source_document.accepts(scope) {
-                                    eng.handle_page_refreshed(&title, buffer);
+                                    eng.install_page_build(generation, buffer);
                                 }
                             });
-                            if installed.is_some() {
-                                document_scope = scope;
-                                document_live_generation = live_generation;
-                                if let Some(generation) = live_generation {
-                                    last_reduced_live = Some((generation, scope));
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    Some((number, scope, live_generation, generation, buffer, _permit)) = rebuilt_rx.recv() => {
-                        if number != document || !source_document.accepts(scope) {
                             continue;
                         }
-                        give_way_to_keys();
-                        let mut eng = lock_engine(&engine_events);
-                        if !source_document.accepts(scope) { continue; }
-                        guard_reduction(&event_fault, live_generation, scope, "page rebuilt", || {
-                            eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
-                            if source_document.accepts(scope) {
-                                eng.install_page_build(generation, buffer);
+                        // Installed if the page is still the one they were spliced into;
+                        // else the parts go into the page as it is now, under the lock.
+                        Some(BuiltParts { base, buffer, parts, attempt, document: number, scope, live_generation, _permit }) = parts_rx.recv() => {
+                            if number != document || !source_document.accepts(scope) {
+                                continue;
                             }
-                        });
-                        continue;
-                    }
-                    // Installed if the page is still the one they were spliced into;
-                    // else the parts go into the page as it is now, under the lock.
-                    Some(BuiltParts { base, buffer, parts, attempt, document: number, scope, live_generation, _permit }) = parts_rx.recv() => {
-                        if number != document || !source_document.accepts(scope) {
-                            continue;
-                        }
-                        give_way_to_keys();
-                        let mut eng = lock_engine(&engine_events);
-                        if !source_document.accepts(scope) { continue; }
-                        let taken = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
-                            eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
-                            if !source_document.accepts(scope) {
-                                return true;
-                            }
-                            match buffer {
-                                Some(buffer) => eng.install_page_parts(&base, buffer),
-                                None => eng.page_parts_not_found(&base),
-                            }
-                        })
-                        .unwrap_or(true);
-                        if taken {
-                            continue;
-                        }
-                        // The page is another by now: the parts go into it as it is, off
-                        // the engine again (performance review P3 step 3); after a few
-                        // tries, under it.
-                        if attempt >= PARTS_ATTEMPTS {
-                            guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                            give_way_to_keys();
+                            let mut eng = lock_engine(&engine_events);
+                            if !source_document.accepts(scope) { continue; }
+                            let taken = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
                                 eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
-                                if !source_document.accepts(scope) { return None; }
-                                eng.handle_accessibility_event(
-                                    &AccessibilityEvent::PagePartsLoaded(parts),
-                                )
-                            });
+                                if !source_document.accepts(scope) {
+                                    return true;
+                                }
+                                match buffer {
+                                    Some(buffer) => eng.install_page_parts(&base, buffer),
+                                    None => eng.page_parts_not_found(&base),
+                                }
+                            })
+                            .unwrap_or(true);
+                            if taken {
+                                continue;
+                            }
+                            // The page is another by now: the parts go into it as it is, off
+                            // the engine again (performance review P3 step 3); after a few
+                            // tries, under it.
+                            if attempt >= PARTS_ATTEMPTS {
+                                guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                                    eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
+                                    if !source_document.accepts(scope) { return None; }
+                                    eng.handle_accessibility_event(
+                                        &AccessibilityEvent::PagePartsLoaded(parts),
+                                    )
+                                });
+                                continue;
+                            }
+                            let base = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                                eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
+                                source_document.accepts(scope).then(|| eng.page_for_parts()).flatten()
+                            }).flatten();
+                            drop(eng);
+                            if let Some(base) = base {
+                                splice_off_engine(base, parts, attempt + 1, (document, scope, live_generation), _permit, parts_tx.clone(), event_fault.clone());
+                            }
                             continue;
                         }
-                        let base = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
-                            eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
-                            source_document.accepts(scope).then(|| eng.page_for_parts()).flatten()
-                        }).flatten();
-                        drop(eng);
-                        if let Some(base) = base {
-                            splice_off_engine(base, parts, attempt + 1, (document, scope, live_generation), _permit, parts_tx.clone(), event_fault.clone());
+                        received = tokio::time::timeout_at(quiet_since + idle, event_rx.recv_scoped()) => {
+                            received
                         }
-                        continue;
-                    }
-                    received = tokio::time::timeout_at(quiet_since + idle, event_rx.recv_scoped()) => {
-                        received
+                        _ = command_tick.tick(), if commands.is_some() => { continue; }
                     }
                 };
                 let (event, scope, live_generation, paired_region) = match received {
@@ -1217,6 +1357,9 @@ pub async fn run(
         }
     };
     healthy.store(false, std::sync::atomic::Ordering::Release);
+    if let Some(admission) = &shared_admission {
+        admission.emergency_stop();
+    }
     event_tx.retire_on_shutdown();
     tracing::info!(?reason, "Okur stops");
     if console {
@@ -1231,6 +1374,12 @@ pub async fn run(
     }
     if let Err(error) = event_listener.stop() {
         tracing::error!(%error, "event listener stop failed");
+    }
+    if let Some(admission) = &shared_admission {
+        admission.cancel_queued();
+        while let Some(terminal) = admission.take_terminal() {
+            tracing::debug!(command_id = terminal.id.get(), ?terminal.outcome, "shutdown command terminal");
+        }
     }
     // The engine, within a while: a handler stuck holding it left a process with no keyboard
     // and no speech that held the desktop's lock, until a new start ended it (performance

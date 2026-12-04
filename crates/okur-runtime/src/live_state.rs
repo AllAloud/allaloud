@@ -44,6 +44,10 @@ pub struct LiveLease {
 #[derive(Default)]
 pub(crate) struct LiveState {
     pub(crate) generation: u64,
+    // Monotonic revocation watermark for the nonblocking W1 callback.
+    // Only C1 lifecycle writers can advance it; this is not a second
+    // authority registry. New snapshots still require a locked C1 lease.
+    pub(crate) command_generation: Arc<AtomicU64>,
     pub(crate) session: Option<SessionId>,
     active: Vec<LiveContext>,
     // No provider identity is reused once retired. Bounded session registry.
@@ -144,11 +148,16 @@ impl LiveState {
         })
     }
     fn advance(&mut self) -> Result<(), ErrorCode> {
-        self.generation = self
+        let next = self
             .generation
             .checked_add(1)
             .filter(|next| *next != u64::MAX)
             .ok_or(ErrorCode::Fault)?;
+        // Revoke the old ticket BEFORE mutating the authoritative context.
+        // A reader can only validate the new ticket after the lifecycle
+        // writer releases its lock.
+        self.command_generation.store(next, Ordering::Release);
+        self.generation = next;
         Ok(())
     }
     /// Called only under the lifecycle write lock. The independently resolved
@@ -320,18 +329,20 @@ impl LiveState {
         Ok(())
     }
     pub(crate) fn retire(&mut self, provider: ProviderInstanceId) -> Result<bool, ErrorCode> {
-        let Some((_, retired)) = self.known.iter_mut().find(|(id, _)| *id == provider) else {
+        let Some(index) = self
+            .known
+            .iter()
+            .position(|(id, retired)| *id == provider && !*retired)
+        else {
             return Err(ErrorCode::Stale);
         };
-        if *retired {
-            return Err(ErrorCode::Stale);
-        }
+        self.advance()?;
+        let (_, retired) = self.known.get_mut(index).ok_or(ErrorCode::Fault)?;
         *retired = true;
         self.active
             .retain(|context| context.resolved.scope.provider != Some(provider));
         self.sources
             .retain(|source| source.source.provider != Some(provider));
-        self.advance()?;
         let empty = self.active.is_empty();
         if empty {
             self.expires_at = None;

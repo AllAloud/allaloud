@@ -12,6 +12,24 @@ pub trait KeyboardHook: Send + Sync {
     /// Starts intercepting keyboard events, invoking the given callback for each event.
     fn start(&mut self, callback: HookCallback) -> Result<(), RuntimeError>;
 
+    /// Explicit migration opt-in; legacy hooks do not implicitly gain C1
+    /// authority. The initial shared host path is fixture-only until typed
+    /// action and output routing is qualified.
+    fn supports_shared_admission(&self) -> bool {
+        false
+    }
+
+    /// Transfer the exclusive physical ledger to the native callback owner.
+    /// The adapter must not call the legacy callback in this mode.
+    fn start_shared(
+        &mut self,
+        _owner: crate::command_admission::InputOwner,
+    ) -> Result<(), RuntimeError> {
+        Err(RuntimeError::Hook(
+            "Shared command admission unsupported".into(),
+        ))
+    }
+
     /// Stops intercepting keyboard events and removes OS hooks.
     fn stop(&mut self) -> Result<(), RuntimeError>;
 

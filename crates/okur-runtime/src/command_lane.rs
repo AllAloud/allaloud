@@ -1,0 +1,301 @@
+//! Fixed command lifecycle storage, separate from accessibility ingress.
+//! The admission owner must serialize this state with physical ownership publication.
+//! No native input text or native handles belong in a command payload.
+
+use std::mem::size_of;
+
+pub const MAX_COMMANDS: usize = 64;
+pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct CommandId(u64);
+
+impl CommandId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalOutcome {
+    Completed,
+    CancelledBeforeExecution,
+    CancelledStale,
+    CancelledStop,
+    Failed,
+    Unsupported,
+    OutcomeUnknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaneError {
+    Full,
+    Oversized,
+    Exhausted,
+    InvalidTransition,
+    AlreadyRegistered,
+}
+
+#[derive(Clone, Copy)]
+enum Slot<T: Copy> {
+    Vacant,
+    Reserved(CommandId),
+    Ready(CommandId, T),
+    Running(CommandId, T),
+    Terminal(CommandId, T, TerminalOutcome),
+}
+
+/// A fixed allocation whose entire inline storage is charged at construction.
+/// T is restricted to copyable structural values; callers must not use it to
+/// retain external allocations. The actual production payload is separately
+/// checked at its definition. Terminal slots remain occupied until consumed.
+pub struct CommandLane<T: Copy> {
+    slots: [Slot<T>; MAX_COMMANDS],
+    next: u64,
+}
+
+impl<T: Copy> CommandLane<T> {
+    pub fn new() -> Result<Self, LaneError> {
+        if size_of::<Self>() > MAX_COMMAND_BYTES {
+            return Err(LaneError::Oversized);
+        }
+        Ok(Self {
+            slots: [Slot::Vacant; MAX_COMMANDS],
+            next: 1,
+        })
+    }
+
+    pub fn occupied(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|s| !matches!(s, Slot::Vacant))
+            .count()
+    }
+
+    pub fn charged_bytes(&self) -> usize {
+        size_of::<Self>()
+    }
+
+    /// Invisible reservation; dropping it releases the slot. No identifier
+    /// reuse, even for an aborted offer. The borrow prevents another lane
+    /// operation before publication or rollback.
+    pub fn reserve(&mut self) -> Result<Reservation<'_, T>, LaneError> {
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|s| matches!(s, Slot::Vacant))
+            .ok_or(LaneError::Full)?;
+        let id = CommandId(self.next);
+        self.next = self.next.checked_add(1).ok_or(LaneError::Exhausted)?;
+        *slot = Slot::Reserved(id);
+        Ok(Reservation {
+            slot,
+            id,
+            committed: false,
+        })
+    }
+
+    /// The single reducer takes committed entries in commitment order.
+    /// Running entries remain charged; they cannot be taken a second time.
+    pub fn take_next(&mut self) -> Option<(CommandId, T)> {
+        let slot = self
+            .slots
+            .iter_mut()
+            .filter_map(|s| match *s {
+                Slot::Ready(id, _) => Some((id, s)),
+                _ => None,
+            })
+            .min_by_key(|(id, _)| *id)?
+            .1;
+        if let Slot::Ready(id, payload) = *slot {
+            *slot = Slot::Running(id, payload);
+            Some((id, payload))
+        } else {
+            None
+        }
+    }
+
+    /// Cancel only work which has not entered the reducer. In-flight work
+    /// retains accounting and must be resolved by its execution/native owner.
+    pub fn cancel_ready(&mut self, mut reason: impl FnMut(&T) -> Option<TerminalOutcome>) -> usize {
+        let mut cancelled = 0;
+        for slot in &mut self.slots {
+            if let Slot::Ready(id, payload) = *slot {
+                if let Some(
+                    outcome @ (TerminalOutcome::CancelledBeforeExecution
+                    | TerminalOutcome::CancelledStale
+                    | TerminalOutcome::CancelledStop),
+                ) = reason(&payload)
+                {
+                    *slot = Slot::Terminal(id, payload, outcome);
+                    cancelled += 1;
+                }
+            }
+        }
+        cancelled
+    }
+
+    /// The executor is responsible for selecting the honest terminal outcome,
+    /// including unknown effects after a dispatched native action.
+    pub fn finish(&mut self, id: CommandId, outcome: TerminalOutcome) -> Result<(), LaneError> {
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|s| matches!(s, Slot::Running(found, _) if *found == id))
+            .ok_or(LaneError::InvalidTransition)?;
+        if let Slot::Running(_, payload) = *slot {
+            *slot = Slot::Terminal(id, payload, outcome);
+            Ok(())
+        } else {
+            Err(LaneError::InvalidTransition)
+        }
+    }
+
+    pub fn take_terminal(&mut self, id: CommandId) -> Option<(T, TerminalOutcome)> {
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|s| matches!(s, Slot::Terminal(found, _, _) if *found == id))?;
+        if let Slot::Terminal(_, payload, outcome) = *slot {
+            *slot = Slot::Vacant;
+            Some((payload, outcome))
+        } else {
+            None
+        }
+    }
+
+    /// A coordinator may drain all terminal records, including ones canceled
+    /// before reducer entry, without maintaining a second unbounded ID list.
+    pub fn next_terminal(&mut self) -> Option<(CommandId, T, TerminalOutcome)> {
+        let id = self
+            .slots
+            .iter()
+            .filter_map(|s| match *s {
+                Slot::Terminal(id, _, _) => Some(id),
+                _ => None,
+            })
+            .min()?;
+        let (payload, outcome) = self.take_terminal(id)?;
+        Some((id, payload, outcome))
+    }
+}
+
+pub struct Reservation<'a, T: Copy> {
+    slot: &'a mut Slot<T>,
+    id: CommandId,
+    committed: bool,
+}
+
+impl<T: Copy> Reservation<'_, T> {
+    #[cfg(test)]
+    pub fn id(&self) -> CommandId {
+        self.id
+    }
+
+    /// The admission owner calls this only after authority and pairing have
+    /// been validated. Publication itself is infallible.
+    pub fn commit(mut self, payload: T) -> CommandId {
+        *self.slot = Slot::Ready(self.id, payload);
+        self.committed = true;
+        self.id
+    }
+}
+
+impl<T: Copy> Drop for Reservation<'_, T> {
+    fn drop(&mut self) {
+        if !self.committed && matches!(*self.slot, Slot::Reserved(id) if id == self.id) {
+            *self.slot = Slot::Vacant;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aborted_reservation_is_not_executable_and_id_is_not_reused() {
+        let mut lane = CommandLane::<u64>::new().unwrap();
+        let aborted = lane.reserve().unwrap().id();
+        assert_eq!(lane.occupied(), 0);
+        assert_eq!(lane.take_next(), None);
+        let committed = lane.reserve().unwrap().commit(7);
+        assert!(committed > aborted);
+        assert_eq!(lane.take_next(), Some((committed, 7)));
+        assert_eq!(lane.take_next(), None);
+        lane.finish(committed, TerminalOutcome::Completed).unwrap();
+        assert!(lane.finish(committed, TerminalOutcome::Failed).is_err());
+        assert_eq!(
+            lane.take_terminal(committed),
+            Some((7, TerminalOutcome::Completed))
+        );
+        assert_eq!(lane.take_terminal(committed), None);
+        assert_eq!(lane.occupied(), 0);
+    }
+
+    #[test]
+    fn saturation_includes_running_and_terminal_entries() {
+        let mut lane = CommandLane::<u64>::new().unwrap();
+        for n in 0..MAX_COMMANDS {
+            lane.reserve().unwrap().commit(n as u64);
+        }
+        assert!(matches!(lane.reserve(), Err(LaneError::Full)));
+        let (first, _) = lane.take_next().unwrap();
+        assert!(matches!(lane.reserve(), Err(LaneError::Full)));
+        lane.finish(first, TerminalOutcome::Completed).unwrap();
+        assert!(matches!(lane.reserve(), Err(LaneError::Full)));
+        assert_eq!(
+            lane.cancel_ready(|_| Some(TerminalOutcome::CancelledStop)),
+            MAX_COMMANDS - 1
+        );
+        assert_eq!(lane.take_next(), None);
+        let mut drained = 0;
+        while lane.next_terminal().is_some() {
+            drained += 1;
+        }
+        assert_eq!(drained, MAX_COMMANDS);
+        assert_eq!(lane.occupied(), 0);
+    }
+
+    #[test]
+    fn oversized_inline_payload_is_rejected() {
+        assert!(matches!(
+            CommandLane::<[u8; 1024]>::new(),
+            Err(LaneError::Oversized)
+        ));
+    }
+
+    #[test]
+    fn bounded_mixed_stress_preserves_exact_terminal_inventory() {
+        let mut lane = CommandLane::<u64>::new().unwrap();
+        let mut committed = 0;
+        let mut terminal = 0;
+        for n in 0..100_000 {
+            if let Ok(reservation) = lane.reserve() {
+                if n % 11 != 0 {
+                    reservation.commit(n);
+                    committed += 1;
+                }
+            }
+            if n % 3 == 0 {
+                lane.cancel_ready(|value| {
+                    (*value % 5 == 0).then_some(TerminalOutcome::CancelledStale)
+                });
+            }
+            if let Some((id, _)) = lane.take_next() {
+                lane.finish(id, TerminalOutcome::Completed).unwrap();
+            }
+            if n % 7 != 0 && lane.next_terminal().is_some() {
+                terminal += 1;
+            }
+            assert!(lane.occupied() <= MAX_COMMANDS);
+            assert!(lane.charged_bytes() <= MAX_COMMAND_BYTES);
+        }
+        lane.cancel_ready(|_| Some(TerminalOutcome::CancelledStop));
+        while lane.next_terminal().is_some() {
+            terminal += 1;
+        }
+        assert_eq!(committed, terminal);
+        assert_eq!(lane.occupied(), 0);
+    }
+}

@@ -1,5 +1,6 @@
 //! Bounded shared request ledger. Native calls remain synchronous on the
 //! registered native owner thread; the ledger never holds a lock across them.
+use crate::command_admission::CommandOrigin;
 pub use crate::event_budget::MeasuredQueryFacts;
 use crate::events::{EventSink, LiveContext, LiveEnvelope};
 use okur_core::semantic_contract::*;
@@ -73,6 +74,7 @@ struct Entry {
     meta: RequestMeta,
     operation: NativeOperation,
     generation: u64,
+    origin: Option<CommandOrigin>,
     running: bool,
     terminal: Option<RequestTerminal>,
     consumed: bool,
@@ -154,7 +156,12 @@ impl RequestRegistry {
             for lane in &mut ledger.providers {
                 for entry in &mut lane.entries {
                     if entry.terminal.is_none() {
-                        let reason = if generation != Some(entry.generation) {
+                        let reason = if generation != Some(entry.generation)
+                            || entry
+                                .origin
+                                .as_ref()
+                                .is_some_and(|origin| !origin.current())
+                        {
                             Some(ErrorCode::Stale)
                         } else if !now.before(entry.meta.deadline) {
                             Some(ErrorCode::Deadline)
@@ -267,6 +274,28 @@ impl NativeBroker {
         meta: RequestMeta,
         operation: NativeOperation,
     ) -> Result<(), ErrorCode> {
+        self.submit_inner(expected_generation, meta, operation, None)
+    }
+
+    pub(crate) fn submit_command(
+        &self,
+        origin: CommandOrigin,
+        meta: RequestMeta,
+        operation: NativeOperation,
+    ) -> Result<(), ErrorCode> {
+        if origin.scope() != meta.scope || !origin.current() {
+            return Err(ErrorCode::Stale);
+        }
+        self.submit_inner(origin.generation(), meta, operation, Some(origin))
+    }
+
+    fn submit_inner(
+        &self,
+        expected_generation: u64,
+        meta: RequestMeta,
+        operation: NativeOperation,
+        origin: Option<CommandOrigin>,
+    ) -> Result<(), ErrorCode> {
         self.reconcile();
         let provider = meta.scope.provider.ok_or(ErrorCode::Stale)?;
         let lease = self
@@ -331,16 +360,21 @@ impl NativeBroker {
         }
         self.sink
             .fence_query_result(lease.generation, lease.context, |_| {
+                if origin.as_ref().is_some_and(|origin| !origin.current()) {
+                    return Err(ErrorCode::Stale);
+                }
                 lane.last_id = meta.id.get();
                 lane.entries.push(Entry {
                     meta,
                     operation,
                     generation: lease.generation,
+                    origin,
                     running: false,
                     terminal: None,
                     consumed: false,
                 });
-            })
+                Ok(())
+            })?
     }
     pub fn cancel(&self, provider: ProviderInstanceId, id: RequestId) -> Result<(), ErrorCode> {
         let mut ledger = self
@@ -488,6 +522,10 @@ impl NativeOwner {
         }
         let result = if current != lease.context
             || entry.generation != lease.generation
+            || entry
+                .origin
+                .as_ref()
+                .is_some_and(|origin| !origin.current())
             || !self.broker.sink.live_is_current(Some(lease.generation))
         {
             Err(ErrorCode::Stale)
@@ -506,6 +544,7 @@ impl NativeOwner {
                 owner: self,
                 id,
                 generation: entry.generation,
+                origin: entry.origin.clone(),
             },
             entry.meta.clone(),
         ))
@@ -525,6 +564,9 @@ impl NativeOwner {
             .broker
             .sink
             .fence_dispatch(flight.generation, current, || {
+                if !flight.command_current() {
+                    return Err(ErrorCode::Stale);
+                }
                 meta.begin_dispatch(&current.resolved, self.broker.now(), capability)
             }) {
             Ok(permit) => permit,
@@ -566,6 +608,9 @@ impl NativeOwner {
             .broker
             .sink
             .fence_dispatch(flight.generation, current, || {
+                if !flight.command_current() {
+                    return Err(ErrorCode::Stale);
+                }
                 meta.begin_action(
                     &current.resolved,
                     self.broker.now(),
@@ -608,8 +653,13 @@ struct Running<'a> {
     owner: &'a NativeOwner,
     id: RequestId,
     generation: u64,
+    origin: Option<CommandOrigin>,
 }
 impl Running<'_> {
+    fn command_current(&self) -> bool {
+        self.origin.as_ref().is_none_or(CommandOrigin::current)
+    }
+
     fn finish_query<T>(
         &self,
         before: LiveContext,
@@ -630,6 +680,9 @@ impl Running<'_> {
         if overdue {
             cancel_entry(entry, ErrorCode::Deadline);
         }
+        if !self.command_current() {
+            cancel_entry(entry, ErrorCode::Stale);
+        }
         // Terminal cancellation wins. No stale or cancelled facts escape.
         let result = if entry.terminal.is_some() {
             Err(ErrorCode::Stale)
@@ -642,6 +695,10 @@ impl Running<'_> {
                         overdue = true;
                         cancel_entry(entry, ErrorCode::Deadline);
                         return Err(ErrorCode::Deadline);
+                    }
+                    if !self.command_current() {
+                        cancel_entry(entry, ErrorCode::Stale);
+                        return Err(ErrorCode::Stale);
                     }
                     let result = permit.complete_query(resolved, now, usage, result);
                     entry.terminal = Some(match &result {
@@ -697,6 +754,9 @@ impl Running<'_> {
         if overdue {
             cancel_entry(entry, ErrorCode::Deadline);
         }
+        if !self.command_current() {
+            cancel_entry(entry, ErrorCode::Stale);
+        }
         // Even cancelled native effects may have changed actual state. Retire
         // the old revision when the independently resolved snapshot permits it,
         // but never replace a terminal cancellation with reported success.
@@ -710,6 +770,13 @@ impl Running<'_> {
                 if !now.before(entry.meta.deadline) {
                     overdue = true;
                     cancel_entry(entry, ErrorCode::Deadline);
+                }
+                if self
+                    .origin
+                    .as_ref()
+                    .is_some_and(|origin| !origin.activation_current())
+                {
+                    cancel_entry(entry, ErrorCode::Stale);
                 }
                 let outcome = dispatch.finish(resolved, now, evidence);
                 let terminal = match outcome {

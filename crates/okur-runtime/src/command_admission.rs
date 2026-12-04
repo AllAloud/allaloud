@@ -1,0 +1,1721 @@
+//! Shared command admission, not an OS suppression acknowledgement.
+//! Native owners supply independently observed input authority and keep one
+//! InputOwner per stream. No provider query or engine call runs in offer().
+
+use crate::command_lane::CommandLane;
+pub use crate::command_lane::{
+    CommandId, LaneError, TerminalOutcome, MAX_COMMANDS, MAX_COMMAND_BYTES,
+};
+use crate::command_profile::{repeatable, BindingContext, CommandProfile};
+use crate::events::{LiveLease, ProviderHealth};
+use crate::native_requests::{NativeOperation, RequestTerminal};
+use crate::EventSink;
+use okur_core::command::Command;
+use okur_core::input::{Key, KeyEvent};
+use okur_core::semantic_contract::{
+    CancellationToken, ErrorCode, Fact, Permission, ProviderInstanceId, RequestId, RequestMeta,
+    Scope, Sensitivity,
+};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+
+const ARMED: u64 = 1;
+const INVALID: u64 = 2;
+const STOPPED: u64 = 4;
+const GENERATION_STEP: u64 = 8;
+const MAX_PAIRS: usize = 256;
+
+/// A native owner must advance this witness on input-context, permission,
+/// secure-input, composition and layout transitions before offering keys.
+/// Cached document focus alone is not independent input authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeWitness {
+    pub input_epoch: u64,
+    pub layout_revision: u64,
+    pub scope: Scope,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReaderMode {
+    BrowseDocument,
+    NativeFocus,
+    Menu,
+    Dialog,
+    Terminal,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Composition {
+    Idle,
+    Active,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputAvailability {
+    Usable,
+    /// Deliberate mute is not a runtime fault. Without another usable
+    /// selected modality ordinary command ownership must remain unavailable.
+    MutedWithoutAlternative,
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Eligibility {
+    /// Monotonic time of independent native observation, not cached focus.
+    pub observed_at: Instant,
+    pub lease: LiveLease,
+    pub native: NativeWitness,
+    pub document_epoch: u64,
+    pub mode: ReaderMode,
+    pub composition: Composition,
+    pub output: OutputAvailability,
+    pub expires_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Preparation {
+    token: u64,
+    started_at: Instant,
+    pub profile_revision: u64,
+    pub binding_revision: u64,
+}
+
+impl Preparation {
+    pub fn generation(self) -> u64 {
+        self.token / GENERATION_STEP
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EligibilitySnapshot {
+    pub eligibility: Eligibility,
+    pub preparation: Preparation,
+}
+
+impl EligibilitySnapshot {
+    fn armed_token(self) -> u64 {
+        self.preparation.token | ARMED
+    }
+
+    fn locally_valid(self) -> bool {
+        let e = self.eligibility;
+        let scope = e.lease.context.resolved.scope;
+        e.observed_at >= self.preparation.started_at
+            && e.observed_at <= Instant::now()
+            && e.expires_at > e.observed_at
+            && e.lease.generation != 0
+            && e.native.input_epoch != 0
+            && e.native.layout_revision != 0
+            && e.native.scope == scope
+            && scope.window.is_some()
+            && scope.focus.is_some()
+            && e.lease.context.permission == Permission::Granted
+            && e.lease.context.sensitivity == Sensitivity::Ordinary
+            && e.lease.context.health == ProviderHealth::Healthy
+            && e.composition == Composition::Idle
+            && e.output == OutputAvailability::Usable
+            && e.mode != ReaderMode::Unknown
+    }
+
+    fn allows_browse(self) -> bool {
+        self.eligibility.mode == ReaderMode::BrowseDocument
+            && self.eligibility.lease.context.editable == Fact::Known(false)
+            && self.eligibility.native.scope.document.is_some()
+    }
+
+    fn same_context(self, other: Self) -> bool {
+        let a = self.eligibility;
+        let b = other.eligibility;
+        self.preparation == other.preparation
+            && a.lease.generation == b.lease.generation
+            && a.lease.context == b.lease.context
+            && a.native == b.native
+            && a.document_epoch == b.document_epoch
+            && a.mode == b.mode
+            && a.composition == b.composition
+            && a.output == b.output
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActivationState {
+    Inactive,
+    Preparing,
+    Armed,
+    Disarmed,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActivationError {
+    Busy,
+    Stale,
+    InvalidContext,
+    InvalidRevision,
+    Stopped,
+    Exhausted,
+    OwnerAlreadyClaimed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeySide {
+    Unspecified,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhysicalKey {
+    pub device: Option<u64>,
+    pub code: u32,
+    pub side: KeySide,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeAuthority {
+    Current(NativeWitness),
+    Uncertain,
+    /// The hook/tap cannot guarantee suppression or paired delivery.
+    SuppressionLost,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputOrigin {
+    Physical,
+    Injected,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SystemGesture {
+    Eligible,
+    Reserved,
+    Unknown,
+}
+
+/// Logical text is transient; no KeyEvent is retained in the command lane or
+/// exported as diagnostics. Physical identity is kept only for held pairs.
+pub struct NativeInput {
+    pub physical: PhysicalKey,
+    pub logical: KeyEvent,
+    pub authority: NativeAuthority,
+    pub origin: InputOrigin,
+    pub system: SystemGesture,
+    pub composition: Composition,
+    /// Native owner has classified a context-changing pass-through gesture
+    /// (e.g. switching to an editor) independently of delayed AX/UIA events.
+    pub context_transition: bool,
+    /// Native adapter supports safe standalone/toggle semantics for this
+    /// reader modifier. Without that support the modifier is not owned.
+    pub modifier_local: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PairId(u64);
+impl PairId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PassReason {
+    Unbound,
+    NotArmed,
+    Stale,
+    Busy,
+    Full,
+    NativeOwned,
+    Uncertain,
+    PairingLost,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputDecision {
+    Pass(PassReason),
+    ConsumeLocal(PairId),
+    ConsumeCommand { command: CommandId, pair: PairId },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CommandIntent {
+    pub command: &'static Command,
+    pub snapshot: EligibilitySnapshot,
+    pub pair: PairId,
+    pub accepted_at: Instant,
+    pub repeat: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TerminalRecord {
+    pub id: CommandId,
+    pub intent: CommandIntent,
+    pub outcome: TerminalOutcome,
+}
+
+struct State {
+    lane: CommandLane<CommandIntent>,
+    profile: CommandProfile,
+    snapshot: Option<EligibilitySnapshot>,
+    last_input_epoch: u64,
+}
+
+struct Inner {
+    sink: EventSink,
+    state: Mutex<State>,
+    activation: AtomicU64,
+    owner_claimed: AtomicBool,
+    pairing_uncertain: AtomicBool,
+    // The first host executor is explicitly restricted to isolated fixtures.
+    fixture_only: bool,
+    fixture_ready_generation: AtomicU64,
+}
+
+/// Shared handle. Preparation, profile updates and terminal drains are
+/// control/reducer operations, never native keyboard callback operations.
+#[derive(Clone)]
+pub struct CommandAdmission(Arc<Inner>);
+
+#[derive(Clone)]
+pub(crate) struct WeakCommandAdmission(std::sync::Weak<Inner>);
+impl WeakCommandAdmission {
+    pub(crate) fn upgrade(&self) -> Option<CommandAdmission> {
+        self.0.upgrade().map(CommandAdmission)
+    }
+}
+
+/// Original committed command authority carried by C1 requests, never
+/// refreshed from a later focus. Weak ownership prevents a session cycle.
+#[derive(Clone)]
+pub(crate) struct CommandOrigin {
+    admission: WeakCommandAdmission,
+    snapshot: EligibilitySnapshot,
+}
+impl CommandOrigin {
+    pub(crate) fn current(&self) -> bool {
+        self.admission.upgrade().is_some_and(|admission| {
+            admission.authority(self.snapshot, self.snapshot.armed_token())
+        })
+    }
+    /// Used only after C1's independently verified action post-state has
+    /// been published: that very action may advance the C1 generation.
+    pub(crate) fn activation_current(&self) -> bool {
+        self.admission.upgrade().is_some_and(|admission| {
+            let e = self.snapshot.eligibility;
+            let now = Instant::now();
+            admission.0.activation.load(Ordering::Acquire) == self.snapshot.armed_token()
+                && !admission.0.sink.is_closed()
+                && now < e.expires_at
+                && now < e.lease.expires_at
+        })
+    }
+    pub(crate) fn generation(&self) -> u64 {
+        self.snapshot.eligibility.lease.generation
+    }
+    pub(crate) fn scope(&self) -> Scope {
+        self.snapshot.eligibility.native.scope
+    }
+}
+
+impl CommandAdmission {
+    pub fn new(sink: EventSink, profile: CommandProfile) -> Result<Self, LaneError> {
+        Self::new_with_policy(sink, profile, false)
+    }
+
+    pub(crate) fn new_fixture(sink: EventSink, profile: CommandProfile) -> Result<Self, LaneError> {
+        Self::new_with_policy(sink, profile, true)
+    }
+
+    fn new_with_policy(
+        sink: EventSink,
+        profile: CommandProfile,
+        fixture_only: bool,
+    ) -> Result<Self, LaneError> {
+        let admission = Self(Arc::new(Inner {
+            sink: sink.clone(),
+            state: Mutex::new(State {
+                lane: CommandLane::new()?,
+                profile,
+                snapshot: None,
+                last_input_epoch: 0,
+            }),
+            activation: AtomicU64::new(0),
+            owner_claimed: AtomicBool::new(false),
+            pairing_uncertain: AtomicBool::new(false),
+            fixture_only,
+            fixture_ready_generation: AtomicU64::new(0),
+        }));
+        if !sink.register_command_admission(WeakCommandAdmission(Arc::downgrade(&admission.0))) {
+            return Err(LaneError::AlreadyRegistered);
+        }
+        Ok(admission)
+    }
+
+    pub(crate) fn fixture_ready(&self, generation: u64) {
+        self.0
+            .fixture_ready_generation
+            .store(generation, Ordering::Release);
+    }
+
+    pub fn activation_state(&self) -> ActivationState {
+        let state = self.0.activation.load(Ordering::Acquire);
+        if state & STOPPED != 0 {
+            ActivationState::Stopped
+        } else if self.0.sink.is_closed() || state & INVALID != 0 {
+            ActivationState::Disarmed
+        } else if state & ARMED != 0 {
+            ActivationState::Armed
+        } else if state == 0 {
+            ActivationState::Inactive
+        } else {
+            ActivationState::Preparing
+        }
+    }
+
+    /// Independent of every lock, queue, provider and synthesizer. Existing
+    /// native-owned pairs remain the input owner's responsibility.
+    pub fn disarm(&self) {
+        self.0.activation.fetch_or(INVALID, Ordering::AcqRel);
+    }
+
+    /// Irreversible for this session. The native adapter's independent
+    /// external stop/physical restoration path is still required.
+    pub fn emergency_stop(&self) {
+        self.0
+            .activation
+            .fetch_or(INVALID | STOPPED, Ordering::AcqRel);
+    }
+
+    pub fn pairing_uncertain(&self) -> bool {
+        self.0.pairing_uncertain.load(Ordering::Acquire)
+    }
+
+    fn pairing_lost(&self) {
+        self.0.pairing_uncertain.store(true, Ordering::Release);
+        self.emergency_stop();
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(|poison| {
+            self.emergency_stop();
+            poison.into_inner()
+        })
+    }
+
+    /// Start preparation BEFORE independently resolving new native context.
+    /// A disarm arriving during preparation invalidates this exact token.
+    pub fn begin_prepare(&self) -> Result<Preparation, ActivationError> {
+        let mut state = self.lock_state();
+        let old = self.0.activation.load(Ordering::Acquire);
+        if old & STOPPED != 0 || self.0.sink.is_closed() || self.pairing_uncertain() {
+            return Err(ActivationError::Stopped);
+        }
+        let token = (old & !(GENERATION_STEP - 1))
+            .checked_add(GENERATION_STEP)
+            .ok_or(ActivationError::Exhausted)?;
+        self.0
+            .activation
+            .compare_exchange(old, token, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ActivationError::Stale)?;
+        state.snapshot = None;
+        Ok(Preparation {
+            token,
+            started_at: Instant::now(),
+            profile_revision: state.profile.revision(),
+            binding_revision: state.profile.binding_revision(),
+        })
+    }
+
+    /// Rejected replacement leaves the previous profile intact. A valid
+    /// replacement invalidates old eligibility before publishing new bindings.
+    pub fn replace_profile(&self, profile: CommandProfile) -> Result<(), ActivationError> {
+        let mut state = self.lock_state();
+        if profile.revision() <= state.profile.revision()
+            || profile.binding_revision() <= state.profile.binding_revision()
+        {
+            return Err(ActivationError::InvalidRevision);
+        }
+        if self.0.activation.load(Ordering::Acquire) & STOPPED != 0 {
+            return Err(ActivationError::Stopped);
+        }
+        self.disarm();
+        state.snapshot = None;
+        state.profile = profile;
+        Ok(())
+    }
+
+    /// Publish immutable eligibility from a native owner, outside the callback.
+    /// No expired or invalidated activation can be resurrected by renewal.
+    pub fn publish(
+        &self,
+        preparation: Preparation,
+        eligibility: Eligibility,
+    ) -> Result<(), ActivationError> {
+        let mut state = self.lock_state();
+        let snapshot = EligibilitySnapshot {
+            eligibility,
+            preparation,
+        };
+        if state.profile.revision() != preparation.profile_revision
+            || state.profile.binding_revision() != preparation.binding_revision
+        {
+            return Err(ActivationError::Stale);
+        }
+        let armed = snapshot.armed_token();
+        let current = self.0.activation.load(Ordering::Acquire);
+        if current != armed && current != preparation.token {
+            return Err(ActivationError::Stale);
+        }
+        if !snapshot.locally_valid() {
+            self.disarm();
+            return Err(ActivationError::InvalidContext);
+        }
+        if current == armed {
+            let Some(previous) = state.snapshot else {
+                return Err(ActivationError::Stale);
+            };
+            if !previous.same_context(snapshot)
+                || eligibility.observed_at <= previous.eligibility.observed_at
+                || !self.authority(previous, armed)
+            {
+                self.disarm();
+                return Err(ActivationError::Stale);
+            }
+        } else if eligibility.native.input_epoch <= state.last_input_epoch {
+            return Err(ActivationError::Stale);
+        }
+        if !self
+            .0
+            .sink
+            .validate_command_snapshot(snapshot.eligibility.lease)
+            || !self.authority(snapshot, current)
+        {
+            return Err(ActivationError::Stale);
+        }
+        if current != armed {
+            self.0
+                .activation
+                .compare_exchange(current, armed, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| ActivationError::Stale)?;
+        }
+        state.last_input_epoch = eligibility.native.input_epoch;
+        state.snapshot = Some(snapshot);
+        Ok(())
+    }
+
+    fn authority(&self, snapshot: EligibilitySnapshot, expected: u64) -> bool {
+        let e = snapshot.eligibility;
+        self.0.sink.command_commit_authority(
+            e.lease,
+            e.document_epoch,
+            &self.0.activation,
+            expected,
+            e.expires_at,
+        )
+    }
+
+    pub fn claim_input_owner(&self) -> Result<InputOwner, ActivationError> {
+        if self.0.owner_claimed.swap(true, Ordering::AcqRel) {
+            return Err(ActivationError::OwnerAlreadyClaimed);
+        }
+        Ok(InputOwner {
+            admission: self.clone(),
+            pairs: [None; MAX_PAIRS],
+            next_pair: 1,
+            #[cfg(test)]
+            commit_probe: None,
+        })
+    }
+
+    fn stale_outcome(&self, snapshot: EligibilitySnapshot) -> Option<TerminalOutcome> {
+        if self.0.activation.load(Ordering::Acquire) & STOPPED != 0 {
+            Some(TerminalOutcome::CancelledStop)
+        } else if !self.authority(snapshot, snapshot.armed_token()) {
+            Some(TerminalOutcome::CancelledStale)
+        } else {
+            None
+        }
+    }
+
+    /// One reducer owns this entry point. Queued stale work is terminalized,
+    /// not executed. Revalidate again at semantic entry and native dispatch.
+    pub fn take_next(&self) -> Option<CommandWork> {
+        let mut state = self.lock_state();
+        state
+            .lane
+            .cancel_ready(|intent| self.stale_outcome(intent.snapshot));
+        let (id, intent) = state.lane.take_next()?;
+        Some(CommandWork {
+            admission: self.clone(),
+            id,
+            intent,
+            finished: false,
+            dispatched: false,
+            native: None,
+        })
+    }
+
+    pub fn cancel_queued(&self) -> usize {
+        let mut state = self.lock_state();
+        state
+            .lane
+            .cancel_ready(|intent| self.stale_outcome(intent.snapshot))
+    }
+
+    pub fn take_terminal(&self) -> Option<TerminalRecord> {
+        let (id, intent, outcome) = self.lock_state().lane.next_terminal()?;
+        Some(TerminalRecord {
+            id,
+            intent,
+            outcome,
+        })
+    }
+
+    pub fn occupied(&self) -> usize {
+        self.lock_state().lane.occupied()
+    }
+    pub fn charged_bytes(&self) -> usize {
+        self.lock_state().lane.charged_bytes()
+    }
+}
+
+/// Owns a running reservation until the actual executor/native coordinator
+/// reports a terminal. Dropping an unfinished work token cannot leak capacity.
+pub struct CommandWork {
+    admission: CommandAdmission,
+    id: CommandId,
+    intent: CommandIntent,
+    finished: bool,
+    dispatched: bool,
+    native: Option<NativeLink>,
+}
+
+struct NativeLink {
+    provider: ProviderInstanceId,
+    id: RequestId,
+    cancellation: CancellationToken,
+}
+
+impl CommandWork {
+    pub fn id(&self) -> CommandId {
+        self.id
+    }
+    pub fn intent(&self) -> CommandIntent {
+        self.intent
+    }
+
+    pub fn stale_outcome(&self) -> Option<TerminalOutcome> {
+        self.admission.stale_outcome(self.intent.snapshot)
+    }
+
+    /// Submit one structural request through the existing C1 ledger. The
+    /// actual operation must be delivered on the registered native owner.
+    /// No native effect is inferred from submission. The work stays charged
+    /// until its broker terminal is consumed. Never retry an uncertain action.
+    pub fn submit_native(
+        &mut self,
+        meta: RequestMeta,
+        operation: NativeOperation,
+    ) -> Result<(), ErrorCode> {
+        if self.native.is_some() || self.dispatched || self.stale_outcome().is_some() {
+            return Err(ErrorCode::Stale);
+        }
+        let origin = CommandOrigin {
+            admission: WeakCommandAdmission(Arc::downgrade(&self.admission.0)),
+            snapshot: self.intent.snapshot,
+        };
+        let provider = meta.scope.provider.ok_or(ErrorCode::Stale)?;
+        let link = NativeLink {
+            provider,
+            id: meta.id,
+            cancellation: meta.cancellation.clone(),
+        };
+        self.admission
+            .0
+            .sink
+            .native_broker()
+            .submit_command(origin, meta, operation)?;
+        self.native = Some(link);
+        Ok(())
+    }
+
+    /// Returns the independently produced C1 terminal once. The command
+    /// terminal is published at the same drain, and cannot be overwritten.
+    /// The caller retains responsibility for delivering any current query facts.
+    pub fn poll_native(&mut self) -> Result<Option<RequestTerminal>, ErrorCode> {
+        let link = self.native.as_ref().ok_or(ErrorCode::Stale)?;
+        let Some(terminal) = self
+            .admission
+            .0
+            .sink
+            .native_broker()
+            .take_terminal(link.provider, link.id)?
+        else {
+            return Ok(None);
+        };
+        let outcome = match terminal {
+            RequestTerminal::QueryComplete
+            | RequestTerminal::QueryPartial
+            | RequestTerminal::ActionObserved(_) => TerminalOutcome::Completed,
+            RequestTerminal::CancelledBeforeDispatch => self
+                .stale_outcome()
+                .unwrap_or(TerminalOutcome::CancelledBeforeExecution),
+            RequestTerminal::Rejected(ErrorCode::Stale) => self
+                .stale_outcome()
+                .unwrap_or(TerminalOutcome::CancelledStale),
+            RequestTerminal::Rejected(ErrorCode::Unsupported) => TerminalOutcome::Unsupported,
+            RequestTerminal::Rejected(_) => TerminalOutcome::Failed,
+            RequestTerminal::OutcomeUnknown(_) => TerminalOutcome::OutcomeUnknown,
+        };
+        self.admission
+            .lock_state()
+            .lane
+            .finish(self.id, outcome)
+            .map_err(|_| ErrorCode::Fault)?;
+        self.finished = true;
+        self.native = None;
+        Ok(Some(terminal))
+    }
+
+    /// Native coordinator calls this only after actual dispatch. A dropped
+    /// in-flight token cannot then imply that the OS did not act.
+    pub fn note_native_dispatch(&mut self) {
+        self.dispatched = true;
+    }
+
+    pub fn finish(mut self, outcome: TerminalOutcome) -> Result<(), LaneError> {
+        if self.native.is_some() {
+            return Err(LaneError::InvalidTransition);
+        }
+        self.admission.lock_state().lane.finish(self.id, outcome)?;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for CommandWork {
+    fn drop(&mut self) {
+        if !self.finished {
+            // Losing the sole native coordinator cannot release authority
+            // or claim that an already dispatched action did not happen.
+            // Quarantine the session if the broker terminal cannot be drained.
+            let abandoned_native = self.native.take().is_some_and(|link| {
+                link.cancellation.cancel();
+                self.admission
+                    .0
+                    .sink
+                    .fault("command native coordinator abandoned");
+                true
+            });
+            let outcome = if self.dispatched || abandoned_native {
+                TerminalOutcome::OutcomeUnknown
+            } else {
+                self.stale_outcome().unwrap_or(TerminalOutcome::Failed)
+            };
+            let _ = self.admission.lock_state().lane.finish(self.id, outcome);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Owned {
+    pair: PairId,
+    snapshot: EligibilitySnapshot,
+    command: Option<&'static Command>,
+    modifier: Option<Key>,
+}
+
+#[derive(Clone, Copy)]
+struct Held {
+    physical: PhysicalKey,
+    owned: Option<Owned>,
+}
+
+/// Exclusive, fixed-size physical ledger. No lock is needed to drain already
+/// owned pairs, including during lane contention or emergency disarm.
+pub struct InputOwner {
+    admission: CommandAdmission,
+    pairs: [Option<Held>; MAX_PAIRS],
+    next_pair: u64,
+    #[cfg(test)]
+    commit_probe: Option<Box<dyn FnMut(bool) + Send>>,
+}
+
+impl InputOwner {
+    pub fn mark_suppression_lost(&self) {
+        self.admission.pairing_lost();
+    }
+
+    pub fn emergency_stop(&self) {
+        self.admission.emergency_stop();
+    }
+
+    pub fn held_owned(&self) -> usize {
+        self.pairs
+            .iter()
+            .flatten()
+            .filter(|held| held.owned.is_some())
+            .count()
+    }
+
+    /// Called for each observed physical event, before the native callback
+    /// returns. A missing/uncertain witness never authorizes a new owned down.
+    pub fn offer(&mut self, event: &NativeInput) -> InputDecision {
+        let result = self.offer_inner(event);
+        // A passed address shortcut can change the native context even when
+        // a reader modifier happened to be held. Disarm before OS delivery.
+        if matches!(result, InputDecision::Pass(_))
+            && event.logical.is_down
+            && address_shortcut(&event.logical)
+        {
+            self.admission.disarm();
+        }
+        result
+    }
+
+    fn offer_inner(&mut self, event: &NativeInput) -> InputDecision {
+        use InputDecision::*;
+        if event.authority == NativeAuthority::SuppressionLost {
+            self.mark_suppression_lost();
+            return Pass(PassReason::PairingLost);
+        }
+        // Browser address-bar/new-tab shortcuts must invalidate document
+        // eligibility even before a delayed focus observation arrives.
+        if (event.logical.is_down && event.context_transition)
+            || event.composition != Composition::Idle
+            || event.authority == NativeAuthority::Uncertain
+        {
+            self.admission.disarm();
+        }
+        // Injected input must never consume or release a physical pair.
+        if event.origin != InputOrigin::Physical {
+            if event.origin == InputOrigin::Unknown && self.held_owned() != 0 {
+                self.mark_suppression_lost();
+            }
+            return Pass(PassReason::NativeOwned);
+        }
+        if event.physical.code == 0 {
+            self.mark_suppression_lost();
+            return Pass(PassReason::PairingLost);
+        }
+        if let Some(index) = self
+            .pairs
+            .iter()
+            .position(|slot| slot.is_some_and(|held| held.physical == event.physical))
+        {
+            let Some(slot) = self.pairs.get_mut(index) else {
+                return Pass(PassReason::PairingLost);
+            };
+            let Some(held) = *slot else {
+                return Pass(PassReason::PairingLost);
+            };
+            if !event.logical.is_down {
+                *slot = None;
+                return held.owned.map_or(Pass(PassReason::NativeOwned), |owned| {
+                    ConsumeLocal(owned.pair)
+                });
+            }
+            if let Some(owned) = held.owned {
+                if event.logical.is_repeat {
+                    if let Some(command) = owned.command.filter(|c| repeatable(c)) {
+                        if let Some(id) = self.repeat(event, owned, command) {
+                            return ConsumeCommand {
+                                command: id,
+                                pair: owned.pair,
+                            };
+                        }
+                    }
+                }
+                return ConsumeLocal(owned.pair);
+            }
+            return Pass(PassReason::NativeOwned);
+        }
+
+        // An unobserved initial down never acquires reader ownership.
+        if !event.logical.is_down || event.logical.is_repeat {
+            return Pass(PassReason::NativeOwned);
+        }
+        let active = self.admission.0.activation.load(Ordering::Acquire);
+        let owned_modifier = self
+            .pairs
+            .iter()
+            .flatten()
+            .filter_map(|h| h.owned)
+            .any(|held| {
+                held.snapshot.armed_token() == active
+                    && event.authority == NativeAuthority::Current(held.snapshot.eligibility.native)
+                    && held
+                        .modifier
+                        .is_some_and(|key| modifier_held(key, &event.logical))
+            });
+        let Some(slot) = self.pairs.iter_mut().find(|slot| slot.is_none()) else {
+            self.mark_suppression_lost();
+            return Pass(PassReason::PairingLost);
+        };
+        // Record application-owned down even on lock contention/full lane.
+        *slot = Some(Held {
+            physical: event.physical,
+            owned: None,
+        });
+        if self.admission.pairing_uncertain() {
+            return Pass(PassReason::PairingLost);
+        }
+        if event.system != SystemGesture::Eligible || event.composition != Composition::Idle {
+            return Pass(PassReason::NativeOwned);
+        }
+        let NativeAuthority::Current(witness) = event.authority else {
+            self.admission.disarm();
+            return Pass(PassReason::Uncertain);
+        };
+        let Ok(mut state) = self.admission.0.state.try_lock() else {
+            return Pass(PassReason::Busy);
+        };
+        let Some(snapshot) = state.snapshot else {
+            return Pass(PassReason::NotArmed);
+        };
+        if witness != snapshot.eligibility.native {
+            self.admission.disarm();
+            return Pass(PassReason::Stale);
+        }
+        if self.admission.0.fixture_only
+            && self
+                .admission
+                .0
+                .fixture_ready_generation
+                .load(Ordering::Acquire)
+                != snapshot.eligibility.lease.generation
+        {
+            return Pass(PassReason::NotArmed);
+        }
+        let keyboard = state.profile.keyboard;
+        let resolved = keyboard.resolve(&event.logical);
+        let modifier = keyboard.is_okur_key(event.logical.key);
+        let pair = PairId(self.next_pair);
+        let Some(next_pair) = self.next_pair.checked_add(1) else {
+            self.admission.emergency_stop();
+            return Pass(PassReason::Full);
+        };
+        if modifier {
+            if !event.modifier_local || !self.admission.authority(snapshot, snapshot.armed_token())
+            {
+                return Pass(PassReason::NotArmed);
+            }
+            *slot = Some(Held {
+                physical: event.physical,
+                owned: Some(Owned {
+                    pair,
+                    snapshot,
+                    command: None,
+                    modifier: Some(event.logical.key),
+                }),
+            });
+            self.next_pair = next_pair;
+            return ConsumeLocal(pair);
+        }
+        let context = if resolved.modifiers.insert {
+            if !owned_modifier || active != snapshot.armed_token() {
+                return Pass(PassReason::NativeOwned);
+            }
+            BindingContext::ExplicitReader
+        } else {
+            if !snapshot.allows_browse() {
+                return Pass(PassReason::NativeOwned);
+            }
+            BindingContext::BrowseDocument
+        };
+        let Some(command) = state.profile.resolve(&resolved, context) else {
+            return Pass(PassReason::Unbound);
+        };
+        if self.admission.0.fixture_only && !crate::command_profile::fixture_read_command(command) {
+            return Pass(PassReason::Unbound);
+        }
+        let Ok(reservation) = state.lane.reserve() else {
+            return Pass(PassReason::Full);
+        };
+        // This is the only successful new semantic-down commit decision.
+        // The pair slot is exclusively owned, the reservation invisible,
+        // and profile/snapshot frozen under this nonblocking state lock.
+        #[cfg(test)]
+        if let Some(probe) = self.commit_probe.as_mut() {
+            probe(false);
+        }
+        if !self.admission.authority(snapshot, snapshot.armed_token()) {
+            return Pass(PassReason::Stale);
+        }
+        #[cfg(test)]
+        if let Some(probe) = self.commit_probe.as_mut() {
+            probe(true);
+        }
+        *slot = Some(Held {
+            physical: event.physical,
+            owned: Some(Owned {
+                pair,
+                snapshot,
+                command: Some(command),
+                modifier: None,
+            }),
+        });
+        self.next_pair = next_pair;
+        let id = reservation.commit(CommandIntent {
+            command,
+            snapshot,
+            pair,
+            accepted_at: Instant::now(),
+            repeat: false,
+        });
+        ConsumeCommand { command: id, pair }
+    }
+
+    fn repeat(
+        &self,
+        event: &NativeInput,
+        owned: Owned,
+        command: &'static Command,
+    ) -> Option<CommandId> {
+        if event.origin != InputOrigin::Physical
+            || event.system != SystemGesture::Eligible
+            || event.composition != Composition::Idle
+            || event.authority != NativeAuthority::Current(owned.snapshot.eligibility.native)
+        {
+            return None;
+        }
+        let mut state = self.admission.0.state.try_lock().ok()?;
+        // Repeats do not revive the old sequence after a new activation,
+        // profile, native epoch or original lease expiry.
+        let reservation = state.lane.reserve().ok()?;
+        if !self
+            .admission
+            .authority(owned.snapshot, owned.snapshot.armed_token())
+        {
+            return None;
+        }
+        Some(reservation.commit(CommandIntent {
+            command,
+            snapshot: owned.snapshot,
+            pair: owned.pair,
+            accepted_at: Instant::now(),
+            repeat: true,
+        }))
+    }
+}
+
+impl Drop for InputOwner {
+    fn drop(&mut self) {
+        if self.held_owned() != 0 {
+            self.mark_suppression_lost();
+        }
+        self.admission.emergency_stop();
+    }
+}
+
+fn modifier_held(key: Key, event: &KeyEvent) -> bool {
+    match key {
+        Key::Insert => event.modifiers.insert,
+        Key::CapsLock => event.modifiers.caps_lock,
+        Key::ScrollLock => event.modifiers.scroll_lock,
+        _ => false,
+    }
+}
+
+fn address_shortcut(event: &KeyEvent) -> bool {
+    let m = event.modifiers;
+    !m.win
+        && !m.shift
+        && ((m.ctrl && !m.alt && matches!(event.key, Key::Alpha('L' | 'l' | 'T' | 't')))
+            || (m.alt && !m.ctrl && matches!(event.key, Key::Alpha('D' | 'd'))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{EventReceiver, LiveContext};
+    use okur_core::input::Modifiers;
+    use okur_core::semantic_contract::*;
+    use okur_core::settings::KeyboardSettings;
+
+    struct Fixture {
+        sink: EventSink,
+        _receiver: EventReceiver,
+        admission: CommandAdmission,
+        owner: InputOwner,
+        context: LiveContext,
+        eligibility: Eligibility,
+    }
+
+    fn fixture(editable: Fact<bool>) -> Fixture {
+        let (sink, receiver) = EventSink::bounded(4, || {});
+        let scope = Scope {
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            root: Some(RootIncarnation::FIRST),
+            document: Some(DocumentGeneration::FIRST),
+            focus: Some(FocusGeneration::FIRST),
+            ..Scope::session(SessionId::FIRST)
+        };
+        let context = LiveContext {
+            resolved: ScopeState {
+                scope,
+                object: None,
+                revision: None,
+                text_revision: None,
+            },
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable,
+            health: ProviderHealth::Healthy,
+        };
+        let admission = CommandAdmission::new(
+            sink.clone(),
+            CommandProfile::inherited(1, KeyboardSettings::default()).unwrap(),
+        )
+        .unwrap();
+        let owner = admission.claim_input_owner().unwrap();
+        let prep = admission.begin_prepare().unwrap();
+        sink.publish_live_contexts(0, &[context]).unwrap();
+        let lease = sink.live_lease(ProviderInstanceId::FIRST).unwrap();
+        let eligibility = Eligibility {
+            observed_at: Instant::now(),
+            lease,
+            native: NativeWitness {
+                input_epoch: 1,
+                layout_revision: 1,
+                scope,
+            },
+            document_epoch: sink.document_epoch().current(),
+            mode: ReaderMode::BrowseDocument,
+            composition: Composition::Idle,
+            output: OutputAvailability::Usable,
+            expires_at: lease.expires_at,
+        };
+        admission.publish(prep, eligibility).unwrap();
+        Fixture {
+            sink,
+            _receiver: receiver,
+            admission,
+            owner,
+            context,
+            eligibility,
+        }
+    }
+
+    fn rearm(f: &mut Fixture) {
+        let prep = f.admission.begin_prepare().unwrap();
+        f.eligibility.native.input_epoch += 1;
+        f.eligibility.observed_at = Instant::now();
+        f.admission.publish(prep, f.eligibility).unwrap();
+    }
+
+    fn input(f: &Fixture, key: Key, code: u32, down: bool) -> NativeInput {
+        NativeInput {
+            physical: PhysicalKey {
+                device: Some(1),
+                code,
+                side: KeySide::Unspecified,
+            },
+            logical: KeyEvent::new(key, Modifiers::none(), down),
+            authority: NativeAuthority::Current(f.eligibility.native),
+            origin: InputOrigin::Physical,
+            system: SystemGesture::Eligible,
+            composition: Composition::Idle,
+            context_transition: false,
+            modifier_local: true,
+        }
+    }
+
+    fn committed(decision: InputDecision) -> (CommandId, PairId) {
+        if let InputDecision::ConsumeCommand { command, pair } = decision {
+            (command, pair)
+        } else {
+            panic!("expected commit, got {decision:?}");
+        }
+    }
+
+    #[test]
+    fn commit_and_disarm_preserve_owned_release_and_terminal() {
+        let mut f = fixture(Fact::Known(false));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (id, pair) = committed(f.owner.offer(&down));
+        assert_eq!(f.admission.occupied(), 1);
+        f.admission.emergency_stop();
+        let mut repeat = input(&f, Key::Alpha('H'), 1, true);
+        repeat.logical.is_repeat = true;
+        assert_eq!(f.owner.offer(&repeat), InputDecision::ConsumeLocal(pair));
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        assert!(f.admission.take_next().is_none());
+        let terminal = f.admission.take_terminal().unwrap();
+        assert_eq!(terminal.id, id);
+        assert_eq!(terminal.outcome, TerminalOutcome::CancelledStop);
+        assert!(f.admission.take_terminal().is_none());
+        assert_eq!(f.admission.occupied(), 0);
+        assert!(!f.admission.pairing_uncertain());
+    }
+
+    #[test]
+    fn passed_down_remains_passed_during_rearm() {
+        let mut f = fixture(Fact::Known(false));
+        f.admission.disarm();
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        rearm(&mut f);
+        let mut repeat = input(&f, Key::Alpha('H'), 1, true);
+        repeat.logical.is_repeat = true;
+        assert!(matches!(f.owner.offer(&repeat), InputDecision::Pass(_)));
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        assert_eq!(f.admission.occupied(), 0);
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let _ = committed(f.owner.offer(&down));
+    }
+
+    #[test]
+    fn delayed_address_bar_transition_passes_h123() {
+        let mut f = fixture(Fact::Known(false));
+        let mut shortcut = input(&f, Key::Alpha('L'), 55, true);
+        shortcut.logical.modifiers.ctrl = true;
+        assert!(matches!(f.owner.offer(&shortcut), InputDecision::Pass(_)));
+        assert_eq!(f.admission.activation_state(), ActivationState::Disarmed);
+        for (key, code) in [
+            (Key::Alpha('H'), 1),
+            (Key::Digit(1), 2),
+            (Key::Digit(2), 3),
+            (Key::Digit(3), 4),
+        ] {
+            let down = input(&f, key, code, true);
+            let up = input(&f, key, code, false);
+            assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+            assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        }
+        assert_eq!(f.admission.occupied(), 0);
+        // Portable input disposition only, not native browser text evidence.
+    }
+
+    #[test]
+    fn unknown_editability_and_composition_never_authorize_quick_key() {
+        for editable in [Fact::Unknown, Fact::Known(true)] {
+            let mut f = fixture(editable);
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+            assert_eq!(f.admission.occupied(), 0);
+        }
+        let mut f = fixture(Fact::Known(false));
+        let mut down = input(&f, Key::Alpha('H'), 1, true);
+        down.composition = Composition::Active;
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert_eq!(f.admission.activation_state(), ActivationState::Disarmed);
+        assert_eq!(f.admission.occupied(), 0);
+    }
+
+    #[test]
+    fn c1_generation_change_cancels_pending_without_losing_pair() {
+        let mut f = fixture(Fact::Known(false));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (id, pair) = committed(f.owner.offer(&down));
+        let mut changed = f.context;
+        changed.resolved.scope.focus = FocusGeneration::FIRST.checked_next();
+        f.sink
+            .publish_live_contexts(f.eligibility.lease.generation, &[changed])
+            .unwrap();
+        assert!(f.admission.take_next().is_none());
+        let terminal = f.admission.take_terminal().unwrap();
+        assert_eq!(terminal.id, id);
+        assert_eq!(terminal.outcome, TerminalOutcome::CancelledStale);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert_eq!(f.admission.occupied(), 0);
+    }
+
+    #[test]
+    fn contended_lane_passes_new_down_but_drains_owned_up() {
+        let mut f = fixture(Fact::Known(false));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (_, pair) = committed(f.owner.offer(&down));
+        let other = input(&f, Key::Alpha('H'), 2, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        let admission = f.admission.clone();
+        let _hold = admission.lock_state();
+        assert_eq!(f.owner.offer(&other), InputDecision::Pass(PassReason::Busy));
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        admission.emergency_stop();
+        assert_eq!(admission.activation_state(), ActivationState::Stopped);
+    }
+
+    #[test]
+    fn full_command_lane_passes_new_down_and_emergency_remains_independent() {
+        let mut f = fixture(Fact::Known(false));
+        for n in 1..=MAX_COMMANDS as u32 {
+            let down = input(&f, Key::Alpha('H'), n, true);
+            let up = input(&f, Key::Alpha('H'), n, false);
+            let (_, pair) = committed(f.owner.offer(&down));
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        }
+        let down = input(&f, Key::Alpha('H'), 100, true);
+        assert_eq!(f.owner.offer(&down), InputDecision::Pass(PassReason::Full));
+        f.admission.emergency_stop();
+        assert_eq!(f.admission.cancel_queued(), MAX_COMMANDS);
+        let mut count = 0;
+        while let Some(terminal) = f.admission.take_terminal() {
+            assert_eq!(terminal.outcome, TerminalOutcome::CancelledStop);
+            count += 1;
+        }
+        assert_eq!(count, MAX_COMMANDS);
+        assert_eq!(f.admission.occupied(), 0);
+    }
+
+    #[test]
+    fn failed_rearm_and_forged_extended_lease_rejected() {
+        let f = fixture(Fact::Known(false));
+        let prep = f.admission.begin_prepare().unwrap();
+        f.admission.disarm();
+        assert_eq!(
+            f.admission.publish(prep, f.eligibility),
+            Err(ActivationError::Stale)
+        );
+        let prep = f.admission.begin_prepare().unwrap();
+        let mut invalid = f.eligibility;
+        invalid.observed_at = Instant::now();
+        invalid.native.input_epoch += 1;
+        invalid.lease.expires_at += std::time::Duration::from_secs(10);
+        assert_eq!(
+            f.admission.publish(prep, invalid),
+            Err(ActivationError::Stale)
+        );
+        assert_eq!(f.admission.activation_state(), ActivationState::Preparing);
+    }
+
+    #[test]
+    fn injected_release_cannot_clear_physical_pair() {
+        let mut f = fixture(Fact::Known(false));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (_, pair) = committed(f.owner.offer(&down));
+        let mut up = input(&f, Key::Alpha('H'), 1, false);
+        up.origin = InputOrigin::Injected;
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        assert_eq!(f.owner.held_owned(), 1);
+        up.origin = InputOrigin::Physical;
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        assert_eq!(f.owner.held_owned(), 0);
+    }
+
+    #[test]
+    fn abandoned_running_command_has_one_unknown_terminal_after_dispatch() {
+        let mut f = fixture(Fact::Known(false));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (id, _) = committed(f.owner.offer(&down));
+        let mut work = f.admission.take_next().unwrap();
+        work.note_native_dispatch();
+        drop(work);
+        let terminal = f.admission.take_terminal().unwrap();
+        assert_eq!(terminal.id, id);
+        assert_eq!(terminal.outcome, TerminalOutcome::OutcomeUnknown);
+        assert!(f.admission.take_terminal().is_none());
+    }
+
+    #[test]
+    fn profile_change_invalidates_old_modifier_ownership_for_new_chords() {
+        let mut f = fixture(Fact::Known(false));
+        let modifier = input(&f, Key::Insert, 50, true);
+        let InputDecision::ConsumeLocal(pair) = f.owner.offer(&modifier) else {
+            panic!("expected reader modifier ownership");
+        };
+        f.admission
+            .replace_profile(CommandProfile::inherited(2, KeyboardSettings::default()).unwrap())
+            .unwrap();
+        rearm(&mut f);
+        let mut down = input(&f, Key::Alpha('T'), 1, true);
+        down.logical.modifiers.insert = true;
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        let up = input(&f, Key::Insert, 50, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+    }
+
+    #[test]
+    fn exactly_one_lane_per_session() {
+        let f = fixture(Fact::Known(false));
+        assert!(f.sink.command_admission().is_some());
+        assert!(matches!(
+            CommandAdmission::new(
+                f.sink.clone(),
+                CommandProfile::inherited(1, KeyboardSettings::default()).unwrap()
+            ),
+            Err(LaneError::AlreadyRegistered)
+        ));
+    }
+
+    #[test]
+    fn old_capture_cannot_rearm() {
+        let f = fixture(Fact::Known(false));
+        let prep = f.admission.begin_prepare().unwrap();
+        let mut old = f.eligibility;
+        old.observed_at = Instant::now();
+        assert_eq!(f.admission.publish(prep, old), Err(ActivationError::Stale));
+    }
+
+    #[test]
+    fn stop_before_commit_aborts_but_after_commit_preserves_pair() {
+        for stop_after in [false, true] {
+            let mut f = fixture(Fact::Known(false));
+            let admission = f.admission.clone();
+            f.owner.commit_probe = Some(Box::new(move |after| {
+                if after == stop_after {
+                    admission.emergency_stop();
+                }
+            }));
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            let result = f.owner.offer(&down);
+            if stop_after {
+                let (id, pair) = committed(result);
+                assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+                assert_eq!(f.admission.cancel_queued(), 1);
+                assert_eq!(f.admission.take_terminal().unwrap().id, id);
+            } else {
+                assert!(matches!(result, InputDecision::Pass(_)));
+                assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+            }
+            assert_eq!(f.admission.occupied(), 0);
+            assert!(f.admission.take_terminal().is_none());
+        }
+    }
+
+    #[test]
+    fn generation_change_during_reservation_aborts() {
+        let mut f = fixture(Fact::Known(false));
+        let sink = f.sink.clone();
+        let generation = f.eligibility.lease.generation;
+        let mut changed = f.context;
+        changed.resolved.scope.focus = FocusGeneration::FIRST.checked_next();
+        f.owner.commit_probe = Some(Box::new(move |after| {
+            if !after {
+                sink.publish_live_contexts(generation, &[changed]).unwrap();
+            }
+        }));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert_eq!(f.admission.occupied(), 0);
+    }
+
+    fn request_meta(f: &Fixture) -> RequestMeta {
+        RequestMeta {
+            id: RequestId::FIRST,
+            scope: f.context.resolved.scope,
+            target: RequestTarget::Window,
+            required_match: ScopeMatch::Focus,
+            revision: None,
+            text_revision: None,
+            deadline: f
+                .sink
+                .native_broker()
+                .deadline_after(std::time::Duration::from_secs(1))
+                .unwrap(),
+            budget: Budget {
+                max_items: 1,
+                max_bytes: 32,
+                max_depth: 1,
+            },
+            cancellation: CancellationToken::new(),
+            capability: Capability::Role,
+        }
+    }
+
+    #[test]
+    fn native_bridge_preserves_original_authority_and_terminal() {
+        let mut f = fixture(Fact::Known(false));
+        let broker = f.sink.native_broker();
+        let owner = broker.register_owner(ProviderInstanceId::FIRST).unwrap();
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (id, _) = committed(f.owner.offer(&down));
+        let mut work = f.admission.take_next().unwrap();
+        work.submit_native(request_meta(&f), NativeOperation::Query)
+            .unwrap();
+        assert_eq!(f.admission.occupied(), 1);
+        assert_eq!(work.poll_native().unwrap(), None);
+        let result = owner
+            .query(
+                RequestId::FIRST,
+                f.context,
+                CapabilityState::Supported,
+                |_| {
+                    (
+                        f.context,
+                        Usage {
+                            items: 1,
+                            bytes: 4,
+                            depth: 1,
+                        },
+                        QueryResult::Complete {
+                            facts: 7u32,
+                            revision: None,
+                        },
+                    )
+                },
+            )
+            .unwrap();
+        assert!(matches!(result, QueryResult::Complete { facts: 7, .. }));
+        assert_eq!(
+            work.poll_native().unwrap(),
+            Some(RequestTerminal::QueryComplete)
+        );
+        assert_eq!(work.poll_native(), Err(ErrorCode::Stale));
+        assert_eq!(f.admission.take_terminal().unwrap().id, id);
+        assert!(f.admission.take_terminal().is_none());
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).unwrap(), 0);
+    }
+
+    #[test]
+    fn native_bridge_disarm_before_dispatch_and_during_query() {
+        for during in [false, true] {
+            let mut f = fixture(Fact::Known(false));
+            let broker = f.sink.native_broker();
+            let owner = broker.register_owner(ProviderInstanceId::FIRST).unwrap();
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let (id, _) = committed(f.owner.offer(&down));
+            let mut work = f.admission.take_next().unwrap();
+            work.submit_native(request_meta(&f), NativeOperation::Query)
+                .unwrap();
+            if !during {
+                f.admission.disarm();
+            }
+            let mut invoked = false;
+            let result = owner.query(
+                RequestId::FIRST,
+                f.context,
+                CapabilityState::Supported,
+                |_| {
+                    invoked = true;
+                    f.admission.disarm();
+                    (
+                        f.context,
+                        Usage {
+                            items: 1,
+                            bytes: 4,
+                            depth: 1,
+                        },
+                        QueryResult::Complete {
+                            facts: 7u32,
+                            revision: None,
+                        },
+                    )
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(invoked, during);
+            assert!(work.poll_native().unwrap().is_some());
+            let terminal = f.admission.take_terminal().unwrap();
+            assert_eq!(terminal.id, id);
+            assert_eq!(
+                terminal.outcome,
+                if during {
+                    TerminalOutcome::OutcomeUnknown
+                } else {
+                    TerminalOutcome::CancelledStale
+                }
+            );
+            assert!(f.admission.take_terminal().is_none());
+        }
+    }
+
+    #[test]
+    fn mixed_actual_admission_100k_offers() {
+        stress_offers(100);
+    }
+
+    #[test]
+    #[ignore = "opt-in extended shared command stress"]
+    fn extended_command_admission_soak() {
+        // Bound the sample allocation per round; 2 million initial downs.
+        for _ in 0..20 {
+            stress_offers(100);
+        }
+    }
+
+    fn stress_offers(sessions: usize) {
+        let mut samples = Vec::with_capacity(sessions * 1000);
+        let mut accepted = 0usize;
+        let mut terminals = 0usize;
+        let mut passed = 0usize;
+        let mut max_occupied = 0;
+        let mut charge = 0;
+        for _ in 0..sessions {
+            let mut f = fixture(Fact::Known(false));
+            charge = f.admission.charged_bytes();
+            for index in 0..1000 {
+                if index % 100 == 0 {
+                    f.admission.disarm();
+                    rearm(&mut f);
+                }
+                let down = input(&f, Key::Alpha('H'), 1, true);
+                let up = input(&f, Key::Alpha('H'), 1, false);
+                let start = Instant::now();
+                let decision = f.owner.offer(&down);
+                samples.push(start.elapsed().as_nanos());
+                match decision {
+                    InputDecision::ConsumeCommand { .. } => accepted += 1,
+                    InputDecision::Pass(_) => passed += 1,
+                    _ => panic!("unexpected initial disposition"),
+                }
+                assert_eq!(
+                    matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)),
+                    matches!(decision, InputDecision::ConsumeCommand { .. })
+                );
+                max_occupied = max_occupied.max(f.admission.occupied());
+                // Intentionally saturate the lane for part of each cycle.
+                if index % 100 >= 80 {
+                    for _ in 0..8 {
+                        if let Some(work) = f.admission.take_next() {
+                            work.finish(TerminalOutcome::Completed).unwrap();
+                        }
+                    }
+                    while f.admission.take_terminal().is_some() {
+                        terminals += 1;
+                    }
+                }
+            }
+            f.admission.emergency_stop();
+            f.admission.cancel_queued();
+            while f.admission.take_terminal().is_some() {
+                terminals += 1;
+            }
+            assert_eq!(f.admission.occupied(), 0);
+            assert_eq!(f.owner.held_owned(), 0);
+        }
+        assert_eq!(accepted + passed, sessions * 1000);
+        assert_eq!(accepted, terminals);
+        assert!(accepted > 0 && passed > 0);
+        samples.sort_unstable();
+        let percentile = |p: usize| *samples.get((samples.len() - 1) * p / 100).unwrap();
+        println!("actual offer timing ns: p50={} p95={} p99={} max={} accepted={} passed={} terminals={} peak_slots={} lane_bytes={}",
+            percentile(50), percentile(95), percentile(99), samples.last().unwrap(),
+            accepted, passed, terminals, max_occupied, charge);
+    }
+
+    #[test]
+    fn protected_and_unavailable_context_cannot_capture_canary() {
+        let mut f = fixture(Fact::Known(false));
+        let prep = f.admission.begin_prepare().unwrap();
+        let mut invalid = f.eligibility;
+        invalid.observed_at = Instant::now();
+        invalid.native.input_epoch += 1;
+        invalid.lease.context.sensitivity = Sensitivity::Protected;
+        assert_eq!(
+            f.admission.publish(prep, invalid),
+            Err(ActivationError::InvalidContext)
+        );
+        let mut down = input(&f, Key::Alpha('H'), 1, true);
+        down.logical.text = Some('₪');
+        let mut up = input(&f, Key::Alpha('H'), 1, false);
+        up.logical.text = Some('₪');
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        assert_eq!(f.admission.occupied(), 0);
+        assert!(f.admission.take_terminal().is_none());
+        let prep = f.admission.begin_prepare().unwrap();
+        let mut muted = f.eligibility;
+        muted.observed_at = Instant::now();
+        muted.native.input_epoch += 1;
+        muted.output = OutputAvailability::MutedWithoutAlternative;
+        assert_eq!(
+            f.admission.publish(prep, muted),
+            Err(ActivationError::InvalidContext)
+        );
+        assert!(!f.sink.is_closed());
+    }
+
+    #[test]
+    fn ordinary_context_switches_rearm_without_retiring_session() {
+        let mut f = fixture(Fact::Known(false));
+        for _ in 0..100 {
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let (_, pair) = committed(f.owner.offer(&down));
+            f.admission.disarm();
+            let prep = f.admission.begin_prepare().unwrap();
+            f.context.resolved.scope.focus = f
+                .context
+                .resolved
+                .scope
+                .focus
+                .and_then(|focus| focus.checked_next());
+            f.sink
+                .publish_live_contexts(f.eligibility.lease.generation, &[f.context])
+                .unwrap();
+            f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).unwrap();
+            f.eligibility.native.scope = f.context.resolved.scope;
+            f.eligibility.native.input_epoch += 1;
+            f.eligibility.document_epoch = f.sink.document_epoch().current();
+            f.eligibility.expires_at = f.eligibility.lease.expires_at;
+            f.eligibility.observed_at = Instant::now();
+            f.admission.publish(prep, f.eligibility).unwrap();
+            assert_eq!(f.admission.cancel_queued(), 1);
+            assert_eq!(
+                f.admission.take_terminal().unwrap().outcome,
+                TerminalOutcome::CancelledStale
+            );
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            assert!(!f.sink.is_closed());
+        }
+    }
+
+    #[test]
+    fn existing_engine_services_at_most_eight_commands_per_turn() {
+        struct Speech;
+        impl okur_core::speech::SpeechOutput for Speech {
+            fn speak(&mut self, _: &str, _: bool) {}
+            fn stop(&mut self) {}
+        }
+        let mut f = fixture(Fact::Known(false));
+        for _ in 0..10 {
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let (_, pair) = committed(f.owner.offer(&down));
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        }
+        let mut engine = okur_core::ScreenReaderEngine::new(
+            okur_core::VirtualCursor::new(okur_core::VirtualBuffer::from_aom(
+                &okur_core::AomNode::new(0, okur_core::Role::Document),
+            )),
+            Box::new(Speech),
+        );
+        engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+        let engine = Mutex::new(engine);
+        let reduced = Some((
+            f.eligibility.lease.generation,
+            Some(f.eligibility.document_epoch),
+        ));
+        assert_eq!(
+            crate::host::service_fixture_commands(&f.admission, &f.sink, &engine, reduced),
+            8
+        );
+        assert_eq!(f.admission.occupied(), 2);
+        assert_eq!(
+            crate::host::service_fixture_commands(&f.admission, &f.sink, &engine, reduced),
+            2
+        );
+        assert_eq!(f.admission.occupied(), 0);
+    }
+
+    #[test]
+    fn lost_suppression_is_not_claimed_as_successful_pairing() {
+        let mut f = fixture(Fact::Known(false));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let _ = committed(f.owner.offer(&down));
+        let mut up = input(&f, Key::Alpha('H'), 1, false);
+        up.authority = NativeAuthority::SuppressionLost;
+        assert_eq!(
+            f.owner.offer(&up),
+            InputDecision::Pass(PassReason::PairingLost)
+        );
+        assert!(f.admission.pairing_uncertain());
+        assert!(matches!(
+            f.admission.begin_prepare(),
+            Err(ActivationError::Stopped)
+        ));
+    }
+}

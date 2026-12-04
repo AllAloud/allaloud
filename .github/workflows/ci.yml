@@ -14,6 +14,10 @@ on:
         description: 'Run the additional 30-minute synthetic ingress soak'
         type: boolean
         default: false
+      command_soak:
+        description: 'Run the opt-in shared command admission stress test'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -182,3 +186,17 @@ jobs:
         run: cargo test -p okur-runtime --lib --locked --no-run
       - name: Measure sustained mixed ingress, order, queue depth and RSS
         run: /usr/bin/time -v cargo test -p okur-runtime --lib --locked mixed_ingress_thirty_minute_soak -- --ignored --nocapture
+
+  command-soak:
+    name: Shared command admission stress
+    if: github.event_name == 'workflow_dispatch' && inputs.command_soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Extended actual shared admission offers
+        run: cargo test --locked -p okur-runtime --lib extended_command_admission_soak -- --ignored --nocapture

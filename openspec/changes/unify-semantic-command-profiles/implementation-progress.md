@@ -1,0 +1,178 @@
+# W1-COMMAND implementation progress — 2026-12-04
+
+**Intermediate checkpoint, not acceptance.** Base:
+b73de64a265558817ffd4e8a1d5b21a3463df117 on integration/reconcile-reader-runtime.
+This branch does not authorize live native interception, does not replace any
+platform hook, and does not close LAB-P01 through LAB-P05. Do not archive this
+change or promote it to the integration branch solely on this evidence.
+
+## Implemented slice
+
+- Inherited static semantic command identity and allocation-free binding
+  lookup; immutable bounded JAWS desktop/laptop profile and validated overrides.
+- One lane per EventSink, registered by weak handle. Sixty-four inline slots;
+  reservations, ready/running/terminal records all share that allocation.
+  Aborted reservation returns capacity, committed ID is never reused. The
+  terminal drain is unique. Actual charged allocation 31,240 bytes on tested
+  Linux x64; capped at 64 KiB by construction. Separate fixed 256 physical
+  key ledger includes application-owned and reader-owned sequences. No native
+  text or dynamic payload retained in command lane. Profile allocation,
+  physical ledger, and C1 native request budgets are separate bounded resources.
+- Immutable eligibility, independent native observation time/input epoch,
+  original C1 lease/scope/revisions, activation and profile/binding revisions,
+  composition and output eligibility. New activation requires increasing input
+  epoch. Renewals cannot revive an expired lease.
+- Commit linearization: while holding exclusive pair slot and nonblocking
+  admission-state try-lock, reserve invisible command slot; activation read
+  and subsequent monotonic C1/document/closure checks establish original
+  authority at that read. C1 revocation watermark advances before changing
+  authority. No fallible operation between successful validation and pair plus
+  command publication. Invalidation after that point cancels execution, not
+  the already owed pair. The callback does not acquire engine or C1 locks.
+- Emergency stop sets irreversible session flag without queue/engine/provider
+  or speech locks. Ordinary disarm is reversible with fresh preparation.
+  Physical uncertainty stops this session. No synthetic reinjection.
+- Bounded C1 request linkage for a running command: original generation and
+  scope, activation checked at submit, owner dispatch and result boundaries.
+  One linked request per command; native broker terminal drained once. An
+  abandoned native coordinator cancels and faults rather than fabricating
+  effect or releasing native in-flight accounting. Multi-request semantic
+  workflows and production routing of inherited action ports remain open.
+- Hook transfer seam, restricted fixture-only existing-engine command
+  execution, eight-command batches followed by an ordinary observation poll,
+  2-ms idle poll in fixture mode. No additional reducer or command worker.
+  Existing live hook route remains the legacy route pending further migration.
+  It still has the old 150-ms engine wait and legacy busy-key behavior;
+  not compliant with final W1 acceptance. Do not enable live shared mode
+  while legacy native action/output routing is unqualified.
+
+## Portable evidence (Linux x64, optimized test profile)
+
+- Runtime library: 128 passed, 0 failed, 2 ignored (one existing opt-in C1
+  soak, one new opt-in command soak).
+- 100,000 actual admission initial-down offers, 83,000 accepted, 17,000
+  passed, exactly 83,000 drained terminals, peak 64 slots. Every observed
+  synthetic release matched its down disposition. Sample timing including
+  eligibility, resolution, reservation and commitment: p50 1.062 us,
+  p95 1.447 us, p99 1.803 us, max 6362.847 us. This is an uncontrolled shared
+  portable measurement, not native callback timing or a guaranteed latency.
+  No independent queue-to-semantic/physical recovery latency qualification.
+- Deterministic probes before and after commit, C1 generation change during
+  reservation, passed/owned pairing, saturation, disarm with contended lane,
+  stale rearm, injected release, h123 shortcut passthrough, protected canary,
+  unknown editability, composition, abandoned native dispatch, broker
+  query cancellation and terminal identity, 100 ordinary focus transitions
+  with fresh rearm and zero session retirements in the idle synthetic case,
+  eight-command reducer batch bound. Not a full native or mixed-ingress soak.
+- Strict local Clippy of okur-core and okur-runtime passed before final
+  additional tests; rerun on final tree. Formatting, 29 OpenSpec items,
+  architecture reconciliation validator and 33 Windows Python laboratory
+  tests passed. Lab tests check evidence tooling, not live Windows effects.
+- New optional CI command_soak input runs 2 million initial-down offers.
+  Existing C1 soak remains unchanged. Historical corpus/baselines untouched;
+  exact full replay parity and hosted cross-platform qualification pending.
+
+## Acceptance trace
+
+AC-AA-KEY-02, AC-AA-KEY-CTX and AC-AA-ADDR have partial Q1 evidence from
+the tests named above; AC-AA-KEY-01 and AC-AA-KEY-PROFILE have partial
+profile infrastructure only. AC-AA-KEY-03 has conservative composition
+passthrough evidence, not actual layout/IME text. AC-AA-KEY-05 has
+independent logical disarm, not physical recovery, bypass/sleep, or
+incumbent reader coexistence. AC-AA-KEY-04 not implemented. All Q2,
+source-specific native obligations and original acceptance tasks remain
+open; no unsupported capability is counted as passed.
+
+## Native migration contracts (provisional, for independent review)
+
+Use the same session EventSink and obtain its registered CommandAdmission.
+Before native acquisition call begin_prepare, independently resolve actual
+foreground and publish the C1 group with original generation; then obtain
+the lease and current document epoch, construct Eligibility with genuine
+observation time and increasing native epoch, and publish. Do not derive
+input authority by echoing an old accessibility event. Renew a current
+unchanged snapshot before expiry; changed context requires disarm and
+fresh preparation. Disarm before passing a known context-changing gesture;
+otherwise uncertainty is fail-open. On closure, use a fresh host/session
+and provider incarnation, never reset an old ticket.
+
+Transfer exactly one InputOwner via KeyboardHook::start_shared; never call
+the legacy engine callback in the same mode. Physical identity must be
+independent of layout; logical key is only a transient mapping. For each
+actual observed event, call InputOwner::offer once; apply its exact Pass,
+ConsumeLocal or ConsumeCommand result. Once committed, never override
+Consume with Pass due to a later state check. Repeats and matching up retain
+down ownership even while disarmed, if suppression remains available.
+Call mark_suppression_lost when event delivery/pairing is no longer
+provable. Use an independently delivered emergency gesture/control before
+ordinary resolution, with OS-reserved chords passed through. Emergency
+stop never waits for a command slot. Do not infer physical restoration
+from the shared atomic flag.
+
+Use CommandWork::submit_native only for the actual current command,
+original scope/target/revision, owner-allocated monotonic RequestId,
+bounded budget, and appropriate operation. Deliver operation through the
+registered NativeOwner. Do not claim effects from a handler bool. Retain
+work until poll_native consumes the broker terminal. No retry of unknown
+non-idempotent effects. The production executor still needs to route
+inherited semantic actions to this bridge, including multi-step commands.
+
+### W1-WINDOWS
+
+Map LL hook scan/extended/side identity, injected provenance, modifier
+hold/toggle, IME/AltGr/layout and independent foreground/secure desktop
+evidence. Never perform COM/UIA/IA2 acquisition in the hook. Handle
+Ctrl+L/Ctrl+T/Alt+D, direct focus and pointer-induced focus change before
+using stale document authority. Preserve external stop and native hook
+failure detection. Test independent fixture h123 text, same-pair effects,
+recovery and protected canaries on Chrome and Edge x64 and ARM64.
+Use tests/windows/migration_evidence.py's existing normalized export;
+terminal IDs, scope and revision, provider/source and actual fixture event
+IDs must come from real independent observations. Do not synthesize
+fixture IDs from command IDs or timestamps; never log private input.
+The normalized exporter and native journal correlation are still open.
+
+### W1-MAC
+
+Migrate the isolated pilot rather than introducing another queue. Map
+CGEvent physical identity/flags, actual tap availability, permission,
+secure input, layout/IME and independent AX scope tickets; preserve
+VoiceOver and actual OS emergency recovery. Tap disabled, missing pairing
+or secure-input uncertainty disarms before any further ownership. Do not
+merge the pilot as-is or invoke legacy callbacks asynchronously as a
+substitute for admission. Qualify native event tap behavior and fallback
+on actual hardware. Preserve the pilot's native AX and speech advances.
+
+### W1-LINUX
+
+Use X11 physical keycode and side/device identity when independently
+available, mapping logical layout separately. AT-SPI owner resolves
+actual focus and editable/composition state; X11 grabs and suppression
+must match returned ownership. Wayland interception is capability-gated;
+unsupported means passive or limited, not global input support. On
+compositor or grab loss stop new ownership and expose pairing uncertainty.
+Qualify X11 native application text and independent recovery, and document
+actual compositor capability separately.
+
+### W2-OUTPUT
+
+OutputAvailability is only a conservative eligibility seam; it is not a
+modality lease implementation. Provide independently maintained selected
+modality health, output epoch, original command/session/scope identity,
+final publication fencing, tagged completion/progress, independent stop,
+deliberate mute and explicit recovery without swallowing ordinary input.
+Speech submission/history does not establish acoustic onset. Future
+Braille devices require frame/device-scoped command authority; no native
+transport or translation included here. No competing output scheduler.
+
+## Remaining W1 gates
+
+Production host route and all inherited action/query/command semantics,
+full JAWS/NVDA/Mac profiles, input help and bypass/sleep, actual modifier
+standalone/toggle handling, engine-mode readiness and full recovery,
+Windows evidence exporter, extended concurrent and mixed observation tests,
+stage timing and allocation measurements, exact historical parity and
+hosted CI. Native adapter qualification and W2 output qualification remain
+separate. The fixture gate is an intentional safety decision, not final
+approval; D0 must review these interfaces before native owners depend on
+them. Preserve legacy replay and existing source/corpus integrity.

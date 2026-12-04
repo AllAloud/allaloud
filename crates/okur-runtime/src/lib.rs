@@ -3,6 +3,9 @@
 //! stand in for them in tests (`docs/references/crate-structure-proposal.md`, §13.1, step 4).
 //! No platform API is called here.
 
+pub mod command_admission;
+mod command_lane;
+pub mod command_profile;
 pub mod error;
 mod event_budget;
 pub mod events;

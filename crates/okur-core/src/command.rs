@@ -1466,6 +1466,44 @@ pub fn layout_command_for(keyboard: &KeyboardSettings, event: &KeyEvent) -> Opti
     }
 }
 
+/// Bounded, allocation-free access to the inherited static bindings for
+/// nonblocking command admission. Unlike the legacy lookup, this does not
+/// initialize a lazy HashMap or clone the semantic command.
+pub fn static_command_for(
+    keyboard: &KeyboardSettings,
+    event: &KeyEvent,
+) -> Option<&'static Command> {
+    if !event.is_down {
+        return None;
+    }
+    let key = match event.key {
+        Key::Alpha(c) => Key::Alpha(c.to_ascii_uppercase()),
+        other => other,
+    };
+    let find = |bindings: &'static [Binding]| {
+        bindings
+            .iter()
+            .find(|b| b.key == key && b.chord.matches(event))
+            .map(|b| &b.command)
+    };
+    if keyboard.layout == KeyboardLayout::Laptop && event.modifiers.caps_lock {
+        if let Some(command) = find(LAPTOP_BINDINGS) {
+            return Some(command);
+        }
+    }
+    find(BINDINGS)
+}
+
+/// Look up a registered static semantic command outside the callback, for
+/// validated profile overrides. Text-bearing commands are not static bindings.
+pub fn registered_static_command(command: &Command) -> Option<&'static Command> {
+    BINDINGS
+        .iter()
+        .chain(LAPTOP_BINDINGS)
+        .find(|binding| &binding.command == command)
+        .map(|binding| &binding.command)
+}
+
 /// Every command the desktop key map binds, once, each with the keys of its first binding: the
 /// modifiers it needs held, and its key ([`crate::keyboard_help::key_name`] names them). Command
 /// Search lists them.
