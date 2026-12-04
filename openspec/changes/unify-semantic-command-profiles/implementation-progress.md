@@ -485,3 +485,24 @@ shared change; no claim that unmigrated hooks are nonblocking or fail-open.
 No native qualification or physical/acoustic timing inferred from tests.
 Do not archive or mark complete the broader cross-platform OpenSpec change
 until all applicable source-specific acceptance and chief approval pass.
+
+## Chief-reviewed follow-up — routing preparation (58d00451)
+
+The earlier sections are historical evidence, not current interface
+requirements. The accepted starting foundation was 207f8315 (standard
+CI 47336055869, OpenSpec 47336060842). The follow-up adds exhaustive
+185-family / 287-entry migration inventory, 155 detached execution
+entries, expanded 68-ID candidate mappings, exact running/shutdown
+accounting, typed W2 policy intent, cooperative ordinary foreground
+resynchronization, and strengthened final admission checks.
+
+Authoritative interfaces and dependency gates:
+docs/allaloud/architecture/w1-command-runtime-handoff.md.
+Exact production SHA, complete local measurements, hosted run identities
+and remaining limitations:
+docs/allaloud/architecture/w1-command-final-evidence.md.
+Local 787 core / 167 runtime and 33 Windows lab assertions pass;
+OpenSpec 29/29 and exact hosted OpenSpec pass. Both opt-in hosted
+soaks requested against 58d00451. Do not declare qualification until
+their actual results and standard CI are available. No native adapter
+migration, main merge or acceptance-task closure performed.
