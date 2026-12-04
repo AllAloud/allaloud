@@ -4,7 +4,8 @@
 
 use crate::command_lane::CommandLane;
 pub use crate::command_lane::{
-    CommandId, LaneError, TerminalOutcome, MAX_COMMANDS, MAX_COMMAND_BYTES,
+    CommandAccounting, CommandId, LaneError, RunningPhase, TerminalOutcome, MAX_COMMANDS,
+    MAX_COMMAND_BYTES,
 };
 use crate::command_profile::{repeatable, BindingContext, CommandProfile};
 use crate::events::{LiveLease, ProviderHealth};
@@ -119,6 +120,7 @@ pub struct Preparation {
     pub profile_revision: u64,
     pub binding_revision: u64,
     output_word: u64,
+    resync_word: u64,
 }
 
 impl Preparation {
@@ -365,6 +367,27 @@ pub struct NativeTerminalRecord {
     pub terminal: Option<RequestTerminal>,
 }
 
+/// An unresolved-at-shutdown observation, not a terminal. A later real
+/// completion is still published exactly once. No content is retained.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeShutdownProgress {
+    Pending,
+    OwnerInFlight {
+        dispatch: okur_core::semantic_contract::DispatchProgress,
+        terminal: Option<RequestTerminal>,
+    },
+    Terminal(RequestTerminal),
+    Unresolved,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct UnresolvedCommand {
+    pub id: CommandId,
+    pub intent: CommandIntent,
+    pub phase: RunningPhase,
+    pub native: Option<NativeShutdownProgress>,
+}
+
 struct State {
     lane: CommandLane<CommandIntent, CommandEvidence>,
     profile: CommandProfile,
@@ -416,6 +439,9 @@ struct Inner {
     activation: AtomicU64,
     output_word: AtomicU64,
     sleeping: AtomicBool,
+    resync_word: AtomicU64,
+    resync_owner: Mutex<()>,
+    reduction_paused: AtomicBool,
     owner_claimed: AtomicBool,
     reducer_claimed: AtomicBool,
     pairing_uncertain: AtomicBool,
@@ -423,8 +449,11 @@ struct Inner {
     // The first host executor is explicitly restricted to isolated fixtures.
     routes: ExecutionRoutes,
     fixture_ready_generation: AtomicU64,
+    fixture_browse_ready: AtomicBool,
+    fixture_clock_ready: AtomicBool,
     emergency_exit: std::sync::OnceLock<crate::host::ExitSender>,
     terminal_observer: std::sync::OnceLock<Arc<TerminalObserver>>,
+    shutdown_accounting: AtomicBool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -522,6 +551,9 @@ impl CommandOrigin {
             admission.0.activation.load(Ordering::Acquire) == self.snapshot.armed_token()
                 && !admission.0.sink.is_closed()
                 && !admission.0.sleeping.load(Ordering::Acquire)
+                && self.snapshot.preparation.resync_word & 1 == 0
+                && admission.0.resync_word.load(Ordering::Acquire)
+                    == self.snapshot.preparation.resync_word
                 && admission.0.output_word.load(Ordering::Acquire)
                     == self.snapshot.preparation.output_word
                 && now < e.expires_at
@@ -605,14 +637,20 @@ impl CommandAdmission {
                 },
             ),
             sleeping: AtomicBool::new(false),
+            resync_word: AtomicU64::new(0),
+            resync_owner: Mutex::new(()),
+            reduction_paused: AtomicBool::new(false),
             owner_claimed: AtomicBool::new(false),
             reducer_claimed: AtomicBool::new(false),
             pairing_uncertain: AtomicBool::new(false),
             wake: CommandWake::new(),
             routes,
             fixture_ready_generation: AtomicU64::new(0),
+            fixture_browse_ready: AtomicBool::new(false),
+            fixture_clock_ready: AtomicBool::new(false),
             emergency_exit: std::sync::OnceLock::new(),
             terminal_observer: std::sync::OnceLock::new(),
+            shutdown_accounting: AtomicBool::new(false),
         }));
         if !sink.register_command_admission(WeakCommandAdmission(Arc::downgrade(&admission.0))) {
             return Err(LaneError::AlreadyRegistered);
@@ -621,21 +659,52 @@ impl CommandAdmission {
     }
 
     pub(crate) fn fixture_ready(&self, generation: u64) {
+        self.publish_fixture_readiness(generation, generation != 0);
+    }
+
+    pub(crate) fn publish_fixture_readiness(&self, generation: u64, browse: bool) {
         let previous = self.0.fixture_ready_generation.load(Ordering::Acquire);
-        if previous != 0 && previous != generation {
-            // Revocation before publication means a callback already holding
-            // a reservation cannot commit against obsolete reducer readiness.
-            // A committed physical sequence keeps its paired release.
+        let was_browse = self.0.fixture_browse_ready.load(Ordering::Acquire);
+        if previous == generation && was_browse == browse {
+            return;
+        }
+        // Close the route before updating either field. An old reservation
+        // can only win before this revocation, and remains paired.
+        self.0.fixture_ready_generation.store(0, Ordering::Release);
+        if previous != 0 {
             self.disarm();
         }
+        self.0.fixture_browse_ready.store(browse, Ordering::Release);
         self.0
             .fixture_ready_generation
             .store(generation, Ordering::Release);
     }
 
+    /// Immutable fixture setup capability, set by host before hook start.
+    pub(crate) fn set_fixture_clock_ready(&self, ready: bool) {
+        if self.0.fixture_clock_ready.swap(ready, Ordering::AcqRel) != ready {
+            self.disarm();
+        }
+    }
+
+    fn command_route_ready(&self, command: &Command, snapshot: EligibilitySnapshot) -> bool {
+        (self.0.routes != ExecutionRoutes::DetachedFixture
+            || command.migration_plan().route
+                != okur_core::command::migration::SharedRoute::DetachedStatus
+            || self.0.fixture_clock_ready.load(Ordering::Acquire))
+            && self.0.routes.permits(command, snapshot)
+            && self.ready_for_generation(snapshot.eligibility.lease.generation)
+            && (self.0.routes != ExecutionRoutes::DetachedFixture
+                || command.migration_plan().route
+                    != okur_core::command::migration::SharedRoute::DetachedDocument
+                || self.0.fixture_browse_ready.load(Ordering::Acquire))
+    }
+
     /// Informational only; the callback must still commit through offer.
     pub fn ready_for_generation(&self, generation: u64) -> bool {
         generation != 0
+            && !self.0.reduction_paused.load(Ordering::Acquire)
+            && self.0.resync_word.load(Ordering::Acquire) & 1 == 0
             && self.0.routes.ready(
                 generation,
                 self.0.fixture_ready_generation.load(Ordering::Acquire),
@@ -728,6 +797,9 @@ impl CommandAdmission {
         if self.0.sleeping.load(Ordering::Acquire) {
             return Err(ActivationError::Sleeping);
         }
+        if self.0.resync_word.load(Ordering::Acquire) & 1 != 0 {
+            return Err(ActivationError::Busy);
+        }
         let token = (old & !(GENERATION_STEP - 1))
             .checked_add(GENERATION_STEP)
             .ok_or(ActivationError::Exhausted)?;
@@ -742,6 +814,7 @@ impl CommandAdmission {
             profile_revision: state.profile.revision(),
             binding_revision: state.profile.binding_revision(),
             output_word: self.0.output_word.load(Ordering::Acquire),
+            resync_word: self.0.resync_word.load(Ordering::Acquire),
         })
     }
 
@@ -841,7 +914,94 @@ impl CommandAdmission {
             expected,
             e.expires_at,
         ) && !self.0.sleeping.load(Ordering::Acquire)
+            && snapshot.preparation.resync_word & 1 == 0
+            && self.0.resync_word.load(Ordering::Acquire) == snapshot.preparation.resync_word
             && self.0.output_word.load(Ordering::Acquire) == snapshot.preparation.output_word
+            && self.0.activation.load(Ordering::Acquire) == expected
+    }
+
+    /// Ordinary foreground transition, not a terminal C1 retirement.
+    /// The one native foreground resolver calls this off-hook, with fresh
+    /// independently acquired complete context. On Busy, keep capture
+    /// paused, W2 old output invalidated, reacquire and retry; do not
+    /// reuse a stale snapshot or rearm the prior C1 authority.
+    ///
+    /// This only serializes new C1 publication against old reducer work.
+    /// It cannot revoke untagged legacy speech already in progress, so
+    /// live migration requires W2's complete output/capture integration.
+    pub fn resynchronize_foreground(
+        &self,
+        expected: u64,
+        contexts: &[crate::events::LiveContext],
+    ) -> Result<u64, ErrorCode> {
+        if self.0.sink.is_closed() || self.0.activation.load(Ordering::Acquire) & STOPPED != 0 {
+            return Err(ErrorCode::ProviderLost);
+        }
+        // Only routine ordinary transitions can wait for quiescence.
+        // Permission, protection and provider loss retain the immediate
+        // terminal lifecycle path even when an old reducer is blocked.
+        for context in contexts {
+            let (reason, error) = if context.permission != Permission::Granted {
+                (
+                    crate::events::LiveInvalidation::PermissionLost,
+                    ErrorCode::PermissionDenied,
+                )
+            } else if context.sensitivity != Sensitivity::Ordinary {
+                (
+                    crate::events::LiveInvalidation::ProtectedFocus,
+                    ErrorCode::Protected,
+                )
+            } else if context.health != ProviderHealth::Healthy {
+                (
+                    crate::events::LiveInvalidation::ProviderRetired,
+                    ErrorCode::ProviderLost,
+                )
+            } else {
+                continue;
+            };
+            self.disarm();
+            self.0.sink.invalidate_live(reason);
+            return Err(error);
+        }
+        // Each attempt revokes independently, even on owner contention.
+        // Clearing is conditional on this exact ticket; an older publisher
+        // cannot clear a newer observed transition.
+        let previous = self
+            .0
+            .resync_word
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                (old & !1).checked_add(2).map(|value| value | 1)
+            })
+            .map_err(|_| {
+                self.emergency_stop();
+                ErrorCode::Fault
+            })?;
+        let ticket = ((previous & !1) + 2) | 1;
+        self.disarm();
+        let _owner = self
+            .0
+            .resync_owner
+            .try_lock()
+            .map_err(|_| ErrorCode::Busy)?;
+        let generation = self
+            .0
+            .sink
+            .publish_quiescent_live_contexts(expected, contexts)?;
+        // A changed authority is required for a real transition. A late
+        // A-B-A capture must not masquerade as an unchanged heartbeat.
+        if generation == expected {
+            return Err(ErrorCode::Stale);
+        }
+        self.0
+            .resync_word
+            .compare_exchange(ticket, ticket & !1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ErrorCode::Stale)?;
+        Ok(generation)
+    }
+
+    pub(crate) fn pause_reduction(&self) -> ReductionPause<'_> {
+        self.0.reduction_paused.store(true, Ordering::Release);
+        ReductionPause(self)
     }
 
     /// Distinct from emergency stop. Existing pairs drain, new input is
@@ -958,6 +1118,65 @@ impl CommandAdmission {
             .cancel_ready(|intent| self.stale_outcome(intent.snapshot))
     }
 
+    /// Called after emergency stop/retirement, even if reducer abort timed
+    /// out. Ready entries cancel; running entries retain their charge and
+    /// receive an explicit nonterminal inventory record. The existing
+    /// Work token remains the only terminal authority.
+    pub(crate) fn shutdown_inventory(&self) -> Vec<UnresolvedCommand> {
+        self.emergency_stop();
+        self.0.shutdown_accounting.store(true, Ordering::Release);
+        self.cancel_queued();
+        let running: Vec<_> = self.lock_state().lane.running().collect();
+        let broker = self.0.sink.native_broker();
+        let unresolved = running
+            .into_iter()
+            .map(|(id, intent, phase)| {
+                let native = match phase {
+                    RunningPhase::NativeLinked {
+                        provider, request, ..
+                    } => Some(broker.command_shutdown_progress(provider, request, id)),
+                    RunningPhase::NativeSubmitting => Some(NativeShutdownProgress::Unresolved),
+                    _ => None,
+                };
+                UnresolvedCommand {
+                    id,
+                    intent,
+                    phase,
+                    native,
+                }
+            })
+            .collect();
+        self.drain_shutdown_terminals();
+        tracing::warn!(accounting = ?self.accounting(), "shared shutdown command inventory");
+        unresolved
+    }
+
+    pub fn accounting(&self) -> CommandAccounting {
+        self.lock_state().lane.accounting()
+    }
+
+    fn drain_shutdown_terminals(&self) {
+        while let Some(terminal) = self.take_terminal() {
+            tracing::warn!(command_id = terminal.id.get(), ?terminal.outcome,
+                native = ?terminal.native, "shared shutdown command terminal");
+        }
+    }
+
+    fn settle_work(
+        &self,
+        id: CommandId,
+        outcome: TerminalOutcome,
+        evidence: CommandEvidence,
+    ) -> Result<(), LaneError> {
+        self.lock_state()
+            .lane
+            .finish_with_evidence(id, outcome, evidence)?;
+        if self.0.shutdown_accounting.load(Ordering::Acquire) {
+            self.drain_shutdown_terminals();
+        }
+        Ok(())
+    }
+
     /// Install one bounded terminal diagnostics consumer before activation.
     /// Observers receive content-free records only after lane consumption
     /// and outside the mutex. This does not establish fixture evidence.
@@ -997,6 +1216,15 @@ impl CommandAdmission {
     }
 }
 
+/// Only the existing reducer owns this short-lived pause. It is not a
+/// new activation epoch and never blocks the callback.
+pub(crate) struct ReductionPause<'a>(&'a CommandAdmission);
+impl Drop for ReductionPause<'_> {
+    fn drop(&mut self) {
+        self.0 .0.reduction_paused.store(false, Ordering::Release);
+    }
+}
+
 /// Independent recovery gesture/control-pipe capability. A native adapter
 /// must still acknowledge physical removal/drain independently.
 #[derive(Clone)]
@@ -1031,7 +1259,12 @@ pub(crate) struct CommandReducer {
 }
 
 impl CommandReducer {
+    pub(crate) fn admission_handle(&self) -> CommandAdmission {
+        self.admission.clone()
+    }
+
     pub(crate) fn revoke_readiness(&self) {
+        self.admission.disarm();
         self.admission.fixture_ready(0);
     }
 
@@ -1091,6 +1324,23 @@ struct NativeLink {
 }
 
 impl CommandWork {
+    pub(crate) fn mark_phase(&self, phase: RunningPhase) -> Result<(), LaneError> {
+        self.admission
+            .lock_state()
+            .lane
+            .set_running_phase(self.id, phase)
+    }
+
+    fn mark_native_link(&self) -> Result<(), ErrorCode> {
+        let link = self.native.as_ref().ok_or(ErrorCode::Stale)?;
+        self.mark_phase(RunningPhase::NativeLinked {
+            provider: link.provider,
+            request: link.id,
+            operation: link.operation,
+        })
+        .map_err(|_| ErrorCode::Fault)
+    }
+
     pub fn id(&self) -> CommandId {
         self.id
     }
@@ -1152,6 +1402,7 @@ impl CommandWork {
             .native_broker()
             .submit_command(origin, meta, operation)?;
         self.native = Some(link);
+        self.mark_native_link()?;
         Ok(())
     }
 
@@ -1211,6 +1462,8 @@ impl CommandWork {
                 command_id: self.id,
                 command: self.intent.command,
             };
+            self.mark_phase(RunningPhase::NativeSubmitting)
+                .map_err(|_| ErrorCode::Fault)?;
             let id = broker.submit_planned_activation(origin, meta)?;
             self.native = Some(NativeLink {
                 provider,
@@ -1219,6 +1472,7 @@ impl CommandWork {
                 cancellation,
                 scalar_step: None,
             });
+            self.mark_native_link()?;
             Ok(())
         })();
         if let Err(code) = result {
@@ -1279,9 +1533,7 @@ impl CommandWork {
             RequestTerminal::OutcomeUnknown(_) => TerminalOutcome::OutcomeUnknown,
         };
         self.admission
-            .lock_state()
-            .lane
-            .finish_with_evidence(self.id, outcome, self.evidence)
+            .settle_work(self.id, outcome, self.evidence)
             .map_err(|_| ErrorCode::Fault)?;
         self.finished = true;
         self.native = None;
@@ -1307,9 +1559,7 @@ impl CommandWork {
             outcome
         };
         self.admission
-            .lock_state()
-            .lane
-            .finish_with_evidence(self.id, outcome, self.evidence)?;
+            .settle_work(self.id, outcome, self.evidence)?;
         self.finished = true;
         Ok(())
     }
@@ -1364,10 +1614,8 @@ impl Drop for CommandWork {
                         | RequestTerminal::QueryComplete
                         | RequestTerminal::QueryPartial,
                     ) => TerminalOutcome::Failed,
-                    Some(
-                        RequestTerminal::ActionObserved(_) | RequestTerminal::OutcomeUnknown(_),
-                    )
-                    | None => {
+                    Some(RequestTerminal::ActionObserved(_)) => TerminalOutcome::Completed,
+                    Some(RequestTerminal::OutcomeUnknown(_)) | None => {
                         self.admission
                             .0
                             .sink
@@ -1375,16 +1623,24 @@ impl Drop for CommandWork {
                         TerminalOutcome::OutcomeUnknown
                     }
                 }
-            } else if self.dispatched {
+            } else if self.dispatched
+                || self.admission.lock_state().lane.running_phase(self.id)
+                    == Some(RunningPhase::SemanticExecuting)
+            {
                 TerminalOutcome::OutcomeUnknown
             } else {
                 self.stale_outcome().unwrap_or(TerminalOutcome::Failed)
             };
-            let _ = self.admission.lock_state().lane.finish_with_evidence(
-                self.id,
-                outcome,
-                self.evidence,
-            );
+            if self
+                .admission
+                .settle_work(self.id, outcome, self.evidence)
+                .is_err()
+            {
+                self.admission
+                    .0
+                    .sink
+                    .fault("running command lost its terminal slot");
+            }
         }
     }
 }
@@ -1717,13 +1973,10 @@ impl InputOwner {
             self.admission.disarm();
             return Pass(PassReason::Stale);
         }
-        if !self.admission.0.routes.ready(
-            snapshot.eligibility.lease.generation,
-            self.admission
-                .0
-                .fixture_ready_generation
-                .load(Ordering::Acquire),
-        ) {
+        if !self
+            .admission
+            .ready_for_generation(snapshot.eligibility.lease.generation)
+        {
             return Pass(PassReason::NotArmed);
         }
         let keyboard = state.profile.keyboard;
@@ -1744,7 +1997,11 @@ impl InputOwner {
             return Pass(PassReason::Full);
         };
         if modifier {
-            if !event.modifier_local || !self.admission.authority(snapshot, snapshot.armed_token())
+            if !event.modifier_local
+                || !self
+                    .admission
+                    .ready_for_generation(snapshot.eligibility.lease.generation)
+                || !self.admission.authority(snapshot, snapshot.armed_token())
             {
                 return Pass(PassReason::NotArmed);
             }
@@ -1780,7 +2037,7 @@ impl InputOwner {
         ) else {
             return Pass(PassReason::Unbound);
         };
-        if !self.admission.0.routes.permits(command, snapshot) {
+        if !self.admission.command_route_ready(command, snapshot) {
             return Pass(PassReason::Unbound);
         }
         let Ok(reservation) = state.lane.reserve() else {
@@ -1793,7 +2050,9 @@ impl InputOwner {
         if let Some(probe) = self.commit_probe.as_mut() {
             probe(false);
         }
-        if !self.admission.authority(snapshot, snapshot.armed_token()) {
+        if !self.admission.command_route_ready(command, snapshot)
+            || !self.admission.authority(snapshot, snapshot.armed_token())
+        {
             return Pass(PassReason::Stale);
         }
         #[cfg(test)]
@@ -1862,12 +2121,14 @@ impl InputOwner {
                     .fixture_ready_generation
                     .load(Ordering::Acquire),
             )
-            || !self.admission.0.routes.permits(command, snapshot)
+            || !self.admission.command_route_ready(command, snapshot)
         {
             return None;
         }
         let reservation = state.lane.reserve().ok()?;
-        if !self.admission.authority(snapshot, snapshot.armed_token()) {
+        if !self.admission.command_route_ready(command, snapshot)
+            || !self.admission.authority(snapshot, snapshot.armed_token())
+        {
             return None;
         }
         let id = reservation.commit(CommandIntent {
@@ -4337,6 +4598,619 @@ mod tests {
             assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
         }
         assert_eq!(f.admission.occupied(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_foreground_resync_defers_active_reduction_without_retiring_session(
+    ) -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let mut busy = 0;
+        let mut published = 0;
+        for i in 0..1000 {
+            let generation = f.eligibility.lease.generation;
+            let mut next = f.context;
+            next.resolved.scope.focus = next.resolved.scope.focus.and_then(|id| id.checked_next());
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            let (id, pair) = committed(f.owner.offer(&down))?;
+            if i % 10 == 0 {
+                let guard = f
+                    .sink
+                    .begin_reduction(generation, Some(f.eligibility.document_epoch))
+                    .checked()?;
+                assert_eq!(
+                    f.admission.resynchronize_foreground(generation, &[next]),
+                    Err(ErrorCode::Busy)
+                );
+                assert_eq!(f.admission.begin_prepare(), Err(ActivationError::Busy));
+                assert!(!f.sink.is_closed());
+                assert_eq!(f.sink.live_generation(), Some(generation));
+                busy += 1;
+                drop(guard);
+            }
+            let changed = f
+                .admission
+                .resynchronize_foreground(generation, &[next])
+                .checked()?;
+            assert_ne!(generation, changed);
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            assert_eq!(f.admission.cancel_queued(), 1);
+            let terminal = f.reducer.take_terminal().checked()?;
+            assert_eq!(terminal.id, id);
+            assert_eq!(terminal.outcome, TerminalOutcome::CancelledStale);
+            f.context = next;
+            f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+            f.eligibility.native.scope = next.resolved.scope;
+            f.eligibility.document_epoch = f.sink.document_epoch().current();
+            f.eligibility.expires_at = f.eligibility.lease.expires_at;
+            rearm(&mut f)?;
+            published += 1;
+            assert!(!f.sink.is_closed());
+        }
+        assert_eq!(f.admission.accounting().committed, 1000);
+        assert_eq!(f.admission.accounting().drained, 1000);
+        assert_eq!(busy, 100);
+        assert_eq!(published, 1000);
+        println!("foreground resync: transitions=1000 busy_retries={busy} published={published} terminal_retirements=0");
+        // Terminal C1 loss is irreversible. No old lease or owner can rearm.
+        let mut protected = f.context;
+        protected.sensitivity = Sensitivity::Protected;
+        let generation = f.eligibility.lease.generation;
+        assert_eq!(
+            f.admission
+                .resynchronize_foreground(generation, &[protected]),
+            Err(ErrorCode::Protected)
+        );
+        assert!(f.sink.is_closed());
+        assert_eq!(f.admission.begin_prepare(), Err(ActivationError::Stopped));
+        assert_eq!(
+            f.admission
+                .resynchronize_foreground(generation, &[f.context]),
+            Err(ErrorCode::ProviderLost)
+        );
+        // Fresh session has distinct structural identity and a new owner.
+        let (sink, _receiver) = EventSink::bounded(4, || {});
+        let mut fresh = f.context;
+        fresh.resolved.scope.session = SessionId::FIRST.checked_next().checked()?;
+        let generation = sink.publish_live_contexts(0, &[fresh]).checked()?;
+        assert_ne!(
+            fresh.resolved.scope.session,
+            f.context.resolved.scope.session
+        );
+        let profile = CommandProfile::inherited(1, KeyboardSettings::default()).checked()?;
+        let admission = CommandAdmission::new_contract_test(sink.clone(), profile).checked()?;
+        let mut owner = admission.claim_input_owner().checked()?;
+        let prep = admission.begin_prepare().checked()?;
+        let lease = sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+        let eligibility = Eligibility {
+            observed_at: Instant::now(),
+            lease,
+            native: NativeWitness {
+                scope: fresh.resolved.scope,
+                input_epoch: 1,
+                layout_revision: 1,
+            },
+            document_epoch: sink.document_epoch().current(),
+            expires_at: lease.expires_at,
+            ..f.eligibility
+        };
+        assert_eq!(generation, lease.generation);
+        assert_eq!(admission.publish(prep, eligibility), Ok(()));
+        let old = input(&f, Key::Alpha('H'), 1, true);
+        assert!(matches!(owner.offer(&old), InputDecision::Pass(_)));
+        assert_eq!(admission.occupied(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_inventory_distinguishes_native_dispatch_and_late_effect() -> Result<(), String> {
+        let (mut f, _) = native_focus_fixture()?;
+        use crate::command_profile::{BindingOverride, Gesture};
+        let profile = CommandProfile::new(
+            2,
+            2,
+            KeyboardSettings::default(),
+            vec![BindingOverride {
+                gesture: Gesture {
+                    key: Key::Alpha('E'),
+                    modifiers: Modifiers {
+                        insert: true,
+                        ..Modifiers::none()
+                    },
+                },
+                context: BindingContext::ExplicitReader,
+                command: Command::Activate,
+            }],
+        )
+        .checked()?;
+        f.admission.replace_profile(profile).checked()?;
+        f.eligibility.native_activate_supported = true;
+        rearm(&mut f)?;
+        let modifier = input(&f, Key::Insert, 50, true);
+        assert!(matches!(
+            f.owner.offer(&modifier),
+            InputDecision::ConsumeLocal(_)
+        ));
+        let mut down = input(&f, Key::Alpha('E'), 1, true);
+        down.logical.modifiers.insert = true;
+        let (id, pair) = committed(f.owner.offer(&down))?;
+        let up = input(&f, Key::Alpha('E'), 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let up = input(&f, Key::Insert, 50, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+        let broker = f.sink.native_broker();
+        let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+        let mut work = f
+            .reducer
+            .take_next()
+            .checked()?
+            .begin_native_activation()
+            .checked()?;
+        let pending = owner.pending_command_request().checked()?.checked()?;
+        let target = f.context.resolved.object.checked()?;
+        let admission = f.admission.clone();
+        let sink = f.sink.clone();
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let observed = records.clone();
+        admission
+            .register_terminal_observer(Arc::new(move |record| {
+                if let Ok(mut records) = observed.lock() {
+                    records.push((record.id, record.outcome));
+                }
+            }))
+            .checked()?;
+        let mut inventory = None;
+        let terminal = owner
+            .action(
+                pending.request.id,
+                NativeOperation::Action,
+                f.context,
+                CapabilityState::Supported,
+                ActionAuthorization::Ordinary,
+                |_| {
+                    // This closure has actually crossed C0's logical dispatch.
+                    // The separate shutdown thread sees the operation in-flight.
+                    let a = admission.clone();
+                    let s = sink.clone();
+                    inventory = std::thread::spawn(move || {
+                        a.emergency_stop();
+                        s.retire_on_shutdown();
+                        a.shutdown_inventory()
+                    })
+                    .join()
+                    .ok();
+                    (
+                        f.context,
+                        NativeReceipt::ReportedSuccess,
+                        Some(EffectEvidence {
+                            request: pending.request.id,
+                            target,
+                            observed_at: broker.now(),
+                            revision: f.context.resolved.revision,
+                            text_revision: None,
+                        }),
+                    )
+                },
+            )
+            .checked()?;
+        let inventory = inventory.checked()?;
+        assert_eq!(inventory.len(), 1);
+        let unresolved = inventory.first().checked()?;
+        assert_eq!(unresolved.id, id);
+        assert!(matches!(
+            unresolved.native,
+            Some(NativeShutdownProgress::OwnerInFlight {
+                dispatch: DispatchProgress::InFlight,
+                terminal: Some(RequestTerminal::OutcomeUnknown(_))
+            })
+        ));
+        assert!(matches!(terminal, RequestTerminal::OutcomeUnknown(_)));
+        assert_eq!(work.poll_native().checked()?, Some(terminal));
+        assert_eq!(
+            records.lock().checked()?.as_slice(),
+            &[(id, TerminalOutcome::OutcomeUnknown)]
+        );
+        assert_eq!(
+            f.admission.accounting(),
+            CommandAccounting {
+                committed: 1,
+                drained: 1,
+                ready: 0,
+                running: 0,
+                terminal: 0
+            }
+        );
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn sleep_resume_and_document_revocation_at_commit_boundary() -> Result<(), String> {
+        for (document, after) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut f = fixture(Fact::Known(false))?;
+            let control = f.admission.emergency_control();
+            let epoch = f.sink.document_epoch();
+            f.owner.commit_probe = Some(Box::new(move |committed| {
+                if committed == after {
+                    if document {
+                        epoch.advance();
+                    } else {
+                        control.sleep();
+                        assert_eq!(control.resume(), Ok(()));
+                    }
+                }
+            }));
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            let decision = f.owner.offer(&down);
+            if after {
+                let (id, pair) = committed(decision)?;
+                assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+                assert_eq!(f.admission.cancel_queued(), 1);
+                let record = f.reducer.take_terminal().checked()?;
+                assert_eq!(record.id, id);
+                assert_eq!(record.outcome, TerminalOutcome::CancelledStale);
+            } else {
+                assert!(matches!(decision, InputDecision::Pass(_)));
+                assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+            }
+            assert!(f.admission.accounting().balanced());
+            assert_eq!(f.admission.occupied(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn actual_stalled_engine_reducer_retains_command_past_shutdown_grace() -> Result<(), String> {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        struct BlockingSpeech {
+            entered: mpsc::SyncSender<()>,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+        impl okur_core::speech::SpeechOutput for BlockingSpeech {
+            fn speak(&mut self, _: &str, _: bool) {
+                let _ = self.entered.send(());
+                if let Ok(release) = self.release.lock() {
+                    let _ = release.recv_timeout(Duration::from_secs(5));
+                }
+            }
+            fn stop(&mut self) {}
+        }
+        let mut f = fixture_with_policy(Fact::Known(false), true)?;
+        f.admission.fixture_ready(f.eligibility.lease.generation);
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let observed = records.clone();
+        f.admission
+            .register_terminal_observer(Arc::new(move |record| {
+                if let Ok(mut records) = observed.lock() {
+                    records.push((record.id, record.outcome));
+                }
+            }))
+            .checked()?;
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        let (id, pair) = committed(f.owner.offer(&down))?;
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::sync_channel(0);
+        let (done_tx, done_rx) = mpsc::channel();
+        let sink = f.sink.clone();
+        let reduced = Some((
+            f.eligibility.lease.generation,
+            Some(f.eligibility.document_epoch),
+        ));
+        let mut reducer = f.reducer;
+        let worker = std::thread::spawn(move || {
+            use okur_core::{AomNode, Role, ScreenReaderEngine, VirtualBuffer, VirtualCursor};
+            let page = AomNode::new(0, Role::Document).with_children(vec![
+                AomNode::new(1, Role::Paragraph).with_text("Start"),
+                AomNode::new(2, Role::Heading { level: 1 }).with_text("Next heading"),
+            ]);
+            let mut engine = ScreenReaderEngine::new(
+                VirtualCursor::new(VirtualBuffer::from_aom(&page)),
+                Box::new(BlockingSpeech {
+                    entered: entered_tx,
+                    release: Mutex::new(release_rx),
+                }),
+            );
+            engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+            let n = crate::host::service_fixture_commands(
+                &mut reducer,
+                &sink,
+                &Mutex::new(engine),
+                reduced,
+            );
+            let _ = done_tx.send(n);
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).checked()?;
+        let mut exits = crate::host::Exits::new();
+        f.admission.connect_emergency_exit(exits.sender());
+        f.admission.emergency_control().stop();
+        assert_eq!(
+            exits.try_reason(),
+            Some(crate::host::ExitReason::EmergencyStop)
+        );
+        f.sink.retire_on_shutdown();
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_millis(60)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        let unresolved = f.admission.shutdown_inventory();
+        assert_eq!(unresolved.len(), 1);
+        assert_eq!(unresolved.first().checked()?.id, id);
+        assert_eq!(
+            unresolved.first().checked()?.phase,
+            RunningPhase::SemanticExecuting
+        );
+        assert_eq!(f.admission.accounting().running, 1);
+        assert_eq!(f.admission.accounting().drained, 0);
+        release_tx.send(()).checked()?;
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(2)).checked()?, 1);
+        worker
+            .join()
+            .map_err(|_| "reducer worker unwound".to_owned())?;
+        assert_eq!(
+            records.lock().checked()?.as_slice(),
+            &[(id, TerminalOutcome::OutcomeUnknown)]
+        );
+        assert_eq!(f.admission.accounting().committed, 1);
+        assert_eq!(f.admission.accounting().drained, 1);
+        assert!(f.admission.accounting().balanced());
+        Ok(())
+    }
+
+    #[test]
+    fn cooperative_foreground_change_during_actual_reduction_keeps_session_alive(
+    ) -> Result<(), String> {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        struct Speech {
+            entered: mpsc::SyncSender<()>,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+        impl okur_core::speech::SpeechOutput for Speech {
+            fn speak(&mut self, _: &str, _: bool) {
+                let _ = self.entered.send(());
+                if let Ok(release) = self.release.lock() {
+                    let _ = release.recv_timeout(Duration::from_secs(5));
+                }
+            }
+            fn stop(&mut self) {}
+        }
+        let mut f = fixture_with_policy(Fact::Known(false), true)?;
+        f.admission.fixture_ready(f.eligibility.lease.generation);
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        let (id, pair) = committed(f.owner.offer(&down))?;
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::sync_channel(0);
+        let sink = f.sink.clone();
+        let generation = f.eligibility.lease.generation;
+        let reduced = Some((generation, Some(f.eligibility.document_epoch)));
+        let mut reducer = f.reducer;
+        let worker = std::thread::spawn(move || {
+            use okur_core::{AomNode, Role, ScreenReaderEngine, VirtualBuffer, VirtualCursor};
+            let page = AomNode::new(0, Role::Document).with_children(vec![
+                AomNode::new(1, Role::Paragraph).with_text("Start"),
+                AomNode::new(2, Role::Heading { level: 1 }).with_text("Heading"),
+            ]);
+            let engine = Mutex::new(ScreenReaderEngine::new(
+                VirtualCursor::new(VirtualBuffer::from_aom(&page)),
+                Box::new(Speech {
+                    entered: entered_tx,
+                    release: Mutex::new(release_rx),
+                }),
+            ));
+            let mut records = Vec::new();
+            crate::host::service_fixture_commands_with(
+                &mut reducer,
+                &sink,
+                &engine,
+                reduced,
+                |r| records.push(r),
+            );
+            records
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).checked()?;
+        let mut next = f.context;
+        next.resolved.scope.focus = next
+            .resolved
+            .scope
+            .focus
+            .and_then(|focus| focus.checked_next());
+        assert_eq!(
+            f.admission.resynchronize_foreground(generation, &[next]),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(f.admission.begin_prepare(), Err(ActivationError::Busy));
+        release_tx.send(()).checked()?;
+        let records = worker.join().map_err(|_| "reducer unwound".to_string())?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records.first().checked()?.id, id);
+        assert_eq!(
+            records.first().checked()?.outcome,
+            TerminalOutcome::OutcomeUnknown
+        );
+        assert!(!f.sink.is_closed());
+        assert_ne!(
+            f.admission
+                .resynchronize_foreground(generation, &[next])
+                .checked()?,
+            generation
+        );
+        assert!(!f.sink.is_closed());
+        assert!(f.admission.accounting().balanced());
+        Ok(())
+    }
+
+    #[test]
+    fn stalled_reducer_shutdown_preserves_running_and_late_terminal() -> Result<(), String> {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let mut f = fixture(Fact::Known(false))?;
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let observed = records.clone();
+        f.admission
+            .register_terminal_observer(Arc::new(move |record| {
+                if let Ok(mut records) = observed.lock() {
+                    records.push((record.id, record.outcome));
+                }
+            }))
+            .checked()?;
+        let mut ids = Vec::new();
+        for code in 1..=3 {
+            let down = input(&f, Key::Alpha('H'), code, true);
+            let up = input(&f, Key::Alpha('H'), code, false);
+            let (id, pair) = committed(f.owner.offer(&down))?;
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            ids.push(id);
+        }
+        let work = f.reducer.take_next().checked()?;
+        let running_id = work.id();
+        let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::sync_channel(0);
+        let worker = std::thread::spawn(move || -> Result<(), String> {
+            work.mark_phase(RunningPhase::SemanticExecuting).checked()?;
+            entered_tx.send(()).checked()?;
+            // Genuinely blocked synchronous work. Timeout is only the test
+            // watchdog, never an inferred effect or cancellation.
+            release_rx.recv_timeout(Duration::from_secs(5)).checked()?;
+            drop(work);
+            Ok(())
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).checked()?;
+        let mut exits = crate::host::Exits::new();
+        f.admission.connect_emergency_exit(exits.sender());
+        f.admission.emergency_control().stop();
+        assert_eq!(
+            exits.try_reason(),
+            Some(crate::host::ExitReason::EmergencyStop)
+        );
+        f.sink.retire_on_shutdown();
+        let unresolved = f.admission.shutdown_inventory();
+        assert_eq!(unresolved.len(), 1);
+        let entry = unresolved.first().checked()?;
+        assert_eq!(entry.id, running_id);
+        assert_eq!(entry.phase, RunningPhase::SemanticExecuting);
+        assert_eq!(
+            f.admission.accounting(),
+            CommandAccounting {
+                committed: 3,
+                drained: 2,
+                ready: 0,
+                running: 1,
+                terminal: 0
+            }
+        );
+        assert!(f.admission.accounting().balanced());
+        assert_eq!(records.lock().checked()?.len(), 2);
+        assert_eq!(f.admission.begin_prepare(), Err(ActivationError::Stopped));
+        assert_eq!(
+            f.admission.resume_from_sleep(),
+            Err(ActivationError::Stopped)
+        );
+        release_tx.send(()).checked()?;
+        worker.join().map_err(|_| "worker unwound".to_string())??;
+        let mut actual = records.lock().checked()?.clone();
+        actual.sort_by_key(|record| record.0);
+        assert_eq!(actual.len(), 3);
+        assert_eq!(
+            actual.first().checked()?,
+            &(running_id, TerminalOutcome::OutcomeUnknown)
+        );
+        assert!(actual
+            .iter()
+            .skip(1)
+            .all(|record| record.1 == TerminalOutcome::CancelledStop));
+        assert_eq!(
+            actual.iter().map(|record| record.0).collect::<Vec<_>>(),
+            ids
+        );
+        assert_eq!(
+            f.admission.accounting(),
+            CommandAccounting {
+                committed: 3,
+                drained: 3,
+                ready: 0,
+                running: 0,
+                terminal: 0
+            }
+        );
+        assert!(f.reducer.take_terminal().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn detached_mode_toggle_recovers_explicit_control_without_browse_capture() -> Result<(), String>
+    {
+        struct Speech;
+        impl okur_core::speech::SpeechOutput for Speech {
+            fn speak(&mut self, _: &str, _: bool) {}
+            fn stop(&mut self) {}
+        }
+        let mut f = fixture_with_policy(Fact::Known(false), true)?;
+        f.admission.fixture_ready(f.eligibility.lease.generation);
+        let mut engine = okur_core::ScreenReaderEngine::new(
+            okur_core::VirtualCursor::new(okur_core::VirtualBuffer::from_aom(
+                &okur_core::AomNode::new(0, okur_core::Role::Document),
+            )),
+            Box::new(Speech),
+        );
+        engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+        let engine = Mutex::new(engine);
+        let reduced = Some((
+            f.eligibility.lease.generation,
+            Some(f.eligibility.document_epoch),
+        ));
+        let mut records = Vec::new();
+        for index in 0..3 {
+            let modifier = input(&f, Key::Insert, 50, true);
+            assert!(matches!(
+                f.owner.offer(&modifier),
+                InputDecision::ConsumeLocal(_)
+            ));
+            let mut down = input(&f, Key::Alpha('N'), 1, true);
+            down.logical.modifiers.insert = true;
+            let (id, pair) = committed(f.owner.offer(&down))?;
+            let up = input(&f, Key::Alpha('N'), 1, false);
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            let up = input(&f, Key::Insert, 50, false);
+            assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+            crate::host::service_fixture_commands_with(
+                &mut f.reducer,
+                &f.sink,
+                &engine,
+                reduced,
+                |r| records.push(r),
+            );
+            assert_eq!(records.last().checked()?.id, id);
+            assert_eq!(
+                records.last().checked()?.outcome,
+                TerminalOutcome::Completed
+            );
+            let eng = engine.lock().checked()?;
+            let browse = eng.shared_detached_browse_ready();
+            assert_eq!(browse, index == 2);
+            assert!(eng.shared_detached_controls_ready());
+            drop(eng);
+            f.admission
+                .publish_fixture_readiness(f.eligibility.lease.generation, browse);
+            rearm(&mut f)?;
+            let down = input(&f, Key::Alpha('H'), 1, true);
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            if browse {
+                let (_, pair) = committed(f.owner.offer(&down))?;
+                assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            } else {
+                assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+                assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+            }
+        }
+        assert_eq!(records.len(), 3);
+        assert!(f.admission.accounting().balanced());
         Ok(())
     }
 

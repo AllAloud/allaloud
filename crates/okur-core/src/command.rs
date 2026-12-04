@@ -6,6 +6,8 @@
 //! key maps use ("{DOWN}", "^%{RIGHT}"). Everywhere else a command is a [`Command`].
 
 use crate::element_lists::ElementList;
+
+pub mod migration;
 use crate::input::{Key, KeyEvent};
 use crate::settings::{KeyboardLayout, KeyboardSettings};
 
@@ -1497,11 +1499,22 @@ pub fn static_command_for(
 /// Look up a registered static semantic command outside the callback, for
 /// validated profile overrides. Text-bearing commands are not static bindings.
 pub fn registered_static_command(command: &Command) -> Option<&'static Command> {
-    BINDINGS
+    // Complete finite semantic registry; parameterized text commands
+    // are never static key bindings. This is an off-hook lookup only.
+    migration::STATIC_COMMANDS
         .iter()
-        .chain(LAPTOP_BINDINGS)
-        .find(|binding| &binding.command == command)
-        .map(|binding| &binding.command)
+        .find(|registered| *registered == command)
+}
+
+/// Offline inventory only. Includes keys unique to the laptop map.
+pub fn static_binding_keys() -> Vec<Key> {
+    let mut keys = Vec::new();
+    for binding in BINDINGS.iter().chain(LAPTOP_BINDINGS) {
+        if !keys.contains(&binding.key) {
+            keys.push(binding.key);
+        }
+    }
+    keys
 }
 
 /// Every command the desktop key map binds, once, each with the keys of its first binding: the

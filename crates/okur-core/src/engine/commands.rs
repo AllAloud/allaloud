@@ -15,12 +15,20 @@ impl ScreenReaderEngine {
     /// deliberately excludes the live legacy action port: the shared
     /// command executor must not accidentally invoke an unscoped effect.
     pub fn shared_detached_browse_ready(&self) -> bool {
+        self.shared_detached_controls_ready()
+            && !self.virtual_cursor_off
+            && !self.cursor.virtual_off
+            && !self.quick_keys_suspended
+            && self.quick_keys == super::toggles::QuickKeys::On
+    }
+
+    /// Explicit controls remain available while ordinary document ownership
+    /// is off. This does not authorize a live native or output route.
+    pub fn shared_detached_controls_ready(&self) -> bool {
         self.actions.is_none()
             && self.app_mode == AppMode::VirtualBuffer
             && !self.forms_mode
             && !self.cursor.forms_mode_active
-            && !self.virtual_cursor_off
-            && !self.cursor.virtual_off
             && !self.browser_address_input
             && !self.page_stale
             && !self.page_focus_protected
@@ -35,8 +43,31 @@ impl ScreenReaderEngine {
             && !self.mouse_echo_layer
             && !self.ocr_layer
             && self.say_all.is_none()
-            && !self.quick_keys_suspended
-            && self.quick_keys == super::toggles::QuickKeys::On
+    }
+
+    /// Execute only the audited detached document route. The caller must
+    /// validate the original C1 document generation in the host reducer.
+    /// This is not a live-output port; never use it to bypass W2.
+    pub fn shared_detached_route_ready(&self, command: &Command) -> bool {
+        use crate::command::migration::SharedRoute;
+        match command.migration_plan().route {
+            SharedRoute::DetachedDocument => self.shared_detached_browse_ready(),
+            SharedRoute::DetachedMode => self.shared_detached_controls_ready(),
+            SharedRoute::DetachedStatus => {
+                self.shared_detached_controls_ready() && self.clock.is_some()
+            }
+            _ => false,
+        }
+    }
+
+    pub fn execute_shared_detached_document(
+        &mut self,
+        command: &Command,
+    ) -> Result<Option<String>, crate::semantic_contract::ErrorCode> {
+        if !self.shared_detached_route_ready(command) {
+            return Err(crate::semantic_contract::ErrorCode::Unsupported);
+        }
+        Ok(self.execute(command.clone()))
     }
 
     /// Narrow live native scalar focus-read readiness. This route does not

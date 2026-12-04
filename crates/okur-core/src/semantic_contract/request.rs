@@ -61,9 +61,26 @@ pub enum CancelDisposition {
     InFlight,
     AfterCompletion,
 }
+/// Structural observation of the logical dispatch fence. InFlight does
+/// not establish that an OS action actually took effect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DispatchProgress {
+    Pending,
+    CancelledBeforeDispatch,
+    InFlight,
+    CompletedOrRetired,
+}
 impl CancellationToken {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub fn dispatch_progress(&self) -> DispatchProgress {
+        match self.0.load(Ordering::Acquire) {
+            PENDING => DispatchProgress::Pending,
+            CANCELLED => DispatchProgress::CancelledBeforeDispatch,
+            DISPATCHED | CANCEL_AFTER_DISPATCH => DispatchProgress::InFlight,
+            _ => DispatchProgress::CompletedOrRetired,
+        }
     }
     pub fn is_cancelled(&self) -> bool {
         matches!(

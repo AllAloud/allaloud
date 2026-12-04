@@ -606,6 +606,40 @@ impl NativeBroker {
     /// Retire an abandoned command link atomically, without releasing a
     /// native invocation which is still in flight. Request cancellation
     /// while holding the ledger; preserve independently produced evidence.
+    /// Shutdown-only observation, not a cancellation or effect receipt.
+    /// A claimed owner may be between claim and dispatch; never call it
+    /// definitively dispatched unless the C1 terminal proves an effect.
+    pub(crate) fn command_shutdown_progress(
+        &self,
+        provider: ProviderInstanceId,
+        id: RequestId,
+        command: CommandId,
+    ) -> crate::command_admission::NativeShutdownProgress {
+        use crate::command_admission::NativeShutdownProgress as P;
+        let Ok(mut ledger) = self.registry.ledger.try_lock() else {
+            return P::Unresolved;
+        };
+        let Ok(lane) = ledger.lane(provider) else {
+            return P::Unresolved;
+        };
+        let Ok(entry) = find(lane, id) else {
+            return P::Unresolved;
+        };
+        if entry.origin.as_ref().map(CommandOrigin::command_id) != Some(command) {
+            return P::Unresolved;
+        }
+        if entry.running {
+            P::OwnerInFlight {
+                dispatch: entry.meta.cancellation.dispatch_progress(),
+                terminal: entry.terminal,
+            }
+        } else if let Some(terminal) = entry.terminal {
+            P::Terminal(terminal)
+        } else {
+            P::Pending
+        }
+    }
+
     pub(crate) fn abandon_command(
         &self,
         provider: ProviderInstanceId,

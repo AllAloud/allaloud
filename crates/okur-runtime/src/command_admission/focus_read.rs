@@ -139,6 +139,8 @@ impl FocusRead {
             command: work.intent.command,
         };
         let broker = work.admission.0.sink.native_broker();
+        work.mark_phase(RunningPhase::NativeSubmitting)
+            .map_err(|_| ErrorCode::Fault)?;
         let id = broker.submit_typed_command_query(origin, meta)?;
         work.native = Some(NativeLink {
             provider,
@@ -147,6 +149,7 @@ impl FocusRead {
             cancellation,
             scalar_step: Some((step, capability)),
         });
+        work.mark_native_link()?;
         Ok(())
     }
 
@@ -276,6 +279,8 @@ impl FocusRead {
                     } else if !broker.now().before(self.deadline) {
                         TerminalOutcome::Failed
                     } else {
+                        work.mark_phase(RunningPhase::SemanticExecuting)
+                            .map_err(|_| ErrorCode::Fault)?;
                         invoked = true;
                         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             consume(role, name)
@@ -290,7 +295,9 @@ impl FocusRead {
                     };
                     drop(guard);
                     if invoked && work.stale_outcome().is_some() {
-                        sink.fault("focus read consumer authority changed during reduction");
+                        // W2 owns final output fencing. If the logical
+                        // transaction completed before revocation, report
+                        // uncertainty without inventing another C1 fault.
                         TerminalOutcome::OutcomeUnknown
                     } else {
                         result

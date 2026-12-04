@@ -451,16 +451,24 @@ pub(crate) fn service_fixture_commands_with(
         let e = intent.snapshot.eligibility;
         let scope = Some(e.document_epoch);
         let queued_us = intent.accepted_at.elapsed().as_micros();
+        let admission = reducer.admission_handle();
+        let _pause = admission.pause_reduction();
         let mut eng = lock_engine(engine);
         let started = std::time::Instant::now();
         let outcome = if let Some(outcome) = work.stale_outcome() {
             outcome
         } else if reduced != Some((e.lease.generation, scope)) {
             TerminalOutcome::CancelledStale
-        } else if !eng.shared_detached_browse_ready()
+        } else if !eng.shared_detached_route_ready(intent.command)
             || !crate::command_profile::fixture_read_command(intent.command)
         {
             TerminalOutcome::Unsupported
+        } else if work
+            .mark_phase(crate::command_admission::RunningPhase::SemanticExecuting)
+            .is_err()
+        {
+            sink.fault("missing running shared command slot");
+            TerminalOutcome::OutcomeUnknown
         } else {
             match guard_reduction(
                 sink,
@@ -472,13 +480,18 @@ pub(crate) fn service_fixture_commands_with(
                         return outcome;
                     }
                     eng.sync_source_document_epoch(e.document_epoch);
-                    let _ = eng.execute(intent.command.clone());
-                    TerminalOutcome::Completed
+                    match eng.execute_shared_detached_document(intent.command) {
+                        Ok(_) => TerminalOutcome::Completed,
+                        Err(_) => TerminalOutcome::Unsupported,
+                    }
                 },
             ) {
                 Some(outcome) => {
                     if outcome == TerminalOutcome::Completed && work.stale_outcome().is_some() {
-                        sink.fault("fixture command authority changed during reduction");
+                        // The C1 guard already quarantines overlapping
+                        // lifecycle mutation. A subsequent disarm/resync
+                        // can invalidate output without retiring a healthy
+                        // detached engine; effects may already have occurred.
                         TerminalOutcome::OutcomeUnknown
                     } else {
                         outcome
@@ -487,8 +500,15 @@ pub(crate) fn service_fixture_commands_with(
                 None => TerminalOutcome::OutcomeUnknown,
             }
         };
-        if !eng.shared_detached_browse_ready() {
+        if !eng.shared_detached_controls_ready()
+            || reduced != Some((e.lease.generation, scope))
+            || !sink.live_is_current(Some(e.lease.generation))
+            || !sink.document_epoch().accepts(scope)
+        {
             reducer.revoke_readiness();
+        } else {
+            admission
+                .publish_fixture_readiness(e.lease.generation, eng.shared_detached_browse_ready());
         }
         drop(eng);
         tracing::debug!(
@@ -847,6 +867,7 @@ async fn run_inner(
     };
     if let Some(admission) = &shared_admission {
         admission.connect_emergency_exit(exit_tx.clone());
+        admission.set_fixture_clock_ready(is_fixture && clock.is_some());
         if let Some(output) = shared_output.as_mut() {
             output.attach(admission)?;
         }
@@ -1154,21 +1175,21 @@ async fn run_inner(
                             log_command_terminal,
                         )
                     } else {
-                        let ready_generation = match last_reduced_live {
+                        let (ready_generation, browse) = match last_reduced_live {
                             Some((generation, Some(epoch)))
                                 if document_live_generation == Some(generation)
                                     && source_document.accepts(Some(epoch)) =>
                             {
                                 let eng = lock_engine(&engine_events);
-                                if eng.shared_detached_browse_ready() {
-                                    generation
+                                if eng.shared_detached_controls_ready() {
+                                    (generation, eng.shared_detached_browse_ready())
                                 } else {
-                                    0
+                                    (0, false)
                                 }
                             }
-                            _ => 0,
+                            _ => (0, false),
                         };
-                        admission.fixture_ready(ready_generation);
+                        admission.publish_fixture_readiness(ready_generation, browse);
                         service_fixture_commands(
                             reducer,
                             &event_fault,
@@ -1207,6 +1228,7 @@ async fn run_inner(
                         }
                         Some((number, scope, live_generation, title, buffer, _permit)) = built_rx.recv() => {
                             if number == document && source_document.accepts(scope) {
+                                if let Some(admission) = commands.as_ref() { admission.fixture_ready(0); }
                                 give_way_to_keys();
                                 let mut eng = lock_engine(&engine_events);
                                 if !source_document.accepts(scope) { continue; }
@@ -1230,6 +1252,7 @@ async fn run_inner(
                             if number != document || !source_document.accepts(scope) {
                                 continue;
                             }
+                            if let Some(admission) = commands.as_ref() { admission.fixture_ready(0); }
                             give_way_to_keys();
                             let mut eng = lock_engine(&engine_events);
                             if !source_document.accepts(scope) { continue; }
@@ -1247,6 +1270,7 @@ async fn run_inner(
                             if number != document || !source_document.accepts(scope) {
                                 continue;
                             }
+                            if let Some(admission) = commands.as_ref() { admission.fixture_ready(0); }
                             give_way_to_keys();
                             let mut eng = lock_engine(&engine_events);
                             if !source_document.accepts(scope) { continue; }
@@ -1469,6 +1493,7 @@ async fn run_inner(
                     }
                 }
                 let spoken = {
+                    let _pause = commands.as_ref().map(CommandAdmission::pause_reduction);
                     give_way_to_keys();
                     let mut eng = lock_engine(&engine_events);
                     let started = std::time::Instant::now();
@@ -1508,10 +1533,22 @@ async fn run_inner(
                         let ready = if focus_route.is_some() {
                             eng.shared_native_focus_ready()
                         } else {
-                            eng.shared_detached_browse_ready()
+                            eng.shared_detached_controls_ready()
                         };
                         if !ready {
                             admission.fixture_ready(0);
+                        } else if focus_route.is_none() {
+                            let generation = last_reduced_live
+                                .and_then(|(generation, epoch)| {
+                                    (document_live_generation == Some(generation)
+                                        && source_document.accepts(epoch))
+                                    .then_some(generation)
+                                })
+                                .unwrap_or(0);
+                            admission.publish_fixture_readiness(
+                                generation,
+                                generation != 0 && eng.shared_detached_browse_ready(),
+                            );
                         }
                     }
                     let spoken = reduced.flatten();
@@ -1667,9 +1704,9 @@ async fn run_inner(
         {
             tracing::error!("shared reducer did not retire within shutdown bound");
         }
-        admission.cancel_queued();
-        while let Some(terminal) = admission.take_terminal() {
-            log_command_terminal(terminal);
+        for unresolved in admission.shutdown_inventory() {
+            tracing::warn!(command_id = unresolved.id.get(), ?unresolved.phase, ?unresolved.native,
+                "shared command unresolved at shutdown; not a terminal");
         }
     }
     // The engine, within a while: a handler stuck holding it left a process with no keyboard

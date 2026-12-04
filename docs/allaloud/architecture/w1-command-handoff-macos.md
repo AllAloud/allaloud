@@ -1,5 +1,9 @@
 # W1-MAC — native migration handoff
 
+The [current shared runtime contract](w1-command-runtime-handoff.md) is
+normative; use the [command inventory](command-migration-inventory.json)
+for actual route availability, not binding presence.
+
 After D0 accepts the shared implementation, reconcile the existing pilot
 252eb385489e84b4362fda20e24b338dd0dd16f5 (reviewed read-only) onto the
 integrated baseline in your dedicated worktree. Preserve the tested AX
@@ -35,7 +39,7 @@ acquisition and macOS-specific behavior; do not transplant another queue.
 4. Keep passed and owned pairs consistent; use modifier release
    classification only for separately proven native CapsLock/reader
    modifier behavior. No modifier reinjection. MacNativeCandidate is a
-   logical three-command map; map a deliberately qualified reader modifier
+   68-ID logical candidate map, not a complete Mac profile; map a deliberately qualified reader modifier
    without overriding system Command/Option or VoiceOver. Do not assert
    hardware equivalence from the candidate table.
 5. Register the C1 NativeOwner on the actual AX owner thread/run loop for
@@ -50,6 +54,19 @@ acquisition and macOS-specific behavior; do not transplant another queue.
    native tap removal, physical release/drain and preserving incumbent
    VoiceOver are your explicit responsibilities. Test permission recovery
    without automatic rearming or forcibly disabling another reader.
+
+## Foreground transitions and recovery
+
+Follow resynchronize_foreground for routine ordinary changed authority:
+disarm on detection, pause old native capture, revoke old W2 output,
+resolve independently, publish only at C1 quiescence, reacquire on Busy.
+Initial publication/unchanged healthy heartbeat uses publish_live_contexts.
+Never revive a retired session; independently remove and drain native
+ownership and cancel W2 before a fresh runtime/session. Measure real
+disarm, resynchronization, terminal retirement and recovery rates. Keep
+incumbent reader and ordinary application input available. Candidate
+profile bindings do not authorize deferred commands. Live interception
+requires full W2 origin-fenced output/capture migration; no mixed mode.
 
 ## Qualification
 

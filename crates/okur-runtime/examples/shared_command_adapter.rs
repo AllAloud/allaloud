@@ -28,6 +28,21 @@ pub fn prepare(
     admission.publish(ticket, observed)
 }
 
+/// Routine foreground change, off the hook. Caller first pauses old
+/// native capture and revokes old W2 output. Reacquire on each Busy retry;
+/// never retry an old observation. Initial publication and identical healthy
+/// heartbeat renewal use the existing C1 publication interface.
+pub fn resynchronize(
+    admission: &CommandAdmission,
+    sink: &okur_runtime::EventSink,
+    resolve: impl FnOnce() -> Result<Vec<LiveContext>, ErrorCode>,
+) -> Result<u64, ErrorCode> {
+    admission.disarm();
+    let ticket = sink.live_generation().ok_or(ErrorCode::Busy)?;
+    let group = resolve()?;
+    admission.resynchronize_foreground(ticket, &group)
+}
+
 /// Return the actual disposition and release classification to the adapter.
 /// NativeInput must be transient; it cannot be stored as diagnostics.
 pub fn decide(

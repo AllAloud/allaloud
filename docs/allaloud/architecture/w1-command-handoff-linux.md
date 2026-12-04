@@ -1,5 +1,9 @@
 # W1-LINUX — capability-gated native migration handoff
 
+The [current shared runtime contract](w1-command-runtime-handoff.md) is
+normative; use the [command inventory](command-migration-inventory.json)
+for actual route availability, not binding presence.
+
 Start after D0 accepts W1-COMMAND. Scope is okur-linux and okur-linux-model;
 do not change shared command semantics unilaterally. X11 active
 interception requires actual qualification. Wayland is not an active
@@ -44,6 +48,19 @@ global-key capture capability in this wave.
 6. Connect actual W2 port; opt into TypedFocus only after qualification.
    Live browse route is not enabled. On Wayland or unqualified X11,
    remain passive/unsupported and retain native application input.
+
+## Foreground transitions and recovery
+
+Follow resynchronize_foreground for routine ordinary changed authority:
+disarm on detection, pause old native capture, revoke old W2 output,
+resolve independently, publish only at C1 quiescence, reacquire on Busy.
+Initial publication/unchanged healthy heartbeat uses publish_live_contexts.
+Never revive a retired session; independently remove and drain native
+ownership and cancel W2 before a fresh runtime/session. Measure real
+disarm, resynchronization, terminal retirement and recovery rates. Keep
+incumbent reader and ordinary application input available. Candidate
+profile bindings do not authorize deferred commands. Live interception
+requires full W2 origin-fenced output/capture migration; no mixed mode.
 
 ## Qualification
 

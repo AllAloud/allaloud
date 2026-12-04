@@ -22,6 +22,100 @@ fn create_test_buffer() -> VirtualBuffer {
     VirtualBuffer::from_aom(&aom)
 }
 
+/// Exercise every enabled detached route through the existing engine.
+/// Empty/boundary results are legitimate and not independent native
+/// capability evidence. Representative navigation effects are checked
+/// separately below.
+#[test]
+fn detached_migration_routes_match_existing_engine() -> Result<(), String> {
+    use crate::clock::{FixedClock, LocalDateTime, LocaleFormats};
+    use crate::command::migration::{migration_commands, SharedRoute};
+    use crate::command::Command;
+    let page = AomNode::new(0, Role::Document).with_children(vec![
+        AomNode::new(1, Role::Paragraph).with_text("Opening text"),
+        AomNode::new(2, Role::Heading { level: 1 }).with_text("First heading"),
+        AomNode::new(
+            3,
+            Role::Link {
+                href: Some("#fixture".into()),
+            },
+        )
+        .with_text("Example link"),
+        AomNode::new(
+            4,
+            Role::Landmark {
+                landmark_type: "main".into(),
+            },
+        )
+        .with_children(vec![
+            AomNode::new(5, Role::Paragraph).with_text("Main content words."),
+            AomNode::new(6, Role::Heading { level: 2 }).with_text("Second heading"),
+        ]),
+        AomNode::new(7, Role::List)
+            .with_children(vec![AomNode::new(8, Role::ListItem).with_text("List item")]),
+        AomNode::new(9, Role::Table).with_children(vec![AomNode::new(10, Role::TableRow)
+            .with_children(vec![AomNode::new(11, Role::TableCell).with_text("Cell")])]),
+    ]);
+    let make = || {
+        let mut engine = ScreenReaderEngine::new(
+            VirtualCursor::new(VirtualBuffer::from_aom(&page)),
+            Box::new(MockSpeechOutput::new()),
+        );
+        engine.set_clock(Box::new(FixedClock::new(
+            LocalDateTime::from_unix_ms(0, 0),
+            LocaleFormats::en_us(),
+        )));
+        engine
+    };
+    let mut exercised = 0;
+    for command in migration_commands() {
+        let mut actual = make();
+        let mut expected = make();
+        if matches!(
+            command.migration_plan().route,
+            SharedRoute::DetachedDocument | SharedRoute::DetachedMode | SharedRoute::DetachedStatus
+        ) {
+            let old = expected.execute(command.clone());
+            let new = actual
+                .execute_shared_detached_document(&command)
+                .map_err(|code| format!("{command:?}: {code:?}"))?;
+            assert_eq!(new, old, "{command:?}");
+            assert_eq!(actual.cursor.offset, expected.cursor.offset, "{command:?}");
+            assert_eq!(
+                actual.cursor.current_node_id, expected.cursor.current_node_id,
+                "{command:?}"
+            );
+            assert_eq!(
+                actual.shared_detached_browse_ready(),
+                expected.shared_detached_browse_ready(),
+                "{command:?}"
+            );
+            exercised += 1;
+        } else {
+            assert!(!actual.shared_detached_route_ready(&command));
+        }
+    }
+    let mut actual = make();
+    let command = Command::MoveToNext(crate::command::Element::Heading);
+    let result = actual
+        .execute_shared_detached_document(&command)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(result.is_some_and(|text| text.contains("First heading")));
+    assert_eq!(actual.cursor.current_node_id, Some(2));
+    let result = actual
+        .execute_shared_detached_document(&Command::MoveToNext(crate::command::Element::Link))
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(result.is_some_and(|text| text.contains("Example link")));
+    assert_eq!(actual.cursor.current_node_id, Some(3));
+    let result = actual
+        .execute_shared_detached_document(&Command::MoveToMainRegion)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(result.is_some());
+    println!("detached actual engine routes exercised: {exercised}");
+    assert!(exercised >= 100);
+    Ok(())
+}
+
 /// Space on a page's disclosure button opens it: JAWS 2025 says "expanded", then
 /// "collapsed" when it closes (dev box, GitHub's "Solutions" menu button).
 #[test]

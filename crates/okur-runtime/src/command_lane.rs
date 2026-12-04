@@ -27,6 +27,23 @@ pub enum TerminalOutcome {
     OutcomeUnknown,
 }
 
+/// Exact inventory, not inferred from monotonically assigned IDs (which
+/// can have gaps from invisible reservations). Never reset within a session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommandAccounting {
+    pub committed: u64,
+    pub drained: u64,
+    pub ready: usize,
+    pub running: usize,
+    pub terminal: usize,
+}
+impl CommandAccounting {
+    pub fn balanced(self) -> bool {
+        self.committed.checked_sub(self.drained)
+            == Some((self.ready + self.running + self.terminal) as u64)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaneError {
     Full,
@@ -36,12 +53,27 @@ pub enum LaneError {
     AlreadyRegistered,
 }
 
+/// A nonterminal running record, never a fabricated cancellation. The
+/// broker independently determines whether an associated request entered
+/// native dispatch. Submission-in-progress can have no known ID yet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RunningPhase {
+    ReducerEntered,
+    SemanticExecuting,
+    NativeSubmitting,
+    NativeLinked {
+        provider: okur_core::semantic_contract::ProviderInstanceId,
+        request: okur_core::semantic_contract::RequestId,
+        operation: crate::native_requests::NativeOperation,
+    },
+}
+
 #[derive(Clone, Copy)]
 enum Slot<T: Copy, E: Copy> {
     Vacant,
     Reserved(CommandId),
     Ready(CommandId, T),
-    Running(CommandId, T),
+    Running(CommandId, T, RunningPhase),
     Terminal(CommandId, T, TerminalOutcome, E),
 }
 
@@ -52,6 +84,8 @@ enum Slot<T: Copy, E: Copy> {
 pub struct CommandLane<T: Copy, E: Copy + Default = ()> {
     slots: [Slot<T, E>; MAX_COMMANDS],
     next: u64,
+    committed: u64,
+    drained: u64,
 }
 
 impl<T: Copy, E: Copy + Default> CommandLane<T, E> {
@@ -62,6 +96,8 @@ impl<T: Copy, E: Copy + Default> CommandLane<T, E> {
         Ok(Self {
             slots: [Slot::Vacant; MAX_COMMANDS],
             next: 1,
+            committed: 0,
+            drained: 0,
         })
     }
 
@@ -92,6 +128,7 @@ impl<T: Copy, E: Copy + Default> CommandLane<T, E> {
             slot,
             id,
             committed: false,
+            count: &mut self.committed,
         })
     }
 
@@ -108,11 +145,59 @@ impl<T: Copy, E: Copy + Default> CommandLane<T, E> {
             .min_by_key(|(id, _)| *id)?
             .1;
         if let Slot::Ready(id, payload) = *slot {
-            *slot = Slot::Running(id, payload);
+            *slot = Slot::Running(id, payload, RunningPhase::ReducerEntered);
             Some((id, payload))
         } else {
             None
         }
+    }
+
+    pub fn set_running_phase(
+        &mut self,
+        id: CommandId,
+        next: RunningPhase,
+    ) -> Result<(), LaneError> {
+        let phase = self
+            .slots
+            .iter_mut()
+            .find_map(|slot| match slot {
+                Slot::Running(found, _, phase) if *found == id => Some(phase),
+                _ => None,
+            })
+            .ok_or(LaneError::InvalidTransition)?;
+        *phase = next;
+        Ok(())
+    }
+
+    pub fn running_phase(&self, id: CommandId) -> Option<RunningPhase> {
+        self.running()
+            .find_map(|(found, _, phase)| (found == id).then_some(phase))
+    }
+
+    pub fn accounting(&self) -> CommandAccounting {
+        let mut result = CommandAccounting {
+            committed: self.committed,
+            drained: self.drained,
+            ready: 0,
+            running: 0,
+            terminal: 0,
+        };
+        for slot in &self.slots {
+            match slot {
+                Slot::Ready(..) => result.ready += 1,
+                Slot::Running(..) => result.running += 1,
+                Slot::Terminal(..) => result.terminal += 1,
+                _ => {}
+            }
+        }
+        result
+    }
+
+    pub fn running(&self) -> impl Iterator<Item = (CommandId, T, RunningPhase)> + '_ {
+        self.slots.iter().filter_map(|slot| match *slot {
+            Slot::Running(id, payload, phase) => Some((id, payload, phase)),
+            _ => None,
+        })
     }
 
     /// Cancel only work which has not entered the reducer. In-flight work
@@ -151,9 +236,9 @@ impl<T: Copy, E: Copy + Default> CommandLane<T, E> {
         let slot = self
             .slots
             .iter_mut()
-            .find(|s| matches!(s, Slot::Running(found, _) if *found == id))
+            .find(|s| matches!(s, Slot::Running(found, _, _) if *found == id))
             .ok_or(LaneError::InvalidTransition)?;
-        if let Slot::Running(_, payload) = *slot {
+        if let Slot::Running(_, payload, _) = *slot {
             *slot = Slot::Terminal(id, payload, outcome, evidence);
             Ok(())
         } else {
@@ -168,6 +253,7 @@ impl<T: Copy, E: Copy + Default> CommandLane<T, E> {
             .find(|s| matches!(s, Slot::Terminal(found, _, _, _) if *found == id))?;
         if let Slot::Terminal(_, payload, outcome, evidence) = *slot {
             *slot = Slot::Vacant;
+            self.drained += 1;
             Some((payload, outcome, evidence))
         } else {
             None
@@ -194,6 +280,7 @@ pub struct Reservation<'a, T: Copy, E: Copy> {
     slot: &'a mut Slot<T, E>,
     id: CommandId,
     committed: bool,
+    count: &'a mut u64,
 }
 
 impl<T: Copy, E: Copy> Reservation<'_, T, E> {
@@ -212,6 +299,8 @@ impl<T: Copy, E: Copy> Reservation<'_, T, E> {
         evidence: E,
     ) -> CommandId {
         *self.slot = Slot::Terminal(self.id, payload, outcome, evidence);
+        // Bounded by the monotonic non-reused ID allocator.
+        *self.count += 1;
         self.committed = true;
         self.id
     }
@@ -220,6 +309,8 @@ impl<T: Copy, E: Copy> Reservation<'_, T, E> {
     /// been validated. Publication itself is infallible.
     pub fn commit(mut self, payload: T) -> CommandId {
         *self.slot = Slot::Ready(self.id, payload);
+        // Bounded by the monotonic non-reused ID allocator.
+        *self.count += 1;
         self.committed = true;
         self.id
     }

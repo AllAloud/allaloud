@@ -211,8 +211,8 @@ impl CommandProfile {
         })
     }
 
-    /// Independently specified candidate presets: three shared reading
-    /// commands to establish profile identity and extension precedence.
+    /// Independently specified candidate presets, not competitor parity.
+    /// Explicit reader chords and ordinary proven-browse navigation only.
     /// The native agent maps the physical reader modifier to logical
     /// Insert/CapsLock; this does not install a global OS shortcut.
     pub fn preset(
@@ -250,21 +250,70 @@ impl CommandProfile {
             ),
         };
         if let Some(line) = line {
-            for (key, command) in [
-                (line, Command::SayLine),
-                (Key::Tab, Command::SayCurrentFocus),
-                (Key::Alpha('T'), Command::SayWindowTitle),
-            ] {
+            // Logical gestures. The native adapter still decides actual
+            // reader modifier, reserved system combinations and OS conflicts.
+            // No unqualified native gestures, ordinary editing shortcuts,
+            // mouse/touch emulation or implicit legacy fallback.
+            use Command::*;
+            let mut entries = vec![
+                (line, false, false, SayLine),
+                (Key::Tab, false, false, SayCurrentFocus),
+                (Key::Alpha('T'), false, false, SayWindowTitle),
+                (Key::Alpha('W'), false, false, SayWord),
+                (Key::Alpha('C'), false, false, SayCharacter),
+                (Key::Alpha('W'), true, false, SpellWord),
+                (Key::Alpha('C'), true, false, SayCharacterPhonetic),
+                (Key::DownArrow, false, false, SayAll),
+                (Key::RightArrow, false, false, SayNextCharacter),
+                (Key::LeftArrow, false, false, SayPriorCharacter),
+                (Key::RightArrow, false, true, SayNextWord),
+                (Key::LeftArrow, false, true, SayPriorWord),
+                (Key::DownArrow, false, true, SayNextLine),
+                (Key::UpArrow, false, true, SayPriorLine),
+                (Key::DownArrow, true, true, SayNextParagraph),
+                (Key::UpArrow, true, true, SayPriorParagraph),
+                (Key::Home, false, true, TopOfFile),
+                (Key::End, false, true, BottomOfFile),
+                (Key::PageUp, false, false, SayToCursor),
+                (Key::PageDown, false, false, SayFromCursor),
+                (Key::Alpha('H'), false, false, SelectAHeading),
+                (Key::Alpha('K'), false, false, SelectALink),
+                (Key::Alpha('R'), false, false, SelectARegion),
+                (Key::Alpha('N'), false, false, NavigationModeToggle),
+                (Key::Alpha('Z'), false, false, VirtualCursorToggle),
+                (Key::Alpha('Z'), true, false, QuickKeysSuspendResume),
+                (Key::Digit(1), false, false, KeyboardHelp),
+                (Key::Digit(3), false, false, PassKeyThrough),
+                (Key::Alpha('Q'), false, false, SayConfiguration),
+                (Key::Alpha('S'), false, false, QuickSettings),
+                (Key::Alpha('F'), false, false, SayFont),
+                (Key::Alpha('E'), true, false, SaySelectedText),
+                (Key::F(12), false, false, SaySystemTime),
+                (Key::F(12), true, false, SaySystemDate),
+                (Key::Escape, false, false, RefreshScreen),
+            ];
+            // Laptop/Mac use letter-based current-line and explicit up/down
+            // navigation; desktop retains the existing candidate current-line.
+            if line != Key::UpArrow {
+                entries.push((Key::UpArrow, false, false, SayPriorLine));
+                entries.push((Key::Alpha('L'), true, false, SpellLine));
+            } else {
+                entries.push((Key::UpArrow, true, false, SpellLine));
+            }
+            let reader = Modifiers {
+                insert: true,
+                caps_lock: layout == KeyboardLayout::Laptop,
+                ..Modifiers::none()
+            };
+            for (key, shift, ctrl, command) in entries {
                 let gesture = Gesture {
                     key,
                     modifiers: Modifiers {
-                        insert: true,
-                        caps_lock: layout == KeyboardLayout::Laptop,
-                        ..Modifiers::none()
+                        shift,
+                        ctrl,
+                        ..reader
                     },
                 };
-                // User override at the same context wins; scoped overrides
-                // are retained and checked independently.
                 if !overrides.iter().any(|item| {
                     item.context == BindingContext::ExplicitReader
                         && item.gesture.normalized() == gesture
@@ -274,6 +323,47 @@ impl CommandProfile {
                         context: BindingContext::ExplicitReader,
                         command,
                     });
+                }
+            }
+            // Positive allowlist only, not the full legacy quick-key table.
+            // Ordinary navigation needs independently proven browse context.
+            for (key, element) in [
+                (Key::Alpha('H'), Element::Heading),
+                (Key::Alpha('K'), Element::Link),
+                (Key::Alpha('D'), Element::Landmark),
+                (Key::Alpha('T'), Element::Table),
+                (Key::Alpha('L'), Element::List),
+                (Key::Alpha('I'), Element::ListItem),
+                (Key::Alpha('G'), Element::Graphic),
+                (Key::Alpha('B'), Element::Button),
+                (Key::Alpha('E'), Element::Edit),
+                (Key::Alpha('F'), Element::FormField),
+            ]
+            .into_iter()
+            .chain((1..=6).map(|level| (Key::Digit(level), Element::HeadingLevel(level))))
+            {
+                for shift in [false, true] {
+                    let gesture = Gesture {
+                        key,
+                        modifiers: Modifiers {
+                            shift,
+                            ..Modifiers::none()
+                        },
+                    };
+                    if !overrides.iter().any(|item| {
+                        item.context == BindingContext::BrowseDocument
+                            && item.gesture.normalized() == gesture
+                    }) {
+                        overrides.push(BindingOverride {
+                            gesture,
+                            context: BindingContext::BrowseDocument,
+                            command: if shift {
+                                MoveToPrior(element)
+                            } else {
+                                MoveToNext(element)
+                            },
+                        });
+                    }
                 }
             }
         }
@@ -313,6 +403,19 @@ impl CommandProfile {
 
     pub fn inherited(revision: u64, keyboard: KeyboardSettings) -> Result<Self, ProfileError> {
         Self::new(revision, revision, keyboard, Vec::new())
+    }
+
+    /// Finite physical-key candidates for offline inventory/export only.
+    /// Includes override keys and all inherited map keys; not a native
+    /// input source, a supported OS gesture, or an interception permit.
+    pub fn inventory_keys(&self) -> Vec<Key> {
+        let mut keys = okur_core::command::static_binding_keys();
+        for binding in &self.overrides {
+            if !keys.contains(&binding.gesture.key) {
+                keys.push(binding.gesture.key);
+            }
+        }
+        keys
     }
 
     pub fn revision(&self) -> u64 {
@@ -469,24 +572,11 @@ pub(crate) fn repeatable(command: &Command) -> bool {
 /// Narrow read/navigation slice used only by the isolated host fixture. Live
 /// semantic routing must use the typed native broker, not legacy actions.
 pub(crate) fn fixture_read_command(command: &Command) -> bool {
-    use Command::*;
     matches!(
-        command,
-        MoveToNext(Element::Heading | Element::HeadingLevel(_) | Element::Link)
-            | MoveToPrior(Element::Heading | Element::HeadingLevel(_) | Element::Link)
-            | SayLine
-            | SayWord
-            | SayCharacter
-            | SayNextLine
-            | SayPriorLine
-            | SayNextCharacter
-            | SayPriorCharacter
-            | SayNextWord
-            | SayPriorWord
-            | LineStart
-            | LineEnd
-            | PageUp
-            | PageDown
+        command.migration_plan().route,
+        okur_core::command::migration::SharedRoute::DetachedDocument
+            | okur_core::command::migration::SharedRoute::DetachedMode
+            | okur_core::command::migration::SharedRoute::DetachedStatus
     )
 }
 
@@ -581,8 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn candidate_presets_preserve_three_semantic_ids_without_legacy_fallback(
-    ) -> Result<(), ProfileError> {
+    fn candidate_presets_keep_explicit_and_browse_bindings_distinct() -> Result<(), ProfileError> {
         for (preset, modifier, line) in [
             (
                 ProfilePreset::NvdaStyleDesktopCandidate,
@@ -633,6 +722,44 @@ mod tests {
                 profile.preview_binding(
                     &KeyEvent::new(Key::Alpha('H'), Modifiers::none(), true),
                     ReaderMode::BrowseDocument,
+                    None
+                ),
+                Some(&Command::MoveToNext(Element::Heading))
+            );
+            for key in [
+                Key::Alpha('H'),
+                Key::Alpha('E'),
+                Key::Digit(1),
+                Key::Tab,
+                Key::Enter,
+                Key::Space,
+            ] {
+                assert_eq!(
+                    profile.preview_binding(
+                        &KeyEvent::new(key, Modifiers::none(), true),
+                        ReaderMode::NativeFocus,
+                        None
+                    ),
+                    None
+                );
+            }
+            assert_eq!(
+                profile.preview_binding(
+                    &KeyEvent::new(Key::Alpha('W'), modifier, true),
+                    ReaderMode::NativeFocus,
+                    None
+                ),
+                Some(&Command::SayWord)
+            );
+            let ctrl_alt = Modifiers {
+                ctrl: true,
+                alt: true,
+                ..modifier
+            };
+            assert_eq!(
+                profile.preview_binding(
+                    &KeyEvent::new(Key::Alpha('W'), ctrl_alt, true),
+                    ReaderMode::NativeFocus,
                     None
                 ),
                 None

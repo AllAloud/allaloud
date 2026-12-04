@@ -1,5 +1,9 @@
 # W1-WINDOWS — native migration handoff
 
+The [current shared runtime contract](w1-command-runtime-handoff.md) is
+normative; use the [command inventory](command-migration-inventory.json)
+for actual route availability, not binding presence.
+
 Depends on D0 integration of W1-COMMAND. Start from the accepted integrated
 branch, not this worktree or main. Keep the inherited Windows path selectable
 as rollback; no claim of native qualification from the portable runtime.
@@ -59,6 +63,19 @@ as rollback; no claim of native qualification from the portable runtime.
    native removal and application delivery must be independently confirmed.
    Do not disable incumbent JAWS/NVDA. On unknown pairing or failed removal,
    stop the session and require a fresh native owner/session.
+
+## Foreground transitions and recovery
+
+Follow resynchronize_foreground for routine ordinary changed authority:
+disarm on detection, pause old native capture, revoke old W2 output,
+resolve independently, publish only at C1 quiescence, reacquire on Busy.
+Initial publication/unchanged healthy heartbeat uses publish_live_contexts.
+Never revive a retired session; independently remove and drain native
+ownership and cancel W2 before a fresh runtime/session. Measure real
+disarm, resynchronization, terminal retirement and recovery rates. Keep
+incumbent reader and ordinary application input available. Candidate
+profile bindings do not authorize deferred commands. Live interception
+requires full W2 origin-fenced output/capture migration; no mixed mode.
 
 ## Evidence and qualification
 

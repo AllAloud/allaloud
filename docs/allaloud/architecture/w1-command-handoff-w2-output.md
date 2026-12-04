@@ -1,5 +1,9 @@
 # W2-OUTPUT — command-origin and availability integration
 
+The [current shared runtime contract](w1-command-runtime-handoff.md) is
+normative; use the [command inventory](command-migration-inventory.json)
+for actual route availability, not binding presence.
+
 The shared command owner does not implement W2's output scheduler. The
 existing legacy speech thread is not an origin-fenced replacement for W2.
 Use the explicit SharedFocusOutput port in host::run_with_shared_focus_output.
@@ -54,3 +58,11 @@ The command owner preserves terminal identity and releases query
 reservations when the bounded consumer returns. W2 owns all subsequent
 output reservations and final outcome evidence. Keep one semantic engine
 and one command ledger; do not introduce an independent command queue.
+
+The exhaustive Command::output_policy_intent interface is the shared
+selector for nine W2 policy operations. It does not activate them. The
+155 detached routes require origin-fenced document/text integration before
+live use. During cooperative foreground resynchronization revoke old output
+and pause capture before C1 publication; Busy is not permission to renew
+old output. Physical recovery and fresh-session replacement require
+independent cancellation. No mixed legacy/typed production configuration.

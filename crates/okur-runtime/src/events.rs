@@ -978,15 +978,44 @@ impl EventSink {
         expected: u64,
         contexts: &[LiveContext],
     ) -> Result<u64, ErrorCode> {
+        self.publish_live_contexts_inner(expected, contexts, false)
+    }
+
+    /// W1's serialized, disarmed foreground-resync path. Under the C1
+    /// lifecycle write fence, refuse to change authority while an old
+    /// reducer transaction is active. No state is published on Busy.
+    /// The caller must stop new capture, invalidate old W2 output and
+    /// independently reacquire on retry. Legacy callers retain their
+    /// existing fail-closed policy; this does not qualify legacy output.
+    pub(crate) fn publish_quiescent_live_contexts(
+        &self,
+        expected: u64,
+        contexts: &[LiveContext],
+    ) -> Result<u64, ErrorCode> {
+        self.publish_live_contexts_inner(expected, contexts, true)
+    }
+
+    fn publish_live_contexts_inner(
+        &self,
+        expected: u64,
+        contexts: &[LiveContext],
+        quiescent: bool,
+    ) -> Result<u64, ErrorCode> {
         if self.is_closed() || matches!(&self.sender, EventSender::Unbounded(_)) {
             return Err(ErrorCode::ProviderLost);
         }
         let Ok(mut state) = self.live.try_write() else {
-            self.fault("live lifecycle contention");
+            if !quiescent {
+                self.fault("live lifecycle contention");
+            }
             return Err(ErrorCode::Busy);
         };
         if self.is_closed() {
             return Err(ErrorCode::ProviderLost);
+        }
+        // A new reducer cannot enter while the lifecycle write lock is held.
+        if quiescent && self.reduction.load(Ordering::Acquire) != REDUCTION_IDLE {
+            return Err(ErrorCode::Busy);
         }
         match state.publish(expected, contexts, std::time::Instant::now()) {
             Ok(changed) => {
