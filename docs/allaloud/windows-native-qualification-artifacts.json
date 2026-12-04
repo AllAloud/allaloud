@@ -1,0 +1,309 @@
+{
+  "run_id": "47231780386",
+  "run_attempt": "1",
+  "tested_commit": "8fd3dbd15a89a9a1d160481710aee445e5fa7582",
+  "coverage_json_sha256": "159630b5d98e5a6cb594a9e775458028f3dee62bb9163fb392496960ac0714ce",
+  "artifacts": [
+    {
+      "digest": "sha256:04b03ca2a83236283aac3af299e2cdcd06b1616c31c9013685c6a76d86a87b52",
+      "expires_at": "2027-01-02T23:58:24Z",
+      "id": 15786473062,
+      "name": "allaloud-experimental-windows-arm64",
+      "size_in_bytes": 5093679
+    },
+    {
+      "digest": "sha256:129ce540b973b03aa2c0862017c6c2cccec7ca8ad31479ab63ca6d8b6a9cdcee",
+      "expires_at": "2027-01-02T23:58:25Z",
+      "id": 15787002560,
+      "name": "allaloud-experimental-windows-x64",
+      "size_in_bytes": 5323760
+    },
+    {
+      "digest": "sha256:b5ad14cd61dcad5cbe391acaab581c3a7ececc792fe7d35f5f9cf5651a578a65",
+      "expires_at": "2026-12-17T23:58:36Z",
+      "id": 15785289298,
+      "name": "browser-arm64-Chrome",
+      "size_in_bytes": 17309
+    },
+    {
+      "digest": "sha256:51041fd98ed659427886f1d54b8eff5061f69c4d86904c364241aa978af47c50",
+      "expires_at": "2026-12-17T23:58:35Z",
+      "id": 15786807106,
+      "name": "browser-arm64-ChromeAddress",
+      "size_in_bytes": 20264
+    },
+    {
+      "digest": "sha256:98254a2d23c6c77199b9b26dacd83c7f10fe7589ea4a77f10c38e14b74217a2d",
+      "expires_at": "2026-12-17T23:59:34Z",
+      "id": 15787500347,
+      "name": "browser-arm64-ChromeLandmarks",
+      "size_in_bytes": 16457
+    },
+    {
+      "digest": "sha256:36802d7a305afe6b68abb8a7c13096090b22eacfe23ace26bbf31ac0f52cc01a",
+      "expires_at": "2026-12-17T23:59:27Z",
+      "id": 15787117327,
+      "name": "browser-arm64-ChromeModes",
+      "size_in_bytes": 4594
+    },
+    {
+      "digest": "sha256:e72f092e9aea6cf60c88dd610f9c2bdfbb0db479616c736421385de7a5838eda",
+      "expires_at": "2026-12-17T23:58:45Z",
+      "id": 15786473121,
+      "name": "browser-arm64-Edge",
+      "size_in_bytes": 4401
+    },
+    {
+      "digest": "sha256:b8513142f67cd2f8dedecd56e269629407a7a738c88d74a562a56c07258a4ff0",
+      "expires_at": "2026-12-18T00:00:10Z",
+      "id": 15787188091,
+      "name": "browser-arm64-EdgeAddress",
+      "size_in_bytes": 15072
+    },
+    {
+      "digest": "sha256:c8285a7c2df42534821b1193c3af82e4b700c262b01199b22544c3d211a49c28",
+      "expires_at": "2026-12-17T23:59:45Z",
+      "id": 15787108066,
+      "name": "browser-arm64-EdgeLandmarks",
+      "size_in_bytes": 15403
+    },
+    {
+      "digest": "sha256:a15070bf5c5cf4a860b863b8921130e95b2155758c04f12b704d36ebbfd86b92",
+      "expires_at": "2026-12-18T00:00:36Z",
+      "id": 15786667547,
+      "name": "browser-arm64-EdgeModes",
+      "size_in_bytes": 4665
+    },
+    {
+      "digest": "sha256:178f274ad3e7e4e4832a8d609be5757c664a4e13b03bf1573b6643075a7244c3",
+      "expires_at": "2026-12-17T23:59:15Z",
+      "id": 15787107972,
+      "name": "browser-arm64-FirefoxProviders",
+      "size_in_bytes": 10351
+    },
+    {
+      "digest": "sha256:72eb645dd8306cc875c8ea1753c6c2ad11699ac83df71e661ce61cb2d5a97a39",
+      "expires_at": "2026-12-17T23:59:56Z",
+      "id": 15786642621,
+      "name": "browser-x64-Chrome",
+      "size_in_bytes": 16490
+    },
+    {
+      "digest": "sha256:d77b1f2c6f52492b86392bb069f042764196bbdf39d8aa1ccdfcf9014d2cbd2b",
+      "expires_at": "2026-12-17T23:59:31Z",
+      "id": 15785773736,
+      "name": "browser-x64-ChromeAddress",
+      "size_in_bytes": 15197
+    },
+    {
+      "digest": "sha256:f06d006d243a518926800461f8320c7d1423c111595dd9334c68ff883944a706",
+      "expires_at": "2026-12-17T23:59:00Z",
+      "id": 15787520160,
+      "name": "browser-x64-ChromeLandmarks",
+      "size_in_bytes": 14802
+    },
+    {
+      "digest": "sha256:3a0ff7fc7e34ff59ab2f39df60aeb0bb86aab9a8e99f97867a5120cd5766dae0",
+      "expires_at": "2026-12-17T23:59:09Z",
+      "id": 15785449258,
+      "name": "browser-x64-ChromeModes",
+      "size_in_bytes": 12023
+    },
+    {
+      "digest": "sha256:6acbdcc31f637f6c909ca6d7b66317465aac6cb0a0a48ef1f3daa48bd2271efb",
+      "expires_at": "2026-12-17T23:59:58Z",
+      "id": 15786582720,
+      "name": "browser-x64-Edge",
+      "size_in_bytes": 15947
+    },
+    {
+      "digest": "sha256:ab77d4942b7c1a07a3bc7a0a2e2e7bcc809a22ab60519725d41144fcf41fa680",
+      "expires_at": "2026-12-17T23:59:20Z",
+      "id": 15785364399,
+      "name": "browser-x64-EdgeAddress",
+      "size_in_bytes": 14338
+    },
+    {
+      "digest": "sha256:cb345ef3db0e130d9fb88811f56c3554840bad6f326e5b869685d455ed39cf30",
+      "expires_at": "2026-12-17T23:59:46Z",
+      "id": 15787332520,
+      "name": "browser-x64-EdgeLandmarks",
+      "size_in_bytes": 14791
+    },
+    {
+      "digest": "sha256:4c2da32af9f75ea6f9ccd9ad93a44924c0f4fa3d7aad130dbb2e720b6cc04322",
+      "expires_at": "2026-12-17T23:58:34Z",
+      "id": 15787282426,
+      "name": "browser-x64-EdgeModes",
+      "size_in_bytes": 11628
+    },
+    {
+      "digest": "sha256:f162d0095f9c282993c239c1e0e490a766beda7e1917eb5b7a0417459de49450",
+      "expires_at": "2026-12-17T23:59:36Z",
+      "id": 15786173990,
+      "name": "browser-x64-FirefoxProviders",
+      "size_in_bytes": 8603
+    },
+    {
+      "digest": "sha256:3a2744851cc79b3d0864d47e750c6ca797ed864f777245672213c2149e0557a0",
+      "expires_at": "2027-01-03T00:05:00Z",
+      "id": 15787089472,
+      "name": "consolidated-windows-coverage",
+      "size_in_bytes": 30124
+    },
+    {
+      "digest": "sha256:cb2d1472ee80f750f93d8e612f29d525f53752a4fa4a04d68ffa8d96012055c5",
+      "expires_at": "2026-12-17T23:59:05Z",
+      "id": 15787142898,
+      "name": "desktop-arm64-applications",
+      "size_in_bytes": 30267
+    },
+    {
+      "digest": "sha256:1d0bd7b79f9f3bd8d424f7918ae5343c87fd17e865b763ec667fdd6e648184da",
+      "expires_at": "2026-12-17T23:59:58Z",
+      "id": 15784994814,
+      "name": "desktop-arm64-controls",
+      "size_in_bytes": 67066
+    },
+    {
+      "digest": "sha256:93cc93134b53d54815650959c3b9f1d13a285e4e94c40160580e2a6f91b7f9ad",
+      "expires_at": "2026-12-17T23:58:45Z",
+      "id": 15786492604,
+      "name": "desktop-arm64-reader",
+      "size_in_bytes": 30734
+    },
+    {
+      "digest": "sha256:8ca37d3d556c3dfcfbc9f1f13b9d59db495a6086a0fe5eb1a931a90f4720d43c",
+      "expires_at": "2026-12-17T23:58:50Z",
+      "id": 15787207164,
+      "name": "desktop-arm64-recovery",
+      "size_in_bytes": 36737
+    },
+    {
+      "digest": "sha256:17f4ac75bc4afbbd5eff2018717d5e8f33fe4213ab90212301c1c675643deeda",
+      "expires_at": "2026-12-17T23:59:09Z",
+      "id": 15785324295,
+      "name": "desktop-x64-applications",
+      "size_in_bytes": 31301
+    },
+    {
+      "digest": "sha256:9d1fb99f7f905b0e82055c172fde56e24347290e192d0811987fa011d3f7bc83",
+      "expires_at": "2026-12-17T23:59:50Z",
+      "id": 15786263794,
+      "name": "desktop-x64-controls",
+      "size_in_bytes": 67107
+    },
+    {
+      "digest": "sha256:67c059c548adcb94dde0e6781697d9d86859a7a1fb870360f4e4ea68e577062c",
+      "expires_at": "2026-12-17T23:58:22Z",
+      "id": 15787332197,
+      "name": "desktop-x64-reader",
+      "size_in_bytes": 25619
+    },
+    {
+      "digest": "sha256:35a588c02881d1b3c9bfb97dcf94b0db9da229ce72d554c51ed8c8cbc532b660",
+      "expires_at": "2026-12-18T00:00:05Z",
+      "id": 15786378584,
+      "name": "desktop-x64-recovery",
+      "size_in_bytes": 35099
+    },
+    {
+      "digest": "sha256:facfacbd1e4086b75f4e05912241213e19c73e600c3ceb7e4fa753aa5c4dcac2",
+      "expires_at": "2026-12-18T00:00:11Z",
+      "id": 15785049889,
+      "name": "framework-arm64-Electron",
+      "size_in_bytes": 10598
+    },
+    {
+      "digest": "sha256:aae96ea500c29f3a52591a54c35911a901650b5b282cb19bacacb37c8e611a7e",
+      "expires_at": "2026-12-18T00:02:23Z",
+      "id": 15787173568,
+      "name": "framework-arm64-Tauri",
+      "size_in_bytes": 4823
+    },
+    {
+      "digest": "sha256:5e0832ee1565b7da1d9b384bec21314a87d5bea6ce1b8c190ff47b018693feef",
+      "expires_at": "2026-12-17T23:58:17Z",
+      "id": 15786831943,
+      "name": "framework-x64-Electron",
+      "size_in_bytes": 10009
+    },
+    {
+      "digest": "sha256:4ca2c76a894a6243142fccbad0fa7f17ac56e59ee9b4ede936ac0b79dcc26232",
+      "expires_at": "2026-12-18T00:02:12Z",
+      "id": 15785734192,
+      "name": "framework-x64-Tauri",
+      "size_in_bytes": 12884
+    },
+    {
+      "digest": "sha256:50a15f713905e141312112fb0223ea5b3a68ed59c03c561e99e2493d97e9128f",
+      "expires_at": "2026-12-17T23:57:37Z",
+      "id": 15786617250,
+      "name": "native-binaries-arm64",
+      "size_in_bytes": 10481936
+    },
+    {
+      "digest": "sha256:90f570f2354ff00b48bfbbfe1bb8f1b3ace67e50ec04639b46a8e54eafb28bbe",
+      "expires_at": "2026-12-17T23:57:31Z",
+      "id": 15786687083,
+      "name": "native-binaries-x64",
+      "size_in_bytes": 10897571
+    },
+    {
+      "digest": "sha256:c02cc53c47ffd98a3a7fc1b5f6a23abbb3cc77007a95c73a316716aaf9a6151e",
+      "expires_at": "2026-12-17T23:58:26Z",
+      "id": 15787277448,
+      "name": "package-arm64",
+      "size_in_bytes": 4684
+    },
+    {
+      "digest": "sha256:bd9131bbf79cefdf0e09bfe4448435524e09adb514714c57f9d29a2e7e3ebbf0",
+      "expires_at": "2026-12-17T23:58:29Z",
+      "id": 15787117132,
+      "name": "package-x64",
+      "size_in_bytes": 4676
+    },
+    {
+      "digest": "sha256:bd558f6c30db5534aaa017261a6628686244f49f968e8894b2cc0a5a53efb2a8",
+      "expires_at": "2026-12-17T23:58:18Z",
+      "id": 15786477672,
+      "name": "parity-arm64",
+      "size_in_bytes": 63401
+    },
+    {
+      "digest": "sha256:47f0a653a881c9333bddeadb80634bfd913517176162050f714840c502e556b1",
+      "expires_at": "2026-12-17T23:58:21Z",
+      "id": 15787197001,
+      "name": "parity-x64",
+      "size_in_bytes": 63413
+    },
+    {
+      "digest": "sha256:30164722b8f2ea2bee3aa79b8efe25bfeea97ab52a81b883c9ab0afa2fee6169",
+      "expires_at": "2026-12-17T23:59:20Z",
+      "id": 15786502715,
+      "name": "performance-arm64",
+      "size_in_bytes": 63863
+    },
+    {
+      "digest": "sha256:7503e40aa0efd2082dea63a0b17435f210e7b8fe260328fbbf89e7ef162752a5",
+      "expires_at": "2026-12-18T00:00:01Z",
+      "id": 15786891876,
+      "name": "performance-x64",
+      "size_in_bytes": 63889
+    },
+    {
+      "digest": "sha256:10552888780a5489e54062f9a2917a58511c2350efb6de9f37c062755ddaee89",
+      "expires_at": "2026-12-17T23:58:16Z",
+      "id": 15786983138,
+      "name": "speech-arm64",
+      "size_in_bytes": 293914
+    },
+    {
+      "digest": "sha256:5f89c5ca3715fe0d74a729f1793eeb7c5b1e9b659dcc287be2cd95db530982ff",
+      "expires_at": "2026-12-17T23:58:02Z",
+      "id": 15787516106,
+      "name": "speech-x64",
+      "size_in_bytes": 294028
+    }
+  ]
+}

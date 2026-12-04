@@ -1,29 +1,53 @@
 $ErrorActionPreference = 'Stop'
 $diag = (New-Item -ItemType Directory -Force diagnostics).FullName
-& target/release/okur.exe voices --engine onecore | Tee-Object (Join-Path $diag 'onecore-voices.txt')
-if ($LASTEXITCODE -ne 0) { throw 'Screen reader OneCore voice query failed' }
-& target/release/okur.exe voices --engine sapi5 | Tee-Object (Join-Path $diag 'sapi-voices.txt')
-if ($LASTEXITCODE -ne 0) { throw 'Screen reader SAPI voice query failed' }
-$voice = New-Object -ComObject SAPI.SpVoice
-if ($voice.GetVoices().Count -lt 1) { throw 'No SAPI voices installed' }
-$stream = New-Object -ComObject SAPI.SpFileStream
-$wav = Join-Path $diag 'sapi-synthetic.wav'
-try {
-    $stream.Open($wav, 3, $false)
-    $voice.AudioOutputStream = $stream
-    [void]$voice.Speak('AllAloud synthetic speech test.')
-} finally { $stream.Close() }
-if ((Get-Item $wav).Length -le 44) { throw 'SAPI produced no audio samples' }
-Write-Host "SAPI produced $((Get-Item $wav).Length) bytes of synthetic WAV audio."
-
 $lab = 'target/release/okur-lab.exe'
 $results = [Collections.Generic.List[object]]::new()
-$results.Add(@{name='sapi-file-render';status='passed';bytes=(Get-Item $wav).Length})
-# Exercise the exact selected voice through AllAloud's own SAPI driver,
-# independent of the runner's ability to play to an audio endpoint.
-$stockVoice = $voice.GetVoices().Item(0).Id
-& (Join-Path $PSScriptRoot 'voice-render-smoke.ps1') -VoiceId $stockVoice -Lab $lab -OutputDirectory (Join-Path $diag 'voice-render')
-$results.Add(@{name='selected-sapi-voice-render';status='passed';detail='Exact installed token rendered non-silent PCM through AllAloud; unknown token rejected'})
+# All voice enumeration, file rendering, queue and endpoint probes are independent.
+# Never let an early backend failure erase the rest of the evidence.
+foreach ($engine in @('onecore','sapi5')) {
+    $name=if ($engine -eq 'onecore') {'onecore-voice-query'} else {'sapi-voice-query'}
+    try {
+        $out=Join-Path $diag "$engine-voices.txt"
+        $err=Join-Path $diag "$engine-voices-stderr.txt"
+        $probe=Start-Process 'target/release/okur.exe' -ArgumentList @('voices','--engine',$engine) -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        if (!$probe.WaitForExit(20000)) {
+            Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue
+            throw "$engine voice query exceeded 20 second diagnostic deadline"
+        }
+        if ($probe.ExitCode -ne 0) {throw "$engine voice query exited $($probe.ExitCode); see voice diagnostic stderr"}
+        if (!(Test-Path $out) -or !(Get-Content -Raw $out)) {throw "$engine voice query returned no inventory"}
+        $results.Add(@{name=$name;status='passed';detail='Explicit backend voice inventory returned; not synthesis or acoustic proof'})
+    } catch {
+        $results.Add(@{name=$name;status='failed';detail=$_.Exception.Message})
+    }
+}
+$stockVoice=$null
+try {
+    $voice=New-Object -ComObject SAPI.SpVoice
+    if ($voice.GetVoices().Count -lt 1) {throw 'No SAPI voices installed'}
+    $stockVoice=$voice.GetVoices().Item(0).Id
+    $stream=New-Object -ComObject SAPI.SpFileStream
+    $wav=Join-Path $diag 'sapi-synthetic.wav'
+    try {
+        $stream.Open($wav,3,$false)
+        $voice.AudioOutputStream=$stream
+        [void]$voice.Speak('AllAloud synthetic speech test.')
+    } finally {$stream.Close()}
+    if ((Get-Item $wav).Length -le 44) {throw 'SAPI produced no audio samples'}
+    $results.Add(@{name='sapi-file-render';status='passed';bytes=(Get-Item $wav).Length;detail='COM SAPI file render, not acoustic'})
+} catch {
+    $results.Add(@{name='sapi-file-render';status='failed';detail=$_.Exception.Message})
+}
+if ($stockVoice) {
+    try {
+        & (Join-Path $PSScriptRoot 'voice-render-smoke.ps1') -VoiceId $stockVoice -Lab $lab -OutputDirectory (Join-Path $diag 'voice-render')
+        $results.Add(@{name='selected-sapi-voice-render';status='passed';detail='Exact installed token rendered non-silent PCM through AllAloud; unknown token rejected'})
+    } catch {
+        $results.Add(@{name='selected-sapi-voice-render';status='failed';detail=$_.Exception.Message})
+    }
+} else {
+    $results.Add(@{name='selected-sapi-voice-render';status='not-reached';detail='No exact installed SAPI voice token acquired'})
+}
 
 try {
     function Render-Queue([string]$Name,[bool]$Purge) {
@@ -58,8 +82,6 @@ try {
     $results.Add(@{name='sapi-queued-purge';status='passed';reference_bytes=$short;purged_bytes=$purged;detail='Paused queued speech replaced before rendering; not active audible interruption'})
 } catch {
     $results.Add(@{name='sapi-queued-purge';status='failed';detail=$_.Exception.Message})
-    ConvertTo-Json -InputObject @($results.ToArray()) -Depth 5 | Set-Content -Encoding utf8 (Join-Path $diag 'speech-results.json')
-    throw
 }
 try {
     $probe = & $lab wait-silence --onset-ms 600 --quiet-ms 200 --max-ms 1500 2>&1
@@ -89,7 +111,6 @@ try {
     }
 } catch {
     $results.Add(@{name='default-audio-endpoint';status='failed';detail=$_.Exception.Message})
-    throw
 } finally {
     if (@($results | Where-Object { $_.name -eq 'default-audio-endpoint' -and $_.status -eq 'blocked' }).Count) {
         $results.Add(@{name='active-audible-interruption';status='blocked';detail='No attributable audio endpoint activity; physical onset not measured'})
@@ -102,4 +123,5 @@ try {
 # A recognized missing endpoint is an explicitly reported capability block, not
 # a failed mandatory SAPI-file-render gate. PowerShell otherwise returns the
 # native probe's stale exit status to Actions.
+if (@($results | Where-Object { $_.status -in @('failed','not-reached') }).Count) {throw 'One or more required independent speech probes failed; see speech-results.json'}
 exit 0

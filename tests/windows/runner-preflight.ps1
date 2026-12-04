@@ -27,12 +27,16 @@ function Get-LabForeground {
     $proc = Get-Process -Id $processId -ErrorAction SilentlyContinue
     @{handle=$handle.ToInt64(); title=$title.ToString(); class=$class.ToString(); pid=$processId; process=$proc.ProcessName; session=$proc.SessionId}
 }
+$script:LabPreflightAttempts = @{}
 function Invoke-LabDesktopPreflight([string]$DiagnosticFile) {
     $foreground = Get-LabForeground
     $action = 'observe'
     $eligible = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
     $armImage = $env:PROCESSOR_ARCHITECTURE -eq 'ARM64'
-    if ($eligible -and $foreground.session -eq (Get-Process -Id $PID).SessionId) {
+    $identity = "$($foreground.pid):$($foreground.handle):$($foreground.title)"
+    # The previous implementation sent Escape dozens of times to the same SearchHost.
+    # One scoped remediation per exact window identity; observe subsequently, never loop input.
+    if ($eligible -and $foreground.session -eq (Get-Process -Id $PID).SessionId -and !$script:LabPreflightAttempts.ContainsKey($identity)) {
         $handle = [IntPtr]$foreground.handle
         # Known runner-images #14069 and #14264, not a general window-closing utility.
         if ($armImage -and $foreground.title -eq 'Microsoft account' -and $foreground.process -in @('WWAHost','ApplicationFrameHost')) {
@@ -64,6 +68,7 @@ function Invoke-LabDesktopPreflight([string]$DiagnosticFile) {
             [void][AllAloudLabForeground]::PostMessage($handle,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
         }
     }
+    if ($action -ne 'observe') { $script:LabPreflightAttempts[$identity] = $true }
     @{time=[DateTimeOffset]::UtcNow.ToString('o'); eligible=$eligible; action=$action; foreground=$foreground} |
         ConvertTo-Json -Compress -Depth 4 | Add-Content -Encoding utf8 $DiagnosticFile
     if ($action -ne 'observe') { Start-Sleep -Milliseconds 300 }

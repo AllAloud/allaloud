@@ -9,7 +9,8 @@ from performance_report import percentile
 
 def stats(values):
     return {"n": len(values), "p50": percentile(values, .5),
-            "p95": percentile(values, .95), "p99": percentile(values, .99)}
+            "p95": percentile(values, .95), "p99": percentile(values, .99),
+            "max": max(values, default=None)}
 
 
 def rows(path):
@@ -26,12 +27,19 @@ def runtime_stages(path):
                 match = re.search(r'\bus=(\d+)', line)
                 if match:
                     stages[stage].append(int(match.group(1)))
+        if ": runtime event dequeued " in line:
+            match = re.search(r'\bqueue_wait_us=(\d+)', line)
+            depth = re.search(r'\bdepth=(\d+)', line)
+            if match:
+                stages["runtime queue wait"].append(int(match.group(1)))
+            if depth:
+                stages["runtime queue depth observed"].append(int(depth.group(1)))
         if ": key " in line:
             wait = re.search(r'\bwaited_us=(\d+)', line)
             held = re.search(r'\bheld_us=(\d+)', line)
             if wait and held:
                 stages["key wait plus engine"].append(int(wait.group(1)) + int(held.group(1)))
-    return {k: {"unit": "us", **stats(v)} for k, v in stages.items()}
+    return {k: {"unit": "items" if k == "runtime queue depth observed" else "us", **stats(v)} for k, v in stages.items()}
 
 
 def summarize(root):
@@ -40,7 +48,9 @@ def summarize(root):
               "runtime_debug_stage_timings": {},
               "limitations": ["Speech-log publication is not audible output",
                               "Fixture focus callback is not exact OS capture time",
-                              "Rapid focus speech may be coalesced by design"]}
+                              "Rapid focus speech may be coalesced by design",
+                              "Queue depth at dequeue is sampled, not producer high-water",
+                              "Legacy stage measurements are not causal C1 traces"]}
     for label in ("start", "end"):
         group = [r for r in large if r["name"].startswith(f"large-{label}-")]
         values = [r["metrics"]["command_to_speech_log_ms"] for r in group
