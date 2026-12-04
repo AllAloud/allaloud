@@ -1,0 +1,89 @@
+{
+  "production_sha": "c0504c40a3f3b1edd154a76ad3b397748cc5335b",
+  "run_id": 47346011021,
+  "run_attempt": 1,
+  "jobs": [
+    {
+      "completed_at": "2026-12-04T13:51:01Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237328",
+      "id": 145086237328,
+      "name": "Windows (gate, clippy, tests)",
+      "started_at": "2026-12-04T13:41:00Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:41:25Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237524",
+      "id": 145086237524,
+      "name": "Format and reference data",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:42:12Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237819",
+      "id": 145086237819,
+      "name": "Shared command admission stress",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:55:59Z",
+      "conclusion": "cancelled",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237826",
+      "id": 145086237826,
+      "name": "macos-latest (platform-neutral crates)",
+      "started_at": "2026-12-04T13:40:58Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T14:12:56Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237844",
+      "id": 145086237844,
+      "name": "Controlled synthetic ingress soak",
+      "started_at": "2026-12-04T13:41:00Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:55:59Z",
+      "conclusion": "cancelled",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237885",
+      "id": 145086237885,
+      "name": "macos-latest (experimental native workspace)",
+      "started_at": "2026-12-04T13:40:58Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:43:55Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086237931",
+      "id": 145086237931,
+      "name": "ubuntu-24.04 (platform-neutral crates)",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:42:08Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086238008",
+      "id": 145086238008,
+      "name": "ubuntu-24.04 (experimental native workspace)",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-04T13:41:26Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/AllAloud/allaloud/actions/runs/47346011021/job/145086239429",
+      "id": 145086239429,
+      "name": "RustSec advisories",
+      "started_at": "2026-12-04T13:41:01Z",
+      "status": "completed"
+    }
+  ],
+  "macos_cancellation_reason": "Hosted runner allocation exhausted; no steps started, ARM64 capacity annotation"
+}

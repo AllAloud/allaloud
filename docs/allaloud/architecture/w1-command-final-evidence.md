@@ -1,7 +1,7 @@
 # W1-COMMAND routing preparation — production evidence
 
 Status: **corrected candidate local verification and hosted Windows/Linux,
-command stress and OpenSpec passed; macOS and ingress gates outstanding**.
+both extended soaks and OpenSpec passed; macOS runner retry outstanding**.
 This is a provisional evidence record, not a declaration of final production
 qualification or permission to enable interception.
 
@@ -147,9 +147,20 @@ Corrected production candidate c0504c40:
   identify hosted macOS ARM64 capacity constraints. These are not code
   failures and not passes. A job-only rerun was rejected while the parent
   workflow remained in progress.
-- C1 ingress soak job 145086237844 is running; no final result or RSS
-  claimed. Results from 58d00451 are not substituted for corrected
-  exact-SHA qualification even though executable code is unchanged.
+- C1 ingress soak job 145086237844 passed on the corrected exact SHA,
+  1800.009322258 s, 84,688 rounds, 1,355,008 critical events delivered in
+  order, 18,970,112 mouse events delivered, 8,130,048 replaceable mouse
+  events shed, 84,688 stale page updates discarded and 84,688 current
+  page updates delivered. Zero faults. Peak queue depth 242/256;
+  retained ingress peak 542,710/4,194,304 bytes; critical queue-wait
+  histogram upper p50/p95/p99 127/127/127 us. GNU time reports peak
+  RSS 52,792 KiB for the test command (not the complete native reader),
+  exit status zero. [Structured ingress evidence](evidence/w1-command/c0504c40-hosted-ingress-soak.json).
+- Attempt 1 concluded failure due solely to the two canceled macOS jobs.
+  After both extended soaks completed, a failed-job retry was submitted
+  on the same exact SHA. No code changes or new soak required.
+  Results from 58d00451 are not substituted for corrected exact-SHA
+  qualification even though executable code is unchanged.
 
 ## D0 interface freeze and open dependencies
 
