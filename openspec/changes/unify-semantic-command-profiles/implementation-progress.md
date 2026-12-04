@@ -506,3 +506,16 @@ OpenSpec 29/29 and exact hosted OpenSpec pass. Both opt-in hosted
 soaks requested against 58d00451. Do not declare qualification until
 their actual results and standard CI are available. No native adapter
 migration, main merge or acceptance-task closure performed.
+
+### Exact-SHA verification correction
+
+58d00451 hosted command stress passed (job 145083299593, run
+47345300159); both portable platform-neutral jobs failed the localization
+literal catalog. The corrected candidate c0504c40 registers 21 exact
+non-user-facing migration metadata literals using the established catalog
+mechanism. No executable source changed. Full local core/runtime tests
+including 7 catalog tests and doctest passed. Superseded failing CI was
+canceled to release branch concurrency; no completed ingress soak
+claimed. Corrected SHA OpenSpec 47346017603 passed; standard and both
+extended checks dispatched in CI 47346011021. Current evidence file
+supersedes the provisional record; final qualification is still open.

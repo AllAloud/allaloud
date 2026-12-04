@@ -1,6 +1,6 @@
 # W1-COMMAND routing preparation — production evidence
 
-Status: **local verification passed; hosted extended qualification pending**.
+Status: **corrected candidate local verification passed; exact hosted CI pending**.
 This is a provisional evidence record, not a declaration of final production
 qualification or permission to enable interception.
 
@@ -8,16 +8,21 @@ qualification or permission to enable interception.
 
 - Reviewed foundation: 207f831588f2a0cc7900f6dc190cfc6b1ba6a16a.
   Accepted standard CI 47336055869, OpenSpec 47336060842.
-- Production candidate: 58d00451fd2e9d594fec57cffd0686f322475d7e.
+- Superseded executable implementation: 58d00451fd2e9d594fec57cffd0686f322475d7e.
+- Corrected production candidate: c0504c40a3f3b1edd154a76ad3b397748cc5335b.
+  The only change to executable source/test trees since 58d00451 is the
+  exact non-user-facing metadata literal allowlist (21 entries); runtime,
+  core source and examples are byte-identical.
 - Branch: openspec/implement-semantic-command-profiles.
 - Evidence is maintained in a subsequent documentation-only commit.
 - Native adapter and historical corpus files unchanged by this follow-up.
 
-## Local exact-SHA evidence (aiserver, optimized Linux x64)
+## Local evidence (aiserver, optimized Linux x64)
 
 | Check | Result |
 | --- | --- |
 | Core unit tests | 787 pass, 0 fail, 3 ignored |
+| Core localization integration tests | 7/7 on corrected SHA |
 | Runtime unit tests | 167 pass, 0 fail, 2 ignored |
 | Runtime doctest | 1 pass |
 | Core/runtime strict Clippy; runtime all-targets/features after final repeat check | Pass |
@@ -29,7 +34,9 @@ qualification or permission to enable interception.
 | First-party forbidden-call scan | 0 |
 | Reference separation | 8 commits checked, pass |
 
-Unit counts are from a repeat run with a clean exact production checkout.
+Unit counts were repeated on both exact revisions. Full core/runtime
+package tests (including localization integration and doctest) passed
+on the corrected SHA.
 Doctest, core Clippy and inventory generation passed before the final
 repeat-only route-readiness recheck; runtime Clippy and adapter example
 were rerun after that change. No historical fixture or acceptance baseline
@@ -58,7 +65,7 @@ qualification remain platform responsibilities.
 ## Stress and recovery
 
 [All 20 measured command rounds](evidence/w1-command/58d00451-local-command-soak.json)
-from the exact production checkout. Two million offers in 6.03 s:
+from the exact 58d00451 checkout. Two million offers in 6.03 s:
 1,660,000 committed; 340,000 passed; 1,660,000 unique terminals.
 Peak 64 slots / 53,784 charged inline lane bytes (under 65,536).
 No aggregate percentile inferred from round percentile ranges.
@@ -94,16 +101,34 @@ sleep/resume and document/output revocation. See the
 commitment boundary and unavoidable process-termination limitation.
 No total RSS or physical latency inference from charged lane bytes.
 
-## Hosted exact-SHA verification
+## Hosted verification and correction
 
-- [OpenSpec run 47345304875](https://github.com/AllAloud/allaloud/actions/runs/47345304875):
-  completed successfully.
-- [CI run 47345300159](https://github.com/AllAloud/allaloud/actions/runs/47345300159):
-  workflow_dispatch with soak=true and command_soak=true. Both requested
-  extended jobs present and running; standard matrix not yet complete.
-  Actual results must be taken from this run at the exact production SHA,
-  including the 30-minute C1 ingress soak and hosted command stress.
-  Previous accepted CI cannot substitute for this run.
+Superseded implementation 58d00451:
+- [OpenSpec 47345304875](https://github.com/AllAloud/allaloud/actions/runs/47345304875) passed.
+- [CI 47345300159](https://github.com/AllAloud/allaloud/actions/runs/47345300159)
+  dispatched both opt-in soaks. The hosted command stress job 145083299593
+  passed in 3.92 s: 2,000,000 offers, 1,660,000 commitments and unique
+  terminals, 340,000 passes, peak 64 slots / 53,784 bytes. All rounds:
+  [hosted command evidence](evidence/w1-command/58d00451-hosted-command-soak.json).
+- The two platform-neutral jobs failed solely at the localization catalog
+  check because 21 internal migration dependency descriptions were not
+  yet listed in the non-user-facing literal catalog. The correction uses
+  the existing exact per-file allowlist mechanism, no wildcard, disabled
+  test, modified speech text or changed reference fixture. The corrected
+  local full core/runtime tests passed including 7/7 catalog assertions.
+- The superseded failing run was canceled to release branch CI concurrency;
+  its ingress soak did not complete. Its passing command stress remains
+  valid evidence for that exact SHA only.
+
+Corrected production candidate c0504c40:
+- [OpenSpec 47346017603](https://github.com/AllAloud/allaloud/actions/runs/47346017603)
+  passed.
+- [CI 47346011021](https://github.com/AllAloud/allaloud/actions/runs/47346011021)
+  dispatched with soak=true and command_soak=true. Standard matrix and
+  both extended jobs must complete successfully on this SHA.
+- No final ingress soak result, total ingress RSS or final hosted parity
+  result is claimed. Results from 58d00451 are not substituted for corrected
+  exact-SHA qualification even though executable code is unchanged.
 
 ## D0 interface freeze and open dependencies
 
