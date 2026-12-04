@@ -229,3 +229,38 @@ scan reports zero first-party violations and unchanged vendored counts
 (1151 unwrap/expect, 120 panic macros). The actual PowerShell gate is not
 available on aiserver and must be confirmed on the hosted Windows runner.
 133 runtime tests and strict targeted Clippy passed after this correction.
+
+### Context-sensitive profiles and detached reducer readiness
+
+- Profiles now distinguish inherited compatibility fallback from explicit-only
+  platform maps. Explicit reader bindings can be mode-scoped to browse, native
+  focus, menus, dialogs or terminals. Mode-specific overrides precede global
+  explicit overrides, which precede the inherited map if selected. Unknown
+  mode cannot resolve. Duplicate gestures within the same context, contradictory
+  normalized modifier flags, text-bearing commands and ordinary editing,
+  application activation, and function-key overrides are rejected.
+  Raw unconfigured modifier flags cannot disappear in normalization and
+  inadvertently become unmodified browse keys. Actual native platform defaults,
+  global/app-specific commands and modifier-tap/toggle behavior are still open.
+- The existing engine exposes a detached-browse readiness predicate. It
+  rejects a legacy action port, virtual cursor off, stale/protected page,
+  browser address entry, forms, web application, menus, viewer, review cursor,
+  keyboard help, layers, Say All and suspended/off quick keys.
+  A readiness loss disarms before publishing zero readiness, so an invisible
+  reservation cannot subsequently commit on the old activation. Restored
+  readiness alone cannot revive a disarmed token. The reducer checks readiness
+  after a command too, and can service another batch immediately after the
+  mandatory observation/result polls rather than waiting for the timer.
+- Added deterministic before-commit readiness revocation, actual detached
+  reducer batch, mode change, scoped and explicit-only profile, unsafe/duplicate
+  override and non-reader modifier tests.
+- Latest local evidence: 137 runtime tests passed, 2 ignored by default;
+  separately two million command offers passed. Strict targeted Clippy,
+  formatting, OpenSpec 29/29, architecture validator and Windows Python
+  laboratory passed. Local reproduction of the source gate reports zero
+  first-party violations, unchanged vendored baseline. Actual hosted Windows
+  gate and exact full replay are pending.
+- The stricter detached readiness predicate deliberately does not authorize
+  live shared execution with a legacy action port. Native command routing,
+  full settings/compatibility, scoped output publication, physical recovery
+  and laboratory effect correlation are still open.

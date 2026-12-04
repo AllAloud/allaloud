@@ -36,15 +36,7 @@ pub struct NativeWitness {
     pub scope: Scope,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReaderMode {
-    BrowseDocument,
-    NativeFocus,
-    Menu,
-    Dialog,
-    Terminal,
-    Unknown,
-}
+pub use crate::command_profile::ReaderMode;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Composition {
@@ -362,6 +354,13 @@ impl CommandAdmission {
     }
 
     pub(crate) fn fixture_ready(&self, generation: u64) {
+        let previous = self.0.fixture_ready_generation.load(Ordering::Acquire);
+        if previous != 0 && previous != generation {
+            // Revocation before publication means a callback already holding
+            // a reservation cannot commit against obsolete reducer readiness.
+            // A committed physical sequence keeps its paired release.
+            self.disarm();
+        }
         self.0
             .fixture_ready_generation
             .store(generation, Ordering::Release);
@@ -619,6 +618,10 @@ pub(crate) struct CommandReducer {
 }
 
 impl CommandReducer {
+    pub(crate) fn revoke_readiness(&self) {
+        self.admission.fixture_ready(0);
+    }
+
     pub(crate) fn take_next(&mut self) -> Option<CommandWork> {
         self.admission.take_next()
     }
@@ -1003,6 +1006,15 @@ impl InputOwner {
             return Pass(PassReason::NotArmed);
         }
         let keyboard = state.profile.keyboard;
+        // Normalization clears unconfigured reader-modifier flags. They
+        // still belong to the application, not to an ordinary quick key.
+        let raw = event.logical.modifiers;
+        if (raw.insert && !keyboard.is_okur_key(Key::Insert))
+            || (raw.caps_lock && !keyboard.is_okur_key(Key::CapsLock))
+            || (raw.scroll_lock && !keyboard.is_okur_key(Key::ScrollLock))
+        {
+            return Pass(PassReason::NativeOwned);
+        }
         let resolved = keyboard.resolve(&event.logical);
         let modifier = keyboard.is_okur_key(event.logical.key);
         let pair = PairId(self.next_pair);
@@ -1038,7 +1050,10 @@ impl InputOwner {
             }
             BindingContext::BrowseDocument
         };
-        let Some(command) = state.profile.resolve(&resolved, context) else {
+        let Some(command) = state
+            .profile
+            .resolve(&resolved, context, snapshot.eligibility.mode)
+        else {
             return Pass(PassReason::Unbound);
         };
         if self.admission.0.fixture_only && !crate::command_profile::fixture_read_command(command) {
@@ -1187,6 +1202,10 @@ mod tests {
     }
 
     fn fixture(editable: Fact<bool>) -> Result<Fixture, String> {
+        fixture_with_policy(editable, false)
+    }
+
+    fn fixture_with_policy(editable: Fact<bool>, detached: bool) -> Result<Fixture, String> {
         let (sink, receiver) = EventSink::bounded(4, || {});
         let scope = Scope {
             provider: Some(ProviderInstanceId::FIRST),
@@ -1209,10 +1228,12 @@ mod tests {
             editable,
             health: ProviderHealth::Healthy,
         };
-        let admission = CommandAdmission::new(
-            sink.clone(),
-            CommandProfile::inherited(1, KeyboardSettings::default()).checked()?,
-        )
+        let profile = CommandProfile::inherited(1, KeyboardSettings::default()).checked()?;
+        let admission = if detached {
+            CommandAdmission::new_fixture(sink.clone(), profile)
+        } else {
+            CommandAdmission::new(sink.clone(), profile)
+        }
         .checked()?;
         let owner = admission.claim_input_owner().checked()?;
         let reducer = admission.claim_reducer().checked()?;
@@ -1955,13 +1976,65 @@ mod tests {
     }
 
     #[test]
+    fn non_reader_modifier_flags_do_not_become_quick_keys() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        for modifiers in [
+            Modifiers {
+                caps_lock: true,
+                ..Modifiers::none()
+            },
+            Modifiers {
+                scroll_lock: true,
+                ..Modifiers::none()
+            },
+        ] {
+            let mut down = input(&f, Key::Alpha('H'), 1, true);
+            down.logical.modifiers = modifiers;
+            let up = input(&f, Key::Alpha('H'), 1, false);
+            assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+            assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        }
+        assert_eq!(f.admission.occupied(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn detached_readiness_loss_invalidates_before_commit() -> Result<(), String> {
+        let mut f = fixture_with_policy(Fact::Known(false), true)?;
+        f.admission.fixture_ready(f.eligibility.lease.generation);
+        let admission = f.admission.clone();
+        f.owner.commit_probe = Some(Box::new(move |after| {
+            if !after {
+                admission.fixture_ready(0);
+            }
+        }));
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        assert_eq!(f.admission.occupied(), 0);
+        assert_eq!(f.admission.activation_state(), ActivationState::Disarmed);
+        f.owner.commit_probe = None;
+        f.admission.fixture_ready(f.eligibility.lease.generation);
+        assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
+        rearm(&mut f)?;
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        Ok(())
+    }
+
+    #[test]
     fn existing_engine_services_at_most_eight_commands_per_turn() -> Result<(), String> {
         struct Speech;
         impl okur_core::speech::SpeechOutput for Speech {
             fn speak(&mut self, _: &str, _: bool) {}
             fn stop(&mut self) {}
         }
-        let mut f = fixture(Fact::Known(false))?;
+        let mut f = fixture_with_policy(Fact::Known(false), true)?;
+        f.admission.fixture_ready(f.eligibility.lease.generation);
         for _ in 0..10 {
             let down = input(&f, Key::Alpha('H'), 1, true);
             let (_, pair) = committed(f.owner.offer(&down))?;
@@ -1990,6 +2063,12 @@ mod tests {
             2
         );
         assert_eq!(f.admission.occupied(), 0);
+        {
+            let mut eng = engine.lock().checked()?;
+            assert!(eng.shared_detached_browse_ready());
+            let _ = eng.execute(Command::NavigationModeToggle);
+            assert!(!eng.shared_detached_browse_ready());
+        }
         Ok(())
     }
 

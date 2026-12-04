@@ -394,8 +394,7 @@ pub(crate) fn service_fixture_commands(
             outcome
         } else if reduced != Some((e.lease.generation, scope)) {
             TerminalOutcome::CancelledStale
-        } else if eng.app_mode != okur_core::engine::AppMode::VirtualBuffer
-            || eng.forms_mode
+        } else if !eng.shared_detached_browse_ready()
             || !crate::command_profile::fixture_read_command(intent.command)
         {
             TerminalOutcome::Unsupported
@@ -425,6 +424,9 @@ pub(crate) fn service_fixture_commands(
                 None => TerminalOutcome::OutcomeUnknown,
             }
         };
+        if !eng.shared_detached_browse_ready() {
+            reducer.revoke_readiness();
+        }
         drop(eng);
         tracing::debug!(
             command_id = work.id().get(),
@@ -916,9 +918,7 @@ pub async fn run(
                                 && source_document.accepts(Some(epoch)) =>
                         {
                             let eng = lock_engine(&engine_events);
-                            if eng.app_mode == okur_core::engine::AppMode::VirtualBuffer
-                                && !eng.forms_mode
-                            {
+                            if eng.shared_detached_browse_ready() {
                                 generation
                             } else {
                                 0
@@ -1053,6 +1053,7 @@ pub async fn run(
                         received = tokio::time::timeout_at(quiet_since + idle, event_rx.recv_scoped()) => {
                             received
                         }
+                        _ = std::future::ready(()), if serviced == COMMAND_BATCH_LIMIT => { continue; }
                         _ = command_tick.tick(), if commands.is_some() => { continue; }
                     }
                 };

@@ -10,6 +10,35 @@ use crate::messages::msg;
 use crate::speech::SpeechFormatter;
 
 impl ScreenReaderEngine {
+    /// Readiness of the existing engine for detached shared browse
+    /// execution. A C1 ticket alone cannot establish this state. This
+    /// deliberately excludes the live legacy action port: the shared
+    /// command executor must not accidentally invoke an unscoped effect.
+    pub fn shared_detached_browse_ready(&self) -> bool {
+        self.actions.is_none()
+            && self.app_mode == AppMode::VirtualBuffer
+            && !self.forms_mode
+            && !self.cursor.forms_mode_active
+            && !self.virtual_cursor_off
+            && !self.cursor.virtual_off
+            && !self.browser_address_input
+            && !self.page_stale
+            && !self.page_focus_protected
+            && self.web_application.is_none()
+            && self.active_cursor == super::cursors::ActiveCursor::Pc
+            && self.menus.current().is_none()
+            && self.viewer.is_none()
+            && self.pending_viewer.is_none()
+            && !self.keyboard_help
+            && !self.layer_open
+            && !self.table_layer
+            && !self.mouse_echo_layer
+            && !self.ocr_layer
+            && self.say_all.is_none()
+            && !self.quick_keys_suspended
+            && self.quick_keys == super::toggles::QuickKeys::On
+    }
+
     /// Runs the command a name calls ([`Command::from_name`]): a JAWS script name or the key
     /// notation of JAWS's key maps. Speaks the result and returns it.
     pub fn execute_command(&mut self, name: &str) -> Option<String> {
