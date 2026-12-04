@@ -213,17 +213,35 @@ impl<T: Copy> Drop for Reservation<'_, T> {
 mod tests {
     use super::*;
 
+    trait Checked<T> {
+        fn checked(self) -> Result<T, String>;
+    }
+    impl<T, E: std::fmt::Debug> Checked<T> for Result<T, E> {
+        #[track_caller]
+        fn checked(self) -> Result<T, String> {
+            self.map_err(|error| format!("{}: {error:?}", std::panic::Location::caller()))
+        }
+    }
+    impl<T> Checked<T> for Option<T> {
+        #[track_caller]
+        fn checked(self) -> Result<T, String> {
+            let location = std::panic::Location::caller();
+            self.ok_or_else(|| format!("{location}: missing test value"))
+        }
+    }
+
     #[test]
-    fn aborted_reservation_is_not_executable_and_id_is_not_reused() {
-        let mut lane = CommandLane::<u64>::new().unwrap();
-        let aborted = lane.reserve().unwrap().id();
+    fn aborted_reservation_is_not_executable_and_id_is_not_reused() -> Result<(), String> {
+        let mut lane = CommandLane::<u64>::new().checked()?;
+        let aborted = lane.reserve().checked()?.id();
         assert_eq!(lane.occupied(), 0);
         assert_eq!(lane.take_next(), None);
-        let committed = lane.reserve().unwrap().commit(7);
+        let committed = lane.reserve().checked()?.commit(7);
         assert!(committed > aborted);
         assert_eq!(lane.take_next(), Some((committed, 7)));
         assert_eq!(lane.take_next(), None);
-        lane.finish(committed, TerminalOutcome::Completed).unwrap();
+        lane.finish(committed, TerminalOutcome::Completed)
+            .checked()?;
         assert!(lane.finish(committed, TerminalOutcome::Failed).is_err());
         assert_eq!(
             lane.take_terminal(committed),
@@ -231,18 +249,19 @@ mod tests {
         );
         assert_eq!(lane.take_terminal(committed), None);
         assert_eq!(lane.occupied(), 0);
+        Ok(())
     }
 
     #[test]
-    fn saturation_includes_running_and_terminal_entries() {
-        let mut lane = CommandLane::<u64>::new().unwrap();
+    fn saturation_includes_running_and_terminal_entries() -> Result<(), String> {
+        let mut lane = CommandLane::<u64>::new().checked()?;
         for n in 0..MAX_COMMANDS {
-            lane.reserve().unwrap().commit(n as u64);
+            lane.reserve().checked()?.commit(n as u64);
         }
         assert!(matches!(lane.reserve(), Err(LaneError::Full)));
-        let (first, _) = lane.take_next().unwrap();
+        let (first, _) = lane.take_next().checked()?;
         assert!(matches!(lane.reserve(), Err(LaneError::Full)));
-        lane.finish(first, TerminalOutcome::Completed).unwrap();
+        lane.finish(first, TerminalOutcome::Completed).checked()?;
         assert!(matches!(lane.reserve(), Err(LaneError::Full)));
         assert_eq!(
             lane.cancel_ready(|_| Some(TerminalOutcome::CancelledStop)),
@@ -255,19 +274,21 @@ mod tests {
         }
         assert_eq!(drained, MAX_COMMANDS);
         assert_eq!(lane.occupied(), 0);
+        Ok(())
     }
 
     #[test]
-    fn oversized_inline_payload_is_rejected() {
+    fn oversized_inline_payload_is_rejected() -> Result<(), String> {
         assert!(matches!(
             CommandLane::<[u8; 1024]>::new(),
             Err(LaneError::Oversized)
         ));
+        Ok(())
     }
 
     #[test]
-    fn bounded_mixed_stress_preserves_exact_terminal_inventory() {
-        let mut lane = CommandLane::<u64>::new().unwrap();
+    fn bounded_mixed_stress_preserves_exact_terminal_inventory() -> Result<(), String> {
+        let mut lane = CommandLane::<u64>::new().checked()?;
         let mut committed = 0;
         let mut terminal = 0;
         for n in 0..100_000 {
@@ -283,7 +304,7 @@ mod tests {
                 });
             }
             if let Some((id, _)) = lane.take_next() {
-                lane.finish(id, TerminalOutcome::Completed).unwrap();
+                lane.finish(id, TerminalOutcome::Completed).checked()?;
             }
             if n % 7 != 0 && lane.next_terminal().is_some() {
                 terminal += 1;
@@ -297,5 +318,6 @@ mod tests {
         }
         assert_eq!(committed, terminal);
         assert_eq!(lane.occupied(), 0);
+        Ok(())
     }
 }

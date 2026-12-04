@@ -1153,6 +1153,24 @@ fn address_shortcut(event: &KeyEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    trait Checked<T> {
+        fn checked(self) -> Result<T, String>;
+    }
+    impl<T, E: std::fmt::Debug> Checked<T> for Result<T, E> {
+        #[track_caller]
+        fn checked(self) -> Result<T, String> {
+            self.map_err(|error| format!("{}: {error:?}", std::panic::Location::caller()))
+        }
+    }
+    impl<T> Checked<T> for Option<T> {
+        #[track_caller]
+        fn checked(self) -> Result<T, String> {
+            let location = std::panic::Location::caller();
+            self.ok_or_else(|| format!("{location}: missing test value"))
+        }
+    }
+
     use crate::events::{EventReceiver, LiveContext};
     use okur_core::input::Modifiers;
     use okur_core::semantic_contract::*;
@@ -1168,7 +1186,7 @@ mod tests {
         eligibility: Eligibility,
     }
 
-    fn fixture(editable: Fact<bool>) -> Fixture {
+    fn fixture(editable: Fact<bool>) -> Result<Fixture, String> {
         let (sink, receiver) = EventSink::bounded(4, || {});
         let scope = Scope {
             provider: Some(ProviderInstanceId::FIRST),
@@ -1193,14 +1211,14 @@ mod tests {
         };
         let admission = CommandAdmission::new(
             sink.clone(),
-            CommandProfile::inherited(1, KeyboardSettings::default()).unwrap(),
+            CommandProfile::inherited(1, KeyboardSettings::default()).checked()?,
         )
-        .unwrap();
-        let owner = admission.claim_input_owner().unwrap();
-        let reducer = admission.claim_reducer().unwrap();
-        let prep = admission.begin_prepare().unwrap();
-        sink.publish_live_contexts(0, &[context]).unwrap();
-        let lease = sink.live_lease(ProviderInstanceId::FIRST).unwrap();
+        .checked()?;
+        let owner = admission.claim_input_owner().checked()?;
+        let reducer = admission.claim_reducer().checked()?;
+        let prep = admission.begin_prepare().checked()?;
+        sink.publish_live_contexts(0, &[context]).checked()?;
+        let lease = sink.live_lease(ProviderInstanceId::FIRST).checked()?;
         let eligibility = Eligibility {
             observed_at: Instant::now(),
             lease,
@@ -1215,8 +1233,8 @@ mod tests {
             output: OutputAvailability::Usable,
             expires_at: lease.expires_at,
         };
-        admission.publish(prep, eligibility).unwrap();
-        Fixture {
+        admission.publish(prep, eligibility).checked()?;
+        Ok(Fixture {
             sink,
             _receiver: receiver,
             admission,
@@ -1224,14 +1242,15 @@ mod tests {
             reducer,
             context,
             eligibility,
-        }
+        })
     }
 
-    fn rearm(f: &mut Fixture) {
-        let prep = f.admission.begin_prepare().unwrap();
+    fn rearm(f: &mut Fixture) -> Result<(), String> {
+        let prep = f.admission.begin_prepare().checked()?;
         f.eligibility.native.input_epoch += 1;
         f.eligibility.observed_at = Instant::now();
-        f.admission.publish(prep, f.eligibility).unwrap();
+        f.admission.publish(prep, f.eligibility).checked()?;
+        Ok(())
     }
 
     fn input(f: &Fixture, key: Key, code: u32, down: bool) -> NativeInput {
@@ -1251,19 +1270,19 @@ mod tests {
         }
     }
 
-    fn committed(decision: InputDecision) -> (CommandId, PairId) {
+    fn committed(decision: InputDecision) -> Result<(CommandId, PairId), String> {
         if let InputDecision::ConsumeCommand { command, pair } = decision {
-            (command, pair)
+            Ok((command, pair))
         } else {
-            panic!("expected commit, got {decision:?}");
+            Err(format!("expected commit, got {decision:?}"))
         }
     }
 
     #[test]
-    fn commit_and_disarm_preserve_owned_release_and_terminal() {
-        let mut f = fixture(Fact::Known(false));
+    fn commit_and_disarm_preserve_owned_release_and_terminal() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let down = input(&f, Key::Alpha('H'), 1, true);
-        let (id, pair) = committed(f.owner.offer(&down));
+        let (id, pair) = committed(f.owner.offer(&down))?;
         assert_eq!(f.admission.occupied(), 1);
         f.admission.emergency_stop();
         let mut repeat = input(&f, Key::Alpha('H'), 1, true);
@@ -1272,21 +1291,22 @@ mod tests {
         let up = input(&f, Key::Alpha('H'), 1, false);
         assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
         assert!(f.reducer.take_next().is_none());
-        let terminal = f.admission.take_terminal().unwrap();
+        let terminal = f.admission.take_terminal().checked()?;
         assert_eq!(terminal.id, id);
         assert_eq!(terminal.outcome, TerminalOutcome::CancelledStop);
         assert!(f.admission.take_terminal().is_none());
         assert_eq!(f.admission.occupied(), 0);
         assert!(!f.admission.pairing_uncertain());
+        Ok(())
     }
 
     #[test]
-    fn passed_down_remains_passed_during_rearm() {
-        let mut f = fixture(Fact::Known(false));
+    fn passed_down_remains_passed_during_rearm() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         f.admission.disarm();
         let down = input(&f, Key::Alpha('H'), 1, true);
         assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
-        rearm(&mut f);
+        rearm(&mut f)?;
         let mut repeat = input(&f, Key::Alpha('H'), 1, true);
         repeat.logical.is_repeat = true;
         assert!(matches!(f.owner.offer(&repeat), InputDecision::Pass(_)));
@@ -1294,12 +1314,13 @@ mod tests {
         assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
         assert_eq!(f.admission.occupied(), 0);
         let down = input(&f, Key::Alpha('H'), 1, true);
-        let _ = committed(f.owner.offer(&down));
+        let _ = committed(f.owner.offer(&down))?;
+        Ok(())
     }
 
     #[test]
-    fn delayed_address_bar_transition_passes_h123() {
-        let mut f = fixture(Fact::Known(false));
+    fn delayed_address_bar_transition_passes_h123() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let mut shortcut = input(&f, Key::Alpha('L'), 55, true);
         shortcut.logical.modifiers.ctrl = true;
         assert!(matches!(f.owner.offer(&shortcut), InputDecision::Pass(_)));
@@ -1317,36 +1338,38 @@ mod tests {
         }
         assert_eq!(f.admission.occupied(), 0);
         // Portable input disposition only, not native browser text evidence.
+        Ok(())
     }
 
     #[test]
-    fn unknown_editability_and_composition_never_authorize_quick_key() {
+    fn unknown_editability_and_composition_never_authorize_quick_key() -> Result<(), String> {
         for editable in [Fact::Unknown, Fact::Known(true)] {
-            let mut f = fixture(editable);
+            let mut f = fixture(editable)?;
             let down = input(&f, Key::Alpha('H'), 1, true);
             assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
             assert_eq!(f.admission.occupied(), 0);
         }
-        let mut f = fixture(Fact::Known(false));
+        let mut f = fixture(Fact::Known(false))?;
         let mut down = input(&f, Key::Alpha('H'), 1, true);
         down.composition = Composition::Active;
         assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
         assert_eq!(f.admission.activation_state(), ActivationState::Disarmed);
         assert_eq!(f.admission.occupied(), 0);
+        Ok(())
     }
 
     #[test]
-    fn c1_generation_change_cancels_pending_without_losing_pair() {
-        let mut f = fixture(Fact::Known(false));
+    fn c1_generation_change_cancels_pending_without_losing_pair() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let down = input(&f, Key::Alpha('H'), 1, true);
-        let (id, pair) = committed(f.owner.offer(&down));
+        let (id, pair) = committed(f.owner.offer(&down))?;
         let mut changed = f.context;
         changed.resolved.scope.focus = FocusGeneration::FIRST.checked_next();
         f.sink
             .publish_live_contexts(f.eligibility.lease.generation, &[changed])
-            .unwrap();
+            .checked()?;
         assert!(f.reducer.take_next().is_none());
-        let terminal = f.admission.take_terminal().unwrap();
+        let terminal = f.admission.take_terminal().checked()?;
         assert_eq!(terminal.id, id);
         assert_eq!(terminal.outcome, TerminalOutcome::CancelledStale);
         let up = input(&f, Key::Alpha('H'), 1, false);
@@ -1354,13 +1377,14 @@ mod tests {
         let down = input(&f, Key::Alpha('H'), 1, true);
         assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
         assert_eq!(f.admission.occupied(), 0);
+        Ok(())
     }
 
     #[test]
-    fn contended_lane_passes_new_down_but_drains_owned_up() {
-        let mut f = fixture(Fact::Known(false));
+    fn contended_lane_passes_new_down_but_drains_owned_up() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let down = input(&f, Key::Alpha('H'), 1, true);
-        let (_, pair) = committed(f.owner.offer(&down));
+        let (_, pair) = committed(f.owner.offer(&down))?;
         let other = input(&f, Key::Alpha('H'), 2, true);
         let up = input(&f, Key::Alpha('H'), 1, false);
         let admission = f.admission.clone();
@@ -1369,13 +1393,14 @@ mod tests {
         assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
         admission.emergency_stop();
         assert_eq!(admission.activation_state(), ActivationState::Stopped);
+        Ok(())
     }
 
     #[test]
-    fn changed_witness_on_contended_release_revokes_old_authority() {
-        let mut f = fixture(Fact::Known(false));
+    fn changed_witness_on_contended_release_revokes_old_authority() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let down = input(&f, Key::Alpha('H'), 0, true);
-        let (_, pair) = committed(f.owner.offer(&down));
+        let (_, pair) = committed(f.owner.offer(&down))?;
         let mut up = input(&f, Key::Alpha('H'), 0, false);
         let mut changed = f.eligibility.native;
         changed.layout_revision += 1;
@@ -1387,16 +1412,18 @@ mod tests {
         drop(hold);
         assert_eq!(admission.cancel_queued(), 1);
         assert_eq!(
-            admission.take_terminal().unwrap().outcome,
+            admission.take_terminal().checked()?.outcome,
             TerminalOutcome::CancelledStale
         );
         assert!(!admission.pairing_uncertain());
         assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
+        Ok(())
     }
 
     #[test]
-    fn first_witness_under_contention_cannot_leave_unverified_activation_armed() {
-        let mut f = fixture(Fact::Known(false));
+    fn first_witness_under_contention_cannot_leave_unverified_activation_armed(
+    ) -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let down = input(&f, Key::Alpha('H'), 1, true);
         let admission = f.admission.clone();
         let hold = admission.lock_state();
@@ -1404,32 +1431,34 @@ mod tests {
         drop(hold);
         assert_eq!(admission.activation_state(), ActivationState::Disarmed);
         assert_eq!(admission.occupied(), 0);
+        Ok(())
     }
 
     #[test]
-    fn only_one_reducer_can_claim_command_consumption() {
-        let f = fixture(Fact::Known(false));
+    fn only_one_reducer_can_claim_command_consumption() -> Result<(), String> {
+        let f = fixture(Fact::Known(false))?;
         assert!(matches!(
             f.admission.claim_reducer(),
             Err(ActivationError::OwnerAlreadyClaimed)
         ));
+        Ok(())
     }
 
     #[test]
-    fn repeat_uses_renewed_snapshot_without_rebinding_initial_intent() {
-        let mut f = fixture(Fact::Known(false));
+    fn repeat_uses_renewed_snapshot_without_rebinding_initial_intent() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let down = input(&f, Key::Alpha('H'), 1, true);
-        let (_, pair) = committed(f.owner.offer(&down));
-        let original = f.reducer.take_next().unwrap();
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        let original = f.reducer.take_next().checked()?;
         let prep = original.intent().snapshot.preparation;
         let mut renewed = f.eligibility;
         renewed.observed_at = Instant::now();
-        f.admission.publish(prep, renewed).unwrap();
+        f.admission.publish(prep, renewed).checked()?;
         let mut repeat = input(&f, Key::Alpha('H'), 1, true);
         repeat.logical.is_repeat = true;
-        let (_, repeat_pair) = committed(f.owner.offer(&repeat));
+        let (_, repeat_pair) = committed(f.owner.offer(&repeat))?;
         assert_eq!(pair, repeat_pair);
-        let next = f.reducer.take_next().unwrap();
+        let next = f.reducer.take_next().checked()?;
         assert!(next.intent().repeat);
         assert_eq!(
             next.intent().snapshot.eligibility.observed_at,
@@ -1439,15 +1468,16 @@ mod tests {
             original.intent().snapshot.eligibility.observed_at,
             f.eligibility.observed_at
         );
-        original.finish(TerminalOutcome::Completed).unwrap();
-        next.finish(TerminalOutcome::Completed).unwrap();
+        original.finish(TerminalOutcome::Completed).checked()?;
+        next.finish(TerminalOutcome::Completed).checked()?;
         let up = input(&f, Key::Alpha('H'), 1, false);
         assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        Ok(())
     }
 
     #[test]
-    fn reporting_activation_checks_c1_revocation() {
-        let f = fixture(Fact::Known(false));
+    fn reporting_activation_checks_c1_revocation() -> Result<(), String> {
+        let f = fixture(Fact::Known(false))?;
         assert_eq!(f.admission.activation_state(), ActivationState::Armed);
         let mut changed = f.context;
         changed.resolved.scope.focus = changed
@@ -1457,17 +1487,18 @@ mod tests {
             .and_then(|focus| focus.checked_next());
         f.sink
             .publish_live_contexts(f.eligibility.lease.generation, &[changed])
-            .unwrap();
+            .checked()?;
         assert_eq!(f.admission.activation_state(), ActivationState::Disarmed);
+        Ok(())
     }
 
     #[test]
-    fn full_command_lane_passes_new_down_and_emergency_remains_independent() {
-        let mut f = fixture(Fact::Known(false));
+    fn full_command_lane_passes_new_down_and_emergency_remains_independent() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         for n in 1..=MAX_COMMANDS as u32 {
             let down = input(&f, Key::Alpha('H'), n, true);
             let up = input(&f, Key::Alpha('H'), n, false);
-            let (_, pair) = committed(f.owner.offer(&down));
+            let (_, pair) = committed(f.owner.offer(&down))?;
             assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
         }
         let down = input(&f, Key::Alpha('H'), 100, true);
@@ -1481,18 +1512,19 @@ mod tests {
         }
         assert_eq!(count, MAX_COMMANDS);
         assert_eq!(f.admission.occupied(), 0);
+        Ok(())
     }
 
     #[test]
-    fn failed_rearm_and_forged_extended_lease_rejected() {
-        let f = fixture(Fact::Known(false));
-        let prep = f.admission.begin_prepare().unwrap();
+    fn failed_rearm_and_forged_extended_lease_rejected() -> Result<(), String> {
+        let f = fixture(Fact::Known(false))?;
+        let prep = f.admission.begin_prepare().checked()?;
         f.admission.disarm();
         assert_eq!(
             f.admission.publish(prep, f.eligibility),
             Err(ActivationError::Stale)
         );
-        let prep = f.admission.begin_prepare().unwrap();
+        let prep = f.admission.begin_prepare().checked()?;
         let mut invalid = f.eligibility;
         invalid.observed_at = Instant::now();
         invalid.native.input_epoch += 1;
@@ -1502,13 +1534,14 @@ mod tests {
             Err(ActivationError::Stale)
         );
         assert_eq!(f.admission.activation_state(), ActivationState::Preparing);
+        Ok(())
     }
 
     #[test]
-    fn injected_release_cannot_clear_physical_pair() {
-        let mut f = fixture(Fact::Known(false));
+    fn injected_release_cannot_clear_physical_pair() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let down = input(&f, Key::Alpha('H'), 1, true);
-        let (_, pair) = committed(f.owner.offer(&down));
+        let (_, pair) = committed(f.owner.offer(&down))?;
         let mut up = input(&f, Key::Alpha('H'), 1, false);
         up.origin = InputOrigin::Injected;
         assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
@@ -1516,66 +1549,71 @@ mod tests {
         up.origin = InputOrigin::Physical;
         assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
         assert_eq!(f.owner.held_owned(), 0);
+        Ok(())
     }
 
     #[test]
-    fn abandoned_running_command_has_one_unknown_terminal_after_dispatch() {
-        let mut f = fixture(Fact::Known(false));
+    fn abandoned_running_command_has_one_unknown_terminal_after_dispatch() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let down = input(&f, Key::Alpha('H'), 1, true);
-        let (id, _) = committed(f.owner.offer(&down));
-        let mut work = f.reducer.take_next().unwrap();
+        let (id, _) = committed(f.owner.offer(&down))?;
+        let mut work = f.reducer.take_next().checked()?;
         work.note_native_dispatch();
         drop(work);
-        let terminal = f.admission.take_terminal().unwrap();
+        let terminal = f.admission.take_terminal().checked()?;
         assert_eq!(terminal.id, id);
         assert_eq!(terminal.outcome, TerminalOutcome::OutcomeUnknown);
         assert!(f.admission.take_terminal().is_none());
+        Ok(())
     }
 
     #[test]
-    fn profile_change_invalidates_old_modifier_ownership_for_new_chords() {
-        let mut f = fixture(Fact::Known(false));
+    fn profile_change_invalidates_old_modifier_ownership_for_new_chords() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let modifier = input(&f, Key::Insert, 50, true);
         let InputDecision::ConsumeLocal(pair) = f.owner.offer(&modifier) else {
-            panic!("expected reader modifier ownership");
+            return Err("expected reader modifier ownership".into());
         };
         f.admission
-            .replace_profile(CommandProfile::inherited(2, KeyboardSettings::default()).unwrap())
-            .unwrap();
-        rearm(&mut f);
+            .replace_profile(CommandProfile::inherited(2, KeyboardSettings::default()).checked()?)
+            .checked()?;
+        rearm(&mut f)?;
         let mut down = input(&f, Key::Alpha('T'), 1, true);
         down.logical.modifiers.insert = true;
         assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
         let up = input(&f, Key::Insert, 50, false);
         assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        Ok(())
     }
 
     #[test]
-    fn exactly_one_lane_per_session() {
-        let f = fixture(Fact::Known(false));
+    fn exactly_one_lane_per_session() -> Result<(), String> {
+        let f = fixture(Fact::Known(false))?;
         assert!(f.sink.command_admission().is_some());
         assert!(matches!(
             CommandAdmission::new(
                 f.sink.clone(),
-                CommandProfile::inherited(1, KeyboardSettings::default()).unwrap()
+                CommandProfile::inherited(1, KeyboardSettings::default()).checked()?
             ),
             Err(LaneError::AlreadyRegistered)
         ));
+        Ok(())
     }
 
     #[test]
-    fn old_capture_cannot_rearm() {
-        let f = fixture(Fact::Known(false));
-        let prep = f.admission.begin_prepare().unwrap();
+    fn old_capture_cannot_rearm() -> Result<(), String> {
+        let f = fixture(Fact::Known(false))?;
+        let prep = f.admission.begin_prepare().checked()?;
         let mut old = f.eligibility;
         old.observed_at = Instant::now();
         assert_eq!(f.admission.publish(prep, old), Err(ActivationError::Stale));
+        Ok(())
     }
 
     #[test]
-    fn stop_before_commit_aborts_but_after_commit_preserves_pair() {
+    fn stop_before_commit_aborts_but_after_commit_preserves_pair() -> Result<(), String> {
         for stop_after in [false, true] {
-            let mut f = fixture(Fact::Known(false));
+            let mut f = fixture(Fact::Known(false))?;
             let admission = f.admission.clone();
             f.owner.commit_probe = Some(Box::new(move |after| {
                 if after == stop_after {
@@ -1586,10 +1624,10 @@ mod tests {
             let up = input(&f, Key::Alpha('H'), 1, false);
             let result = f.owner.offer(&down);
             if stop_after {
-                let (id, pair) = committed(result);
+                let (id, pair) = committed(result)?;
                 assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
                 assert_eq!(f.admission.cancel_queued(), 1);
-                assert_eq!(f.admission.take_terminal().unwrap().id, id);
+                assert_eq!(f.admission.take_terminal().checked()?.id, id);
             } else {
                 assert!(matches!(result, InputDecision::Pass(_)));
                 assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
@@ -1597,27 +1635,29 @@ mod tests {
             assert_eq!(f.admission.occupied(), 0);
             assert!(f.admission.take_terminal().is_none());
         }
+        Ok(())
     }
 
     #[test]
-    fn generation_change_during_reservation_aborts() {
-        let mut f = fixture(Fact::Known(false));
+    fn generation_change_during_reservation_aborts() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let sink = f.sink.clone();
         let generation = f.eligibility.lease.generation;
         let mut changed = f.context;
         changed.resolved.scope.focus = FocusGeneration::FIRST.checked_next();
         f.owner.commit_probe = Some(Box::new(move |after| {
             if !after {
-                sink.publish_live_contexts(generation, &[changed]).unwrap();
+                assert!(sink.publish_live_contexts(generation, &[changed]).is_ok());
             }
         }));
         let down = input(&f, Key::Alpha('H'), 1, true);
         assert!(matches!(f.owner.offer(&down), InputDecision::Pass(_)));
         assert_eq!(f.admission.occupied(), 0);
+        Ok(())
     }
 
-    fn request_meta(f: &Fixture) -> RequestMeta {
-        RequestMeta {
+    fn request_meta(f: &Fixture) -> Result<RequestMeta, String> {
+        Ok(RequestMeta {
             id: RequestId::FIRST,
             scope: f.context.resolved.scope,
             target: RequestTarget::Window,
@@ -1628,7 +1668,7 @@ mod tests {
                 .sink
                 .native_broker()
                 .deadline_after(std::time::Duration::from_secs(1))
-                .unwrap(),
+                .checked()?,
             budget: Budget {
                 max_items: 1,
                 max_bytes: 32,
@@ -1636,22 +1676,22 @@ mod tests {
             },
             cancellation: CancellationToken::new(),
             capability: Capability::Role,
-        }
+        })
     }
 
     #[test]
-    fn native_bridge_preserves_original_authority_and_terminal() {
+    fn native_bridge_preserves_original_authority_and_terminal() -> Result<(), String> {
         for revoked in [false, true] {
-            let mut f = fixture(Fact::Known(false));
+            let mut f = fixture(Fact::Known(false))?;
             let broker = f.sink.native_broker();
-            let owner = broker.register_owner(ProviderInstanceId::FIRST).unwrap();
+            let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
             let down = input(&f, Key::Alpha('H'), 1, true);
-            let (id, _) = committed(f.owner.offer(&down));
-            let mut work = f.reducer.take_next().unwrap();
-            work.submit_native(request_meta(&f), NativeOperation::Query)
-                .unwrap();
+            let (id, _) = committed(f.owner.offer(&down))?;
+            let mut work = f.reducer.take_next().checked()?;
+            work.submit_native(request_meta(&f)?, NativeOperation::Query)
+                .checked()?;
             assert_eq!(f.admission.occupied(), 1);
-            assert_eq!(work.poll_native().unwrap(), None);
+            assert_eq!(work.poll_native().checked()?, None);
             let result = owner
                 .query(
                     RequestId::FIRST,
@@ -1672,28 +1712,28 @@ mod tests {
                         )
                     },
                 )
-                .unwrap();
+                .checked()?;
             assert!(matches!(result, QueryResult::Complete { facts: 7, .. }));
             assert_eq!(
                 broker.take_terminal(ProviderInstanceId::FIRST, RequestId::FIRST),
                 Err(ErrorCode::Stale)
             );
             assert_eq!(
-                work.poll_native().unwrap(),
+                work.poll_native().checked()?,
                 Some(RequestTerminal::QueryComplete)
             );
             assert_eq!(work.poll_native(), Err(ErrorCode::Stale));
             assert_eq!(f.admission.occupied(), 1);
             assert!(f.admission.take_terminal().is_none());
             assert_eq!(
-                work.submit_native(request_meta(&f), NativeOperation::Query),
+                work.submit_native(request_meta(&f)?, NativeOperation::Query),
                 Err(ErrorCode::Stale)
             );
             if revoked {
                 f.admission.disarm();
             }
-            work.finish(TerminalOutcome::Completed).unwrap();
-            let terminal = f.admission.take_terminal().unwrap();
+            work.finish(TerminalOutcome::Completed).checked()?;
+            let terminal = f.admission.take_terminal().checked()?;
             assert_eq!(terminal.id, id);
             assert_eq!(
                 terminal.outcome,
@@ -1704,21 +1744,22 @@ mod tests {
                 }
             );
             assert!(f.admission.take_terminal().is_none());
-            assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).unwrap(), 0);
+            assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
         }
+        Ok(())
     }
 
     #[test]
-    fn native_bridge_disarm_before_dispatch_and_during_query() {
+    fn native_bridge_disarm_before_dispatch_and_during_query() -> Result<(), String> {
         for during in [false, true] {
-            let mut f = fixture(Fact::Known(false));
+            let mut f = fixture(Fact::Known(false))?;
             let broker = f.sink.native_broker();
-            let owner = broker.register_owner(ProviderInstanceId::FIRST).unwrap();
+            let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
             let down = input(&f, Key::Alpha('H'), 1, true);
-            let (id, _) = committed(f.owner.offer(&down));
-            let mut work = f.reducer.take_next().unwrap();
-            work.submit_native(request_meta(&f), NativeOperation::Query)
-                .unwrap();
+            let (id, _) = committed(f.owner.offer(&down))?;
+            let mut work = f.reducer.take_next().checked()?;
+            work.submit_native(request_meta(&f)?, NativeOperation::Query)
+                .checked()?;
             if !during {
                 f.admission.disarm();
             }
@@ -1746,8 +1787,8 @@ mod tests {
             );
             assert!(result.is_err());
             assert_eq!(invoked, during);
-            assert!(work.poll_native().unwrap().is_some());
-            let terminal = f.admission.take_terminal().unwrap();
+            assert!(work.poll_native().checked()?.is_some());
+            let terminal = f.admission.take_terminal().checked()?;
             assert_eq!(terminal.id, id);
             assert_eq!(
                 terminal.outcome,
@@ -1759,23 +1800,26 @@ mod tests {
             );
             assert!(f.admission.take_terminal().is_none());
         }
+        Ok(())
     }
 
     #[test]
-    fn mixed_actual_admission_100k_offers() {
-        stress_offers(100);
+    fn mixed_actual_admission_100k_offers() -> Result<(), String> {
+        stress_offers(100)?;
+        Ok(())
     }
 
     #[test]
     #[ignore = "opt-in extended shared command stress"]
-    fn extended_command_admission_soak() {
+    fn extended_command_admission_soak() -> Result<(), String> {
         // Bound the sample allocation per round; 2 million initial downs.
         for _ in 0..20 {
-            stress_offers(100);
+            stress_offers(100)?;
         }
+        Ok(())
     }
 
-    fn stress_offers(sessions: usize) {
+    fn stress_offers(sessions: usize) -> Result<(), String> {
         let mut samples = Vec::with_capacity(sessions * 1000);
         let mut accepted = 0usize;
         let mut terminals = 0usize;
@@ -1783,12 +1827,12 @@ mod tests {
         let mut max_occupied = 0;
         let mut charge = 0;
         for _ in 0..sessions {
-            let mut f = fixture(Fact::Known(false));
+            let mut f = fixture(Fact::Known(false))?;
             charge = f.admission.charged_bytes();
             for index in 0..1000 {
                 if index % 100 == 0 {
                     f.admission.disarm();
-                    rearm(&mut f);
+                    rearm(&mut f)?;
                 }
                 let down = input(&f, Key::Alpha('H'), 1, true);
                 let up = input(&f, Key::Alpha('H'), 1, false);
@@ -1798,7 +1842,7 @@ mod tests {
                 match decision {
                     InputDecision::ConsumeCommand { .. } => accepted += 1,
                     InputDecision::Pass(_) => passed += 1,
-                    _ => panic!("unexpected initial disposition"),
+                    _ => return Err("unexpected initial disposition".into()),
                 }
                 assert_eq!(
                     matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)),
@@ -1809,7 +1853,7 @@ mod tests {
                 if index % 100 >= 80 {
                     for _ in 0..8 {
                         if let Some(work) = f.reducer.take_next() {
-                            work.finish(TerminalOutcome::Completed).unwrap();
+                            work.finish(TerminalOutcome::Completed).checked()?;
                         }
                     }
                     while f.admission.take_terminal().is_some() {
@@ -1829,16 +1873,22 @@ mod tests {
         assert_eq!(accepted, terminals);
         assert!(accepted > 0 && passed > 0);
         samples.sort_unstable();
-        let percentile = |p: usize| *samples.get((samples.len() - 1) * p / 100).unwrap();
+        let percentile = |p: usize| {
+            samples
+                .get((samples.len() - 1) * p / 100)
+                .copied()
+                .checked()
+        };
         println!("actual offer timing ns: p50={} p95={} p99={} max={} accepted={} passed={} terminals={} peak_slots={} lane_bytes={}",
-            percentile(50), percentile(95), percentile(99), samples.last().unwrap(),
+            percentile(50)?, percentile(95)?, percentile(99)?, samples.last().checked()?,
             accepted, passed, terminals, max_occupied, charge);
+        Ok(())
     }
 
     #[test]
-    fn protected_and_unavailable_context_cannot_capture_canary() {
-        let mut f = fixture(Fact::Known(false));
-        let prep = f.admission.begin_prepare().unwrap();
+    fn protected_and_unavailable_context_cannot_capture_canary() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let prep = f.admission.begin_prepare().checked()?;
         let mut invalid = f.eligibility;
         invalid.observed_at = Instant::now();
         invalid.native.input_epoch += 1;
@@ -1855,7 +1905,7 @@ mod tests {
         assert!(matches!(f.owner.offer(&up), InputDecision::Pass(_)));
         assert_eq!(f.admission.occupied(), 0);
         assert!(f.admission.take_terminal().is_none());
-        let prep = f.admission.begin_prepare().unwrap();
+        let prep = f.admission.begin_prepare().checked()?;
         let mut muted = f.eligibility;
         muted.observed_at = Instant::now();
         muted.native.input_epoch += 1;
@@ -1865,16 +1915,17 @@ mod tests {
             Err(ActivationError::InvalidContext)
         );
         assert!(!f.sink.is_closed());
+        Ok(())
     }
 
     #[test]
-    fn ordinary_context_switches_rearm_without_retiring_session() {
-        let mut f = fixture(Fact::Known(false));
+    fn ordinary_context_switches_rearm_without_retiring_session() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         for _ in 0..100 {
             let down = input(&f, Key::Alpha('H'), 1, true);
-            let (_, pair) = committed(f.owner.offer(&down));
+            let (_, pair) = committed(f.owner.offer(&down))?;
             f.admission.disarm();
-            let prep = f.admission.begin_prepare().unwrap();
+            let prep = f.admission.begin_prepare().checked()?;
             f.context.resolved.scope.focus = f
                 .context
                 .resolved
@@ -1883,36 +1934,37 @@ mod tests {
                 .and_then(|focus| focus.checked_next());
             f.sink
                 .publish_live_contexts(f.eligibility.lease.generation, &[f.context])
-                .unwrap();
-            f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).unwrap();
+                .checked()?;
+            f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
             f.eligibility.native.scope = f.context.resolved.scope;
             f.eligibility.native.input_epoch += 1;
             f.eligibility.document_epoch = f.sink.document_epoch().current();
             f.eligibility.expires_at = f.eligibility.lease.expires_at;
             f.eligibility.observed_at = Instant::now();
-            f.admission.publish(prep, f.eligibility).unwrap();
+            f.admission.publish(prep, f.eligibility).checked()?;
             assert_eq!(f.admission.cancel_queued(), 1);
             assert_eq!(
-                f.admission.take_terminal().unwrap().outcome,
+                f.admission.take_terminal().checked()?.outcome,
                 TerminalOutcome::CancelledStale
             );
             let up = input(&f, Key::Alpha('H'), 1, false);
             assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
             assert!(!f.sink.is_closed());
         }
+        Ok(())
     }
 
     #[test]
-    fn existing_engine_services_at_most_eight_commands_per_turn() {
+    fn existing_engine_services_at_most_eight_commands_per_turn() -> Result<(), String> {
         struct Speech;
         impl okur_core::speech::SpeechOutput for Speech {
             fn speak(&mut self, _: &str, _: bool) {}
             fn stop(&mut self) {}
         }
-        let mut f = fixture(Fact::Known(false));
+        let mut f = fixture(Fact::Known(false))?;
         for _ in 0..10 {
             let down = input(&f, Key::Alpha('H'), 1, true);
-            let (_, pair) = committed(f.owner.offer(&down));
+            let (_, pair) = committed(f.owner.offer(&down))?;
             let up = input(&f, Key::Alpha('H'), 1, false);
             assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
         }
@@ -1938,13 +1990,14 @@ mod tests {
             2
         );
         assert_eq!(f.admission.occupied(), 0);
+        Ok(())
     }
 
     #[test]
-    fn lost_suppression_is_not_claimed_as_successful_pairing() {
-        let mut f = fixture(Fact::Known(false));
+    fn lost_suppression_is_not_claimed_as_successful_pairing() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
         let down = input(&f, Key::Alpha('H'), 1, true);
-        let _ = committed(f.owner.offer(&down));
+        let _ = committed(f.owner.offer(&down))?;
         let mut up = input(&f, Key::Alpha('H'), 1, false);
         up.authority = NativeAuthority::SuppressionLost;
         assert_eq!(
@@ -1956,5 +2009,6 @@ mod tests {
             f.admission.begin_prepare(),
             Err(ActivationError::Stopped)
         ));
+        Ok(())
     }
 }

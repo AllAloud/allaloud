@@ -216,3 +216,16 @@ them. Preserve legacy replay and existing source/corpus integrity.
   still use legacy handling; native action routing, output fences, full
   profiles, independent laboratory and physical recovery qualification
   remain open. No acceptance tasks are closed by this checkpoint.
+
+### Windows source-gate repair
+
+The failed hosted run 47240144111 reached the strict Windows source gate,
+not the Windows compiler or runtime. Its log reported 56 direct unwrap/expect
+uses and three explicit panic macros in new tests. The gate applies to tests
+as well as production. Test setup and assertions now propagate diagnostic
+Result failures without these constructs; no gate, baseline, test inventory
+or assertion was weakened. The local Python reproduction of the gate's source
+scan reports zero first-party violations and unchanged vendored counts
+(1151 unwrap/expect, 120 panic macros). The actual PowerShell gate is not
+available on aiserver and must be confirmed on the hosted Windows runner.
+133 runtime tests and strict targeted Clippy passed after this correction.
