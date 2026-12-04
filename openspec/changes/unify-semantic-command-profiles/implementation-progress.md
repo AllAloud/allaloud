@@ -264,3 +264,66 @@ available on aiserver and must be confirmed on the hosted Windows runner.
   live shared execution with a legacy action port. Native command routing,
   full settings/compatibility, scoped output publication, physical recovery
   and laboratory effect correlation are still open.
+
+### Coalesced scheduling, native terminal evidence and owner discovery
+
+- The original single semantic reducer now waits on a coalesced atomic wake
+  bit and AtomicWaker rather than a 2-ms periodic command tick. Commit and
+  repeat signal only after releasing the admission mutex; disarm/stop
+  publish their atomic invalidation independently of lane availability.
+  The new direct dependency is the already locked atomic-waker 1.1.2;
+  no new resolved package. Wake registration uses a register/recheck
+  protocol. Only the host reducer registers a runtime task waker.
+  This introduces no extra queue or worker. Portable measurements do not
+  prove the scheduler's platform-specific wake path is wait-free.
+- The actual existing reducer batch and mandatory ordinary observation poll
+  share their implementation with a new mixed workload. 24,000 committed
+  commands and 3,000 typed C1 observations retained exact command IDs and
+  observation order, with one observation poll per eight commands and
+  zero residual command/ingress charges. This is a paced synthetic fixture,
+  not concurrent native application input or real document-loader stress.
+  Acceptance-to-terminal-drain ns p50/p95/p99/max:
+  49,182 / 90,360 / 123,088 / 5,280,132 (24,000 samples).
+  Eight-command batch ns: 16,285 / 29,402 / 33,283 / 5,183,847
+  (3,000 samples). These are end-to-drain/batch measurements, not
+  isolated key-to-semantic-entry or native timing.
+- Command terminal ledger stores bounded structural NativeTerminalRecord
+  (provider, request ID, operation and actual C1 terminal, including
+  independently validated effect evidence where available). Successful
+  query terminal still requires semantic consumption. Unknown effect is
+  distinct from a reported native success. No fixture event IDs fabricated.
+  Generic inline evidence field is included in the lane's size check.
+- Abandoning a request before dispatch now atomically cancels and drains
+  the actual C1 terminal; no unnecessary session retirement. If native
+  dispatch may have occurred, record uncertainty and quarantine. A running
+  broker entry remains charged until the invocation returns even if its
+  cancellation terminal is consumed. If the ledger cannot be acquired,
+  cancel via the original atomic token, record unresolved correlation,
+  fault the session and do not falsely reclaim the broker charge.
+- NativeOwner::pending_command_request exposes the oldest pending
+  command-linked entry on the actual owner thread, without a competing
+  queue. Its command ID, static semantic identity, original generation,
+  RequestMeta and operation are informational, not a dispatch permit.
+  Actual owner must independently resolve target and invoke existing
+  query/action fences. Query, action and cancellation terminals wake the
+  reducer after ledger release. Request ID coordination, native-loop
+  signaling and typed query-fact delivery still require integration; a
+  polled pending view is not a native invocation or an effect.
+- Deterministic tests cover wake before/after registration, coalescing,
+  independent stop wake, owner discovery and completion wake, predispatch
+  coordinator abandonment, cross-thread abandonment during actual fake
+  provider invocation, retention/release of broker charge, query terminal
+  correlation, and native action receipt versus observed effect.
+- Local optimized Linux x64: 143 runtime tests passed, 2 ignored by default;
+  2,000,000-offer opt-in stress passed (8.12 s). Last 100,000-offer sample
+  p50/p95/p99/max 1.111/1.550/1.973/504.182 us; 83,000 commits and terminals,
+  17,000 pass, max 64 slots, 46,600 bytes including inline evidence
+  (under 65,536-byte cap). Strict targeted Clippy, fmt, 29/29 OpenSpec and
+  local first-party source scan passed. No allocator-count or physical
+  callback timing claim.
+- Production shared mode is still not enabled. The host fixture reducer
+  does not yet route native actions or receive native query payloads;
+  adapter discovery/terminal mechanics and evidence correlation are
+  preparatory infrastructure. One linked request per command remains
+  the current limit. W2 output and platform ownership obligations remain.
+  No acceptance checkboxes closed.

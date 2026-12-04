@@ -37,24 +37,24 @@ pub enum LaneError {
 }
 
 #[derive(Clone, Copy)]
-enum Slot<T: Copy> {
+enum Slot<T: Copy, E: Copy> {
     Vacant,
     Reserved(CommandId),
     Ready(CommandId, T),
     Running(CommandId, T),
-    Terminal(CommandId, T, TerminalOutcome),
+    Terminal(CommandId, T, TerminalOutcome, E),
 }
 
 /// A fixed allocation whose entire inline storage is charged at construction.
 /// T is restricted to copyable structural values; callers must not use it to
 /// retain external allocations. The actual production payload is separately
 /// checked at its definition. Terminal slots remain occupied until consumed.
-pub struct CommandLane<T: Copy> {
-    slots: [Slot<T>; MAX_COMMANDS],
+pub struct CommandLane<T: Copy, E: Copy + Default = ()> {
+    slots: [Slot<T, E>; MAX_COMMANDS],
     next: u64,
 }
 
-impl<T: Copy> CommandLane<T> {
+impl<T: Copy, E: Copy + Default> CommandLane<T, E> {
     pub fn new() -> Result<Self, LaneError> {
         if size_of::<Self>() > MAX_COMMAND_BYTES {
             return Err(LaneError::Oversized);
@@ -79,7 +79,7 @@ impl<T: Copy> CommandLane<T> {
     /// Invisible reservation; dropping it releases the slot. No identifier
     /// reuse, even for an aborted offer. The borrow prevents another lane
     /// operation before publication or rollback.
-    pub fn reserve(&mut self) -> Result<Reservation<'_, T>, LaneError> {
+    pub fn reserve(&mut self) -> Result<Reservation<'_, T, E>, LaneError> {
         let slot = self
             .slots
             .iter_mut()
@@ -127,7 +127,7 @@ impl<T: Copy> CommandLane<T> {
                     | TerminalOutcome::CancelledStop),
                 ) = reason(&payload)
                 {
-                    *slot = Slot::Terminal(id, payload, outcome);
+                    *slot = Slot::Terminal(id, payload, outcome, E::default());
                     cancelled += 1;
                 }
             }
@@ -137,28 +137,38 @@ impl<T: Copy> CommandLane<T> {
 
     /// The executor is responsible for selecting the honest terminal outcome,
     /// including unknown effects after a dispatched native action.
+    #[cfg(test)]
     pub fn finish(&mut self, id: CommandId, outcome: TerminalOutcome) -> Result<(), LaneError> {
+        self.finish_with_evidence(id, outcome, E::default())
+    }
+
+    pub fn finish_with_evidence(
+        &mut self,
+        id: CommandId,
+        outcome: TerminalOutcome,
+        evidence: E,
+    ) -> Result<(), LaneError> {
         let slot = self
             .slots
             .iter_mut()
             .find(|s| matches!(s, Slot::Running(found, _) if *found == id))
             .ok_or(LaneError::InvalidTransition)?;
         if let Slot::Running(_, payload) = *slot {
-            *slot = Slot::Terminal(id, payload, outcome);
+            *slot = Slot::Terminal(id, payload, outcome, evidence);
             Ok(())
         } else {
             Err(LaneError::InvalidTransition)
         }
     }
 
-    pub fn take_terminal(&mut self, id: CommandId) -> Option<(T, TerminalOutcome)> {
+    pub fn take_terminal(&mut self, id: CommandId) -> Option<(T, TerminalOutcome, E)> {
         let slot = self
             .slots
             .iter_mut()
-            .find(|s| matches!(s, Slot::Terminal(found, _, _) if *found == id))?;
-        if let Slot::Terminal(_, payload, outcome) = *slot {
+            .find(|s| matches!(s, Slot::Terminal(found, _, _, _) if *found == id))?;
+        if let Slot::Terminal(_, payload, outcome, evidence) = *slot {
             *slot = Slot::Vacant;
-            Some((payload, outcome))
+            Some((payload, outcome, evidence))
         } else {
             None
         }
@@ -166,27 +176,27 @@ impl<T: Copy> CommandLane<T> {
 
     /// A coordinator may drain all terminal records, including ones canceled
     /// before reducer entry, without maintaining a second unbounded ID list.
-    pub fn next_terminal(&mut self) -> Option<(CommandId, T, TerminalOutcome)> {
+    pub fn next_terminal(&mut self) -> Option<(CommandId, T, TerminalOutcome, E)> {
         let id = self
             .slots
             .iter()
             .filter_map(|s| match *s {
-                Slot::Terminal(id, _, _) => Some(id),
+                Slot::Terminal(id, _, _, _) => Some(id),
                 _ => None,
             })
             .min()?;
-        let (payload, outcome) = self.take_terminal(id)?;
-        Some((id, payload, outcome))
+        let (payload, outcome, evidence) = self.take_terminal(id)?;
+        Some((id, payload, outcome, evidence))
     }
 }
 
-pub struct Reservation<'a, T: Copy> {
-    slot: &'a mut Slot<T>,
+pub struct Reservation<'a, T: Copy, E: Copy> {
+    slot: &'a mut Slot<T, E>,
     id: CommandId,
     committed: bool,
 }
 
-impl<T: Copy> Reservation<'_, T> {
+impl<T: Copy, E: Copy> Reservation<'_, T, E> {
     #[cfg(test)]
     pub fn id(&self) -> CommandId {
         self.id
@@ -201,7 +211,7 @@ impl<T: Copy> Reservation<'_, T> {
     }
 }
 
-impl<T: Copy> Drop for Reservation<'_, T> {
+impl<T: Copy, E: Copy> Drop for Reservation<'_, T, E> {
     fn drop(&mut self) {
         if !self.committed && matches!(*self.slot, Slot::Reserved(id) if id == self.id) {
             *self.slot = Slot::Vacant;
@@ -245,7 +255,7 @@ mod tests {
         assert!(lane.finish(committed, TerminalOutcome::Failed).is_err());
         assert_eq!(
             lane.take_terminal(committed),
-            Some((7, TerminalOutcome::Completed))
+            Some((7, TerminalOutcome::Completed, ()))
         );
         assert_eq!(lane.take_terminal(committed), None);
         assert_eq!(lane.occupied(), 0);

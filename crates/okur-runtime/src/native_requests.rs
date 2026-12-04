@@ -153,6 +153,9 @@ impl RequestRegistry {
                 return;
             };
             let now = self.now();
+            // All linked commands share one session reducer. Keep at most
+            // one weak origin for the coalesced wake, outside the lock.
+            let mut wake = None;
             for lane in &mut ledger.providers {
                 for entry in &mut lane.entries {
                     if entry.terminal.is_none() {
@@ -172,9 +175,16 @@ impl RequestRegistry {
                         };
                         if let Some(reason) = reason {
                             cancel_entry(entry, reason);
+                            if wake.is_none() {
+                                wake = entry.origin.clone();
+                            }
                         }
                     }
                 }
+            }
+            drop(ledger);
+            if let Some(origin) = wake {
+                origin.wake_reducer();
             }
         }
     }
@@ -383,7 +393,16 @@ impl NativeBroker {
             .try_lock()
             .map_err(|_| ErrorCode::Busy)?;
         let entry = find(ledger.lane(provider)?, id)?;
+        let wake = entry
+            .terminal
+            .is_none()
+            .then(|| entry.origin.clone())
+            .flatten();
         cancel_entry(entry, ErrorCode::Cancelled);
+        drop(ledger);
+        if let Some(origin) = wake {
+            origin.wake_reducer();
+        }
         Ok(())
     }
     /// Read a terminal exactly once. In-flight entries remain charged even
@@ -394,6 +413,33 @@ impl NativeBroker {
         id: RequestId,
     ) -> Result<Option<RequestTerminal>, ErrorCode> {
         self.take_terminal_for(provider, id, None)
+    }
+
+    /// Retire an abandoned command link atomically, without releasing a
+    /// native invocation which is still in flight. Request cancellation
+    /// while holding the ledger; preserve independently produced evidence.
+    pub(crate) fn abandon_command(
+        &self,
+        provider: ProviderInstanceId,
+        id: RequestId,
+        command: CommandId,
+    ) -> Result<RequestTerminal, ErrorCode> {
+        let mut ledger = self
+            .registry
+            .ledger
+            .try_lock()
+            .map_err(|_| ErrorCode::Busy)?;
+        let lane = ledger.lane(provider)?;
+        let entry = find(lane, id)?;
+        if entry.origin.as_ref().map(CommandOrigin::command_id) != Some(command) || entry.consumed {
+            return Err(ErrorCode::Stale);
+        }
+        cancel_entry(entry, ErrorCode::Cancelled);
+        let terminal = entry.terminal.ok_or(ErrorCode::Fault)?;
+        entry.consumed = true;
+        lane.entries
+            .retain(|entry| entry.running || !entry.consumed);
+        Ok(terminal)
     }
 
     pub(crate) fn take_command_terminal(
@@ -472,7 +518,55 @@ pub struct NativeOwner {
     thread: ThreadId,
     _local: PhantomData<Rc<()>>,
 }
+/// A structural view of an existing C1 entry. Not a dispatch permit:
+/// the actual native owner must independently resolve the target again
+/// and use query/action, which perform the original-ticket fence.
+#[derive(Clone, Debug)]
+pub struct PendingCommandRequest {
+    pub command_id: CommandId,
+    pub command: &'static okur_core::command::Command,
+    pub original_generation: u64,
+    pub request: RequestMeta,
+    pub operation: NativeOperation,
+}
+
 impl NativeOwner {
+    /// Discover the oldest pending command request for this owner. No
+    /// parallel command queue, ownership transfer or native call occurs.
+    /// Call from the owner's normal event loop, never from a keyboard hook.
+    pub fn pending_command_request(&self) -> Result<Option<PendingCommandRequest>, ErrorCode> {
+        if self.thread != thread::current().id() {
+            return Err(ErrorCode::PermissionDenied);
+        }
+        self.broker.reconcile();
+        let mut ledger = self
+            .broker
+            .registry
+            .ledger
+            .try_lock()
+            .map_err(|_| ErrorCode::Busy)?;
+        let lane = ledger.lane(self.provider)?;
+        if lane.owner != Some(self.thread) {
+            return Err(ErrorCode::PermissionDenied);
+        }
+        if lane.entries.iter().any(|entry| entry.running) {
+            return Ok(None);
+        }
+        Ok(lane.entries.iter().find_map(|entry| {
+            let origin = entry.origin.as_ref()?;
+            if entry.terminal.is_some() || !origin.current() {
+                return None;
+            }
+            Some(PendingCommandRequest {
+                command_id: origin.command_id(),
+                command: origin.command(),
+                original_generation: origin.generation(),
+                request: entry.meta.clone(),
+                operation: entry.operation,
+            })
+        }))
+    }
+
     /// Opt-in adapter path for an independently proven pair of reports of
     /// the same native atomic transition. Call on the actual owner, only
     /// when native evidence (not matching text/timestamps) establishes it.
@@ -557,6 +651,11 @@ impl NativeOwner {
         };
         if let Err(error) = result {
             entry.terminal = Some(RequestTerminal::Rejected(error));
+            let origin = entry.origin.clone();
+            drop(ledger);
+            if let Some(origin) = origin {
+                origin.wake_reducer();
+            }
             return Err(error);
         }
         entry.running = true;
@@ -740,6 +839,9 @@ impl Running<'_> {
         lane.entries
             .retain(|entry| entry.running || !entry.consumed);
         drop(ledger);
+        if let Some(origin) = &self.origin {
+            origin.wake_reducer();
+        }
         if overdue {
             broker.sink.fault("native query deadline exceeded");
         } else if result.is_err()
@@ -818,6 +920,9 @@ impl Running<'_> {
         lane.entries
             .retain(|entry| entry.running || !entry.consumed);
         drop(ledger);
+        if let Some(origin) = &self.origin {
+            origin.wake_reducer();
+        }
         // A changed post-state that could not be published must not leave old
         // authority armed. If another publication already won, leave it alone.
         if overdue {
@@ -873,10 +978,17 @@ impl Running<'_> {
         } else {
             terminal
         };
+        let newly_published = entry.terminal.is_none();
         let actual = *entry.terminal.get_or_insert(terminal);
         entry.running = false;
         lane.entries
             .retain(|entry| entry.running || !entry.consumed);
+        drop(ledger);
+        if newly_published {
+            if let Some(origin) = &self.origin {
+                origin.wake_reducer();
+            }
+        }
         actual
     }
 }

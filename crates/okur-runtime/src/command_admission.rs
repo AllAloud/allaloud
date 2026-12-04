@@ -247,13 +247,65 @@ pub struct TerminalRecord {
     pub id: CommandId,
     pub intent: CommandIntent,
     pub outcome: TerminalOutcome,
+    /// Structural native request correlation, never private input or output.
+    /// None means no linked native terminal was recorded, not proof of effect.
+    pub native: Option<NativeTerminalRecord>,
+}
+
+/// A real C1 terminal, with request identity. Abandoned coordinators may
+/// record an unresolved request rather than invent an independently observed
+/// effect. This record is internal evidence, not an OS fixture event ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeTerminalRecord {
+    pub provider: ProviderInstanceId,
+    pub request: RequestId,
+    pub operation: NativeOperation,
+    pub terminal: Option<RequestTerminal>,
 }
 
 struct State {
-    lane: CommandLane<CommandIntent>,
+    lane: CommandLane<CommandIntent, Option<NativeTerminalRecord>>,
     profile: CommandProfile,
     snapshot: Option<EligibilitySnapshot>,
     last_input_epoch: u64,
+}
+
+/// Single coalesced wake bit, not an additional command queue. Registration
+/// happens on the reducer; native offers only publish a bit and wake the
+/// runtime-owned task. AtomicWaker handles registration/publication races.
+struct CommandWake {
+    pending: AtomicBool,
+    waker: atomic_waker::AtomicWaker,
+}
+
+impl CommandWake {
+    fn new() -> Self {
+        Self {
+            pending: AtomicBool::new(false),
+            waker: atomic_waker::AtomicWaker::new(),
+        }
+    }
+
+    fn signal(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            self.waker.wake();
+        }
+    }
+
+    async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            if self.pending.swap(false, Ordering::AcqRel) {
+                return std::task::Poll::Ready(());
+            }
+            self.waker.register(cx.waker());
+            if self.pending.swap(false, Ordering::AcqRel) {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await
+    }
 }
 
 struct Inner {
@@ -263,6 +315,7 @@ struct Inner {
     owner_claimed: AtomicBool,
     reducer_claimed: AtomicBool,
     pairing_uncertain: AtomicBool,
+    wake: CommandWake,
     // The first host executor is explicitly restricted to isolated fixtures.
     fixture_only: bool,
     fixture_ready_generation: AtomicU64,
@@ -288,6 +341,7 @@ pub(crate) struct CommandOrigin {
     admission: WeakCommandAdmission,
     snapshot: EligibilitySnapshot,
     command_id: CommandId,
+    command: &'static Command,
 }
 impl CommandOrigin {
     pub(crate) fn current(&self) -> bool {
@@ -309,6 +363,14 @@ impl CommandOrigin {
     }
     pub(crate) fn command_id(&self) -> CommandId {
         self.command_id
+    }
+    pub(crate) fn command(&self) -> &'static Command {
+        self.command
+    }
+    pub(crate) fn wake_reducer(&self) {
+        if let Some(admission) = self.admission.upgrade() {
+            admission.0.wake.signal();
+        }
     }
     pub(crate) fn generation(&self) -> u64 {
         self.snapshot.eligibility.lease.generation
@@ -344,6 +406,7 @@ impl CommandAdmission {
             owner_claimed: AtomicBool::new(false),
             reducer_claimed: AtomicBool::new(false),
             pairing_uncertain: AtomicBool::new(false),
+            wake: CommandWake::new(),
             fixture_only,
             fixture_ready_generation: AtomicU64::new(0),
         }));
@@ -394,15 +457,26 @@ impl CommandAdmission {
     /// Independent of every lock, queue, provider and synthesizer. Existing
     /// native-owned pairs remain the input owner's responsibility.
     pub fn disarm(&self) {
-        self.0.activation.fetch_or(INVALID, Ordering::AcqRel);
+        let previous = self.0.activation.fetch_or(INVALID, Ordering::AcqRel);
+        if previous & INVALID == 0 {
+            self.0.wake.signal();
+        }
+    }
+
+    pub(crate) async fn wait_for_commands(&self) {
+        self.0.wake.wait().await;
     }
 
     /// Irreversible for this session. The native adapter's independent
     /// external stop/physical restoration path is still required.
     pub fn emergency_stop(&self) {
-        self.0
+        let previous = self
+            .0
             .activation
             .fetch_or(INVALID | STOPPED, Ordering::AcqRel);
+        if previous & STOPPED == 0 {
+            self.0.wake.signal();
+        }
     }
 
     pub fn pairing_uncertain(&self) -> bool {
@@ -582,6 +656,7 @@ impl CommandAdmission {
             dispatched: false,
             native: None,
             query_completed: false,
+            native_terminal: None,
         })
     }
 
@@ -593,11 +668,12 @@ impl CommandAdmission {
     }
 
     pub(crate) fn take_terminal(&self) -> Option<TerminalRecord> {
-        let (id, intent, outcome) = self.lock_state().lane.next_terminal()?;
+        let (id, intent, outcome, native) = self.lock_state().lane.next_terminal()?;
         Some(TerminalRecord {
             id,
             intent,
             outcome,
+            native,
         })
     }
 
@@ -641,11 +717,13 @@ pub struct CommandWork {
     // A query terminal is not a semantic command terminal. The reducer
     // must actually apply current facts before it can finish the command.
     query_completed: bool,
+    native_terminal: Option<NativeTerminalRecord>,
 }
 
 struct NativeLink {
     provider: ProviderInstanceId,
     id: RequestId,
+    operation: NativeOperation,
     cancellation: CancellationToken,
 }
 
@@ -682,11 +760,13 @@ impl CommandWork {
             admission: WeakCommandAdmission(Arc::downgrade(&self.admission.0)),
             snapshot: self.intent.snapshot,
             command_id: self.id,
+            command: self.intent.command,
         };
         let provider = meta.scope.provider.ok_or(ErrorCode::Stale)?;
         let link = NativeLink {
             provider,
             id: meta.id,
+            operation,
             cancellation: meta.cancellation.clone(),
         };
         self.admission
@@ -714,6 +794,12 @@ impl CommandWork {
         else {
             return Ok(None);
         };
+        self.native_terminal = Some(NativeTerminalRecord {
+            provider: link.provider,
+            request: link.id,
+            operation: link.operation,
+            terminal: Some(terminal),
+        });
         if matches!(
             terminal,
             RequestTerminal::QueryComplete | RequestTerminal::QueryPartial
@@ -740,7 +826,7 @@ impl CommandWork {
         self.admission
             .lock_state()
             .lane
-            .finish(self.id, outcome)
+            .finish_with_evidence(self.id, outcome, self.native_terminal)
             .map_err(|_| ErrorCode::Fault)?;
         self.finished = true;
         self.native = None;
@@ -765,7 +851,11 @@ impl CommandWork {
         } else {
             outcome
         };
-        self.admission.lock_state().lane.finish(self.id, outcome)?;
+        self.admission.lock_state().lane.finish_with_evidence(
+            self.id,
+            outcome,
+            self.native_terminal,
+        )?;
         self.finished = true;
         Ok(())
     }
@@ -774,23 +864,63 @@ impl CommandWork {
 impl Drop for CommandWork {
     fn drop(&mut self) {
         if !self.finished {
-            // Losing the sole native coordinator cannot release authority
-            // or claim that an already dispatched action did not happen.
-            // Quarantine the session if the broker terminal cannot be drained.
-            let abandoned_native = self.native.take().is_some_and(|link| {
-                link.cancellation.cancel();
-                self.admission
-                    .0
-                    .sink
-                    .fault("command native coordinator abandoned");
-                true
-            });
-            let outcome = if self.dispatched || abandoned_native {
+            // Cancellation is an actual C1 ledger transition. If the
+            // request is already dispatched its broker charge survives
+            // terminal consumption until the native invocation returns.
+            let outcome = if let Some(link) = self.native.take() {
+                let result = self.admission.0.sink.native_broker().abandon_command(
+                    link.provider,
+                    link.id,
+                    self.id,
+                );
+                if result.is_err() {
+                    // No broker lock or authoritative terminal available:
+                    // stop new dispatch independently, then quarantine.
+                    link.cancellation.cancel();
+                }
+                let terminal = result.ok();
+                self.native_terminal = Some(NativeTerminalRecord {
+                    provider: link.provider,
+                    request: link.id,
+                    operation: link.operation,
+                    terminal,
+                });
+                match terminal {
+                    Some(RequestTerminal::CancelledBeforeDispatch) => self
+                        .stale_outcome()
+                        .unwrap_or(TerminalOutcome::CancelledBeforeExecution),
+                    Some(RequestTerminal::Rejected(ErrorCode::Stale)) => self
+                        .stale_outcome()
+                        .unwrap_or(TerminalOutcome::CancelledStale),
+                    Some(RequestTerminal::Rejected(ErrorCode::Unsupported)) => {
+                        TerminalOutcome::Unsupported
+                    }
+                    Some(
+                        RequestTerminal::Rejected(_)
+                        | RequestTerminal::QueryComplete
+                        | RequestTerminal::QueryPartial,
+                    ) => TerminalOutcome::Failed,
+                    Some(
+                        RequestTerminal::ActionObserved(_) | RequestTerminal::OutcomeUnknown(_),
+                    )
+                    | None => {
+                        self.admission
+                            .0
+                            .sink
+                            .fault("command native coordinator abandoned after possible effect");
+                        TerminalOutcome::OutcomeUnknown
+                    }
+                }
+            } else if self.dispatched {
                 TerminalOutcome::OutcomeUnknown
             } else {
                 self.stale_outcome().unwrap_or(TerminalOutcome::Failed)
             };
-            let _ = self.admission.lock_state().lane.finish(self.id, outcome);
+            let _ = self.admission.lock_state().lane.finish_with_evidence(
+                self.id,
+                outcome,
+                self.native_terminal,
+            );
         }
     }
 }
@@ -877,12 +1007,20 @@ impl InputOwner {
         } else {
             // Unknown on contention is fail-open, not permission to use
             // the old context. Do not invalidate a newer preparation token.
-            let _ = self.admission.0.activation.compare_exchange(
-                active,
-                active | INVALID,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+            if self
+                .admission
+                .0
+                .activation
+                .compare_exchange(
+                    active,
+                    active | INVALID,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                self.admission.0.wake.signal();
+            }
             self.witnessed = None;
         }
     }
@@ -1093,6 +1231,8 @@ impl InputOwner {
             accepted_at: Instant::now(),
             repeat: false,
         });
+        drop(state);
+        self.admission.0.wake.signal();
         ConsumeCommand { command: id, pair }
     }
 
@@ -1129,13 +1269,16 @@ impl InputOwner {
         if !self.admission.authority(snapshot, snapshot.armed_token()) {
             return None;
         }
-        Some(reservation.commit(CommandIntent {
+        let id = reservation.commit(CommandIntent {
             command,
             snapshot,
             pair: owned.pair,
             accepted_at: Instant::now(),
             repeat: true,
-        }))
+        });
+        drop(state);
+        self.admission.0.wake.signal();
+        Some(id)
     }
 }
 
@@ -1757,6 +1900,15 @@ mod tests {
             let terminal = f.admission.take_terminal().checked()?;
             assert_eq!(terminal.id, id);
             assert_eq!(
+                terminal.native,
+                Some(NativeTerminalRecord {
+                    provider: ProviderInstanceId::FIRST,
+                    request: RequestId::FIRST,
+                    operation: NativeOperation::Query,
+                    terminal: Some(RequestTerminal::QueryComplete),
+                })
+            );
+            assert_eq!(
                 terminal.outcome,
                 if revoked {
                     TerminalOutcome::CancelledStale
@@ -1820,6 +1972,303 @@ mod tests {
                 }
             );
             assert!(f.admission.take_terminal().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn abandoned_pending_native_request_retires_without_claiming_effect() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let broker = f.sink.native_broker();
+        let _owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (id, pair) = committed(f.owner.offer(&down))?;
+        let mut work = f.reducer.take_next().checked()?;
+        work.submit_native(request_meta(&f)?, NativeOperation::Query)
+            .checked()?;
+        drop(work);
+        let terminal = f.reducer.take_terminal().checked()?;
+        assert_eq!(terminal.id, id);
+        assert_eq!(terminal.outcome, TerminalOutcome::CancelledBeforeExecution);
+        assert_eq!(
+            terminal.native.and_then(|n| n.terminal),
+            Some(RequestTerminal::CancelledBeforeDispatch)
+        );
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+        assert_eq!(f.admission.occupied(), 0);
+        assert!(!f.sink.is_closed());
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        Ok(())
+    }
+
+    #[test]
+    fn abandoned_inflight_request_keeps_broker_charge_until_return() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let broker = f.sink.native_broker();
+        let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (id, _) = committed(f.owner.offer(&down))?;
+        let mut work = f.reducer.take_next().checked()?;
+        work.submit_native(request_meta(&f)?, NativeOperation::Query)
+            .checked()?;
+        let result = owner.query(
+            RequestId::FIRST,
+            f.context,
+            CapabilityState::Supported,
+            |_| {
+                // Drop the coordinator from a different thread only once the
+                // native owner has entered the provider operation.
+                assert!(std::thread::spawn(move || drop(work)).join().is_ok());
+                assert!(f.sink.is_closed());
+                assert_eq!(broker.outstanding(ProviderInstanceId::FIRST), Ok(1));
+                assert!(broker
+                    .reserved_bytes(ProviderInstanceId::FIRST)
+                    .is_ok_and(|n| n > 0));
+                (
+                    f.context,
+                    Usage {
+                        items: 1,
+                        bytes: 4,
+                        depth: 1,
+                    },
+                    QueryResult::Complete {
+                        facts: 7u32,
+                        revision: None,
+                    },
+                )
+            },
+        );
+        assert!(result.is_err());
+        let terminal = f.reducer.take_terminal().checked()?;
+        assert_eq!(terminal.id, id);
+        assert_eq!(terminal.outcome, TerminalOutcome::OutcomeUnknown);
+        assert!(matches!(
+            terminal.native.and_then(|r| r.terminal),
+            Some(RequestTerminal::OutcomeUnknown(_))
+        ));
+        assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+        assert_eq!(
+            broker.reserved_bytes(ProviderInstanceId::FIRST).checked()?,
+            0
+        );
+        assert!(f.reducer.take_terminal().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_owner_discovers_and_wakes_on_command_terminal() -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let broker = f.sink.native_broker();
+        let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+        assert!(owner.pending_command_request().checked()?.is_none());
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let (id, _) = committed(f.owner.offer(&down))?;
+        f.admission.wait_for_commands().await;
+        let mut work = f.reducer.take_next().checked()?;
+        work.submit_native(request_meta(&f)?, NativeOperation::Query)
+            .checked()?;
+        let pending = owner.pending_command_request().checked()?.checked()?;
+        assert_eq!(pending.command_id, id);
+        assert_eq!(pending.command, work.intent().command);
+        assert_eq!(pending.original_generation, f.eligibility.lease.generation);
+        assert_eq!(pending.request.id, RequestId::FIRST);
+        assert_eq!(pending.operation, NativeOperation::Query);
+        let admission = f.admission.clone();
+        let mut waiting = std::pin::pin!(admission.wait_for_commands());
+        tokio::select! {
+            biased;
+            _ = &mut waiting => return Err("unexpected wake before native terminal".into()),
+            _ = std::future::ready(()) => {}
+        }
+        let result = owner
+            .query(
+                pending.request.id,
+                f.context,
+                CapabilityState::Supported,
+                |_| {
+                    (
+                        f.context,
+                        Usage {
+                            items: 1,
+                            bytes: 4,
+                            depth: 1,
+                        },
+                        QueryResult::Complete {
+                            facts: 7u32,
+                            revision: None,
+                        },
+                    )
+                },
+            )
+            .checked()?;
+        assert!(matches!(result, QueryResult::Complete { facts: 7, .. }));
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut waiting)
+            .await
+            .checked()?;
+        assert!(owner.pending_command_request().checked()?.is_none());
+        assert_eq!(
+            work.poll_native().checked()?,
+            Some(RequestTerminal::QueryComplete)
+        );
+        work.finish(TerminalOutcome::Completed).checked()?;
+        assert_eq!(f.reducer.take_terminal().checked()?.id, id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn coalesced_command_wake_preserves_commit_before_and_after_registration(
+    ) -> Result<(), String> {
+        let mut f = fixture(Fact::Known(false))?;
+        let down = input(&f, Key::Alpha('H'), 1, true);
+        let up = input(&f, Key::Alpha('H'), 1, false);
+        // Before the reducer registers its waker.
+        for _ in 0..2 {
+            let (_, pair) = committed(f.owner.offer(&down))?;
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            f.admission.wait_for_commands(),
+        )
+        .await
+        .checked()?;
+        for _ in 0..2 {
+            f.reducer
+                .take_next()
+                .checked()?
+                .finish(TerminalOutcome::Completed)
+                .checked()?;
+        }
+        while f.reducer.take_terminal().is_some() {}
+        let admission = f.admission.clone();
+        // Poll registration deterministically, then publish a new command.
+        let mut waiting = std::pin::pin!(admission.wait_for_commands());
+        tokio::select! {
+            biased;
+            _ = &mut waiting => return Err("unexpected extra wake".into()),
+            _ = std::future::ready(()) => {}
+        }
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut waiting)
+            .await
+            .checked()?;
+        assert!(f.reducer.take_next().is_some());
+        // Independent stop also wakes the reducer, without lane capacity.
+        f.admission.emergency_stop();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            f.admission.wait_for_commands(),
+        )
+        .await
+        .checked()?;
+        Ok(())
+    }
+
+    #[test]
+    fn action_terminal_requires_independent_effect_evidence() -> Result<(), String> {
+        for effect_observed in [false, true] {
+            let mut f = fixture(Fact::Known(false))?;
+            f.admission.disarm();
+            let scope = f.context.resolved.scope;
+            let target = ObjectRef {
+                scope: ObjectScope {
+                    session: scope.session,
+                    provider: scope.provider.checked()?,
+                    process: scope.process.checked()?,
+                    window: scope.window.checked()?,
+                    root: scope.root,
+                    generation: ObjectGeneration::FIRST,
+                },
+                token: ObjectToken::FIRST,
+            };
+            f.context.resolved.object = Some(target);
+            f.context.resolved.revision = Some(RevisionRef {
+                object: target,
+                revision: Revision::FIRST,
+            });
+            f.sink
+                .publish_live_contexts(f.eligibility.lease.generation, &[f.context])
+                .checked()?;
+            f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+            f.eligibility.expires_at = f.eligibility.lease.expires_at;
+            f.eligibility.document_epoch = f.sink.document_epoch().current();
+            rearm(&mut f)?;
+            let modifier = input(&f, Key::Insert, 50, true);
+            assert!(matches!(
+                f.owner.offer(&modifier),
+                InputDecision::ConsumeLocal(_)
+            ));
+            let mut down = input(&f, Key::Delete, 1, true);
+            down.logical.modifiers.insert = true;
+            down.logical.modifiers.ctrl = true;
+            let (id, pair) = committed(f.owner.offer(&down))?;
+            let mut work = f.reducer.take_next().checked()?;
+            assert_eq!(work.intent().command, &Command::RoutePcToVirtual);
+            let broker = f.sink.native_broker();
+            let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+            let mut meta = request_meta(&f)?;
+            meta.capability = Capability::Focus;
+            meta.target = RequestTarget::Object(target);
+            meta.revision = f.context.resolved.revision;
+            meta.required_match = ScopeMatch::ObjectRevision;
+            work.submit_native(meta, NativeOperation::Action)
+                .checked()?;
+            let mut after = f.context;
+            after.resolved.revision = Some(RevisionRef {
+                object: target,
+                revision: Revision::FIRST.checked_next().checked()?,
+            });
+            let terminal = owner
+                .action(
+                    RequestId::FIRST,
+                    NativeOperation::Action,
+                    f.context,
+                    CapabilityState::Supported,
+                    ActionAuthorization::Ordinary,
+                    |_| {
+                        (
+                            after,
+                            NativeReceipt::ReportedSuccess,
+                            effect_observed.then(|| EffectEvidence {
+                                request: RequestId::FIRST,
+                                target,
+                                observed_at: broker.now(),
+                                revision: after.resolved.revision,
+                                text_revision: None,
+                            }),
+                        )
+                    },
+                )
+                .checked()?;
+            assert_eq!(work.poll_native().checked()?, Some(terminal));
+            assert!(matches!(terminal, RequestTerminal::ActionObserved(_)) == effect_observed);
+            let record = f.reducer.take_terminal().checked()?;
+            assert_eq!(record.id, id);
+            assert_eq!(
+                record.outcome,
+                if effect_observed {
+                    TerminalOutcome::Completed
+                } else {
+                    TerminalOutcome::OutcomeUnknown
+                }
+            );
+            assert_eq!(
+                record.native,
+                Some(NativeTerminalRecord {
+                    provider: ProviderInstanceId::FIRST,
+                    request: RequestId::FIRST,
+                    operation: NativeOperation::Action,
+                    terminal: Some(terminal)
+                })
+            );
+            assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+            assert!(f.reducer.take_terminal().is_none());
+            let up = input(&f, Key::Delete, 1, false);
+            assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            let up = input(&f, Key::Insert, 50, false);
+            assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
         }
         Ok(())
     }
@@ -2069,6 +2518,141 @@ mod tests {
             let _ = eng.execute(Command::NavigationModeToggle);
             assert!(!eng.shared_detached_browse_ready());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mixed_scoped_observations_and_real_reducer_batches() -> Result<(), String> {
+        use crate::host::{
+            poll_ordinary_after_batch, service_fixture_commands_with, COMMAND_BATCH_LIMIT,
+        };
+        use okur_core::event::{AccessibilityEvent, Politeness};
+        struct Speech;
+        impl okur_core::speech::SpeechOutput for Speech {
+            fn speak(&mut self, _: &str, _: bool) {}
+            fn stop(&mut self) {}
+        }
+        let mut f = fixture_with_policy(Fact::Known(false), true)?;
+        let mut engine = okur_core::ScreenReaderEngine::new(
+            okur_core::VirtualCursor::new(okur_core::VirtualBuffer::from_aom(
+                &okur_core::AomNode::new(0, okur_core::Role::Document),
+            )),
+            Box::new(Speech),
+        );
+        engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+        let engine = Mutex::new(engine);
+        let source = SourceRef {
+            session: f.context.resolved.scope.session,
+            provider: f.context.resolved.scope.provider,
+            source: SourceId::FIRST,
+        };
+        let generation = f.eligibility.lease.generation;
+        let epoch = f.eligibility.document_epoch;
+        f.sink.register_live_source(generation, source).checked()?;
+        let reduced = Some((generation, Some(epoch)));
+        f.admission.fixture_ready(generation);
+        let broker = f.sink.native_broker();
+        let mut seq = SourceSequence::FIRST;
+        let mut expected = Vec::with_capacity(3 * COMMAND_BATCH_LIMIT);
+        let mut observed = Vec::with_capacity(3 * COMMAND_BATCH_LIMIT);
+        let mut delivered = 0;
+        let mut waits = Vec::with_capacity(24_000);
+        let mut batch_times = Vec::with_capacity(3000);
+        for round in 0..1000 {
+            // Renew before the real lease deadline. Keep the same C1 scope,
+            // native input epoch and activation for the whole round.
+            f.sink
+                .publish_live_contexts(generation, &[f.context])
+                .checked()?;
+            f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+            f.eligibility.expires_at = f.eligibility.lease.expires_at;
+            f.admission.disarm();
+            rearm(&mut f)?;
+            for _ in 0..3 * COMMAND_BATCH_LIMIT {
+                let down = input(&f, Key::Alpha('H'), 1, true);
+                let up = input(&f, Key::Alpha('H'), 1, false);
+                let (id, pair) = committed(f.owner.offer(&down))?;
+                expected.push(id);
+                assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+            }
+            for i in 0..3 {
+                let metadata = LiveMetadata {
+                    schema: LIVE_VERSION,
+                    source,
+                    source_seq: seq,
+                    scope: f.context.resolved.scope,
+                    matching: ScopeMatch::Window,
+                    observed_at: broker.now(),
+                    enqueued_at: broker.now(),
+                    causal: None,
+                    target: None,
+                    revision: None,
+                    text_revision: None,
+                    sensitivity: Sensitivity::Ordinary,
+                };
+                seq = seq.checked_next().checked()?;
+                let envelope = crate::events::LiveEnvelope::new(
+                    generation,
+                    metadata,
+                    AccessibilityEvent::AppNotification {
+                        text: format!("{round}:{i}"),
+                        politeness: Politeness::Assertive,
+                        app: Some("synthetic fixture".into()),
+                    },
+                )
+                .checked()?;
+                assert!(matches!(
+                    f.sink.send_live(envelope, &f.context.resolved, Some(epoch)),
+                    Admission::Accepted(_)
+                ));
+            }
+            for i in 0..3 {
+                let start = Instant::now();
+                let serviced = service_fixture_commands_with(
+                    &mut f.reducer,
+                    &f.sink,
+                    &engine,
+                    reduced,
+                    |terminal| {
+                        assert_eq!(terminal.outcome, TerminalOutcome::Completed);
+                        assert!(terminal.native.is_none());
+                        observed.push(terminal.id);
+                        waits.push(terminal.intent.accepted_at.elapsed().as_nanos());
+                    },
+                );
+                batch_times.push(start.elapsed().as_nanos());
+                assert_eq!(serviced, COMMAND_BATCH_LIMIT);
+                let item = poll_ordinary_after_batch(serviced, &mut f._receiver)
+                    .await
+                    .flatten()
+                    .checked()?;
+                assert_eq!(item.live_generation, Some(generation));
+                assert!(
+                    matches!(item.event, AccessibilityEvent::AppNotification { text, .. } if text == format!("{round}:{i}"))
+                );
+                delivered += 1;
+            }
+            assert_eq!(expected, observed);
+            assert_eq!(f.admission.occupied(), 0);
+            assert_eq!(f.sink.ingress_bytes().map(|v| v.0), Some(0));
+            assert!(
+                poll_ordinary_after_batch(COMMAND_BATCH_LIMIT, &mut f._receiver)
+                    .await
+                    .is_none()
+            );
+            expected.clear();
+            observed.clear();
+        }
+        assert_eq!(delivered, 3000);
+        assert_eq!(waits.len(), 24_000);
+        assert!(!f.sink.is_closed());
+        waits.sort_unstable();
+        batch_times.sort_unstable();
+        let stats = |values: &[u128]| -> Result<[u128; 4], String> {
+            let at = |p| values.get((values.len() - 1) * p / 100).copied().checked();
+            Ok([at(50)?, at(95)?, at(99)?, at(100)?])
+        };
+        println!("mixed 24000 commands / 3000 typed observations: acceptance-to-terminal-drain ns {:?}; 8-command batch ns {:?}", stats(&waits)?, stats(&batch_times)?);
         Ok(())
     }
 

@@ -10,7 +10,7 @@ use okur_core::settings_layers::SettingsLayers;
 use okur_core::{input::KeyAction, AccessibilityEvent, AomNode, ScreenReaderEngine, VirtualBuffer};
 use std::sync::{Arc, Mutex};
 
-use crate::command_admission::{CommandAdmission, CommandReducer, TerminalOutcome};
+use crate::command_admission::{CommandAdmission, CommandReducer, TerminalOutcome, TerminalRecord};
 use crate::command_profile::CommandProfile;
 use crate::settings_file::{BackgroundStore, SettingsFolder};
 use crate::ui_host::{ProcessUiHost, UiSpawner};
@@ -366,7 +366,23 @@ fn guard_reduction<R>(
     result
 }
 
-const COMMAND_BATCH_LIMIT: usize = 8;
+pub(crate) const COMMAND_BATCH_LIMIT: usize = 8;
+
+/// A command batch cannot monopolize the existing reducer. Poll the
+/// original observation receiver first, before any further batch.
+pub(crate) async fn poll_ordinary_after_batch(
+    serviced: usize,
+    receiver: &mut crate::events::EventReceiver,
+) -> Option<Option<crate::events::QueuedEvent>> {
+    if serviced < COMMAND_BATCH_LIMIT {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        item = receiver.recv_scoped() => Some(item),
+        _ = std::future::ready(()) => None,
+    }
+}
 
 /// The existing reducer is the only command executor. This first slice is
 /// limited to isolated read-only fixtures: never execute a legacy native
@@ -377,6 +393,24 @@ pub(crate) fn service_fixture_commands(
     sink: &EventSink,
     engine: &Mutex<ScreenReaderEngine>,
     reduced: Option<(u64, Option<u64>)>,
+) -> usize {
+    service_fixture_commands_with(reducer, sink, engine, reduced, log_command_terminal)
+}
+
+fn log_command_terminal(terminal: TerminalRecord) {
+    tracing::debug!(command_id = terminal.id.get(), ?terminal.outcome,
+        native = ?terminal.native, "shared command terminal");
+}
+
+/// Terminal consumption is still in the one reducer. The callback lets the
+/// synthetic tests verify the exact same inventory as the production drain,
+/// without retaining a second queue or introducing a second reducer.
+pub(crate) fn service_fixture_commands_with(
+    reducer: &mut CommandReducer,
+    sink: &EventSink,
+    engine: &Mutex<ScreenReaderEngine>,
+    reduced: Option<(u64, Option<u64>)>,
+    mut record: impl FnMut(TerminalRecord),
 ) -> usize {
     let mut serviced = 0;
     for _ in 0..COMMAND_BATCH_LIMIT {
@@ -442,8 +476,7 @@ pub(crate) fn service_fixture_commands(
     }
     // Structural, bounded drain. No input text, physical key, or speech.
     while let Some(terminal) = reducer.take_terminal() {
-        tracing::debug!(command_id = terminal.id.get(), ?terminal.outcome,
-            "shared command terminal");
+        record(terminal);
     }
     serviced
 }
@@ -902,8 +935,6 @@ pub async fn run(
             )>(MAX_PAGE_BUILDS);
             // Every engine call is guarded: a panic releases the keyboard and
             // ends this session, rather than continuing with inconsistent state.
-            let mut command_tick = tokio::time::interval(std::time::Duration::from_millis(2));
-            command_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             while event_health.load(std::sync::atomic::Ordering::Acquire) {
                 let _work = engine_watch.as_ref().map(|watch| watch.begin());
                 let serviced = if let (Some(admission), Some(reducer)) =
@@ -938,15 +969,9 @@ pub async fn run(
                 };
                 // Force an ordinary observation poll after at most eight
                 // commands, even if another async result or timer is ready.
-                let ordinary = if serviced == COMMAND_BATCH_LIMIT {
-                    tokio::select! {
-                        biased;
-                        item = event_rx.recv_scoped() => Some(Ok(item)),
-                        _ = std::future::ready(()) => None,
-                    }
-                } else {
-                    None
-                };
+                let ordinary = poll_ordinary_after_batch(serviced, &mut event_rx)
+                    .await
+                    .map(Ok);
                 let received = if let Some(ordinary) = ordinary {
                     ordinary
                 } else {
@@ -1054,7 +1079,11 @@ pub async fn run(
                             received
                         }
                         _ = std::future::ready(()), if serviced == COMMAND_BATCH_LIMIT => { continue; }
-                        _ = command_tick.tick(), if commands.is_some() => { continue; }
+                        _ = async {
+                            if let Some(admission) = commands.as_ref() {
+                                admission.wait_for_commands().await;
+                            }
+                        }, if commands.is_some() => { continue; }
                     }
                 };
                 let (event, scope, live_generation, paired_region) = match received {
@@ -1408,7 +1437,7 @@ pub async fn run(
     if let Some(admission) = &shared_admission {
         admission.cancel_queued();
         while let Some(terminal) = admission.take_terminal() {
-            tracing::debug!(command_id = terminal.id.get(), ?terminal.outcome, "shutdown command terminal");
+            log_command_terminal(terminal);
         }
     }
     // The engine, within a while: a handler stuck holding it left a process with no keyboard
