@@ -54,22 +54,25 @@ impl System {
                 "AllAloud needs Accessibility permission; no hook was installed.",
             );
         }
-        println!("Experimental AllAloud for macOS. Control+Command+Shift+Tab reads focus; T reads title; B reads window; Space stops speech; Escape stops AllAloud. Terminal Ctrl+C is an independent stop.");
+        println!("Experimental AllAloud for macOS: passive keyboard mode, no intercepted commands. Keep VoiceOver available. Terminal Ctrl+C is an independent stop.");
         Some(Self { exit: None })
     }
-    pub fn serve(&mut self, exits: &Exits, _console: bool) {
+    pub fn serve(&mut self, exits: &Exits, _console: bool) -> Result<(), String> {
+        use tokio::signal::unix::{signal, SignalKind};
+        // Register both independent stop signals synchronously before the
+        // host starts acquisition or the keyboard tap. Do not report success
+        // when a required signal listener could not be installed.
+        let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+        let mut hangup = signal(SignalKind::hangup()).map_err(|e| e.to_string())?;
+        let exit = exits.sender();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = terminate.recv() => exit.send(ExitReason::Interrupted),
+                _ = hangup.recv() => exit.send(ExitReason::Interrupted),
+            }
+        });
         self.exit = Some(exits.sender());
-        use tokio::signal::unix::SignalKind;
-        for kind in [SignalKind::terminate(), SignalKind::hangup()] {
-            let exit = exits.sender();
-            tokio::spawn(async move {
-                if let Ok(mut signal) = tokio::signal::unix::signal(kind) {
-                    if signal.recv().await.is_some() {
-                        exit.send(ExitReason::Interrupted);
-                    }
-                }
-            });
-        }
+        Ok(())
     }
     pub fn platform(&mut self, _event_trace: Option<String>) -> Platform {
         let Some(exit) = self.exit.take() else {
