@@ -1,6 +1,9 @@
-//! A bounded command dispatcher. Native edit observation is opt-in, never consumed.
+//! Passive shared input ownership and separately selectable historical rollback.
+//! The migrated path never dispatches a legacy callback or suppresses input.
 use crate::commands::{passive_edit, Command};
 use okur_core::input::KeyEvent;
+use okur_runtime::command_admission::InputOwner;
+use okur_runtime::hook::SharedHookMode;
 use okur_runtime::host::{ExitReason, ExitSender};
 use okur_runtime::{HookCallback, KeyboardHook, RuntimeError};
 use std::sync::{
@@ -55,7 +58,10 @@ fn key(ctx: &Context, code: u16, flags: u64) -> bool {
     }
 }
 
-pub struct MacKeyboard {
+/// Historical pilot path. Never selected as a fallback by the shared adapter.
+/// Physical interception remains unqualified; use the separately reviewed
+/// pilot revision for rollback rather than enabling it in the migrated host.
+pub struct LegacyMacKeyboard {
     active: Arc<AtomicBool>,
     fresh: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
@@ -63,7 +69,7 @@ pub struct MacKeyboard {
     dispatch: Option<JoinHandle<()>>,
     exit: ExitSender,
 }
-impl MacKeyboard {
+impl LegacyMacKeyboard {
     pub fn new(exit: ExitSender, fresh: Arc<AtomicBool>, epoch: Arc<AtomicU64>) -> Self {
         Self {
             active: Arc::new(AtomicBool::new(false)),
@@ -75,7 +81,7 @@ impl MacKeyboard {
         }
     }
 }
-impl KeyboardHook for MacKeyboard {
+impl KeyboardHook for LegacyMacKeyboard {
     fn start(&mut self, mut callback: HookCallback) -> Result<(), RuntimeError> {
         self.stop()?;
         self.active = Arc::new(AtomicBool::new(true));
@@ -187,8 +193,128 @@ impl KeyboardHook for MacKeyboard {
         self.active.load(Ordering::Acquire)
     }
 }
+impl Drop for LegacyMacKeyboard {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+/// The default macOS hook starts in the shared Passive mode. The owner
+/// is transferred to the native tap thread, but no key fields are read
+/// or offered until native provenance and witness preparation are qualified.
+pub struct MacKeyboard {
+    active: Arc<AtomicBool>,
+    tap: Option<JoinHandle<()>>,
+    exit: ExitSender,
+}
+
+impl MacKeyboard {
+    // Preserve the pilot constructor signature pending D0's shared host
+    // reconciliation. Legacy freshness and epoch are not input authority.
+    pub fn new(exit: ExitSender, _fresh: Arc<AtomicBool>, _epoch: Arc<AtomicU64>) -> Self {
+        Self {
+            active: Arc::new(AtomicBool::new(false)),
+            tap: None,
+            exit,
+        }
+    }
+}
+
+impl KeyboardHook for MacKeyboard {
+    fn start(&mut self, _callback: HookCallback) -> Result<(), RuntimeError> {
+        Err(RuntimeError::Hook(
+            "macOS migrated hook requires shared passive input ownership".into(),
+        ))
+    }
+
+    fn supports_shared_admission(&self) -> bool {
+        true
+    }
+
+    fn shared_hook_mode(&self) -> SharedHookMode {
+        SharedHookMode::Passive
+    }
+
+    fn start_shared(&mut self, owner: InputOwner) -> Result<(), RuntimeError> {
+        self.stop()?;
+        self.active = Arc::new(AtomicBool::new(true));
+        let active = Arc::clone(&self.active);
+        let exit = self.exit.clone();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        self.tap = Some(std::thread::spawn(move || {
+            // The exclusive shared owner lives on the actual tap thread.
+            // Listen-only returns the original event before reading any fields.
+            // No semantic callback, local command queue or owned pairing.
+            let clean = crate::tap::run_passive(&active, |ok| {
+                let _ = ready_tx.try_send(ok);
+            });
+            let unexpected = active.swap(false, Ordering::AcqRel);
+            if !clean || unexpected {
+                owner.emergency_stop();
+                exit.send(ExitReason::RuntimeFault);
+            }
+            drop(owner);
+        }));
+        if ready_rx.recv_timeout(Duration::from_secs(2)) != Ok(true) {
+            self.stop()?;
+            return Err(RuntimeError::Hook(
+                "Cannot create passive macOS event tap; check native permissions".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), RuntimeError> {
+        self.active.store(false, Ordering::Release);
+        if let Some(worker) = self.tap.take() {
+            let deadline = Instant::now() + Duration::from_millis(300);
+            while !worker.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if !worker.is_finished() {
+                self.tap = Some(worker);
+                return Err(RuntimeError::Hook(
+                    "Passive macOS event tap removal not confirmed".into(),
+                ));
+            }
+            if worker.join().is_err() {
+                return Err(RuntimeError::Hook(
+                    "Passive macOS event tap worker failed".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+}
+
 impl Drop for MacKeyboard {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+    use okur_runtime::host::Exits;
+
+    #[test]
+    fn default_hook_is_passive_and_rejects_legacy_dispatch() {
+        let mut hook = MacKeyboard::new(
+            Exits::new().sender(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        assert!(hook.supports_shared_admission());
+        assert_eq!(hook.shared_hook_mode(), SharedHookMode::Passive);
+        assert!(hook
+            .start(Box::new(|_| okur_core::input::KeyAction::PassThrough))
+            .is_err());
+        assert!(!hook.is_active());
+        assert!(hook.stop().is_ok());
     }
 }

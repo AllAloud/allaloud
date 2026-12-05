@@ -2,7 +2,7 @@ name: macOS native foundation (ARM64)
 
 on:
   push:
-    branches: ['openspec/implement-macos-native-foundation', 'openspec/advance-macos-native-pilot']
+    branches: ['openspec/implement-macos-native-foundation', 'openspec/advance-macos-native-pilot', 'openspec/migrate-macos-native-safety']
   pull_request:
     paths:
       - 'crates/**'

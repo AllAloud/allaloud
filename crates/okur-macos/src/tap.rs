@@ -223,6 +223,12 @@ pub(crate) fn run(
     finished && !state.disabled.get() && !active.load(Ordering::Acquire)
 }
 
+/// Passive migration entry point. The callback returns the original event
+/// without examining fields. No legacy dispatch can be supplied by a caller.
+pub(crate) fn run_passive(active: &AtomicBool, ready: impl FnOnce(bool)) -> bool {
+    run(active, &|_, _| false, ready, true)
+}
+
 /// Permission-gated lab probe. Listen-only and deliberately ignores all event
 /// content; no input injection, suppression, logging or global key capture.
 pub(crate) fn lifecycle_smoke() -> bool {
@@ -232,14 +238,9 @@ pub(crate) fn lifecycle_smoke() -> bool {
     let worker_active = Arc::clone(&active);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || {
-        run(
-            &worker_active,
-            &|_, _| false,
-            |ok| {
-                let _ = tx.send(ok);
-            },
-            true,
-        )
+        run_passive(&worker_active, |ok| {
+            let _ = tx.send(ok);
+        })
     });
     let ready = rx.recv_timeout(Duration::from_secs(2)) == Ok(true);
     if ready {

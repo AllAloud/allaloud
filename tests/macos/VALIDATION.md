@@ -1,3 +1,17 @@
+# W1-MAC migration safety notice
+
+This migration build defaults to **Passive**, with a listen-only tap that
+does not inspect event fields or suppress keyboard input. Keep VoiceOver
+or your normal reader available. Stop using Terminal Control+C, or send
+SIGTERM to the reader process. The historical pilot chord instructions
+below are not applicable to the migration build. They are retained as
+historical rollback evidence, not as current acceptance instructions.
+Do not attempt active interception or physical acceptance of migrated
+commands until the W2, native authority and recovery gates are satisfied.
+The historical pilot remains preserved at 252eb385.
+
+---
+
 # AllAloud native macOS pilot — physical acceptance
 
 Experimental, ad-hoc-signed ARM64 console executable. Not notarized and not a
