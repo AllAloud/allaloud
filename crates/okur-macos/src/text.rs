@@ -74,29 +74,31 @@ mod tests {
         assert_eq!(selected.map(|x| x.caret), Some(2));
     }
     #[test]
-    fn visual_line_uses_native_utf16_ranges_without_guessing() {
+    fn visual_line_uses_native_utf16_ranges_without_guessing() -> Result<(), &'static str> {
         let s = "A😀e\u{301} אב second";
-        let c = context_with_line(s.into(), 5, 0, Some((3, 5))).unwrap();
+        let c =
+            context_with_line(s.into(), 5, 0, Some((3, 5))).ok_or("valid native text context")?;
         assert_eq!(c.line, Some((2, 7)));
         assert_eq!(okur_core::editing::line_at(&c), "e\u{301} אב");
         assert_eq!(
             context_with_line(s.into(), 5, 0, Some((2, 6)))
-                .unwrap()
+                .ok_or("valid native text context")?
                 .line,
             None
         );
         assert_eq!(
             context_with_line(s.into(), 3, 2, Some((3, 5)))
-                .unwrap()
+                .ok_or("valid native text context")?
                 .line,
             None
         );
         assert_eq!(
             context_with_line(s.into(), 5, 0, Some((0, 1)))
-                .unwrap()
+                .ok_or("valid native text context")?
                 .line,
             None
         );
+        Ok(())
     }
     #[test]
     fn invalid_or_oversize_ranges_are_rejected() {

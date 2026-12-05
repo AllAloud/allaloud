@@ -262,7 +262,7 @@ mod tests {
     use objc2_core_graphics::CGEventFlags;
 
     #[test]
-    fn native_event_fields_and_pairing_without_posting_input() {
+    fn native_event_fields_and_pairing_without_posting_input() -> Result<(), &'static str> {
         let active = AtomicBool::new(true);
         let calls = Cell::new(0);
         let dispatch = |code, flags| {
@@ -279,8 +279,8 @@ mod tests {
         };
         // Generic CGEventCreate does not promise keyboard-specific fields.
         // Use actual keyboard events, never post them into the desktop.
-        let down = CGEvent::new_keyboard_event(None, 48, true).expect("synthetic key down");
-        let up = CGEvent::new_keyboard_event(None, 48, false).expect("synthetic key up");
+        let down = CGEvent::new_keyboard_event(None, 48, true).ok_or("synthetic key down")?;
+        let up = CGEvent::new_keyboard_event(None, 48, false).ok_or("synthetic key up")?;
         let flags = CGEventFlags::MaskShift | CGEventFlags::MaskControl | CGEventFlags::MaskCommand;
         CGEvent::set_flags(Some(&down), flags);
         CGEvent::set_integer_value_field(Some(&down), CGEventField::KeyboardEventAutorepeat, 0);
@@ -322,7 +322,8 @@ mod tests {
         ));
         assert!(!handle_event(&state, CGEventType::KeyUp, Some(&up), false));
         assert_eq!(calls.get(), 2);
-        let ordinary = CGEvent::new_keyboard_event(None, 2, true).expect("synthetic ordinary key");
+        let ordinary =
+            CGEvent::new_keyboard_event(None, 2, true).ok_or("synthetic ordinary key")?;
         assert!(!handle_event(
             &state,
             CGEventType::KeyDown,
@@ -330,6 +331,7 @@ mod tests {
             false
         ));
         assert_eq!(calls.get(), 2);
+        Ok(())
     }
 
     #[test]

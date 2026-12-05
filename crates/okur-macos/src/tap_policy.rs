@@ -57,37 +57,47 @@ impl TapPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_dispatch(policy: &mut TapPolicy, code: u16, down: bool, repeat: bool) -> bool {
+        let mut called = false;
+        let consumed = policy.handle(code, down, repeat, || {
+            called = true;
+            false
+        });
+        assert!(!called, "unexpected legacy dispatch");
+        consumed
+    }
     #[test]
     fn rejected_key_and_repeat_pass_through() {
         let mut p = TapPolicy::default();
         assert!(!p.handle(48, true, false, || false));
-        assert!(!p.handle(48, true, true, || panic!("repeat must not dispatch")));
-        assert!(!p.handle(48, false, false, || panic!("up must not dispatch")));
+        assert!(!no_dispatch(&mut p, 48, true, true));
+        assert!(!no_dispatch(&mut p, 48, false, false));
     }
     #[test]
     fn accepted_command_consumes_only_its_pair() {
         let mut p = TapPolicy::default();
         assert!(p.handle(48, true, false, || true));
-        assert!(p.handle(48, true, true, || panic!("repeat must not dispatch")));
-        assert!(!p.handle(17, false, false, || panic!("unpaired up")));
-        assert!(p.handle(48, false, false, || panic!("up must not dispatch")));
-        assert!(!p.handle(48, false, false, || panic!("second up")));
+        assert!(no_dispatch(&mut p, 48, true, true));
+        assert!(!no_dispatch(&mut p, 17, false, false));
+        assert!(no_dispatch(&mut p, 48, false, false));
+        assert!(!no_dispatch(&mut p, 48, false, false));
     }
     #[test]
     fn ambiguous_duplicate_down_fails_open_without_redispatch() {
         let mut p = TapPolicy::default();
         assert!(p.handle(48, true, false, || true));
-        assert!(!p.handle(48, true, false, || panic!("duplicate down")));
-        assert!(!p.handle(48, true, true, || panic!("repeat")));
-        assert!(!p.handle(48, false, false, || panic!("up")));
-        assert!(!p.handle(48, false, false, || panic!("duplicate up")));
+        assert!(!no_dispatch(&mut p, 48, true, false));
+        assert!(!no_dispatch(&mut p, 48, true, true));
+        assert!(!no_dispatch(&mut p, 48, false, false));
+        assert!(!no_dispatch(&mut p, 48, false, false));
     }
 
     #[test]
     fn ordinary_typing_never_dispatches_and_passive_never_consumes() {
         let mut p = TapPolicy::default();
         for code in [2, 3, 4, 6, 7, 8, 9, 12, 13, 14, 15, 16, 18, 42, 65535] {
-            assert!(!p.handle(code, true, false, || panic!("not allowlisted")));
+            assert!(!no_dispatch(&mut p, code, true, false));
         }
         for code in [123, 124, 125, 126, 51, 117] {
             let mut called = false;
@@ -96,7 +106,7 @@ mod tests {
                 true
             }));
             assert!(called);
-            assert!(!p.handle(code, false, false, || panic!("passive up")));
+            assert!(!no_dispatch(&mut p, code, false, false));
         }
     }
     #[test]
@@ -108,7 +118,7 @@ mod tests {
         }
         p.clear();
         for code in codes {
-            assert!(!p.handle(code, false, false, || panic!("cleared up")));
+            assert!(!no_dispatch(&mut p, code, false, false));
         }
     }
 }
