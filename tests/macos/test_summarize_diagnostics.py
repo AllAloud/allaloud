@@ -67,10 +67,12 @@ class EvidenceTests(unittest.TestCase):
         rows = [{"event": "provider_restart", "passed": True}]
         self.assertEqual(summary.recovery_status(rows), "FAIL")
         rows.extend({"event": event, "passed": True} for event in (
-            "recovery_first_lease", "recovery_old_lease_retired",
+            "guarded_capture_denial", "recovery_first_lease", "recovery_old_lease_retired",
             "recovery_process_exit", "recovery_new_lease"
         ))
         self.assertEqual(summary.recovery_status(rows), "PASS")
+        self.assertEqual(summary.recovery_status(
+            [row for row in rows if row["event"] != "guarded_capture_denial"]), "FAIL")
         rows[-2]["passed"] = False
         self.assertEqual(summary.recovery_status(rows), "FAIL")
         self.assertEqual(summary.recovery_status(None), "NOT RUN")

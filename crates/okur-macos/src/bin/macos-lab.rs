@@ -452,6 +452,34 @@ fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
         }
         session.wait(Duration::from_millis(80));
     };
+    // Inject only a content-policy denial, not an actual TCC change.
+    // This runs on the existing fixture owner, with no synthetic input.
+    let denied = session
+        .snapshot_for_pid_guarded(first_pid, || false)
+        .is_none()
+        && !session.focus_is_current(first.focus_generation, first.window_generation)
+        && session.read_window(first.window_generation).is_none();
+    println!(r#"{{"event":"guarded_capture_denial","passed":{denied}}}"#);
+    if !denied {
+        return 1;
+    }
+    // Independently reacquire the same native fixture; the original lease
+    // cannot become valid again after policy denial.
+    let reacquire_start = Instant::now();
+    let first = loop {
+        if reacquire_start.elapsed() >= Duration::from_secs(8) {
+            return 1;
+        }
+        if let Some(sample) = session.snapshot_for_pid_guarded(first_pid, || true) {
+            if sample.focus_generation > first.focus_generation
+                && sample.window_generation > first.window_generation
+                && session.focus_is_current(sample.focus_generation, sample.window_generation)
+            {
+                break sample;
+            }
+        }
+        session.wait(Duration::from_millis(80));
+    };
     println!(r#"{{"event":"recovery_first_lease","passed":true}}"#);
     if std::fs::write(directory.join("exit-first"), b"observed").is_err() {
         return 1;

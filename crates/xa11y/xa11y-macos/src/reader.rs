@@ -319,10 +319,19 @@ impl ReaderSession {
     /// Explicit read-only window traversal. No editable content, no actions, no
     /// background application reads. Refuse incomplete or stale snapshots.
     pub fn read_window(&self, generation: u64) -> Option<Vec<ElementData>> {
+        self.read_window_guarded(generation, || true)
+    }
+
+    pub fn read_window_guarded(
+        &self,
+        generation: u64,
+        allowed: impl Fn() -> bool,
+    ) -> Option<Vec<ElementData>> {
         const MAX_NODES: usize = 64;
         const MAX_DEPTH: usize = 12;
         let deadline = Instant::now() + Duration::from_millis(600);
-        if generation != self.window_generation
+        if !allowed()
+            || generation != self.window_generation
             || generation == 0
             || !reader_accessibility_trusted()
         {
@@ -341,7 +350,11 @@ impl ReaderSession {
         let mut visited: Vec<AXElement> = Vec::new();
         let mut result = Vec::new();
         while let Some((node, depth)) = stack.pop() {
-            if Instant::now() >= deadline || depth > MAX_DEPTH || visited.len() >= MAX_NODES {
+            if !allowed()
+                || Instant::now() >= deadline
+                || depth > MAX_DEPTH
+                || visited.len() >= MAX_NODES
+            {
                 return None;
             }
             if visited
@@ -406,7 +419,8 @@ impl ReaderSession {
             return None;
         }
         let current_window = object_attr(&current_app, "AXFocusedWindow")?;
-        if Instant::now() >= deadline
+        if !allowed()
+            || Instant::now() >= deadline
             || !reader_accessibility_trusted()
             || !same(Some(old), Some(&current_window))
         {
@@ -416,21 +430,43 @@ impl ReaderSession {
     }
 
     pub fn snapshot(&mut self) -> Option<ReaderFocus> {
-        self.snapshot_scoped(None)
+        self.snapshot_scoped(None, &|| true)
+    }
+
+    /// Runtime-only content gate, evaluated on the AX owner before acquiring
+    /// attributes and again before accepting the snapshot. The caller supplies
+    /// its platform permission/secure-input policy. No callback is retained.
+    pub fn snapshot_guarded(&mut self, allowed: impl Fn() -> bool) -> Option<ReaderFocus> {
+        self.snapshot_scoped(None, &allowed)
     }
 
     /// For fixture tools: refuse other applications before collecting control attributes.
     pub fn snapshot_for_pid(&mut self, pid: i32) -> Option<ReaderFocus> {
-        self.snapshot_scoped(Some(pid))
+        self.snapshot_scoped(Some(pid), &|| true)
     }
 
-    fn snapshot_scoped(&mut self, expected_pid: Option<i32>) -> Option<ReaderFocus> {
-        let result = if expected_pid.is_some_and(|pid| {
-            !crate::reader_application_matches(pid, &["org.allaloud.validation"])
-        }) {
+    /// Fixture-only variant exercising the runtime's content gate without
+    /// ever acquiring data from a different foreground application.
+    pub fn snapshot_for_pid_guarded(
+        &mut self,
+        pid: i32,
+        allowed: impl Fn() -> bool,
+    ) -> Option<ReaderFocus> {
+        self.snapshot_scoped(Some(pid), &allowed)
+    }
+
+    fn snapshot_scoped(
+        &mut self,
+        expected_pid: Option<i32>,
+        allowed: &dyn Fn() -> bool,
+    ) -> Option<ReaderFocus> {
+        let result = if !allowed()
+            || expected_pid.is_some_and(|pid| {
+                !crate::reader_application_matches(pid, &["org.allaloud.validation"])
+            }) {
             None
         } else {
-            self.acquire_snapshot(expected_pid)
+            self.acquire_snapshot(expected_pid, allowed)
         };
         if result.is_none() {
             // Failed or conflicting samples retire old focus/window leases.
@@ -452,7 +488,11 @@ impl ReaderSession {
         result
     }
 
-    fn acquire_snapshot(&mut self, expected_pid: Option<i32>) -> Option<ReaderFocus> {
+    fn acquire_snapshot(
+        &mut self,
+        expected_pid: Option<i32>,
+        allowed: &dyn Fn() -> bool,
+    ) -> Option<ReaderFocus> {
         if !reader_accessibility_trusted() {
             self.remove_observer();
             self.observed_pid = 0;
@@ -477,6 +517,9 @@ impl ReaderSession {
         // No editable contents or generic raw attribute dumps in this foundation.
         let password =
             role_name == "AXSecureTextField" || subrole.as_deref() == Some("AXSecureTextField");
+        if !allowed() {
+            return None;
+        }
         let mut element = ElementData::for_role(role);
         if !password {
             element.name = ax_string(ptr, "AXTitle").filter(|s| !s.is_empty());
@@ -502,6 +545,9 @@ impl ReaderSession {
                 _ => None,
             };
         }
+        if !allowed() {
+            return None;
+        }
         let application_name = ax_string(app.as_ptr(), "AXTitle");
         let window_title = window
             .as_ref()
@@ -512,7 +558,8 @@ impl ReaderSession {
         }
         let current_focus = object_attr(&current_app, "AXFocusedUIElement")?;
         let current_window = object_attr(&current_app, "AXFocusedWindow");
-        if !reader_accessibility_trusted()
+        if !allowed()
+            || !reader_accessibility_trusted()
             || !same(Some(&focus), Some(&current_focus))
             || !same(window.as_ref(), current_window.as_ref())
         {
@@ -807,12 +854,34 @@ impl ReaderSession {
         self.read_text_checked(generation, max_units).ok()
     }
 
+    pub fn read_text_guarded(
+        &self,
+        generation: u64,
+        max_units: usize,
+        allowed: impl Fn() -> bool,
+    ) -> Option<ReaderText> {
+        self.read_text_guarded_checked(generation, max_units, &allowed)
+            .ok()
+    }
+
     pub fn read_text_checked(
         &self,
         generation: u64,
         max_units: usize,
     ) -> std::result::Result<ReaderText, ReaderTextError> {
+        self.read_text_guarded_checked(generation, max_units, &|| true)
+    }
+
+    fn read_text_guarded_checked(
+        &self,
+        generation: u64,
+        max_units: usize,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<ReaderText, ReaderTextError> {
         use ReaderTextError::*;
+        if !allowed() {
+            return Err(Protected);
+        }
         if !reader_accessibility_trusted() {
             return Err(PermissionDenied);
         }
@@ -859,6 +928,9 @@ impl ReaderSession {
         if end > count {
             return Err(Malformed);
         }
+        if !allowed() {
+            return Err(Protected);
+        }
         let text = read_bounded_text(&focus, count)?;
         let line = if before.length == 0 {
             visual_line_checked(
@@ -902,6 +974,9 @@ impl ReaderSession {
         }
         if !reader_accessibility_trusted() {
             return Err(PermissionDenied);
+        }
+        if !allowed() {
+            return Err(Protected);
         }
         let start = usize::try_from(after.location).map_err(|_| Malformed)?;
         let length = usize::try_from(after.length).map_err(|_| Malformed)?;

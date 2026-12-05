@@ -1,6 +1,7 @@
 //! AX focus, controlled text and state events; one owner, no AX calls on the keyboard hook.
 use crate::actions::CaretRequest;
 use okur_core::event::{AccessibilityEvent, TextContext};
+use okur_runtime::events::LiveInvalidation;
 use okur_runtime::host::{ExitReason, ExitSender};
 use okur_runtime::{EventSink, EventSource, RuntimeError};
 use std::sync::{
@@ -70,16 +71,29 @@ impl EventSource for MacEvents {
             let mut pending: Option<CaretRequest> = None;
             let mut next_epoch = 0u64;
             while active.load(Ordering::Acquire) && !sink.is_closed() {
+                fresh.store(false, Ordering::Release);
                 if !xa11y_macos::reader_accessibility_trusted() {
+                    sink.invalidate_live(LiveInvalidation::PermissionLost);
                     break;
                 }
-                fresh.store(false, Ordering::Release);
+                // Fail closed on content acquisition, never on application keys.
+                // Secure input may become active before the next AX notification.
+                if crate::secure_input_active() {
+                    sink.invalidate_live(LiveInvalidation::ProtectedFocus);
+                    break;
+                }
                 if let Ok(rx) = requests.lock() {
                     for request in rx.try_iter().take(8) {
                         pending = Some(request);
                     }
                 }
-                if let Some(sample) = session.snapshot() {
+                if let Some(sample) = session.snapshot_guarded(|| {
+                    xa11y_macos::reader_accessibility_trusted() && !crate::secure_input_active()
+                }) {
+                    if sample.password || crate::secure_input_active() {
+                        sink.invalidate_live(LiveInvalidation::ProtectedFocus);
+                        break;
+                    }
                     let mut focus = crate::model::focus(
                         &sample.element,
                         sample.application_pid,
@@ -98,7 +112,10 @@ impl EventSource for MacEvents {
                         && crate::lab_text_allowed(sample.application_pid);
                     let text = if attempted_text {
                         session
-                            .read_text(generation, crate::text::MAX_TEXT_UNITS)
+                            .read_text_guarded(generation, crate::text::MAX_TEXT_UNITS, || {
+                                xa11y_macos::reader_accessibility_trusted()
+                                    && crate::lab_text_allowed(sample.application_pid)
+                            })
                             .and_then(|raw| {
                                 crate::text::context_with_line(
                                     raw.text, raw.start, raw.length, raw.line,
@@ -112,6 +129,11 @@ impl EventSource for MacEvents {
                     // foreground before publishing the sample, not just before
                     // the original focus acquisition.
                     if !xa11y_macos::reader_accessibility_trusted() {
+                        sink.invalidate_live(LiveInvalidation::PermissionLost);
+                        break;
+                    }
+                    if crate::secure_input_active() {
+                        sink.invalidate_live(LiveInvalidation::ProtectedFocus);
                         break;
                     }
                     if session.focused_pid() != Some(sample.application_pid)
@@ -189,7 +211,12 @@ impl EventSource for MacEvents {
                         window_generation
                     });
                     if window.take(window_generation) {
-                        if let Some(elements) = session.read_window(window_generation) {
+                        if let Some(elements) =
+                            session.read_window_guarded(window_generation, || {
+                                xa11y_macos::reader_accessibility_trusted()
+                                    && !crate::secure_input_active()
+                            })
+                        {
                             if active.load(Ordering::Acquire)
                                 && !crate::secure_input_active()
                                 && !sink.send(AccessibilityEvent::WindowControls(
@@ -202,6 +229,14 @@ impl EventSource for MacEvents {
                     }
                     fresh.store(true, Ordering::Release);
                 } else {
+                    if !xa11y_macos::reader_accessibility_trusted() {
+                        sink.invalidate_live(LiveInvalidation::PermissionLost);
+                        break;
+                    }
+                    if crate::secure_input_active() {
+                        sink.invalidate_live(LiveInvalidation::ProtectedFocus);
+                        break;
+                    }
                     window.publish(0);
                     last = None;
                     last_text = None;
