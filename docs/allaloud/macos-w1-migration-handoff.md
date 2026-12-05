@@ -35,3 +35,35 @@ Do not enable TypedFocus or distribute as a daily-use product.
 No new shared semantic registry, contract, scheduler or dependency.
 Native and workspace CI must qualify the exact migration commit; prior
 pilot run 47190383585 cannot substitute for this.
+
+## Checkpoint 2 — native startup and protected acquisition
+
+Initial native CI 47583623263 failed at host compilation: the pilot
+macOS System::serve returned unit while the accepted common host
+expects Result<(), String>. The Mac-specific compatibility fix is
+e2b5a8087c12424f9047d745c5e5ea4081ffe890, for explicit D0 review;
+the shared host contract remains unchanged. Signal listeners are
+registered before startup succeeds and the misleading legacy chord
+banner is replaced by passive status.
+
+Native acquisition guard commit:
+0de326af117afea8d302fc40140b7b893fdaa681.
+Check permission/secure input before focus payload acquisition,
+guard bounded text and window reads, and recheck before publication.
+Protected focus and permission loss use C1 content-free invalidation;
+the worker terminates, rather than silently continuing with old authority.
+This is a conservative interim policy, not full protected-context
+recovery or W2 output fencing. The fixture recovery scenario now
+requires synthetic policy denial, old lease rejection and independent
+reacquisition before the original two-process recovery test. The
+classifier rejects missing denial evidence. No actual TCC revocation,
+physical input or acoustic qualification is implied.
+
+Portable classifier tests 6/6; strict OpenSpec 29/29; formatting and
+whitespace checks pass. Hosted OpenSpec 47583636287 passed at 0e2b98cc;
+workspace CI 47583633832 included a Windows failure and native Mac
+failure, with other jobs still running at this checkpoint. Requalify
+the new exact revision. Native typed AX ingress and independently
+verified process/window/object identities remain open. The existing
+event source still uses the compatibility event route, not a qualified
+typed capture route. No active interception enabled.
