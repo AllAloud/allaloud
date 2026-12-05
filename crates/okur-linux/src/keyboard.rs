@@ -34,7 +34,8 @@ use std::time::{Duration, Instant};
 
 use okur_core::input::{Key, KeyAction, KeyEvent};
 use okur_linux_model::keys::{self, Held};
-use okur_runtime::hook::{HookCallback, KeyboardHook};
+use okur_runtime::command_admission::InputOwner;
+use okur_runtime::hook::{HookCallback, KeyboardHook, SharedHookMode};
 use okur_runtime::RuntimeError;
 use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::ge::ConnectionExt as _;
@@ -457,6 +458,15 @@ impl Keymap {
 pub struct X11KeyboardHook {
     running: Option<Running>,
     keys: SharedKeys,
+    shared_passive: bool,
+    passive: Option<PassiveRunning>,
+}
+
+/// No X11 grabs, raw keyboard subscription, modifier-map mutation or injection.
+/// The exclusive shared ledger lives on this thread until shutdown.
+struct PassiveRunning {
+    stop: std::sync::mpsc::Sender<()>,
+    thread: JoinHandle<()>,
 }
 
 struct Running {
@@ -470,6 +480,13 @@ struct Running {
 impl X11KeyboardHook {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Explicit migration selection. The legacy constructor remains a separate rollback.
+    pub fn shared_passive() -> Self {
+        let mut hook = Self::default();
+        hook.shared_passive = true;
+        hook
     }
 
     /// What presses keys for Okur on this hook's display, its keys read back as Okur's own.
@@ -555,7 +572,44 @@ fn strokes_again(keymap: &Keymap, down: u32, events: &[KeyEvent]) -> (Vec<Stroke
 }
 
 impl KeyboardHook for X11KeyboardHook {
+    fn supports_shared_admission(&self) -> bool {
+        self.shared_passive
+    }
+
+    fn shared_hook_mode(&self) -> SharedHookMode {
+        if self.shared_passive {
+            SharedHookMode::Passive
+        } else {
+            SharedHookMode::Legacy
+        }
+    }
+
+    fn start_shared(&mut self, owner: InputOwner) -> Result<(), RuntimeError> {
+        if !self.shared_passive || self.running.is_some() || self.passive.is_some() {
+            return Err(hook_error(
+                "shared passive start",
+                "incompatible or running mode",
+            ));
+        }
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("okur-linux-passive-input".into())
+            .spawn(move || {
+                // Until native authority is independently qualified, do not
+                // subscribe to or retain any physical keyboard input at all.
+                // Dropping the exclusive owner also closes shared admission.
+                let _owner = owner;
+                let _ = stopped.recv();
+            })
+            .map_err(|error| hook_error("shared passive thread", error))?;
+        self.passive = Some(PassiveRunning { stop, thread });
+        Ok(())
+    }
+
     fn start(&mut self, callback: HookCallback) -> Result<(), RuntimeError> {
+        if self.shared_passive {
+            return Err(hook_error("legacy start", "shared passive mode selected"));
+        }
         if self.running.is_some() {
             return Ok(());
         }
@@ -730,6 +784,13 @@ impl KeyboardHook for X11KeyboardHook {
     }
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
+        if let Some(passive) = self.passive.take() {
+            let _ = passive.stop.send(());
+            passive
+                .thread
+                .join()
+                .map_err(|_| hook_error("shared passive shutdown", "owner thread failed"))?;
+        }
         let Some(running) = self.running.take() else {
             return Ok(());
         };
@@ -752,6 +813,12 @@ impl KeyboardHook for X11KeyboardHook {
     }
 
     fn is_active(&self) -> bool {
+        if self.shared_passive {
+            return self
+                .passive
+                .as_ref()
+                .is_some_and(|p| !p.thread.is_finished());
+        }
         self.running
             .as_ref()
             .is_some_and(|running| running.threads.iter().all(|thread| !thread.is_finished()))
@@ -1126,6 +1193,44 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passive_selection_cannot_start_legacy_capture() {
+        let mut hook = X11KeyboardHook::shared_passive();
+        assert_eq!(hook.shared_hook_mode(), SharedHookMode::Passive);
+        assert!(hook.supports_shared_admission());
+        assert!(!hook.key_sender().can_press());
+        assert!(hook.start(Box::new(|_| KeyAction::PassThrough)).is_err());
+        assert!(!hook.is_active());
+        assert_eq!(
+            X11KeyboardHook::new().shared_hook_mode(),
+            SharedHookMode::Legacy
+        );
+    }
+
+    #[test]
+    fn passive_owner_stops_without_a_native_grab() -> Result<(), Box<dyn std::error::Error>> {
+        use okur_core::settings::KeyboardSettings;
+        use okur_runtime::command_admission::CommandAdmission;
+        use okur_runtime::command_profile::CommandProfile;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = okur_runtime::EventSink::new(tx);
+        let profile =
+            CommandProfile::inherited(1, KeyboardSettings::default()).map_err(|_| "profile")?;
+        let admission = CommandAdmission::new(sink, profile).map_err(|_| "admission")?;
+        let owner = admission.claim_input_owner().map_err(|_| "owner")?;
+        let mut hook = X11KeyboardHook::shared_passive();
+        hook.start_shared(owner)?;
+        assert!(hook.is_active());
+        assert!(!hook.key_sender().can_press());
+        assert!(admission.claim_input_owner().is_err());
+        hook.stop()?;
+        assert!(!hook.is_active());
+        assert!(admission.begin_prepare().is_err());
+        assert_eq!(admission.accounting().committed, 0);
+        assert!(!admission.pairing_uncertain());
+        Ok(())
+    }
 
     /// A keyboard of a few keys: the keypad's 4 (Left with Num Lock off) before the gray Left,
     /// A, and the left Shift as a modifier.

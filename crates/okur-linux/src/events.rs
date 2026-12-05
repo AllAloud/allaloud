@@ -1220,6 +1220,8 @@ fn capture_page_with(
 #[derive(Default)]
 pub struct AtspiEventSource {
     running: Option<Running>,
+    passive: Option<crate::passive::PassiveAtspi>,
+    passive_retired: bool,
     objects: PageObjects,
     /// The desktop's accessibility status before the source told it a screen reader runs.
     status_before: Option<A11yStatus>,
@@ -1262,6 +1264,28 @@ impl AtspiEventSource {
 impl EventSource for AtspiEventSource {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
         if self.running.is_some() {
+            return if sink.command_admission().is_none() {
+                Ok(())
+            } else {
+                Err(RuntimeError::EventSource(
+                    "Legacy AT-SPI owner already allocated".into(),
+                ))
+            };
+        }
+        if self.passive.is_some() {
+            return Err(RuntimeError::EventSource(
+                "Passive AT-SPI owner already allocated".into(),
+            ));
+        }
+        if self.passive_retired {
+            return Err(RuntimeError::EventSource(
+                "Retired passive AT-SPI source".into(),
+            ));
+        }
+        if let Some(admission) = sink.command_admission() {
+            // Shared mode must not emit legacy snapshots or alter Orca's
+            // global accessibility status. Use structural acquisition only.
+            self.passive = Some(crate::passive::PassiveAtspi::start(sink, admission)?);
             return Ok(());
         }
         // The desktop told a screen reader runs, as Orca tells it: Qt, Firefox and Chromium
@@ -1487,7 +1511,6 @@ impl EventSource for AtspiEventSource {
                             tracing::trace!(
                                 kind = ?event.kind,
                                 role = ?event.target.as_ref().map(|e| e.role),
-                                name = ?event.target.as_ref().and_then(|e| e.name.as_deref()),
                                 "AT-SPI event"
                             );
                             let target = event.target.as_ref();
@@ -1837,6 +1860,12 @@ impl EventSource for AtspiEventSource {
                             // Said, not silent: Okur hears nothing more until it starts again
                             // (the code review of 2026-11-08).
                             tracing::error!("AT-SPI: the accessibility bus ended; no more events");
+                            *focused
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                            *activated
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                             return;
                         }
                     }
@@ -1848,6 +1877,11 @@ impl EventSource for AtspiEventSource {
     }
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
+        if let Some(passive) = self.passive.as_mut() {
+            self.passive_retired = true;
+            passive.stop()?;
+            self.passive = None;
+        }
         if let Some(running) = self.running.take() {
             running.stop.store(true, Ordering::SeqCst);
             let _ = running.thread.join();
@@ -1861,6 +1895,9 @@ impl EventSource for AtspiEventSource {
     }
 
     fn is_active(&self) -> bool {
+        if let Some(passive) = &self.passive {
+            return passive.is_active();
+        }
         self.running
             .as_ref()
             .is_some_and(|running| !running.thread.is_finished())

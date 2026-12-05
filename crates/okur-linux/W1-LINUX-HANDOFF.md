@@ -1,0 +1,99 @@
+# W1-LINUX initial passive migration — D0 handoff
+
+Baseline: `5575fab4de65464d0c393ae6d1d2ac6b837b1c58`.
+Canonical change: `unify-semantic-command-profiles`, W1-LINUX C4.
+This is a partial engineering increment, not native interception qualification.
+
+## Implementation
+
+- `X11KeyboardHook::shared_passive()` explicitly selects shared Passive.
+  `start_shared` transfers the single InputOwner to a dedicated lifecycle
+  thread. This thread does not yet observe or intercept native X11 key events;
+  it has no X11 grabs, raw keyboard subscription, XTest sender or modifier
+  mutation. Its independent shutdown requires no provider or speech calls.
+- `AtspiEventSource::start` selects a separate passive acquisition loop
+  when the host has shared command admission. It never calls the legacy
+  converter, installs a legacy action worker, sets desktop accessibility
+  status, or requests legacy content snapshots. The caller must not attach
+  legacy actions or trace capture in this shared configuration.
+- The existing xa11y desktop subscription prefilter sees native sender/path
+  and normalized signal kind before reading the target snapshot. The filter
+  disarms admission on structural authority changes and returns false for
+  every event. Its one-slot focus hint mailbox contains only bounded bus/path
+  identity hints. The native provider owner independently queries GetState.
+  A subsequent structural change invalidates the original hint; mailbox
+  saturation cannot preserve or grant authority. There is no typed payload,
+  C1 lease, or native action dispatch yet.
+- Startup has a five-second health deadline; shutdown requests native
+  retirement, waits up to 300 ms and reports unresolved retirement instead
+  of replacing the owner. Foreign D-Bus calls may still outlive the grace
+  period. This is not physical input recovery evidence.
+- Legacy rollback remains selectable using the original constructor.
+  Legacy diagnostic event names are no longer logged; cached focus and last
+  activation are cleared when the legacy subscription disconnects.
+  Legacy snapshot acquisition is not qualified for protected content.
+
+## Capability disposition
+
+| Capability | Initial shared passive status |
+| --- | --- |
+| X11 global keyboard capture, suppression, replay, modifier ownership | Disabled; actual input owner and physical qualification not implemented |
+| Xwayland | No global authority inferred from display availability |
+| Wayland global input | Explicitly unsupported in this wave |
+| AT-SPI native structural signals | Implemented via existing prefilter; isolated subscription lifecycle passed; actual signal fixture pending |
+| AT-SPI independent focus state query | Implemented; diagnostic only |
+| Provider/connection lifetime, object incarnation, secure classification | Incomplete; no C1 publication |
+| Typed C1 events and owner dispatch | Not implemented; gated on real native facts |
+| Native text/range revisions and activation effects | Not implemented in shared mode |
+| Speech/W2 publication | Not connected; no shared output |
+| Incumbent reader coexistence | No desktop accessibility status writes or native input grabs in passive path; physical coexistence not qualified |
+| Legacy reader behavior | Separate existing rollback; not shared-mode qualification |
+
+## D0 interface coordination required
+
+The xa11y-linux prefilter omits the original bus ID, raw lifecycle details,
+NameOwnerChanged, and independent native role/name acquisition. Its normal
+snapshot calls Name and Text.GetText before a caller can classify sensitivity.
+Its provider and subscription use separately established D-Bus connections.
+Do not promote a unique name/path, state hint, or synthetic fixture identity
+into C1 provider/object authority.
+
+Request a narrowly scoped, reviewed xa11y-linux seam exposing:
+- The actual D-Bus daemon identity and sender lifetime, provider-loss and
+  defunct-object notices before ordinary capacity, source sequence and
+  original capture ticket; one connection-scoped target resolver.
+- Content-free GetRole/GetState/GetInterfaces and foreground/window/focus
+  acquisition, independent process incarnation evidence, and capability
+  classification before bounded Name or text acquisition.
+- Native owner-loop readiness and explicit action target/effect evidence.
+  Use the existing C1 NativeBroker/NativeOwner, not an extra command queue.
+
+D0 owns shared entry points, manifests/lock and CI. Connect the explicit
+passive hook with the passive event source without legacy ApplicationActions,
+and coordinate native tagged output with W2. No TypedFocus authorization
+until provider lifetime, security, W2, actual X11 suppression/replay and
+independent native restoration are qualified. A headless D-Bus test proves
+only subscription lifecycle, not desktop or keyboard effects.
+
+## Initial verification
+
+- Targeted `cargo test --locked --offline -p okur-linux --lib -j 2`:
+  13 passed, 0 failed, 1 isolated native test ignored in the normal suite.
+- Explicit headless native test in a new `dbus-run-session` with DISPLAY,
+  WAYLAND_DISPLAY and the inherited session-bus address removed:
+  `passive::tests::native_passive_subscription_lifecycle` passed (0.08 s).
+  The registry actually started. The daemon warned that inotify could not be
+  initialized due to an open-file limit; the test succeeded nevertheless.
+  This is subscription startup/retirement, not a physical keyboard or
+  application-content fixture.
+- `cargo fmt --all --check`, `git diff --check` and strict OpenSpec:
+  29/29 passed. No reference data, common specification or shared
+  runtime/manifest edits.
+- Dedicated local build directory: 610 MiB rounded, below the 1.5 GiB budget.
+- Full workspace qualification and hosted native build status remain separate.
+
+## Rollback
+
+Use the prior qualified legacy configuration or remain passive. Stop the
+passive owner; do not replace a stuck owner before independent retirement.
+No main merge, shared spec task changes, or reference fixture changes.

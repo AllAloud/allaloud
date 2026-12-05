@@ -9,6 +9,7 @@ pub mod actions;
 pub mod clock;
 pub mod events;
 pub mod keyboard;
+mod passive;
 pub mod speech;
 pub mod ui;
 
