@@ -51,6 +51,7 @@ fn page_loading(window: ForegroundWindow) -> bool {
 #[derive(Debug, Default)]
 struct ChangedParts {
     window: Option<ForegroundWindow>,
+    epoch: u64,
     objects: Vec<i32>,
     /// More parts changed than are worth reading one by one: the whole page is read.
     whole_page: bool,
@@ -62,7 +63,11 @@ const MAX_CHANGED_PARTS: usize = 8;
 /// Notes a change the hook passed on. Chromium reorders the parent of every object shown or
 /// hidden, and raises IA2's text events on the block whose text changed in place, so these
 /// name each changed part; shows and hides alone add nothing to read (old-pc, 2026-10-18).
-fn note_page_change(changed: &Mutex<ChangedParts>, change: crate::event_capture::PageChange) {
+fn note_page_change(
+    changed: &Mutex<ChangedParts>,
+    epoch: u64,
+    change: crate::event_capture::PageChange,
+) {
     use crate::event_capture::{IA2_EVENT_TEXT_INSERTED, IA2_EVENT_TEXT_REMOVED};
     const EVENT_OBJECT_REORDER: u32 = 0x8004;
     if !matches!(
@@ -73,9 +78,10 @@ fn note_page_change(changed: &Mutex<ChangedParts>, change: crate::event_capture:
     }
     if let Ok(mut parts) = changed.lock() {
         let window = ForegroundWindow(change.foreground);
-        if parts.window != Some(window) {
+        if parts.window != Some(window) || parts.epoch != epoch {
             *parts = ChangedParts {
                 window: Some(window),
+                epoch,
                 ..ChangedParts::default()
             };
         }
@@ -92,13 +98,18 @@ fn note_page_change(changed: &Mutex<ChangedParts>, change: crate::event_capture:
 
 /// The parts changed since the last capture, forgotten as they are taken: `None` when the
 /// whole page is to be read (too many parts, or none named).
-fn take_changed_parts(changed: &Mutex<ChangedParts>, window: ForegroundWindow) -> Option<Vec<i32>> {
-    let parts = changed
-        .lock()
-        .ok()
-        .map(|mut parts| std::mem::take(&mut *parts))?;
-    (parts.window == Some(window) && !parts.whole_page && !parts.objects.is_empty())
-        .then_some(parts.objects)
+fn take_changed_parts(
+    changed: &Mutex<ChangedParts>,
+    window: ForegroundWindow,
+    epoch: u64,
+) -> Option<Vec<i32>> {
+    let mut pending = changed.lock().ok()?;
+    // A stale worker must not take another document's queued changes.
+    if pending.window != Some(window) || pending.epoch != epoch {
+        return None;
+    }
+    let parts = std::mem::take(&mut *pending);
+    (!parts.whole_page && !parts.objects.is_empty()).then_some(parts.objects)
 }
 
 /// Reads the changed parts of the page in `window` again, through IA2, and sends them together
@@ -116,6 +127,9 @@ fn read_changed_parts(
     let top = HWND(window.0 as *mut core::ffi::c_void);
     let mut parts = Vec::with_capacity(objects.len());
     for &object in objects {
+        if !current() {
+            return true;
+        }
         match xa11y_windows::ia2::capture_chromium_object(top, object) {
             Ok(node) => parts.push(okur_windows_model::ia2_snapshot::ia2_to_aom(&node)),
             Err(e) => {
@@ -187,6 +201,28 @@ impl PageRequests {
         true
     }
 
+    /// Follow-up work must retain the original scope, never rebind to a
+    /// new document in the same HWND or revive an old foreground window.
+    fn send_original(&self, request: PageRequest, epoch: u64) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if state.closed
+            || state.window != Some(request.window())
+            || state.epoch != epoch
+            || !self.document.accepts(Some(epoch))
+        {
+            return false;
+        }
+        let incoming = QueuedPage { request, epoch };
+        state.next = Some(match state.next {
+            Some(old) if old.request.strength() > request.strength() => old,
+            _ => incoming,
+        });
+        self.ready.notify_one();
+        true
+    }
+
     fn observe_window(&self, window: ForegroundWindow) {
         if let Ok(mut state) = self.state.lock() {
             if state.closed || state.window == Some(window) {
@@ -211,9 +247,18 @@ impl PageRequests {
         self.document.current()
     }
 
+    fn current_scope(&self, window: ForegroundWindow) -> Option<u64> {
+        let state = self.state.lock().ok()?;
+        (!state.closed && state.window == Some(window) && self.document.accepts(Some(state.epoch)))
+            .then_some(state.epoch)
+    }
+
     fn is_current(&self, job: QueuedPage) -> bool {
         self.state.lock().is_ok_and(|state| {
-            !state.closed && state.epoch == job.epoch && state.window == Some(job.request.window())
+            !state.closed
+                && state.epoch == job.epoch
+                && state.window == Some(job.request.window())
+                && self.document.accepts(Some(job.epoch))
         })
     }
 
@@ -235,6 +280,9 @@ impl PageRequests {
 
     fn close(&self) {
         if let Ok(mut state) = self.state.lock() {
+            if !state.closed {
+                self.document.advance();
+            }
             state.closed = true;
             state.next = None;
             self.ready.notify_all();
@@ -369,9 +417,14 @@ impl EventSource for WindowsAccessibilityEventListener {
                     {
                         return;
                     }
-                    note_page_change(&change_pages.changed, change);
-                    if change.notify {
-                        let _ = changes.send(AccessibilityEvent::PageChanged);
+                    if let Some(epoch) =
+                        change_pages.current_scope(ForegroundWindow(change.foreground))
+                    {
+                        note_page_change(&change_pages.changed, epoch, change);
+                        if change.notify {
+                            let _ =
+                                changes.send_scoped(AccessibilityEvent::PageChanged, Some(epoch));
+                        }
                     }
                 };
                 let sink = move |event: TraceEvent| {
@@ -646,7 +699,7 @@ fn start_page_worker(
                     // covers every change noted so far. A focus the buffer lacks is in a part that
                     // changed (WhatsApp's options button, shown with its message's focus): reading
                     // that part takes tens of milliseconds, the whole chat 2 s.
-                    let changed = take_changed_parts(&rx.changed, window);
+                    let changed = take_changed_parts(&rx.changed, window, job.epoch);
                     if matches!(
                         request,
                         PageRequest::Refresh(_) | PageRequest::Changes(_) | PageRequest::Focus(_)
@@ -656,6 +709,9 @@ fn start_page_worker(
                                 return;
                             }
                         }
+                    }
+                    if !current() {
+                        return;
                     }
                     let started = std::time::Instant::now();
                     if matches!(request, PageRequest::Focus(_)) {
@@ -672,15 +728,20 @@ fn start_page_worker(
                                 let title = root.name.clone().unwrap_or_default();
                                 let ms = started.elapsed().as_millis();
                                 tracing::debug!(%title, ms, "page read again for the focus");
-                                let _ = sender.send_scoped(
+                                if !sender.send_scoped(
                                     AccessibilityEvent::DocumentLoaded { title, root },
                                     Some(job.epoch),
-                                );
+                                ) {
+                                    return;
+                                }
                             }
                             Err(e) => {
                                 tracing::debug!("quick page capture for the focus failed: {e}")
                             }
                         }
+                    }
+                    if !current() {
+                        return;
                     }
                     match crate::actions::capture_foreground_page() {
                         Ok(mut root) => {
@@ -816,7 +877,7 @@ fn load_page_if_new(
     tracing::debug!(%title, loading, "new page focused");
     if loading {
         tracing::debug!(%title, "page still loading: the page worker reads it once loaded");
-        let _ = pages.send(PageRequest::Load(window));
+        let _ = pages.send_original(PageRequest::Load(window), scope);
         return;
     }
     let started = std::time::Instant::now();
@@ -833,11 +894,12 @@ fn load_page_if_new(
             }
             let ms = started.elapsed().as_millis();
             tracing::debug!(%title, ms, "page loaded");
-            let _ = sender.send_scoped(
+            if sender.send_scoped(
                 AccessibilityEvent::DocumentLoaded { title, root },
                 Some(scope),
-            );
-            let _ = pages.send(PageRequest::Refine(window));
+            ) {
+                let _ = pages.send_original(PageRequest::Refine(window), scope);
+            }
         }
         // The page in full through IA2 takes seconds on a big page (3 s on GitHub's): the page
         // worker reads it, and this thread goes on with the focus and the events behind it,
@@ -845,7 +907,7 @@ fn load_page_if_new(
         // after its focus, as a refresh does.
         Err(e) => {
             tracing::debug!("quick page capture failed ({e}); the page worker reads it");
-            let _ = pages.send(PageRequest::Refine(window));
+            let _ = pages.send_original(PageRequest::Refine(window), scope);
         }
     }
 }
@@ -859,8 +921,10 @@ mod tests {
     fn retired_page_owner_cannot_advance_document_epoch() {
         let requests = PageRequests::default();
         assert!(requests.send(PageRequest::Focus(WINDOW)));
-        let original = requests.document.current();
+        let active = requests.document.current();
         requests.close();
+        let original = requests.document.current();
+        assert_ne!(active, original);
         requests.observe_window(ForegroundWindow(2));
         requests.invalidate(ForegroundWindow(3));
         assert_eq!(requests.document.current(), original);
@@ -881,6 +945,38 @@ mod tests {
             Instant::now() + Duration::from_secs(2)
         ));
         assert!(worker.is_none());
+    }
+
+    #[test]
+    fn retired_same_window_capture_cannot_enqueue_refinement() {
+        let requests = PageRequests::default();
+        let old = requests.invalidate(WINDOW);
+        let new = requests.invalidate(WINDOW);
+        assert_ne!(old, new);
+        assert!(!requests.send_original(PageRequest::Refine(WINDOW), old));
+        assert!(requests.send_original(PageRequest::Refine(WINDOW), new));
+        assert_eq!(
+            requests.recv_timeout(Duration::ZERO),
+            Ok(QueuedPage {
+                request: PageRequest::Refine(WINDOW),
+                epoch: new
+            })
+        );
+        requests.close();
+        assert!(!requests.document.accepts(Some(new)));
+        assert!(!requests.send_original(PageRequest::Refine(WINDOW), new));
+    }
+
+    #[test]
+    fn stale_worker_cannot_take_new_document_changes() {
+        let changed = Mutex::new(ChangedParts {
+            window: Some(WINDOW),
+            epoch: 2,
+            objects: vec![7],
+            whole_page: false,
+        });
+        assert_eq!(take_changed_parts(&changed, WINDOW, 1), None);
+        assert_eq!(take_changed_parts(&changed, WINDOW, 2), Some(vec![7]));
     }
 
     #[test]
