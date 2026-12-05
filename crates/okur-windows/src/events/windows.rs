@@ -56,20 +56,13 @@ struct ChangedParts {
     whole_page: bool,
 }
 
-/// The changes the hook has passed on since the last capture.
-static CHANGED_PARTS: std::sync::Mutex<ChangedParts> = std::sync::Mutex::new(ChangedParts {
-    window: None,
-    objects: Vec::new(),
-    whole_page: false,
-});
-
 /// The most changed parts read one by one; past it the whole page is read.
 const MAX_CHANGED_PARTS: usize = 8;
 
 /// Notes a change the hook passed on. Chromium reorders the parent of every object shown or
 /// hidden, and raises IA2's text events on the block whose text changed in place, so these
 /// name each changed part; shows and hides alone add nothing to read (old-pc, 2026-10-18).
-fn note_page_change(change: crate::event_capture::PageChange) {
+fn note_page_change(changed: &Mutex<ChangedParts>, change: crate::event_capture::PageChange) {
     use crate::event_capture::{IA2_EVENT_TEXT_INSERTED, IA2_EVENT_TEXT_REMOVED};
     const EVENT_OBJECT_REORDER: u32 = 0x8004;
     if !matches!(
@@ -78,7 +71,7 @@ fn note_page_change(change: crate::event_capture::PageChange) {
     ) {
         return;
     }
-    if let Ok(mut parts) = CHANGED_PARTS.lock() {
+    if let Ok(mut parts) = changed.lock() {
         let window = ForegroundWindow(change.foreground);
         if parts.window != Some(window) {
             *parts = ChangedParts {
@@ -99,8 +92,8 @@ fn note_page_change(change: crate::event_capture::PageChange) {
 
 /// The parts changed since the last capture, forgotten as they are taken: `None` when the
 /// whole page is to be read (too many parts, or none named).
-fn take_changed_parts(window: ForegroundWindow) -> Option<Vec<i32>> {
-    let parts = CHANGED_PARTS
+fn take_changed_parts(changed: &Mutex<ChangedParts>, window: ForegroundWindow) -> Option<Vec<i32>> {
+    let parts = changed
         .lock()
         .ok()
         .map(|mut parts| std::mem::take(&mut *parts))?;
@@ -165,6 +158,7 @@ struct PageRequests {
     state: Mutex<PendingPage>,
     ready: Condvar,
     document: okur_runtime::events::DocumentEpoch,
+    changed: Mutex<ChangedParts>,
 }
 
 impl PageRequests {
@@ -195,7 +189,7 @@ impl PageRequests {
 
     fn observe_window(&self, window: ForegroundWindow) {
         if let Ok(mut state) = self.state.lock() {
-            if state.window == Some(window) {
+            if state.closed || state.window == Some(window) {
                 return;
             }
             state.epoch = self.document.advance();
@@ -206,6 +200,9 @@ impl PageRequests {
 
     fn invalidate(&self, window: ForegroundWindow) -> u64 {
         if let Ok(mut state) = self.state.lock() {
+            if state.closed {
+                return state.epoch;
+            }
             state.epoch = self.document.advance();
             state.window = Some(window);
             state.next = None;
@@ -328,16 +325,31 @@ impl Default for WindowsAccessibilityEventListener {
 
 impl EventSource for WindowsAccessibilityEventListener {
     fn start(&mut self, sender: EventSink) -> Result<(), RuntimeError> {
-        if self.thread.is_some() {
+        if self.is_active() {
             return Ok(());
         }
-        self.stop.store(false, Ordering::Relaxed);
+        // Do not revive an old stop flag or overlap an unresolved worker.
+        // A failed native teardown is not readiness for another session.
+        if self.thread.is_some() || self.page_thread.is_some() || self.pages.is_some() {
+            self.stop()?;
+        }
+        self.stop = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&self.stop);
         let (pages, page_thread) = start_page_worker(sender.clone())?;
         self.pages = Some(pages.clone());
         self.page_thread = Some(page_thread);
-        if let Ok(mut requests) = PAGE_REQUESTS.lock() {
+        let published = PAGE_REQUESTS.lock().is_ok_and(|mut requests| {
+            if requests.is_some() {
+                return false;
+            }
             *requests = Some(pages.clone());
+            true
+        });
+        if !published {
+            let _ = self.stop();
+            return Err(RuntimeError::EventSource(
+                "Windows page owner already registered".into(),
+            ));
         }
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
@@ -347,18 +359,25 @@ impl EventSource for WindowsAccessibilityEventListener {
                 let mut converter = EventConverter::default();
                 let changes = sender.clone();
                 let health = sender.clone();
+                let change_stop = stop.clone();
+                let capture_stop = stop.clone();
+                let change_pages = pages.clone();
                 let page_changed = move |change: crate::event_capture::PageChange| {
-                    // Do not attach a late object id to the new foreground page.
-                    if change.foreground != ForegroundWindow::now().0 {
+                    // Do not attach a late object id to another session or foreground page.
+                    if change_stop.load(Ordering::Acquire)
+                        || change.foreground != ForegroundWindow::now().0
+                    {
                         return;
                     }
-                    note_page_change(change);
+                    note_page_change(&change_pages.changed, change);
                     if change.notify {
                         let _ = changes.send(AccessibilityEvent::PageChanged);
                     }
                 };
                 let sink = move |event: TraceEvent| {
-                    deliver(&event, &mut converter, &mut page, &sender, &pages)
+                    if !capture_stop.load(Ordering::Acquire) && !sender.is_closed() {
+                        deliver(&event, &mut converter, &mut page, &sender, &pages);
+                    }
                 };
                 let count = run_live(
                     Box::new(sink),
@@ -394,31 +413,57 @@ impl EventSource for WindowsAccessibilityEventListener {
         if self.thread.is_none() && self.pages.is_none() && self.page_thread.is_none() {
             return Ok(());
         }
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(pages) = self.pages.take() {
+        self.stop.store(true, Ordering::Release);
+        if let Some(pages) = &self.pages {
             pages.close();
         }
-        if let Some(thread) = self.thread.take() {
-            crate::join_within(thread, std::time::Duration::from_secs(2));
+        // Share one deadline, retaining unfinished handles instead of
+        // silently declaring the native provider stopped.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let capture_stopped = finish_worker(&mut self.thread, deadline);
+        let pages_stopped = finish_worker(&mut self.page_thread, deadline);
+        if !capture_stopped || !pages_stopped {
+            return Err(RuntimeError::EventSource(
+                "Windows native provider teardown incomplete".into(),
+            ));
         }
-        if let Some(thread) = self.page_thread.take() {
-            crate::join_within(thread, Duration::from_secs(2));
-        }
-        if let Ok(mut requests) = PAGE_REQUESTS.lock() {
-            *requests = None;
+        if let Some(pages) = self.pages.take() {
+            if let Ok(mut requests) = PAGE_REQUESTS.lock() {
+                if requests
+                    .as_ref()
+                    .is_some_and(|owner| Arc::ptr_eq(owner, &pages))
+                {
+                    *requests = None;
+                }
+            }
         }
         Ok(())
     }
 
     fn is_active(&self) -> bool {
-        self.thread
-            .as_ref()
-            .is_some_and(|thread| !thread.is_finished())
+        !self.stop.load(Ordering::Acquire)
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
             && self
                 .page_thread
                 .as_ref()
                 .is_some_and(|thread| !thread.is_finished())
     }
+}
+
+/// Keep a timed-out worker's handle for a later stop. A caller may never
+/// interpret a detached, still-running native worker as successful teardown.
+fn finish_worker(worker: &mut Option<std::thread::JoinHandle<()>>, deadline: Instant) -> bool {
+    while worker.as_ref().is_some_and(|thread| !thread.is_finished()) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+    worker.take().is_none_or(|thread| thread.join().is_ok())
 }
 
 impl Drop for WindowsAccessibilityEventListener {
@@ -601,7 +646,7 @@ fn start_page_worker(
                     // covers every change noted so far. A focus the buffer lacks is in a part that
                     // changed (WhatsApp's options button, shown with its message's focus): reading
                     // that part takes tens of milliseconds, the whole chat 2 s.
-                    let changed = take_changed_parts(window);
+                    let changed = take_changed_parts(&rx.changed, window);
                     if matches!(
                         request,
                         PageRequest::Refresh(_) | PageRequest::Changes(_) | PageRequest::Focus(_)
@@ -760,7 +805,7 @@ fn load_page_if_new(
     *page = key;
     let scope = pages.invalidate(window);
     // Changed object IDs from another document must not be spliced into this one.
-    if let Ok(mut parts) = CHANGED_PARTS.lock() {
+    if let Ok(mut parts) = pages.changed.lock() {
         *parts = ChangedParts::default();
     }
     let title = document.and_then(|d| d.name.clone()).unwrap_or_default();
@@ -777,7 +822,13 @@ fn load_page_if_new(
     let started = std::time::Instant::now();
     match crate::actions::capture_foreground_page_quick() {
         Ok(root) => {
-            if ForegroundWindow::now() != window || !pages.document.accepts(Some(scope)) {
+            if ForegroundWindow::now() != window
+                || !pages.is_current(QueuedPage {
+                    request: PageRequest::Focus(window),
+                    epoch: scope,
+                })
+                || !pages.document.accepts(Some(scope))
+            {
                 return;
             }
             let ms = started.elapsed().as_millis();
@@ -803,6 +854,34 @@ fn load_page_if_new(
 mod tests {
     use super::*;
     const WINDOW: ForegroundWindow = ForegroundWindow(1);
+
+    #[test]
+    fn retired_page_owner_cannot_advance_document_epoch() {
+        let requests = PageRequests::default();
+        assert!(requests.send(PageRequest::Focus(WINDOW)));
+        let original = requests.document.current();
+        requests.close();
+        requests.observe_window(ForegroundWindow(2));
+        requests.invalidate(ForegroundWindow(3));
+        assert_eq!(requests.document.current(), original);
+        assert!(!requests.send(PageRequest::Focus(ForegroundWindow(4))));
+    }
+
+    #[test]
+    fn unfinished_native_worker_is_retained_after_deadline() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let mut worker = Some(std::thread::spawn(move || {
+            let _ = rx.recv();
+        }));
+        assert!(!finish_worker(&mut worker, Instant::now()));
+        assert!(worker.is_some());
+        drop(tx);
+        assert!(finish_worker(
+            &mut worker,
+            Instant::now() + Duration::from_secs(2)
+        ));
+        assert!(worker.is_none());
+    }
 
     #[test]
     fn a_burst_of_refresh_requests_settles_into_one() {

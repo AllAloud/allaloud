@@ -13,6 +13,9 @@ use okur_windows_model::event_trace::{
     UIA_SELECTION_PROCESSES,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use windows::core::implement;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -1545,13 +1548,6 @@ struct MtaElement(IUIAutomationElement);
 // called from any thread.
 unsafe impl Send for MtaElement {}
 
-/// The elements of UIA focus changes not yet recorded, oldest first, for the tracer
-/// thread: on Windows 11 the task switcher's items are named only by the event, while
-/// `GetFocusedElement` answers with the switcher's input pane (seen live on the dev box,
-/// 2026-10-15). Each is recorded: keeping only the latest lost the first item to the
-/// switcher window's own focus right after it.
-static UIA_FOCUSED: std::sync::Mutex<std::collections::VecDeque<MtaElement>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
 /// Focus changes kept for the tracer thread at most (Tab held down repeats fast).
 const MAX_UIA_FOCUSED: usize = 8;
 
@@ -1576,16 +1572,110 @@ fn guarded_uia(
     }
 }
 
+/// Native callback mailbox belonging to exactly one registration lifetime.
+/// None is terminal: a late callback can never enqueue into a new owner.
+struct UiaQueue<T> {
+    pending: Mutex<Option<VecDeque<T>>>,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl<T> Default for UiaQueue<T> {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl<T> UiaQueue<T> {
+    fn new(stop: Option<Arc<AtomicBool>>) -> Self {
+        Self {
+            pending: Mutex::new(Some(VecDeque::new())),
+            stop,
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::Acquire))
+    }
+
+    fn is_open(&self) -> bool {
+        !self.stopped() && self.pending.lock().is_ok_and(|q| q.is_some())
+    }
+
+    fn has_pending(&self) -> bool {
+        self.pending
+            .lock()
+            .is_ok_and(|q| q.as_ref().is_some_and(|q| !q.is_empty()))
+    }
+
+    fn drain(&self) -> Vec<T> {
+        self.pending
+            .lock()
+            .ok()
+            .and_then(|mut q| q.as_mut().map(|q| q.drain(..).collect()))
+            .unwrap_or_default()
+    }
+
+    fn close(&self) -> Option<VecDeque<T>> {
+        // Retire under the queue lock. Release COM references outside it.
+        self.pending.lock().ok().and_then(|mut q| q.take())
+    }
+}
+
+struct UiaQueues {
+    /// The elements of UIA focus changes not yet recorded, oldest first, for the tracer
+    /// thread: on Windows 11 the task switcher's items are named only by the event, while
+    /// `GetFocusedElement` answers with the switcher's input pane (seen live on the dev box,
+    /// 2026-10-15). Each is recorded: keeping only the latest lost the first item to the
+    /// switcher window's own focus right after it.
+    focused: Arc<UiaQueue<MtaElement>>,
+    selected: Arc<UiaQueue<MtaElement>>,
+    notifications: Arc<UiaQueue<okur_windows_model::event_trace::TraceNotification>>,
+    live_regions: Arc<UiaQueue<MtaElement>>,
+    windows_opened: Arc<UiaQueue<(MtaElement, u32)>>,
+}
+
+impl UiaQueues {
+    fn new(stop: Option<Arc<AtomicBool>>) -> Self {
+        Self {
+            focused: Arc::new(UiaQueue::new(stop.clone())),
+            selected: Arc::new(UiaQueue::new(stop.clone())),
+            notifications: Arc::new(UiaQueue::new(stop.clone())),
+            live_regions: Arc::new(UiaQueue::new(stop.clone())),
+            windows_opened: Arc::new(UiaQueue::new(stop)),
+        }
+    }
+
+    fn close(&self) {
+        // Fence every mailbox before dropping retained provider references.
+        let retired = (
+            self.focused.close(),
+            self.selected.close(),
+            self.notifications.close(),
+            self.live_regions.close(),
+            self.windows_opened.close(),
+        );
+        drop(retired);
+    }
+}
+
 fn enqueue_uia<T>(
-    queue: &std::sync::Mutex<std::collections::VecDeque<T>>,
+    queue: &UiaQueue<T>,
     value: T,
     health: Option<&okur_runtime::EventSink>,
     kind: &'static str,
 ) -> bool {
-    let Ok(mut queue) = queue.lock() else {
+    let Ok(mut pending) = queue.pending.lock() else {
         if let Some(health) = health {
             health.fault(kind);
         }
+        return false;
+    };
+    if queue.stopped() {
+        return false;
+    }
+    let Some(queue) = pending.as_mut() else {
         return false;
     };
     let limit = if health.is_some() {
@@ -1595,7 +1685,7 @@ fn enqueue_uia<T>(
     };
     if queue.len() >= limit {
         if let Some(health) = health {
-            drop(queue);
+            drop(pending);
             health.fault(kind);
             return false;
         }
@@ -1625,6 +1715,7 @@ fn wake_uia(thread: u32, message: u32, health: Option<&okur_runtime::EventSink>)
 #[implement(IUIAutomationFocusChangedEventHandler)]
 struct UiaFocusHandler {
     thread: u32,
+    queue: Arc<UiaQueue<MtaElement>>,
     health: Option<okur_runtime::EventSink>,
 }
 
@@ -1634,6 +1725,14 @@ impl IUIAutomationFocusChangedEventHandler_Impl for UiaFocusHandler_Impl {
         sender: windows::core::Ref<IUIAutomationElement>,
     ) -> windows::core::Result<()> {
         guarded_uia(self.health.as_ref(), "UIA focus", || {
+            if !self.queue.is_open()
+                || self
+                    .health
+                    .as_ref()
+                    .is_some_and(okur_runtime::EventSink::is_closed)
+            {
+                return Ok(());
+            }
             use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
             let mut class = [0u16; 64];
             // SAFETY: plain Win32 queries with a valid buffer; the post targets a thread
@@ -1644,7 +1743,7 @@ impl IUIAutomationFocusChangedEventHandler_Impl for UiaFocusHandler_Impl {
                 if UIA_FOCUS_WINDOWS.contains(&class.as_str()) {
                     if let Some(element) = sender.as_ref() {
                         if enqueue_uia(
-                            &UIA_FOCUSED,
+                            &self.queue,
                             MtaElement(element.clone()),
                             self.health.as_ref(),
                             "UIA focus",
@@ -1739,12 +1838,9 @@ fn is_spin_buddy(hwnd: HWND) -> bool {
 }
 
 /// Records the focus UIA reported last, on the tracer thread.
-fn record_uia_focus() {
+fn record_uia_focus(queue: &UiaQueue<MtaElement>) {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    let elements: Vec<MtaElement> = UIA_FOCUSED
-        .lock()
-        .map(|mut queue| queue.drain(..).collect())
-        .unwrap_or_default();
+    let elements: Vec<MtaElement> = queue.drain();
     // SAFETY: plain Win32 call with no preconditions.
     let foreground = unsafe { GetForegroundWindow() };
     for element in &elements {
@@ -1763,9 +1859,6 @@ fn record_uia_focus() {
 const UIA_ELEMENT_SELECTED: u32 = 20012;
 /// Posted to the tracer thread by [`UiaSelectedHandler`].
 const WM_UIA_SELECTED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
-/// Selected elements not yet recorded, oldest first.
-static UIA_SELECTED: std::sync::Mutex<std::collections::VecDeque<MtaElement>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
 
 /// Wakes the tracer thread on UIA element selections in [`UIA_SELECTION_PROCESSES`] in
 /// front. Selections everywhere reach it (it is registered on the desktop), so it only
@@ -1773,6 +1866,7 @@ static UIA_SELECTED: std::sync::Mutex<std::collections::VecDeque<MtaElement>> =
 #[implement(IUIAutomationEventHandler)]
 struct UiaSelectedHandler {
     thread: u32,
+    queue: Arc<UiaQueue<MtaElement>>,
     health: Option<okur_runtime::EventSink>,
 }
 
@@ -1783,6 +1877,14 @@ impl IUIAutomationEventHandler_Impl for UiaSelectedHandler_Impl {
         _event: windows::Win32::UI::Accessibility::UIA_EVENT_ID,
     ) -> windows::core::Result<()> {
         guarded_uia(self.health.as_ref(), "UIA selection", || {
+            if !self.queue.is_open()
+                || self
+                    .health
+                    .as_ref()
+                    .is_some_and(okur_runtime::EventSink::is_closed)
+            {
+                return Ok(());
+            }
             use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
             // SAFETY: plain Win32 call with no preconditions.
             let process = process_name(unsafe { GetForegroundWindow() }).unwrap_or_default();
@@ -1806,7 +1908,7 @@ impl IUIAutomationEventHandler_Impl for UiaSelectedHandler_Impl {
             }
             if let Some(element) = sender.as_ref() {
                 if enqueue_uia(
-                    &UIA_SELECTED,
+                    &self.queue,
                     MtaElement(element.clone()),
                     self.health.as_ref(),
                     "UIA selection",
@@ -1820,12 +1922,9 @@ impl IUIAutomationEventHandler_Impl for UiaSelectedHandler_Impl {
 }
 
 /// Records the selections UIA reported, on the tracer thread.
-fn record_uia_selected() {
+fn record_uia_selected(queue: &UiaQueue<MtaElement>) {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    let elements: Vec<MtaElement> = UIA_SELECTED
-        .lock()
-        .map(|mut queue| queue.drain(..).collect())
-        .unwrap_or_default();
+    let elements: Vec<MtaElement> = queue.drain();
     // SAFETY: plain Win32 call with no preconditions.
     let foreground = unsafe { GetForegroundWindow() };
     for element in &elements {
@@ -1841,10 +1940,6 @@ fn record_uia_selected() {
 }
 
 const WM_UIA_NOTIFICATION: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
-/// UIA notifications not yet recorded, oldest first.
-static UIA_NOTIFICATIONS: std::sync::Mutex<
-    std::collections::VecDeque<okur_windows_model::event_trace::TraceNotification>,
-> = std::sync::Mutex::new(std::collections::VecDeque::new());
 
 /// The processes of the window in front: its own, and for a UWP app in a frame
 /// (ApplicationFrameHost: Windows Settings) the app's, which owns its core window.
@@ -1893,6 +1988,7 @@ fn processes_of_front(foreground: HWND) -> [u32; 2] {
 #[implement(IUIAutomationNotificationEventHandler)]
 struct UiaNotificationHandler {
     thread: u32,
+    queue: Arc<UiaQueue<okur_windows_model::event_trace::TraceNotification>>,
     health: Option<okur_runtime::EventSink>,
 }
 
@@ -1906,6 +2002,14 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
         _activity: &windows::core::BSTR,
     ) -> windows::core::Result<()> {
         guarded_uia(self.health.as_ref(), "UIA notification", || {
+            if !self.queue.is_open()
+                || self
+                    .health
+                    .as_ref()
+                    .is_some_and(okur_runtime::EventSink::is_closed)
+            {
+                return Ok(());
+            }
             let text = display.to_string();
             if text.trim().is_empty() {
                 return Ok(());
@@ -1934,7 +2038,7 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
                 process: process_name_of(pid),
             };
             if enqueue_uia(
-                &UIA_NOTIFICATIONS,
+                &self.queue,
                 notification,
                 self.health.as_ref(),
                 "UIA notification",
@@ -1947,11 +2051,8 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
 }
 
 /// Records the notifications UIA reported, on the tracer thread.
-fn record_uia_notifications() {
-    let notifications: Vec<okur_windows_model::event_trace::TraceNotification> = UIA_NOTIFICATIONS
-        .lock()
-        .map(|mut queue| queue.drain(..).collect())
-        .unwrap_or_default();
+fn record_uia_notifications(queue: &UiaQueue<okur_windows_model::event_trace::TraceNotification>) {
+    let notifications: Vec<okur_windows_model::event_trace::TraceNotification> = queue.drain();
     for notification in notifications {
         STATE.with(|state| {
             let mut state = state.borrow_mut();
@@ -2121,9 +2222,6 @@ fn bare_event(t_ms: u128, name: &str) -> TraceEvent {
 const UIA_NOTIFICATION_EVENT: u32 = 20035;
 
 const WM_UIA_LIVE_REGION: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 4;
-/// Live regions changed and not yet recorded, oldest first.
-static UIA_LIVE_REGIONS: std::sync::Mutex<std::collections::VecDeque<MtaElement>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
 /// UIA's live region changed event id.
 const UIA_LIVE_REGION_EVENT: u32 = 20024;
 
@@ -2133,6 +2231,7 @@ const UIA_LIVE_REGION_EVENT: u32 = 20024;
 #[implement(IUIAutomationEventHandler)]
 struct UiaLiveRegionHandler {
     thread: u32,
+    queue: Arc<UiaQueue<MtaElement>>,
     health: Option<okur_runtime::EventSink>,
 }
 
@@ -2143,6 +2242,14 @@ impl IUIAutomationEventHandler_Impl for UiaLiveRegionHandler_Impl {
         _event: windows::Win32::UI::Accessibility::UIA_EVENT_ID,
     ) -> windows::core::Result<()> {
         guarded_uia(self.health.as_ref(), "UIA live region", || {
+            if !self.queue.is_open()
+                || self
+                    .health
+                    .as_ref()
+                    .is_some_and(okur_runtime::EventSink::is_closed)
+            {
+                return Ok(());
+            }
             let Some(element) = sender.as_ref() else {
                 return Ok(());
             };
@@ -2162,7 +2269,7 @@ impl IUIAutomationEventHandler_Impl for UiaLiveRegionHandler_Impl {
                 return Ok(());
             }
             if enqueue_uia(
-                &UIA_LIVE_REGIONS,
+                &self.queue,
                 MtaElement(element.clone()),
                 self.health.as_ref(),
                 "UIA live region",
@@ -2175,11 +2282,8 @@ impl IUIAutomationEventHandler_Impl for UiaLiveRegionHandler_Impl {
 }
 
 /// Records the live regions UIA reported, each with what it holds, on the tracer thread.
-fn record_uia_live_regions() {
-    let elements: Vec<MtaElement> = UIA_LIVE_REGIONS
-        .lock()
-        .map(|mut queue| queue.drain(..).collect())
-        .unwrap_or_default();
+fn record_uia_live_regions(queue: &UiaQueue<MtaElement>) {
+    let elements: Vec<MtaElement> = queue.drain();
     for element in elements {
         STATE.with(|state| {
             let mut state = state.borrow_mut();
@@ -2246,9 +2350,6 @@ fn record_uia_live_regions() {
 }
 
 const WM_UIA_WINDOW_OPENED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 5;
-/// The shell's windows opened and not yet recorded, oldest first, each with its process.
-static UIA_WINDOWS_OPENED: std::sync::Mutex<std::collections::VecDeque<(MtaElement, u32)>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
 /// UIA's window opened event id.
 const UIA_WINDOW_OPENED_EVENT: u32 = 20016;
 
@@ -2259,6 +2360,7 @@ const UIA_WINDOW_OPENED_EVENT: u32 = 20016;
 #[implement(IUIAutomationEventHandler)]
 struct UiaWindowOpenedHandler {
     thread: u32,
+    queue: Arc<UiaQueue<(MtaElement, u32)>>,
     health: Option<okur_runtime::EventSink>,
 }
 
@@ -2269,6 +2371,14 @@ impl IUIAutomationEventHandler_Impl for UiaWindowOpenedHandler_Impl {
         _event: windows::Win32::UI::Accessibility::UIA_EVENT_ID,
     ) -> windows::core::Result<()> {
         guarded_uia(self.health.as_ref(), "UIA window opened", || {
+            if !self.queue.is_open()
+                || self
+                    .health
+                    .as_ref()
+                    .is_some_and(okur_runtime::EventSink::is_closed)
+            {
+                return Ok(());
+            }
             let Some(element) = sender.as_ref() else {
                 return Ok(());
             };
@@ -2281,7 +2391,7 @@ impl IUIAutomationEventHandler_Impl for UiaWindowOpenedHandler_Impl {
                 return Ok(());
             }
             if enqueue_uia(
-                &UIA_WINDOWS_OPENED,
+                &self.queue,
                 (MtaElement(element.clone()), pid),
                 self.health.as_ref(),
                 "UIA window opened",
@@ -2295,11 +2405,8 @@ impl IUIAutomationEventHandler_Impl for UiaWindowOpenedHandler_Impl {
 
 /// Records the shell's windows UIA reported opened, each with what it holds (a toast's
 /// title and text), on the tracer thread. Research for now: replay takes none of them.
-fn record_uia_windows_opened() {
-    let opened: Vec<(MtaElement, u32)> = UIA_WINDOWS_OPENED
-        .lock()
-        .map(|mut queue| queue.drain(..).collect())
-        .unwrap_or_default();
+fn record_uia_windows_opened(queue: &UiaQueue<(MtaElement, u32)>) {
+    let opened: Vec<(MtaElement, u32)> = queue.drain();
     for (element, pid) in opened {
         STATE.with(|state| {
             let mut state = state.borrow_mut();
@@ -3202,7 +3309,7 @@ pub fn run_recording(
     page_changes: bool,
     keep_running: impl Fn() -> bool,
 ) -> usize {
-    run_hooks(sink, None, page_changes, None, None, keep_running)
+    run_hooks(sink, None, page_changes, None, None, None, keep_running)
 }
 
 /// Delivers accessibility events to `sink` as they happen, with the same capture as
@@ -3212,7 +3319,7 @@ pub fn run_recording(
 pub fn run_live(
     sink: Box<dyn FnMut(TraceEvent)>,
     page_changed: Box<dyn FnMut(PageChange)>,
-    stop: &std::sync::atomic::AtomicBool,
+    stop: &Arc<AtomicBool>,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
     health: okur_runtime::EventSink,
 ) -> usize {
@@ -3222,7 +3329,8 @@ pub fn run_live(
         false,
         Some(ready),
         Some(health),
-        || !stop.load(std::sync::atomic::Ordering::Relaxed),
+        Some(stop.clone()),
+        || !stop.load(std::sync::atomic::Ordering::Acquire),
     )
 }
 
@@ -3235,9 +3343,11 @@ fn run_hooks(
     record_page_changes: bool,
     ready: Option<std::sync::mpsc::SyncSender<Result<(), String>>>,
     health: Option<okur_runtime::EventSink>,
+    stop: Option<Arc<AtomicBool>>,
     keep_running: impl Fn() -> bool,
 ) -> usize {
     let live = page_changed.is_some();
+    let queues = UiaQueues::new(stop);
     let registration_started = std::time::Instant::now();
     let stage = |name: &str| {
         if live {
@@ -3274,6 +3384,11 @@ fn run_hooks(
         let _ = PeekMessageW(&mut first_message, None, 0, 0, PM_NOREMOVE);
     }
     stage("UIA client creation");
+    let can_register = || !live || (keep_running() && !live_failed());
+    if !can_register() {
+        LIVE_HEALTH.with(|current| *current.borrow_mut() = None);
+        return 0;
+    }
     STATE.with(|s| {
         *s.borrow_mut() = Some(TraceState {
             sink,
@@ -3294,6 +3409,11 @@ fn run_hooks(
         })
     });
 
+    if !can_register() {
+        queues.close();
+        LIVE_HEALTH.with(|current| *current.borrow_mut() = None);
+        return STATE.with(|s| s.borrow_mut().take().map(|s| s.count).unwrap_or(0));
+    }
     stage("WinEvent hooks");
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
     // SAFETY: out-of-context hooks with a valid callback; unhooked before returning.
@@ -3347,19 +3467,22 @@ fn run_hooks(
     let thread = unsafe { GetCurrentThreadId() };
     let uia_focus: IUIAutomationFocusChangedEventHandler = UiaFocusHandler {
         thread,
+        queue: queues.focused.clone(),
         health: health.clone(),
     }
     .into();
     let uia = STATE.with(|s| s.borrow().as_ref().and_then(|s| s.uia.clone()));
     stage("UIA focus registration");
-    let uia_focus_added = uia.as_ref().is_some_and(|uia| {
-        // SAFETY: a system-wide UIA handler, removed before this thread stops pumping.
-        unsafe { uia.AddFocusChangedEventHandler(None, &uia_focus) }
-            .inspect_err(|e| tracing::warn!("UIA focus handler not added: {e}"))
-            .is_ok()
-    });
+    let uia_focus_added = can_register()
+        && uia.as_ref().is_some_and(|uia| {
+            // SAFETY: a system-wide UIA handler, removed before this thread stops pumping.
+            unsafe { uia.AddFocusChangedEventHandler(None, &uia_focus) }
+                .inspect_err(|e| tracing::warn!("UIA focus handler not added: {e}"))
+                .is_ok()
+        });
     let uia_selected: IUIAutomationEventHandler = UiaSelectedHandler {
         thread,
+        queue: queues.selected.clone(),
         health: health.clone(),
     }
     .into();
@@ -3367,11 +3490,12 @@ fn run_hooks(
     stage("UIA root");
     let root = uia
         .as_ref()
+        .filter(|_| can_register())
         .and_then(|uia| unsafe { uia.GetRootElement() }.ok());
     stage("UIA selection registration");
     let uia_selected_added = match (uia.as_ref(), root.as_ref()) {
         // SAFETY: a desktop-wide UIA handler, removed before this thread stops pumping.
-        (Some(uia), Some(root)) => unsafe {
+        (Some(uia), Some(root)) if can_register() => unsafe {
             uia.AddAutomationEventHandler(
                 UIA_SelectionItem_ElementSelectedEventId,
                 root,
@@ -3386,13 +3510,14 @@ fn run_hooks(
     };
     let uia_live_region: IUIAutomationEventHandler = UiaLiveRegionHandler {
         thread,
+        queue: queues.live_regions.clone(),
         health: health.clone(),
     }
     .into();
     stage("UIA live-region registration");
     let uia_live_region_added = match (uia.as_ref(), root.as_ref()) {
         // SAFETY: a desktop-wide UIA handler, removed before this thread stops pumping.
-        (Some(uia), Some(root)) => unsafe {
+        (Some(uia), Some(root)) if can_register() => unsafe {
             uia.AddAutomationEventHandler(
                 UIA_LiveRegionChangedEventId,
                 root,
@@ -3407,10 +3532,11 @@ fn run_hooks(
     };
     let uia_notification: IUIAutomationNotificationEventHandler = UiaNotificationHandler {
         thread,
+        queue: queues.notifications.clone(),
         health: health.clone(),
     }
     .into();
-    let uia5 = uia.as_ref().and_then(|uia| {
+    let uia5 = uia.as_ref().filter(|_| can_register()).and_then(|uia| {
         use windows::core::Interface;
         uia.cast::<windows::Win32::UI::Accessibility::IUIAutomation5>()
             .ok()
@@ -3421,7 +3547,7 @@ fn run_hooks(
     stage("UIA notification registration");
     let uia_notification_added = match (uia5.as_ref(), root.as_ref()) {
         // SAFETY: a desktop-wide UIA handler, removed before this thread stops pumping.
-        (Some(uia5), Some(root)) => unsafe {
+        (Some(uia5), Some(root)) if can_register() => unsafe {
             uia5.AddNotificationEventHandler(root, TreeScope_Subtree, None, &uia_notification)
         }
         .inspect_err(|e| tracing::warn!("UIA notification handler not added: {e}"))
@@ -3435,13 +3561,14 @@ fn run_hooks(
     );
     let uia_window_opened: IUIAutomationEventHandler = UiaWindowOpenedHandler {
         thread,
+        queue: queues.windows_opened.clone(),
         health: health.clone(),
     }
     .into();
     stage("UIA window-opened registration");
     let uia_window_opened_added = match (uia.as_ref(), root.as_ref()) {
         // SAFETY: a desktop-wide UIA handler, removed before this thread stops pumping.
-        (Some(uia), Some(root)) => unsafe {
+        (Some(uia), Some(root)) if can_register() => unsafe {
             uia.AddAutomationEventHandler(
                 UIA_Window_WindowOpenedEventId,
                 root,
@@ -3461,7 +3588,7 @@ fn run_hooks(
     let initialized = if let Some(ready) = ready {
         let foreground = hooks.first().is_some_and(|hook| !hook.is_invalid());
         let focus = hooks.get(1).is_some_and(|hook| !hook.is_invalid());
-        let required = foreground && (focus || uia_focus_added);
+        let required = foreground && (focus || uia_focus_added) && can_register();
         if !required {
             tracing::error!(
                 foreground,
@@ -3480,7 +3607,7 @@ fn run_hooks(
         true
     };
     // Where focus is already, as JAWS reads it when it starts: no event will report it.
-    if initialized {
+    if initialized && can_register() {
         in_turn(record_current_focus);
     }
 
@@ -3525,6 +3652,7 @@ fn run_hooks(
             let mut processed = 0;
             while (!live || processed < 256)
                 && !live_failed()
+                && (!live || keep_running())
                 && PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool()
             {
                 if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_QUIT {
@@ -3563,26 +3691,24 @@ fn run_hooks(
                 }
                 break;
             }
-            if live_failed() {
+            if live_failed() || (live && !keep_running()) {
                 break;
             }
             in_turn(|| {
-                if uia_focused || UIA_FOCUSED.lock().is_ok_and(|q| !q.is_empty()) {
-                    record_uia_focus();
+                if uia_focused || queues.focused.has_pending() {
+                    record_uia_focus(&queues.focused);
                 }
-                if uia_selected_queued || UIA_SELECTED.lock().is_ok_and(|q| !q.is_empty()) {
-                    record_uia_selected();
+                if uia_selected_queued || queues.selected.has_pending() {
+                    record_uia_selected(&queues.selected);
                 }
-                if uia_notified || UIA_NOTIFICATIONS.lock().is_ok_and(|q| !q.is_empty()) {
-                    record_uia_notifications();
+                if uia_notified || queues.notifications.has_pending() {
+                    record_uia_notifications(&queues.notifications);
                 }
-                if uia_live_region_queued || UIA_LIVE_REGIONS.lock().is_ok_and(|q| !q.is_empty()) {
-                    record_uia_live_regions();
+                if uia_live_region_queued || queues.live_regions.has_pending() {
+                    record_uia_live_regions(&queues.live_regions);
                 }
-                if uia_window_opened_queued
-                    || UIA_WINDOWS_OPENED.lock().is_ok_and(|q| !q.is_empty())
-                {
-                    record_uia_windows_opened();
+                if uia_window_opened_queued || queues.windows_opened.has_pending() {
+                    record_uia_windows_opened(&queues.windows_opened);
                 }
                 if live {
                     recover_foreground_focus();
@@ -3592,6 +3718,7 @@ fn run_hooks(
             });
         }
     }
+    queues.close();
     if let (Some(uia), Some(root), true) = (uia.as_ref(), root.as_ref(), uia_window_opened_added) {
         // SAFETY: removes the handler added above.
         let _ = unsafe {
@@ -3642,14 +3769,44 @@ mod live_queue_tests {
     use super::*;
 
     #[test]
+    fn stop_request_rejects_callback_before_owner_can_unregister() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let queue = UiaQueue::new(Some(stop.clone()));
+        assert!(enqueue_uia(&queue, 1_u32, None, "synthetic"));
+        stop.store(true, Ordering::Release);
+        assert!(!queue.is_open());
+        assert!(!enqueue_uia(&queue, 2, None, "synthetic"));
+        assert_eq!(queue.drain(), vec![1]);
+    }
+
+    #[test]
+    fn retired_registration_rejects_late_callbacks_without_touching_new_owner() {
+        let old = Arc::new(UiaQueue::default());
+        let late_callback = old.clone();
+        assert!(enqueue_uia(&old, 1_u32, None, "synthetic"));
+        assert_eq!(
+            old.close().map(|q| q.into_iter().collect::<Vec<_>>()),
+            Some(vec![1])
+        );
+        assert!(!late_callback.is_open());
+        let new = UiaQueue::default();
+        assert!(!enqueue_uia(&late_callback, 2, None, "synthetic"));
+        assert!(enqueue_uia(&new, 3, None, "synthetic"));
+        assert!(old.drain().is_empty());
+        assert_eq!(new.drain(), vec![3]);
+    }
+
+    #[test]
     fn uia_burst_posts_one_wake_and_retains_order_to_the_limit() {
-        let queue = std::sync::Mutex::new(std::collections::VecDeque::new());
+        let queue = UiaQueue::default();
         assert!(enqueue_uia(&queue, 0_u32, None, "synthetic"));
         for value in 1..MAX_UIA_FOCUSED as u32 {
             assert!(!enqueue_uia(&queue, value, None, "synthetic"));
         }
-        let retained = queue.lock().map(|q| q.iter().copied().collect::<Vec<_>>());
-        assert!(retained.is_ok_and(|q| q == (0..MAX_UIA_FOCUSED as u32).collect::<Vec<_>>()));
+        assert_eq!(
+            queue.drain(),
+            (0..MAX_UIA_FOCUSED as u32).collect::<Vec<_>>()
+        );
     }
 }
 
