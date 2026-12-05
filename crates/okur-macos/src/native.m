@@ -1,0 +1,203 @@
+// Original AllAloud native adapter. Public Apple APIs only.
+#import <ApplicationServices/ApplicationServices.h>
+#import <AVFoundation/AVFoundation.h>
+#import <Foundation/Foundation.h>
+#import <Carbon/Carbon.h>
+#include <stdbool.h>
+#include <stdint.h>
+#import <dispatch/dispatch.h>
+
+bool aa_secure_input_active(void) {
+    return IsSecureEventInputEnabled();
+}
+
+// AVSpeechSynthesizer is owned by the main native run loop.
+// Delegate callbacks may arrive on another thread; synchronize metadata only,
+// never hold a lock while calling the synthesizer.
+@interface AASpeechSession : NSObject <AVSpeechSynthesizerDelegate>
+@property(nonatomic,strong) AVSpeechSynthesizer *synth;
+@property(nonatomic,strong) AVSpeechUtterance *current;
+@property(nonatomic) BOOL hasMark;
+@property(nonatomic) uint64_t mark;
+@property(nonatomic) BOOL reached;
+@property(nonatomic) uint64_t reachedMark;
+@end
+
+@implementation AASpeechSession
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synth didStartSpeechUtterance:(AVSpeechUtterance *)utterance {
+    (void)synth;
+    @synchronized(self) {
+        if (self.current == utterance && self.hasMark) {
+            self.reachedMark = self.mark;
+            self.reached = YES;
+            self.hasMark = NO; // One start mark per utterance, even on duplicate callback.
+        }
+    }
+}
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synth didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
+    (void)synth;
+    @synchronized(self) {
+        if (self.current == utterance) { self.current = nil; self.hasMark = NO; }
+    }
+}
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synth didCancelSpeechUtterance:(AVSpeechUtterance *)utterance {
+    [self speechSynthesizer:synth didFinishSpeechUtterance:utterance];
+}
+@end
+
+static void *aa_speech_new_main(void) {
+    @autoreleasepool {
+        @try {
+            AASpeechSession *session = [[AASpeechSession alloc] init];
+            session.synth = [[AVSpeechSynthesizer alloc] init];
+            if (!session.synth) return NULL;
+            session.synth.delegate = session;
+            return (__bridge_retained void *)session;
+        } @catch (NSException *exception) { (void)exception; return NULL; }
+    }
+}
+static bool aa_speech_say_main(void *handle, const uint8_t *bytes, size_t len, const uint8_t *voice, size_t voice_len, int32_t rate,
+                   uint16_t volume, int32_t pitch, bool interrupt, bool has_mark, uint64_t mark) {
+    @autoreleasepool {
+        @try {
+            AASpeechSession *session = (__bridge AASpeechSession *)handle;
+            NSString *text = [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+            if (!text || !session) return false;
+            if (interrupt) {
+                @synchronized(session) {
+                    session.current = nil; session.hasMark = NO; session.reached = NO;
+                }
+                [session.synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+            }
+            // An empty formatted marked part has no native utterance; advance it explicitly.
+            if (text.length == 0) {
+                @synchronized(session) {
+                    if (has_mark) { session.reached = YES; session.reachedMark = mark; }
+                }
+                return true;
+            }
+            AVSpeechUtterance *utterance = [[AVSpeechUtterance alloc] initWithString:text];
+            if (voice_len) {
+                NSString *identifier = [[NSString alloc] initWithBytes:voice length:voice_len encoding:NSUTF8StringEncoding];
+                if (!identifier) return false;
+                AVSpeechSynthesisVoice *selected = [AVSpeechSynthesisVoice voiceWithIdentifier:identifier];
+                if (!selected) return false;
+                utterance.voice = selected;
+            }
+            float base = AVSpeechUtteranceDefaultSpeechRate;
+            utterance.rate = rate < 0
+                ? base + (base - AVSpeechUtteranceMinimumSpeechRate) * rate / 10.0f
+                : base + (AVSpeechUtteranceMaximumSpeechRate - base) * rate / 10.0f;
+            utterance.volume = volume / 100.0f;
+            utterance.pitchMultiplier = pitch < 0 ? 1.0f + pitch * 0.05f : 1.0f + pitch * 0.1f;
+            @synchronized(session) {
+                session.current = utterance;
+                session.hasMark = has_mark;
+                session.mark = mark;
+            }
+            [session.synth speakUtterance:utterance];
+            return true;
+        } @catch (NSException *exception) { (void)exception; return false; }
+    }
+}
+static bool aa_speech_control_main(void *handle, int action) {
+    @autoreleasepool {
+        @try {
+            AASpeechSession *session = (__bridge AASpeechSession *)handle;
+            if (!session) return false;
+            if (action == 0) {
+                @synchronized(session) {
+                    session.current = nil; session.hasMark = NO; session.reached = NO;
+                }
+                [session.synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                return true;
+            }
+            if (action == 1) { [session.synth pauseSpeakingAtBoundary:AVSpeechBoundaryImmediate]; return true; }
+            if (action == 2) { [session.synth continueSpeaking]; return true; }
+            return false;
+        } @catch (NSException *exception) { (void)exception; return false; }
+    }
+}
+static int aa_speech_status_main(void *handle) {
+    @autoreleasepool {
+        @try {
+            AASpeechSession *session = (__bridge AASpeechSession *)handle;
+            if (!session) return -1;
+            if (session.synth.isPaused) return 3;
+            if (session.synth.isSpeaking) return 1;
+            // A submitted utterance without active audio may be starting or
+            // awaiting its completion callback. The Rust worker bounds this state.
+            @synchronized(session) { return session.current ? 2 : 0; }
+        } @catch (NSException *exception) { (void)exception; return -1; }
+    }
+}
+static bool aa_speech_take_mark_main(void *handle, uint64_t *out) {
+    @autoreleasepool {
+        @try {
+            AASpeechSession *session = (__bridge AASpeechSession *)handle;
+            if (!session || !out) return false;
+            @synchronized(session) {
+                if (!session.reached) return false;
+                *out = session.reachedMark;
+                session.reached = NO;
+                return true;
+            }
+        } @catch (NSException *exception) { (void)exception; return false; }
+    }
+}
+static void aa_speech_free_main(void *handle) {
+    @autoreleasepool {
+        @try {
+            AASpeechSession *session = (__bridge_transfer AASpeechSession *)handle;
+            session.synth.delegate = nil;
+            [session.synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        } @catch (NSException *exception) { (void)exception; }
+    }
+}
+
+
+// Native calls never execute on a keyboard or AX callback thread. The
+// dedicated Rust speech worker marshals only synthesizer operations here.
+#define AA_ON_MAIN(type, expression) \
+    if ([NSThread isMainThread]) return (expression); \
+    __block type result; \
+    dispatch_sync(dispatch_get_main_queue(), ^{ result = (expression); }); \
+    return result
+
+void *aa_speech_new(void) {
+    AA_ON_MAIN(void *, aa_speech_new_main());
+}
+bool aa_speech_say(void *handle, const uint8_t *bytes, size_t len, const uint8_t *voice, size_t voice_len, int32_t rate,
+                   uint16_t volume, int32_t pitch, bool interrupt, bool has_mark, uint64_t mark) {
+    AA_ON_MAIN(bool, aa_speech_say_main(handle, bytes, len, voice, voice_len, rate, volume, pitch, interrupt, has_mark, mark));
+}
+bool aa_speech_control(void *handle, int action) {
+    AA_ON_MAIN(bool, aa_speech_control_main(handle, action));
+}
+int aa_speech_status(void *handle) {
+    AA_ON_MAIN(int, aa_speech_status_main(handle));
+}
+bool aa_speech_take_mark(void *handle, uint64_t *out) {
+    AA_ON_MAIN(bool, aa_speech_take_mark_main(handle, out));
+}
+void aa_speech_free(void *handle) {
+    if ([NSThread isMainThread]) { aa_speech_free_main(handle); return; }
+    dispatch_sync(dispatch_get_main_queue(), ^{ aa_speech_free_main(handle); });
+}
+typedef void (*AAVoiceCallback)(void *, const char *, const char *, const char *);
+static bool aa_speech_voices_main(void *context, AAVoiceCallback callback) {
+    @autoreleasepool {
+        @try {
+            for (AVSpeechSynthesisVoice *voice in AVSpeechSynthesisVoice.speechVoices) {
+                if (![AVSpeechSynthesisVoice voiceWithIdentifier:voice.identifier]) continue;
+                callback(context, voice.identifier.UTF8String, voice.name.UTF8String, voice.language.UTF8String);
+            }
+            return true;
+        } @catch (NSException *exception) { (void)exception; return false; }
+    }
+}
+bool aa_speech_voices(void *context, AAVoiceCallback callback) {
+    if (!context || !callback) return false;
+    AA_ON_MAIN(bool, aa_speech_voices_main(context, callback));
+}
+#undef AA_ON_MAIN

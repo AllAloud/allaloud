@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Classify native pilot evidence without mistaking skipped checks for passes."""
+import json
+import sys
+from pathlib import Path
+
+
+def records(path):
+    if not path.exists():
+        return None
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def event_status(rows, event, field="passed"):
+    if rows is None:
+        return "NOT RUN"
+    if any(row.get("status") == "permission-blocked" for row in rows):
+        return "BLOCKED"
+    if any(row.get("event") == "preflight" and row.get("accessibility") is False
+           for row in rows):
+        return "BLOCKED"
+    matches = [row for row in rows if row.get("event") == event]
+    if not matches:
+        return "FAIL"
+    result = matches[-1].get(field)
+    if result is True or result == "PASS":
+        return "PASS"
+    if result in ("UNSUPPORTED", "BLOCKED"):
+        return result
+    return "FAIL"
+
+
+def fixture_status(rows):
+    status = event_status(rows, "acceptance")
+    if status != "PASS":
+        return status
+    acceptance = next(row for row in reversed(rows) if row.get("event") == "acceptance")
+    if acceptance.get("privacy_violation") is not False:
+        return "FAIL"
+    for event in ("focus_leases", "fixture_action_observed", "fixture_action_journal"):
+        if event_status(rows, event) != "PASS":
+            return "FAIL"
+    if not any(row.get("event") == "window_walk" and row.get("passed") is True
+               for row in rows):
+        return "FAIL"
+    if not any(row.get("event") == "fixture_action_receipt"
+               and row.get("dispatched") is True and row.get("accepted") is True
+               for row in rows):
+        return "FAIL"
+    unicode = [row for row in rows if row.get("event") == "unicode_selection"]
+    if not unicode or not all(unicode[-1].get(key) is True for key in ("emoji", "rtl")):
+        return "FAIL"
+    if event_status(rows, "large_document", "full_context_rejected") != "PASS":
+        return "FAIL"
+    return "PASS"
+
+
+def tap_status(rows):
+    status = event_status(rows, "tap_smoke")
+    if status != "PASS":
+        return status
+    event = next(row for row in reversed(rows) if row.get("event") == "tap_smoke")
+    return "PASS" if event.get("listen_only") is True and event.get("input_examined") is False else "FAIL"
+
+
+def voice_status(rows):
+    status = event_status(rows, "speech_acceptance")
+    if status != "PASS":
+        return status
+    choices = [row for row in rows if row.get("event") == "explicit_voice_selected"]
+    if not choices:
+        return "FAIL"
+    if choices[-1].get("status") == "BLOCKED":
+        return "BLOCKED"
+    return "PASS" if isinstance(choices[-1].get("id"), str) and choices[-1]["id"] else "FAIL"
+
+
+def controls_status(rows):
+    status = event_status(rows, "native_controls_acceptance")
+    if status != "PASS":
+        return status
+    return "PASS" if all(event_status(rows, event) == "PASS" for event in (
+        "native_pause", "native_resume", "native_mark_recovery"
+    )) else "FAIL"
+
+
+def recovery_status(rows):
+    status = event_status(rows, "provider_restart")
+    if status != "PASS":
+        return status
+    return "PASS" if all(event_status(rows, event) == "PASS" for event in (
+        "recovery_first_lease", "recovery_old_lease_retired",
+        "recovery_process_exit", "recovery_new_lease"
+    )) else "FAIL"
+
+
+def summarize(directory):
+    fixture = records(directory / "macos-fixture.jsonl")
+    tap = records(directory / "macos-tap.jsonl")
+    result = {
+        "Synthetic AX fixture and observed action": fixture_status(fixture),
+        "Wrapped visual-line oracle": event_status(fixture, "wrapped_line_oracle", "status"),
+        "Oversized document bounded fragment": event_status(
+            fixture, "large_document", "bounded_fragment_status"
+        ),
+        "Listen-only tap lifecycle": tap_status(tap),
+        "Synthetic provider restart and stale lease recovery": recovery_status(
+            records(directory / "macos-recovery.jsonl")
+        ),
+    }
+    for backend, prefix in (("Objective-C", "macos"), ("Rust", "macos-rust")):
+        speech = records(directory / f"{prefix}-speech.jsonl")
+        controls_name = "macos-speech-controls.jsonl" if backend == "Objective-C" else "macos-rust-controls.jsonl"
+        controls = records(directory / controls_name)
+        result[f"{backend} speech callbacks"] = event_status(speech, "speech_acceptance")
+        result[f"{backend} explicit voice selection"] = voice_status(speech)
+        result[f"{backend} pause/resume/cancellation"] = controls_status(controls)
+    result["Physical keyboard, acoustics, application compatibility, VoiceOver"] = "NOT RUN"
+    return result
+
+
+def main():
+    directory = Path(sys.argv[1])
+    result = summarize(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "native-evidence-status.json").write_text(
+        json.dumps(result, indent=2) + "\n"
+    )
+    print("### Native macOS evidence (synthetic, not physical acceptance)")
+    print()
+    print("| Capability | Status |")
+    print("| --- | --- |")
+    for capability, status in result.items():
+        print(f"| {capability} | {status} |")
+    # The optional provider capabilities may be explicitly unsupported;
+    # missing permission is a block, not a native behavioral pass.
+    return int("FAIL" in result.values())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

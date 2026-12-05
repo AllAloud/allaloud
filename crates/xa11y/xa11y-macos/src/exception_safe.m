@@ -30,6 +30,34 @@ int safe_ax_copy_attribute_value(
     }
 }
 
+// Narrow reader helpers: all native values are checked before AX/CF casts.
+bool safe_reader_is_element(CFTypeRef value) {
+    @try { return value && CFGetTypeID(value) == AXUIElementGetTypeID(); }
+    @catch (NSException *e) { (void)e; return false; }
+}
+
+CFIndex safe_reader_string_length(CFTypeRef value) {
+    @try {
+        if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return -1;
+        return CFStringGetLength((CFStringRef)value);
+    } @catch (NSException *e) { (void)e; return -1; }
+}
+
+int safe_ax_copy_parameterized_attribute_value(AXUIElementRef element,
+    CFStringRef attribute, CFTypeRef parameter, CFTypeRef *value) {
+    @try {
+        *value = NULL;
+        return AXUIElementCopyParameterizedAttributeValue(element, attribute, parameter, value);
+    } @catch (NSException *e) { (void)e; *value = NULL; return -9999; }
+}
+
+bool safe_reader_extract_range(CFTypeRef value, CFRange *range) {
+    @try {
+        return value && CFGetTypeID(value) == AXValueGetTypeID()
+            && AXValueGetValue((AXValueRef)value, kAXValueCFRangeType, range);
+    } @catch (NSException *e) { (void)e; return false; }
+}
+
 // ── Batch Attribute Access ───────────────────────────────────────────────────
 
 // Safe wrapper for AXUIElementCopyMultipleAttributeValues.
@@ -44,6 +72,23 @@ int safe_ax_copy_multiple_attribute_values(
         // 0 = kAXCopyMultipleAttributeOptionStopOnError — don't stop on error
         return AXUIElementCopyMultipleAttributeValues(element, attributes, 0, values);
     } @catch (NSException *e) {
+        *values = NULL;
+        return -9999;
+    }
+}
+
+// Reader traversal: never fetch a provider's unbounded child array.
+int safe_reader_children(AXUIElementRef element, CFIndex limit, CFArrayRef *values) {
+    @try {
+        *values = NULL;
+        CFIndex count = 0;
+        AXError error = AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute, &count);
+        if (error != kAXErrorSuccess) return error;
+        if (count < 0 || count > limit) return -9998;
+        if (count == 0) return kAXErrorSuccess;
+        return AXUIElementCopyAttributeValues(element, kAXChildrenAttribute, 0, count, values);
+    } @catch (NSException *e) {
+        (void)e;
         *values = NULL;
         return -9999;
     }
@@ -414,6 +459,13 @@ void safe_cf_run_loop_add_source(CFRunLoopSourceRef source) {
     } @catch (NSException *e) {
         // swallow
     }
+}
+
+// Remove a source on its owning run loop before releasing its observer.
+void safe_cf_run_loop_remove_source(CFRunLoopSourceRef source) {
+    @try {
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+    } @catch (NSException *e) { (void)e; }
 }
 
 // Get the current thread's RunLoop.

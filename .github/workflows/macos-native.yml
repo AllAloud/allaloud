@@ -1,0 +1,186 @@
+name: macOS native foundation (ARM64)
+
+on:
+  push:
+    branches: ['openspec/implement-macos-native-foundation', 'openspec/advance-macos-native-pilot']
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tests/macos/**'
+      - '.github/workflows/macos-native.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-native-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify ARM64 host and Rust toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install
+          rustc -vV
+          rustc -vV | grep -q 'host: aarch64-apple-darwin'
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Strict macOS adapter and program lint
+        run: cargo clippy --locked -p okur-macos -p okur -p xa11y-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+      - name: Adapter, deterministic focus replay and CLI tests
+        run: cargo test --locked -p okur-macos -p okur -p xa11y-macos --lib
+      - name: Build native development executable
+        run: |
+          cargo build --locked --release -p okur --bin okur
+          cargo build --locked --release -p okur-macos --bin macos-lab
+          bash tests/macos/build-fixture.sh
+      - name: Package and verify Mach-O
+        id: package
+        run: bash tests/macos/package.sh
+      - name: Noninteractive executable smoke
+        run: |
+          mkdir -p diagnostics
+          { git rev-parse HEAD; sw_vers; uname -m; xcodebuild -version; rustc -vV; } > diagnostics/build-environment.txt
+          # BSD time reports wall/CPU seconds and max RSS for the CLI process.
+          # This is help/startup overhead, not the live reader or key-to-audio.
+          /usr/bin/time -l /bin/bash -c 'exec "$@" 2>&3 3>&-' _ \
+            dist/allaloud-macos-arm64/AllAloudPilot.app/Contents/MacOS/allaloud --help \
+            3>&2 2> diagnostics/macos-cli-resources.txt
+          bash -n dist/allaloud-macos-arm64/START-PILOT.command
+          target/release/okur --help
+          target/release/okur voices --engine no-speech
+          target/release/okur voices --engine auto
+          # doctor never grants privileges, installs hooks or inspects screen content.
+          set +e
+          target/release/okur doctor > diagnostics/macos-permissions.txt 2>&1
+          status=$?
+          set -e
+          cat diagnostics/macos-permissions.txt
+          case "$status" in
+            0) echo 'AX preflight available; actual session, tap and speech still require a controlled desktop trial.' ;;
+            1) echo 'BLOCKED: AX permission not granted. No live input or AX test attempted.' ;;
+            *) exit "$status" ;;
+          esac
+          echo 'Physical acceptance: NOT RUN (audio, keyboard, VoiceOver fallback, Finder/TextEdit).' >> diagnostics/macos-permissions.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: allaloud-experimental-macos-arm64
+          path: dist/allaloud-macos-arm64.tar.gz
+          if-no-files-found: error
+      - name: Permission-gated native fixture scenario
+        run: |
+          set +e
+          ALLALOUD_MAC_RESOURCE_LOG=diagnostics/macos-fixture-resources.txt \
+            bash tests/macos/run-fixture-scenario.sh dist/allaloud-macos-arm64 > diagnostics/macos-fixture.jsonl 2> diagnostics/macos-fixture-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-fixture.jsonl
+          case "$status" in
+            0) echo "Native fixture acceptance passed (not keyboard or audio acceptance)." ;;
+            77) echo "BLOCKED: fixture probe lacks Accessibility permission." ;;
+            *) cat diagnostics/macos-fixture-stderr.txt; exit "$status" ;;
+          esac
+      - name: Synthetic AX provider restart and stale lease recovery
+        if: always() && steps.package.outcome == 'success'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          bash tests/macos/run-recovery-scenario.sh dist/allaloud-macos-arm64 > diagnostics/macos-recovery.jsonl 2> diagnostics/macos-recovery-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-recovery.jsonl
+          cat diagnostics/macos-recovery-stderr.txt
+          case "$status" in
+            0) ;;
+            77) echo 'BLOCKED: provider restart probe lacks Accessibility permission' ;;
+            *) exit "$status" ;;
+          esac
+      - name: Native listen-only tap lifecycle smoke
+        if: always() && steps.package.outcome == 'success'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          dist/allaloud-macos-arm64/macos-lab --tap-smoke > diagnostics/macos-tap.jsonl 2> diagnostics/macos-tap-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-tap.jsonl
+          cat diagnostics/macos-tap-stderr.txt
+          case "$status" in
+            0) ;;
+            77) echo 'BLOCKED: tap permission not granted' ;;
+            *) exit "$status" ;;
+          esac
+      - name: Native speech delegate smoke
+        if: always() && steps.package.outcome == 'success'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          dist/allaloud-macos-arm64/macos-lab --speech-smoke > diagnostics/macos-speech.jsonl 2> diagnostics/macos-speech-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-speech.jsonl
+          cat diagnostics/macos-speech-stderr.txt
+          exit "$status"
+      - name: Rust AVFAudio pilot speech delegate smoke
+        if: always() && steps.package.outcome == 'success'
+        env:
+          ALLALOUD_MAC_RUST_SPEECH: '1'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          dist/allaloud-macos-arm64/macos-lab --speech-smoke > diagnostics/macos-rust-speech.jsonl 2> diagnostics/macos-rust-speech-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-rust-speech.jsonl
+          cat diagnostics/macos-rust-speech-stderr.txt
+          exit "$status"
+      - name: Native pause, resume and cancellation
+        if: always() && steps.package.outcome == 'success'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          dist/allaloud-macos-arm64/macos-lab --speech-controls > diagnostics/macos-speech-controls.jsonl 2> diagnostics/macos-speech-controls-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-speech-controls.jsonl
+          cat diagnostics/macos-speech-controls-stderr.txt
+          exit "$status"
+      - name: Rust AVFAudio pause, resume and cancellation
+        if: always() && steps.package.outcome == 'success'
+        env:
+          ALLALOUD_MAC_RUST_SPEECH: '1'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          dist/allaloud-macos-arm64/macos-lab --speech-controls > diagnostics/macos-rust-controls.jsonl 2> diagnostics/macos-rust-controls-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-rust-controls.jsonl
+          cat diagnostics/macos-rust-controls-stderr.txt
+          exit "$status"
+      - name: Classify native evidence without counting blocks as passes
+        if: always()
+        run: |
+          python3 tests/macos/test_summarize_diagnostics.py
+          python3 tests/macos/summarize-diagnostics.py diagnostics | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: allaloud-macos-diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore

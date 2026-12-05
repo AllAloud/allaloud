@@ -60,6 +60,7 @@
         "xa11y-linux"
       ]
     },
+    "okur-macos": { "kind": "platform", "allow": ["okur-core", "okur-runtime", "okur-model", "xa11y-core", "xa11y-macos"] },
     "okur-corpus": {
       "kind": "lab",
       "portable": true,
@@ -73,6 +74,7 @@
         "okur-windows",
         "okur-windows-model",
         "okur-linux",
+        "okur-macos",
         "okur-ui-model"
       ]
     },

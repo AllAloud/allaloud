@@ -11,7 +11,7 @@
 //! [`linux`]) around the neutral run; elsewhere the programs say so (`not_on_this_system`) and
 //! end.
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod cli;
 #[cfg(windows)]
 pub mod control;
@@ -20,7 +20,9 @@ pub mod doctor;
 pub mod folders;
 #[cfg(target_os = "linux")]
 pub mod linux;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod run;
 #[cfg(windows)]
 pub mod sr;
@@ -31,6 +33,8 @@ pub mod windows;
 /// The system this build runs on, as the neutral run and the console program use it.
 #[cfg(target_os = "linux")]
 use linux as system;
+#[cfg(target_os = "macos")]
+use macos as system;
 #[cfg(windows)]
 use windows as system;
 
@@ -39,10 +43,10 @@ use windows as system;
 /// exit code it ends with.
 #[cfg(not(windows))]
 pub fn not_on_this_system() -> i32 {
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         eprintln!("This program is Windows' installed reader: run `okur run` here.");
     } else {
-        eprintln!("Okur runs on Windows and Linux for now.");
+        eprintln!("Okur runs on Windows, Linux and experimental macOS builds.");
     }
     1
 }

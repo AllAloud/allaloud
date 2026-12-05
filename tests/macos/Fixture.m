@@ -1,0 +1,163 @@
+// Independently created synthetic AppKit validation fixture. No real user data.
+#import <AppKit/AppKit.h>
+
+@interface FixtureDelegate : NSObject <NSApplicationDelegate>
+@property(nonatomic,strong) NSWindow *window;
+@property(nonatomic,copy) NSString *effectFile;
+@property(nonatomic,copy) NSString *lineFile;
+@end
+@implementation FixtureDelegate
+- (void)recordCheckboxAction:(NSButton *)sender {
+    if (self.effectFile && sender.state == NSControlStateValueOn) {
+        [@"checkbox-on" writeToFile:self.effectFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    (void)notification;
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,640,480)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable
+        backing:NSBackingStoreBuffered defer:NO];
+    self.window.title = @"AllAloud validation fixture";
+    NSView *view = self.window.contentView;
+    NSButton *button = [NSButton buttonWithTitle:@"Open sample" target:nil action:nil];
+    button.frame = NSMakeRect(20,420,180,32); [view addSubview:button];
+    NSButton *check = [NSButton checkboxWithTitle:@"Enable sample" target:self action:@selector(recordCheckboxAction:)];
+    check.accessibilityIdentifier = @"allaloud.fixture.action-checkbox";
+    check.frame = NSMakeRect(20,380,230,32); [view addSubview:check];
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(20,335,550,30)];
+    field.stringValue = @"Fixture label"; field.accessibilityLabel = @"Sample field";
+    [view addSubview:field];
+    NSSecureTextField *secure = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(20,295,550,30)];
+    secure.accessibilityLabel = @"Synthetic password"; [view addSubview:secure];
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(20,20,600,250)];
+    scroll.hasVerticalScroller = YES; scroll.borderType = NSBezelBorder;
+    NSTextView *text = [[NSTextView alloc] initWithFrame:scroll.contentView.bounds];
+    text.string = @"Alpha beta.\nSecond line: A😀e\u0301.\nאבג שלום\n\nFinal paragraph.";
+    text.accessibilityLabel = @"Synthetic text document";
+    text.verticallyResizable = YES;
+    text.horizontallyResizable = NO;
+    text.textContainer.widthTracksTextView = YES;
+    [text.textStorage appendAttributedString:[[NSAttributedString alloc] initWithString:
+        @"\nA long synthetic paragraph for native visual wrapping. Words before the anchor provide enough content to fill a line. More synthetic words keep the paragraph wrapped in the narrow validation window. The wrap-anchor marker is in the middle of the paragraph, followed by additional words for a further visual line. Nothing here is personal."]];
+    scroll.documentView = text; [view addSubview:scroll];
+    button.nextKeyView = check; check.nextKeyView = field; field.nextKeyView = secure;
+    secure.nextKeyView = text; text.nextKeyView = button;
+    [self.window center]; [self.window makeKeyAndOrderFront:nil];
+    [self.window makeFirstResponder:button];
+    [NSApp activateIgnoringOtherApps:YES];
+    NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+    NSUInteger effectIndex = [arguments indexOfObject:@"--effect-file"];
+    if (effectIndex != NSNotFound && effectIndex + 1 < arguments.count) {
+        self.effectFile = arguments[effectIndex + 1];
+    }
+    NSUInteger lineIndex = [arguments indexOfObject:@"--line-file"];
+    if (lineIndex != NSNotFound && lineIndex + 1 < arguments.count) {
+        self.lineFile = arguments[lineIndex + 1];
+    }
+    NSUInteger readyIndex = [arguments indexOfObject:@"--ready-file"];
+    if (readyIndex != NSNotFound && readyIndex + 1 < arguments.count) {
+        NSString *pid = [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier];
+        if (![pid writeToFile:arguments[readyIndex + 1] atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
+            [NSApp terminate:nil];
+            return;
+        }
+    }
+    NSUInteger recoveryIndex = [arguments indexOfObject:@"--recovery-exit-file"];
+    if (recoveryIndex != NSNotFound && recoveryIndex + 1 < arguments.count) {
+        NSString *signal = arguments[recoveryIndex + 1];
+        // The fixture exits itself; the harness never terminates another app.
+        [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+            if ([[NSFileManager defaultManager] fileExistsAtPath:signal]) {
+                [timer invalidate];
+                [NSApp terminate:nil];
+            }
+        }];
+    }
+    if ([arguments containsObject:@"--recovery-fixture"]) {
+        [NSTimer scheduledTimerWithTimeInterval:20.0 repeats:NO block:^(NSTimer *timer) {
+            (void)timer;
+            [NSApp terminate:nil];
+        }];
+    }
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--scenario"]) {
+        // Only change this synthetic app's own controls; never steal focus back.
+        __block NSUInteger step = 0;
+        // Allow the initial LaunchServices activation to settle, but do not
+        // reactivate after the user leaves the scenario.
+        [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *timer) {
+            if (!NSApp.isActive || !self.window.isKeyWindow) {
+                if (step > 0) [timer invalidate];
+                return;
+            }
+            switch (step++) {
+                case 0: [self.window makeFirstResponder:button]; break;
+                case 1: check.state = NSControlStateValueOff; [self.window makeFirstResponder:check]; break;
+                case 2: check.state = NSControlStateValueOn; break;
+                case 3: [self.window makeFirstResponder:secure]; break;
+                case 4: [self.window makeFirstResponder:text]; [text setSelectedRange:NSMakeRange(0,0)]; break;
+                case 5: [text setSelectedRange:NSMakeRange(6,0)]; break;
+                case 6: [text setSelectedRange:NSMakeRange(6,4)]; break;
+                case 7: [text setSelectedRange:[text.string rangeOfString:@"\U0001F600"]]; break;
+                case 8: [text setSelectedRange:[text.string rangeOfString:@"\u05d0\u05d1\u05d2"]]; break;
+                case 9: {
+                    NSUInteger anchor = [text.string rangeOfString:@"wrap-anchor"].location;
+                    if (anchor == NSNotFound) break;
+                    NSUInteger caret = anchor + 2;
+                    [text setSelectedRange:NSMakeRange(caret, 0)];
+                    [text scrollRangeToVisible:NSMakeRange(caret, 0)];
+                    NSLayoutManager *layout = text.layoutManager;
+                    [layout ensureLayoutForTextContainer:text.textContainer];
+                    NSUInteger glyph = [layout glyphIndexForCharacterAtIndex:caret];
+                    NSRange glyphRange;
+                    (void)[layout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:&glyphRange];
+                    NSRange line = [layout characterRangeForGlyphRange:glyphRange actualGlyphRange:NULL];
+                    NSRange logical = [text.string lineRangeForRange:NSMakeRange(caret, 0)];
+                    if (self.lineFile && line.length < logical.length) {
+                        NSString *record = [NSString stringWithFormat:
+                          @"{\"event\":\"wrapped_line\",\"caret_utf16\":%lu,\"start_utf16\":%lu,\"length_utf16\":%lu}",
+                          (unsigned long)caret, (unsigned long)line.location, (unsigned long)line.length];
+                        NSString *logicalRecord = [NSString stringWithFormat:
+                          @"{\"event\":\"wrapped_line\",\"caret_utf16\":%lu,\"start_utf16\":%lu,\"length_utf16\":%lu}",
+                          (unsigned long)caret, (unsigned long)logical.location, (unsigned long)logical.length];
+                        NSString *oracle = [NSString stringWithFormat:@"%@\n%@\n", record, logicalRecord];
+                        [oracle writeToFile:self.lineFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+                    }
+                    break;
+                }
+                case 10: {
+                    NSString *padding = [@"" stringByPaddingToLength:24000 withString:@"Synthetic filler line.\n" startingAtIndex:0];
+                    text.string = [padding stringByAppendingString:@"\nAllAloud bounded large document line.\n"];
+                    NSRange marker = [text.string rangeOfString:@"AllAloud bounded large document line."];
+                    if (marker.location != NSNotFound) {
+                        NSRange caret = NSMakeRange(marker.location + 3, 0);
+                        [text setSelectedRange:caret];
+                        [text scrollRangeToVisible:caret];
+                    }
+                    break;
+                }
+                case 11: check.state = NSControlStateValueOff; [self.window makeFirstResponder:check]; break;
+                default: [timer invalidate]; break;
+            }
+        }];
+        // Autonomous cleanup even if the harness is interrupted or no desktop is active.
+        [NSTimer scheduledTimerWithTimeInterval:32.0 repeats:NO block:^(NSTimer *timer) {
+            (void)timer;
+            [NSApp terminate:nil];
+        }];
+    }
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
+    (void)sender; return YES;
+}
+@end
+
+int main(void) {
+    @autoreleasepool {
+        NSApplication *app = NSApplication.sharedApplication;
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        __attribute__((objc_precise_lifetime)) FixtureDelegate *delegate = [[FixtureDelegate alloc] init];
+        app.delegate = delegate;
+        [app run];
+    }
+    return 0;
+}

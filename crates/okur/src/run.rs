@@ -168,7 +168,8 @@ pub async fn run(config: RunConfig) {
     // The first start for this user, before Okur has a settings folder of theirs, opens the
     // Startup Wizard, as JAWS's runs once it is installed; the folder is made then, so the
     // wizard opens once. A folder given with --settings-folder (the lab's runs) never opens it.
-    let first_start = settings_folder.is_none()
+    let first_start = !cfg!(target_os = "macos")
+        && settings_folder.is_none()
         && crate::folders::settings().is_some_and(|folder| !folder.exists());
     // The saved settings, then this run's options over them, for this run only.
     let settings_folder = match settings_folder {

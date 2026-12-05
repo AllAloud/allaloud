@@ -1,0 +1,514 @@
+//! Native opt-in fixture-only AX probe. No global event recording, no key injection.
+#[cfg(target_os = "macos")]
+fn main() {
+    std::process::exit(okur_macos::on_main_run_loop(run));
+}
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("macos-lab: native AX probe requires macOS");
+    std::process::exit(77);
+}
+
+#[cfg(target_os = "macos")]
+fn run() -> i32 {
+    use std::time::{Duration, Instant};
+    use xa11y_macos::{ReaderSession, ReaderTextError};
+    let mut args = std::env::args().skip(1);
+    let command = args.next();
+    if command.as_deref() == Some("--fixture-recovery") {
+        let pid = args.next().and_then(|value| value.parse::<i32>().ok());
+        let directory = args.next().map(std::path::PathBuf::from);
+        return match (pid, directory, args.next()) {
+            (Some(pid), Some(directory), None) if pid > 0 => fixture_recovery(pid, &directory),
+            _ => 2,
+        };
+    }
+    if command.as_deref() == Some("--tap-smoke") {
+        return if args.next().is_none() {
+            okur_macos::lab_tap_smoke()
+        } else {
+            2
+        };
+    }
+    if command.as_deref() == Some("--speech-controls") {
+        return if args.next().is_none() {
+            okur_macos::speech::lab_speech_controls()
+        } else {
+            2
+        };
+    }
+    if command.as_deref() == Some("--speech-smoke") {
+        return if args.next().is_none() {
+            speech_smoke()
+        } else {
+            2
+        };
+    }
+    if command.as_deref() == Some("--preflight") && args.next().is_none() {
+        let granted = xa11y_macos::reader_accessibility_trusted();
+        println!("{{\"event\":\"preflight\",\"accessibility\":{}}}", granted);
+        return if granted { 0 } else { 77 };
+    }
+    if command.as_deref() != Some("--fixture-pid") {
+        eprintln!("Usage: macos-lab --preflight | --tap-smoke | --speech-smoke | --speech-controls | --fixture-recovery PID DIR | --fixture-pid PID [--require-scenario] (synthetic fixture only)");
+        return 2;
+    }
+    let Some(pid) = args
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .filter(|n| *n > 0)
+    else {
+        return 2;
+    };
+    let require_scenario = match args.next().as_deref() {
+        None => false,
+        Some("--require-scenario") => true,
+        _ => return 2,
+    };
+    if args.next().is_some() || !okur_macos::lab_fixture_allowed(pid) {
+        eprintln!("Refusing probe: target is not the running AllAloud synthetic fixture");
+        return 2;
+    }
+    if !xa11y_macos::reader_accessibility_trusted() {
+        println!(r#"{{"status":"permission-blocked","permission":"accessibility"}}"#);
+        return 77;
+    }
+    let Ok(mut session) = ReaderSession::new() else {
+        println!(r#"{{"status":"initialization-failed"}}"#);
+        return 1;
+    };
+    let mut evidence = okur_macos::lab::FixtureEvidence::default();
+    let mut samples = Vec::new();
+    let mut last = None;
+    let mut focus_changes = 0;
+    let mut stale_leases_rejected = 0;
+    let mut current_leases_observed = 0;
+    let mut window_passed = false;
+    let mut action_attempted = false;
+    let mut action_receipt = false;
+    let mut action_observed = false;
+    let mut native_line_samples = 0usize;
+    let mut collapsed_samples = 0usize;
+    let mut wrap_samples = 0usize;
+    let mut text_samples = Vec::new();
+    let mut text_failures = 0usize;
+    let mut large_rejected = false;
+    let mut large_fragment: Option<Result<bool, ReaderTextError>> = None;
+    let mut native_snapshot_samples = Vec::new();
+    let mut foreground_matches = 0;
+    let mut foreground_unavailable = 0;
+    let mut system_unavailable = 0;
+    let mut workspace_matches = 0;
+    let mut direct_focus_available = false;
+    let mut direct_window_available = false;
+    let mut snapshot_failures = 0;
+    let mut iterations = 0u32;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(if require_scenario { 27 } else { 15 }) {
+        if !okur_macos::lab_fixture_allowed(pid) {
+            break;
+        }
+        let began = Instant::now();
+        // Never query another application's attributes, even if it becomes active.
+        system_unavailable += usize::from(session.system_focused_pid().is_none());
+        let focused_pid = session.focused_pid();
+        foreground_unavailable += usize::from(focused_pid.is_none());
+        workspace_matches += usize::from(okur_macos::lab_fixture_frontmost(pid));
+        if iterations.is_multiple_of(8) {
+            let (window, focus) = session.application_focus_available(pid);
+            direct_window_available |= window;
+            direct_focus_available |= focus;
+        }
+        iterations = iterations.saturating_add(1);
+        if focused_pid == Some(pid) {
+            foreground_matches += 1;
+            let snapshot_started = Instant::now();
+            if let Some(sample) = session.snapshot_for_pid(pid) {
+                native_snapshot_samples.push(snapshot_started.elapsed().as_micros());
+                if sample.application_pid != pid {
+                    continue;
+                }
+                let elapsed_us = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+                samples.push(elapsed_us);
+                let generation = sample.focus_generation;
+                evidence.observe_focus(
+                    sample.element.role,
+                    sample.element.states.checked,
+                    sample.password,
+                    sample.element.name.is_some()
+                        || sample.element.value.is_some()
+                        || sample.element.description.is_some(),
+                );
+                if last != Some(generation) {
+                    focus_changes += 1;
+                    if focus_changes == 1 {
+                        println!(
+                            "{{\"event\":\"first_focus_observed\",\"elapsed_ms\":{}}}",
+                            start.elapsed().as_millis()
+                        );
+                    }
+                    if require_scenario {
+                        if let Some(previous) = last {
+                            if !session.focus_is_current(previous, sample.window_generation) {
+                                stale_leases_rejected += 1;
+                            }
+                        }
+                        if session.focus_is_current(generation, sample.window_generation) {
+                            current_leases_observed += 1;
+                        }
+                    }
+                    last = Some(generation);
+                    // Emit only structural metadata, never labels, titles, values or text.
+                    println!("{{\"event\":\"focus\",\"generation\":{},\"role\":\"{:?}\",\"secure\":{},\"ax_us\":{}}}",
+                        generation, sample.element.role, sample.password, elapsed_us);
+                }
+                if require_scenario
+                    && !window_passed
+                    && sample.element.role == xa11y_core::Role::Button
+                {
+                    if let Some(elements) = session.read_window(sample.window_generation) {
+                        let controls = okur_macos::window::controls(&elements);
+                        use okur_core::window_walk::ControlKind;
+                        window_passed = controls.iter().any(|c| c.kind == ControlKind::Button)
+                            && controls.iter().any(|c| c.kind == ControlKind::CheckBox)
+                            && controls.iter().any(|c| c.kind == ControlKind::Edit)
+                            && controls.iter().all(|c| {
+                                c.value.is_none()
+                                    && (c.kind != ControlKind::Edit || c.name.is_empty())
+                            });
+                        println!(
+                            "{{\"event\":\"window_walk\",\"passed\":{window_passed},\"nodes\":{}}}",
+                            elements.len()
+                        );
+                    }
+                }
+                if require_scenario
+                    && evidence.passed()
+                    && window_passed
+                    && sample.element.role == xa11y_core::Role::CheckBox
+                    && okur_macos::lab_text_allowed(pid)
+                {
+                    if !action_attempted
+                        && sample.element.states.checked == Some(xa11y_core::Toggled::Off)
+                    {
+                        action_attempted = true;
+                        let receipt = session.press_fixture_checkbox(pid, generation);
+                        action_receipt = receipt == Some(0);
+                        println!("{{\"event\":\"fixture_action_receipt\",\"dispatched\":{},\"accepted\":{action_receipt}}}", receipt.is_some());
+                    } else if action_receipt
+                        && sample.element.states.checked == Some(xa11y_core::Toggled::On)
+                    {
+                        action_observed = true;
+                    }
+                }
+                if !sample.password && okur_macos::lab_text_allowed(pid) {
+                    let text_started = Instant::now();
+                    let acquired =
+                        session.read_text_checked(generation, okur_macos::text::MAX_TEXT_UNITS);
+                    if let Ok(raw) = acquired {
+                        text_samples.push(text_started.elapsed().as_micros());
+                        if require_scenario
+                            && raw.length == 0
+                            && raw
+                                .text
+                                .find("wrap-anchor")
+                                .and_then(|byte| raw.text.get(..byte))
+                                .is_some_and(|prefix| {
+                                    prefix.encode_utf16().count().saturating_add(2) == raw.start
+                                })
+                        {
+                            wrap_samples += 1;
+                            if let Some((start, length)) = raw.line {
+                                println!("{{\"event\":\"wrapped_line\",\"caret_utf16\":{},\"start_utf16\":{start},\"length_utf16\":{length}}}", raw.start);
+                            }
+                        }
+                        if let Some(context) = okur_macos::text::context_with_line(
+                            raw.text, raw.start, raw.length, raw.line,
+                        ) {
+                            if context.selection.is_none() {
+                                collapsed_samples += 1;
+                                native_line_samples += usize::from(context.line.is_some());
+                            }
+                            evidence.observe_caret(context.caret, context.selection);
+                            evidence.observe_selected_text(&context.text, context.selection);
+                            println!("{{\"event\":\"caret\",\"generation\":{},\"scalar_offset\":{},\"selection\":{}}}", generation, context.caret, context.selection.is_some());
+                        }
+                    } else if let Err(error) = acquired {
+                        if sample.element.role == xa11y_core::Role::TextArea {
+                            text_failures += 1;
+                            println!("{{\"event\":\"text_status\",\"status\":\"{error:?}\"}}");
+                            if require_scenario && error == ReaderTextError::Oversize {
+                                large_rejected = true;
+                                if !matches!(large_fragment, Some(Ok(true))) {
+                                    large_fragment =
+                                        Some(session.probe_fixture_large_line(pid, generation));
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                snapshot_failures += 1;
+            }
+        }
+        if require_scenario && evidence.passed() && window_passed && action_observed {
+            break;
+        }
+        session.wait(Duration::from_millis(120));
+    }
+    println!("{{\"event\":\"scope_diagnostics\",\"iterations\":{iterations},\"foreground_matches\":{foreground_matches},\"foreground_unavailable\":{foreground_unavailable},\"system_unavailable\":{system_unavailable},\"workspace_matches\":{workspace_matches},\"direct_window_available\":{direct_window_available},\"direct_focus_available\":{direct_focus_available},\"snapshot_failures\":{snapshot_failures}}}");
+    println!("{{\"event\":\"native_visual_line\",\"collapsed_samples\":{collapsed_samples},\"provider_line_samples\":{native_line_samples}}}");
+    println!("{{\"event\":\"wrapped_line_samples\",\"samples\":{wrap_samples}}}");
+    fn timing(name: &str, samples: &mut [u128], failures: usize) {
+        samples.sort_unstable();
+        let n = samples.len();
+        let pct = |p: usize| {
+            samples
+                .get(n.saturating_mul(p).div_ceil(100).saturating_sub(1))
+                .copied()
+                .unwrap_or_default()
+        };
+        println!("{{\"event\":\"latency\",\"stage\":\"{name}\",\"samples\":{n},\"failures\":{failures},\"p50_us\":{},\"p95_us\":{},\"p99_us\":{},\"max_us\":{}}}", pct(50), pct(95), pct(99), samples.last().copied().unwrap_or_default());
+    }
+    timing(
+        "native_snapshot",
+        &mut native_snapshot_samples,
+        snapshot_failures,
+    );
+    timing("native_text_acquisition", &mut text_samples, text_failures);
+    samples.sort_unstable();
+    let maximum = samples.last().copied().unwrap_or_default();
+    let n = samples.len();
+    let percentile = |p: usize| {
+        samples
+            .get(n.saturating_mul(p).div_ceil(100).saturating_sub(1))
+            .copied()
+            .unwrap_or_default()
+    };
+    // This measures AX snapshot work, not input-to-audible speech latency.
+    println!("{{\"event\":\"summary\",\"samples\":{n},\"focus_changes\":{focus_changes},\"ax_p50_us\":{},\"ax_p95_us\":{},\"ax_p99_us\":{},\"ax_max_us\":{maximum}}}", percentile(50),percentile(95),percentile(99));
+    if require_scenario {
+        println!("{{\"event\":\"acceptance\",\"passed\":{},\"button\":{},\"checkbox_off\":{},\"checkbox_on\":{},\"secure\":{},\"caret_start\":{},\"caret_word\":{},\"selected_word\":{},\"privacy_violation\":{}}}", evidence.passed(), evidence.button, evidence.checkbox_off, evidence.checkbox_on, evidence.secure, evidence.caret_start, evidence.caret_word, evidence.selected_word, evidence.privacy_violation);
+        println!(
+            "{{\"event\":\"unicode_selection\",\"emoji\":{},\"rtl\":{}}}",
+            evidence.selected_emoji, evidence.selected_rtl
+        );
+        println!("{{\"event\":\"fixture_action_observed\",\"passed\":{action_observed}}}");
+        let leases_passed = focus_changes > 1
+            && stale_leases_rejected == focus_changes - 1
+            && current_leases_observed > 0;
+        println!("{{\"event\":\"focus_leases\",\"passed\":{leases_passed},\"retired_rejected\":{stale_leases_rejected},\"current_observed\":{current_leases_observed}}}");
+        let (fragment_status, fragment_ok) = match large_fragment {
+            Some(Ok(true)) => ("PASS", true),
+            Some(Err(ReaderTextError::Unsupported | ReaderTextError::Missing)) => {
+                ("UNSUPPORTED", true)
+            }
+            _ => ("FAIL", false),
+        };
+        println!("{{\"event\":\"large_document\",\"full_context_rejected\":{large_rejected},\"bounded_fragment_status\":\"{fragment_status}\"}}");
+        return if evidence.passed()
+            && window_passed
+            && action_observed
+            && large_rejected
+            && fragment_ok
+            && leases_passed
+        {
+            0
+        } else {
+            1
+        };
+    }
+    if n == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Explicit local test with synthetic utterances. Delegate starts are not acoustic timestamps.
+#[cfg(target_os = "macos")]
+fn speech_smoke() -> i32 {
+    use okur_core::settings::Synthesizer;
+    use okur_runtime::SynthesizerFactory;
+    use std::time::{Duration, Instant};
+    let factory = okur_macos::speech::MacSynthesizers::default();
+    let Ok(mut engine) = factory.make(Synthesizer::Auto) else {
+        eprintln!("Native speech initialization failed");
+        return 1;
+    };
+    let began = Instant::now();
+    let run = (|| -> Result<bool, okur_runtime::TtsError> {
+        let voices = engine.get_voices();
+        let selected = voices.iter().find(|voice| {
+            voice
+                .language
+                .as_deref()
+                .is_some_and(|lang| lang.starts_with("en"))
+        });
+        println!(
+            "{{\"event\":\"voice_catalog\",\"count\":{},\"english_voice_available\":{}}}",
+            voices.len(),
+            selected.is_some()
+        );
+        if let Some(voice) = selected {
+            engine.set_voice(&voice.id)?;
+            println!(
+                "{{\"event\":\"explicit_voice_selected\",\"id\":{:?}}}",
+                voice.id
+            );
+        } else {
+            println!("{{\"event\":\"explicit_voice_selected\",\"status\":\"BLOCKED\"}}");
+        }
+        if engine
+            .set_voice("org.allaloud.invalid.synthetic.voice")
+            .is_ok()
+        {
+            return Ok(false);
+        }
+        engine.speak_marked("AllAloud speech test, first line.", 1, 0, true)?;
+        engine.speak_marked("Second line.", 2, 0, false)?;
+        engine.speak_marked("Third line.", 3, 4, false)?;
+        let mut marks = Vec::new();
+        while began.elapsed() < Duration::from_secs(15) {
+            if let Some(mark) = engine.reached() {
+                println!(
+                    "{{\"event\":\"speech_started\",\"mark\":{},\"elapsed_ms\":{}}}",
+                    mark,
+                    began.elapsed().as_millis()
+                );
+                marks.push(mark);
+            }
+            if marks.last() == Some(&3) && !engine.is_speaking() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if marks != [1, 2, 3] || engine.is_speaking() {
+            return Ok(false);
+        }
+        engine.speak_marked(
+            "This test utterance should be interrupted before all of its words have been spoken.",
+            4,
+            0,
+            true,
+        )?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if engine.reached() == Some(4) {
+                engine.stop()?;
+                let stop = Instant::now();
+                engine.wait_until_done(2000)?;
+                println!(
+                    "{{\"event\":\"speech_stopped\",\"elapsed_ms\":{}}}",
+                    stop.elapsed().as_millis()
+                );
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(false)
+    })();
+    let _ = engine.stop();
+    let passed = matches!(run, Ok(true));
+    println!("{{\"event\":\"speech_acceptance\",\"passed\":{passed},\"audible_verified\":false}}");
+    if passed {
+        0
+    } else {
+        1
+    }
+}
+
+// Explicit synthetic provider lifecycle probe. The harness creates the private
+// handshake directory and launches both instances. No user application actions.
+#[cfg(target_os = "macos")]
+fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
+    use std::time::{Duration, Instant};
+    use xa11y_macos::ReaderSession;
+
+    if !directory.is_dir() || !okur_macos::lab_fixture_allowed(first_pid) {
+        return 2;
+    }
+    if !xa11y_macos::reader_accessibility_trusted() {
+        println!(r#"{{"status":"permission-blocked","permission":"accessibility"}}"#);
+        return 77;
+    }
+    let Ok(mut session) = ReaderSession::new() else {
+        return 1;
+    };
+    let start = Instant::now();
+    let first = loop {
+        if start.elapsed() >= Duration::from_secs(8) {
+            return 1;
+        }
+        if okur_macos::lab_fixture_allowed(first_pid) {
+            if let Some(sample) = session.snapshot_for_pid(first_pid) {
+                if sample.element.role == xa11y_core::Role::Button
+                    && session.focus_is_current(sample.focus_generation, sample.window_generation)
+                    && session.read_window(sample.window_generation).is_some()
+                {
+                    break sample;
+                }
+            }
+        }
+        session.wait(Duration::from_millis(80));
+    };
+    println!(r#"{{"event":"recovery_first_lease","passed":true}}"#);
+    if std::fs::write(directory.join("exit-first"), b"observed").is_err() {
+        return 1;
+    }
+    let lost_start = Instant::now();
+    while okur_macos::lab_fixture_allowed(first_pid) {
+        if lost_start.elapsed() >= Duration::from_secs(8) {
+            return 1;
+        }
+        session.wait(Duration::from_millis(80));
+    }
+    // Scoped read explicitly refuses a missing or unrelated PID.
+    let retired = session.snapshot_for_pid(first_pid).is_none()
+        && !session.focus_is_current(first.focus_generation, first.window_generation)
+        && session.read_window(first.window_generation).is_none();
+    println!(
+        "{{\"event\":\"recovery_old_lease_retired\",\"passed\":{retired},\"elapsed_ms\":{}}}",
+        lost_start.elapsed().as_millis()
+    );
+    if !retired || std::fs::write(directory.join("first-lost"), b"observed").is_err() {
+        return 1;
+    }
+    let recover_start = Instant::now();
+    let recovered = loop {
+        if recover_start.elapsed() >= Duration::from_secs(12) {
+            break false;
+        }
+        if let Ok(value) = std::fs::read_to_string(directory.join("second-ready")) {
+            if let Ok(pid) = value.trim().parse::<i32>() {
+                if pid > 0 && pid != first_pid && okur_macos::lab_fixture_allowed(pid) {
+                    if let Some(sample) = session.snapshot_for_pid(pid) {
+                        if sample.element.role == xa11y_core::Role::Button
+                            && sample.focus_generation > first.focus_generation
+                            && sample.window_generation > first.window_generation
+                            && session
+                                .focus_is_current(sample.focus_generation, sample.window_generation)
+                            && !session
+                                .focus_is_current(first.focus_generation, first.window_generation)
+                            && session.read_window(first.window_generation).is_none()
+                            && session.read_window(sample.window_generation).is_some()
+                        {
+                            break true;
+                        }
+                    }
+                }
+            }
+        }
+        session.wait(Duration::from_millis(80));
+    };
+    println!(
+        "{{\"event\":\"recovery_new_lease\",\"passed\":{recovered},\"elapsed_ms\":{}}}",
+        recover_start.elapsed().as_millis()
+    );
+    println!(r#"{{"event":"provider_restart","passed":{recovered}}}"#);
+    if recovered {
+        0
+    } else {
+        1
+    }
+}

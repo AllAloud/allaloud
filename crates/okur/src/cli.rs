@@ -130,6 +130,9 @@ enum Commands {
         #[arg(long)]
         pid: Option<u32>,
     },
+    #[cfg(target_os = "macos")]
+    /// Check native permissions without installing a hook or requesting privileges.
+    Doctor,
     #[cfg(windows)]
     /// Ask the Okur running on this desktop to quit, without its question
     Quit,
@@ -274,6 +277,8 @@ pub async fn main() -> i32 {
         Some(Commands::Doctor { pid }) => {
             print!("{}", crate::doctor::render(&crate::doctor::gather(pid)));
         }
+        #[cfg(target_os = "macos")]
+        Some(Commands::Doctor) => return if crate::macos::doctor() { 0 } else { 1 },
         #[cfg(windows)]
         Some(Commands::Quit) => match crate::control::quit_this_desktop() {
             Ok(said) => println!("{said}"),
