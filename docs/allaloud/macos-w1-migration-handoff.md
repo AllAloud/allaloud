@@ -67,3 +67,44 @@ the new exact revision. Native typed AX ingress and independently
 verified process/window/object identities remain open. The existing
 event source still uses the compatibility event route, not a qualified
 typed capture route. No active interception enabled.
+
+## Checkpoint 3 — exact native evidence and structural scope translation
+
+Hosted native ARM64 run 47584219029 succeeded at
+4ead300458d3b846a32bfdc275965ca949f62164. Diagnostic artifact
+15960165156 was downloaded and inspected on aiserver: all 11 synthetic
+capability rows PASS; physical keyboard, acoustics, application
+compatibility and VoiceOver NOT RUN. Guarded capture denial, first lease,
+old lease retirement, independent process exit and replacement lease
+all passed. Reported old lease retirement 119 ms, new acquisition 217 ms
+within the synthetic scenario. macOS 15.8.2 (24H232), Xcode 16.4,
+Rust 1.99.0, ARM64. Development package artifact 15959758349.
+These are not full reader or physical recovery latency measurements.
+Hosted OpenSpec 47584221196 passed. Workspace CI 47584218989 passed
+all executed jobs except Windows source gate: inherited Mac pilot tests
+contained seven unwrap/expect and thirteen panic macro calls. No Windows
+native behavior failure was reached in this gate.
+
+8771c7776e19775ed7b463ac368d7796f9937c2b removes those forbidden
+test calls while retaining failure assertions, including independent
+unexpected dispatch checks. Local Mac source scan found zero violations.
+
+62313a3810c2677f6fc4fc355c5195b6dacb6de2 adds native process lifetime
+evidence (NSRunningApplication launchDate through a narrow exception-safe
+shim), rejects changed observed lifetimes and exposes a revalidated
+structural anchor only with positive lifetime and window-owner evidence.
+The owner-local FocusScope translates these observations into opaque
+C0 process, window and focus identities, rejects missing/regressing
+anchors and permanently retires its provider on invalid evidence.
+Three portable unit tests cover these invariants; native recovery fixture
+now requires shared scope evidence across denial and distinct-PID
+restart. No raw native launch timestamps exported. Same-PID reuse is
+not physically qualified. No synthetic object or revision identity is
+invented. New tests must pass hosted CI before qualification.
+
+This is structural scope translation, not C1 EventSink authority,
+NativeOwner registration, or typed live event delivery. The fixture
+does not publish to C1, and the runtime still uses compatibility events.
+Actual output revocation, live foreground resynchronization, independent
+sensitivity/editability facts and owner request servicing remain open.
+No active keyboard interception or new shared interface changes.
