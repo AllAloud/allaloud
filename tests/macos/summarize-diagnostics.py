@@ -90,7 +90,7 @@ def recovery_status(rows):
         return status
     return "PASS" if all(event_status(rows, event) == "PASS" for event in (
         "guarded_capture_denial", "recovery_first_lease", "recovery_old_lease_retired",
-        "recovery_process_exit", "recovery_new_lease"
+        "recovery_process_exit", "recovery_new_lease", "shared_focus_scope"
     )) else "FAIL"
 
 

@@ -22,7 +22,8 @@ use xa11y_core::{
 #[path = "reader.rs"]
 mod reader;
 pub use reader::{
-    reader_accessibility_trusted, ReaderFocus, ReaderSession, ReaderText, ReaderTextError,
+    reader_accessibility_trusted, ReaderAnchor, ReaderFocus, ReaderSession, ReaderText,
+    ReaderTextError,
 };
 
 // ── FFI Declarations ──────────────────────────────────────────────────────────

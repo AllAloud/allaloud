@@ -422,6 +422,8 @@ fn speech_smoke() -> i32 {
 // handshake directory and launches both instances. No user application actions.
 #[cfg(target_os = "macos")]
 fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
+    use okur_core::semantic_contract::{ErrorCode, ProviderInstanceId, ScopeMatch, SessionId};
+    use okur_macos::focus_scope::FocusScope;
     use std::time::{Duration, Instant};
     use xa11y_macos::ReaderSession;
 
@@ -452,6 +454,21 @@ fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
         }
         session.wait(Duration::from_millis(80));
     };
+    // Validate actual native lifetime and window/focus evidence, then issue
+    // opaque shared focus scopes. This fixture is not a live C1 event sink.
+    let Some(original_anchor) =
+        session.verified_anchor(first.focus_generation, first.window_generation)
+    else {
+        return 1;
+    };
+    let mut provider = ProviderInstanceId::FIRST;
+    let mut scope_tracker = FocusScope::new(SessionId::FIRST, provider);
+    let Ok(original_scope) = scope_tracker.observe(original_anchor.into()) else {
+        return 1;
+    };
+    if scope_tracker.observe(original_anchor.into()) != Ok(original_scope) {
+        return 1;
+    }
     // Inject only a content-policy denial, not an actual TCC change.
     // This runs on the existing fixture owner, with no synthetic input.
     let denied = session
@@ -460,7 +477,15 @@ fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
         && !session.focus_is_current(first.focus_generation, first.window_generation)
         && session.read_window(first.window_generation).is_none();
     println!(r#"{{"event":"guarded_capture_denial","passed":{denied}}}"#);
-    if !denied {
+    if !denied
+        || session
+            .verified_anchor(first.focus_generation, first.window_generation)
+            .is_some()
+    {
+        return 1;
+    }
+    scope_tracker.retire();
+    if scope_tracker.observe(original_anchor.into()) != Err(ErrorCode::ProviderLost) {
         return 1;
     }
     // Independently reacquire the same native fixture; the original lease
@@ -480,6 +505,26 @@ fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
         }
         session.wait(Duration::from_millis(80));
     };
+    let Some(fresh_anchor) =
+        session.verified_anchor(first.focus_generation, first.window_generation)
+    else {
+        return 1;
+    };
+    let Some(next_provider) = provider.checked_next() else {
+        return 1;
+    };
+    provider = next_provider;
+    scope_tracker = FocusScope::new(SessionId::FIRST, provider);
+    let Ok(fresh_scope) = scope_tracker.observe(fresh_anchor.into()) else {
+        return 1;
+    };
+    if fresh_anchor.process_generation <= original_anchor.process_generation
+        || original_scope
+            .scope
+            .matches(fresh_scope.scope, ScopeMatch::Provider)
+    {
+        return 1;
+    }
     println!(r#"{{"event":"recovery_first_lease","passed":true}}"#);
     if std::fs::write(directory.join("exit-first"), b"observed").is_err() {
         return 1;
@@ -502,6 +547,14 @@ fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
     if !retired || std::fs::write(directory.join("first-lost"), b"observed").is_err() {
         return 1;
     }
+    scope_tracker.retire();
+    if scope_tracker.observe(fresh_anchor.into()) != Err(ErrorCode::ProviderLost) {
+        return 1;
+    }
+    let Some(next_provider) = provider.checked_next() else {
+        return 1;
+    };
+    let mut replacement = FocusScope::new(SessionId::FIRST, next_provider);
     let recover_start = Instant::now();
     let recovered = loop {
         if recover_start.elapsed() >= Duration::from_secs(12) {
@@ -521,7 +574,23 @@ fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
                             && session.read_window(first.window_generation).is_none()
                             && session.read_window(sample.window_generation).is_some()
                         {
-                            break true;
+                            if let Some(anchor) = session
+                                .verified_anchor(sample.focus_generation, sample.window_generation)
+                            {
+                                let scoped =
+                                    replacement.observe(anchor.into()).is_ok_and(|scope| {
+                                        anchor.process_generation > fresh_anchor.process_generation
+                                            && !fresh_scope
+                                                .scope
+                                                .matches(scope.scope, ScopeMatch::Provider)
+                                            && !original_scope
+                                                .scope
+                                                .matches(scope.scope, ScopeMatch::Focus)
+                                    });
+                                if scoped {
+                                    break true;
+                                }
+                            }
                         }
                     }
                 }
@@ -533,6 +602,7 @@ fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
         "{{\"event\":\"recovery_new_lease\",\"passed\":{recovered},\"elapsed_ms\":{}}}",
         recover_start.elapsed().as_millis()
     );
+    println!(r#"{{"event":"shared_focus_scope","passed":{recovered}}}"#);
     println!(r#"{{"event":"provider_restart","passed":{recovered}}}"#);
     if recovered {
         0

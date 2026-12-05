@@ -4,6 +4,7 @@ pub mod actions;
 mod commands;
 #[cfg(target_os = "macos")]
 pub mod events;
+pub mod focus_scope;
 #[cfg(target_os = "macos")]
 pub mod keyboard;
 pub mod lab;

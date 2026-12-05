@@ -8,6 +8,9 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#include <math.h>
+#include <stdint.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -28,6 +31,25 @@ int safe_ax_copy_attribute_value(
         *value = NULL;
         return -9999;
     }
+}
+
+// LaunchServices identity evidence supplements the PID. NSDate is obtained
+// through the native exception boundary without expanding Rust framework
+// features; the opaque bit pattern is never used as a shared identity.
+bool safe_reader_launch_identity(int pid, uint64_t *identity) {
+    if (pid <= 0 || !identity) return false;
+    @try {
+        @autoreleasepool {
+            NSRunningApplication *app =
+                [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            NSDate *date = app.launchDate;
+            if (!app || !date || app.terminated || app.processIdentifier != pid) return false;
+            double seconds = date.timeIntervalSinceReferenceDate;
+            if (!isfinite(seconds) || seconds <= 0.0) return false;
+            memcpy(identity, &seconds, sizeof(seconds));
+            return !app.terminated;
+        }
+    } @catch (NSException *e) { (void)e; return false; }
 }
 
 // Narrow reader helpers: all native values are checked before AX/CF casts.

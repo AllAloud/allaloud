@@ -4,6 +4,7 @@ use super::*;
 use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
 
 extern "C" {
+    fn safe_reader_launch_identity(pid: i32, identity: *mut u64) -> bool;
     fn safe_reader_is_element(value: CFTypeRef) -> bool;
     fn safe_reader_string_length(value: CFTypeRef) -> isize;
     fn safe_ax_copy_parameterized_attribute_value(
@@ -37,6 +38,8 @@ pub struct ReaderSession {
     observed_pid: i32,
     observer_retry_after: Option<Instant>,
     previous_pid: i32,
+    previous_birth: Option<u64>,
+    process_generation: u64,
     observer: Option<AXElement>,
     observer_source: Option<AXElement>,
     observed_focus: Option<AXElement>,
@@ -52,6 +55,21 @@ pub struct ReaderSession {
 fn object_attr(element: &AXElement, attribute: &str) -> Option<AXElement> {
     let value = AXElement::from_owned(ax_attr(element.as_ptr(), attribute)?);
     unsafe { safe_reader_is_element(value.as_ptr()) }.then_some(value)
+}
+
+fn launch_identity(pid: i32) -> Option<u64> {
+    let mut identity = 0;
+    (unsafe { safe_reader_launch_identity(pid, &mut identity) } && identity != 0)
+        .then_some(identity)
+}
+
+/// Independently revalidated native structural lease. These numbers are
+/// owner-local observations, not C0 IDs or permission to execute commands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReaderAnchor {
+    pub process_generation: u64,
+    pub window_generation: u64,
+    pub focus_generation: u64,
 }
 
 fn same(a: Option<&AXElement>, b: Option<&AXElement>) -> bool {
@@ -99,6 +117,8 @@ impl ReaderSession {
             observed_pid: 0,
             observer_retry_after: None,
             previous_pid: 0,
+            previous_birth: None,
+            process_generation: 0,
             observer: None,
             observer_source: None,
             observed_focus: None,
@@ -286,7 +306,7 @@ impl ReaderSession {
         let Some((pid, app)) = self.focused_application() else {
             return false;
         };
-        if pid != self.previous_pid {
+        if pid != self.previous_pid || launch_identity(pid) != self.previous_birth {
             return false;
         }
         let focus = object_attr(&app, "AXFocusedUIElement");
@@ -294,7 +314,32 @@ impl ReaderSession {
         same(self.previous_focus.as_ref(), focus.as_ref())
             && same(self.previous_window.as_ref(), window.as_ref())
             && self.focused_pid() == Some(pid)
+            && launch_identity(pid) == self.previous_birth
             && reader_accessibility_trusted()
+    }
+
+    /// Stronger structural anchor for shared focus-scope translation. Missing
+    /// window or process lifetime evidence is not a usable typed scope.
+    pub fn verified_anchor(
+        &self,
+        focus_generation: u64,
+        window_generation: u64,
+    ) -> Option<ReaderAnchor> {
+        let window = self.previous_window.as_ref()?;
+        let mut window_pid = 0;
+        if self.previous_birth.is_none()
+            || self.process_generation == 0
+            || unsafe { safe_ax_get_pid(window.as_ptr(), &mut window_pid) } != AX_ERROR_SUCCESS
+            || window_pid != self.previous_pid
+            || !self.focus_is_current(focus_generation, window_generation)
+        {
+            return None;
+        }
+        Some(ReaderAnchor {
+            process_generation: self.process_generation,
+            window_generation,
+            focus_generation,
+        })
     }
 
     /// Lab-only structural diagnostics for a caller-authorized synthetic fixture.
@@ -339,7 +384,7 @@ impl ReaderSession {
         }
         let old = self.previous_window.as_ref()?;
         let (pid, app) = self.focused_application()?;
-        if pid != self.previous_pid {
+        if pid != self.previous_pid || launch_identity(pid) != self.previous_birth {
             return None;
         }
         let window = object_attr(&app, "AXFocusedWindow")?;
@@ -415,7 +460,7 @@ impl ReaderSession {
             return None;
         }
         let (current_pid, current_app) = self.focused_application()?;
-        if current_pid != pid {
+        if current_pid != pid || launch_identity(pid) != self.previous_birth {
             return None;
         }
         let current_window = object_attr(&current_app, "AXFocusedWindow")?;
@@ -473,6 +518,7 @@ impl ReaderSession {
             self.previous_focus = None;
             self.previous_window = None;
             self.previous_pid = 0;
+            self.previous_birth = None;
             // Do not issue more notification-removal IPC to a provider whose
             // snapshot just failed. Retire the local source and all leases.
             // Keep a bounded backoff for the same PID, but allow a new PID
@@ -501,6 +547,16 @@ impl ReaderSession {
         let (pid, app) = self.focused_application()?;
         if expected_pid.is_some_and(|expected| expected != pid) {
             return None;
+        }
+        let birth = launch_identity(pid);
+        // A reused PID with different positive lifetime evidence must not
+        // keep the prior observer. Remove the local source without remote IPC.
+        if pid == self.previous_pid && birth != self.previous_birth {
+            self.observed_focus = None;
+            self.focus_notifications = 0;
+            self.focus_retry_after = None;
+            self.observer_retry_after = None;
+            self.release_observer();
         }
         self.observe(pid, &app);
         let focus = object_attr(&app, "AXFocusedUIElement")?;
@@ -553,27 +609,33 @@ impl ReaderSession {
             .as_ref()
             .and_then(|w| ax_string(w.as_ptr(), "AXTitle"));
         let (current_pid, current_app) = self.focused_application()?;
-        if current_pid != pid {
+        if current_pid != pid || launch_identity(pid) != birth {
             return None;
         }
         let current_focus = object_attr(&current_app, "AXFocusedUIElement")?;
         let current_window = object_attr(&current_app, "AXFocusedWindow");
         if !allowed()
             || !reader_accessibility_trusted()
+            || launch_identity(pid) != birth
             || !same(Some(&focus), Some(&current_focus))
             || !same(window.as_ref(), current_window.as_ref())
         {
             return None;
         }
-        if self.previous_pid != pid || !same(self.previous_focus.as_ref(), Some(&focus)) {
+        let process_changed = self.previous_pid != pid || self.previous_birth != birth;
+        if process_changed {
+            self.process_generation = self.process_generation.checked_add(1)?;
+        }
+        if process_changed || !same(self.previous_focus.as_ref(), Some(&focus)) {
             self.focus_generation = self.focus_generation.checked_add(1)?;
         }
-        if self.previous_pid != pid || !same(self.previous_window.as_ref(), window.as_ref()) {
+        if process_changed || !same(self.previous_window.as_ref(), window.as_ref()) {
             self.window_generation = self.window_generation.checked_add(1)?;
         }
         self.previous_focus = Some(focus);
         self.previous_window = window;
         self.previous_pid = pid;
+        self.previous_birth = birth;
         Some(ReaderFocus {
             element,
             application_pid: pid,
@@ -799,6 +861,7 @@ impl ReaderSession {
         if generation == 0
             || generation != self.focus_generation
             || self.previous_pid != pid
+            || launch_identity(pid) != self.previous_birth
             || !reader_accessibility_trusted()
             || !crate::reader_application_matches(pid, &["org.allaloud.validation"])
             || crate::reader_frontmost_pid() != Some(pid)
@@ -890,7 +953,7 @@ impl ReaderSession {
         }
         let old = self.previous_focus.as_ref().ok_or(Stale)?;
         let (pid, app) = self.focused_application().ok_or(Stale)?;
-        if pid != self.previous_pid {
+        if pid != self.previous_pid || launch_identity(pid) != self.previous_birth {
             return Err(Stale);
         }
         if !crate::reader_application_matches(
@@ -947,7 +1010,7 @@ impl ReaderSession {
             return Err(Stale);
         }
         let (now_pid, now_app) = self.focused_application().ok_or(Stale)?;
-        if now_pid != pid {
+        if now_pid != pid || launch_identity(pid) != self.previous_birth {
             return Err(Stale);
         }
         let now_focus = object_attr(&now_app, "AXFocusedUIElement").ok_or(Unavailable)?;
