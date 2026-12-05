@@ -277,3 +277,7 @@ cc4d59996043e7985b30b3d91a475c6587bc1358 after verifying first parent.
 This preserves C1 and Braille at c7969d03. Do not discard evidence archives,
 force push, reset another worktree or falsely promote qualification. Re-run
 exact integrated gates; no main merge or archive.
+
+## D0 acceptance — W1-COMMAND (2026-12-05)
+
+Accepted qualified production c0504c40a3f3b1edd154a76ad3b397748cc5335b and final evidence cbcdd0cf8269c0026100d200d3692b84abd0ba53, fast-forward from b73de64a. See [native-parallel-baseline.md](native-parallel-baseline.md) for exact provenance, canonical owner crosswalk, frozen interfaces, four authorized parallel lanes, outstanding gates and rollback. W1-COMMAND shared engineering is closed; no native activation qualification. All LAB defects remain open.

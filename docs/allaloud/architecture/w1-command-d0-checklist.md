@@ -4,6 +4,10 @@ Production candidate: c0504c40a3f3b1edd154a76ad3b397748cc5335b.
 This document is part of the evidence-only handoff. It does not authorize
 production interception, and the OpenSpec cross-platform change stays open.
 
+Canonical package ownership and the binding alias crosswalk are recorded in
+[native-parallel-baseline.md](native-parallel-baseline.md). The generated
+qualified inventory retains its original labels for evidence provenance.
+
 ## Integration boundary
 
 - Integrate the exact production commit, plus documentation-only evidence,
@@ -63,7 +67,7 @@ evidence that a native shortcut can be suppressed.
 W1-WINDOWS, W1-MAC and W1-LINUX must own native acquisition, pairing,
 dispatch, recovery and physical tests in their respective paths.
 W2-OUTPUT must own origin-fenced output, callbacks and acoustic/tactile
-qualification. W2-TEXT and W2-DOCUMENT own the scoped range/document
+qualification. W3-TEXT and W3-WEB own the scoped range/document
 integration needed for live navigation. The inventory records the exact
 route-specific dependency, not a blanket implementation exemption.
 

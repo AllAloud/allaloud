@@ -1,5 +1,7 @@
 # W1-COMMAND — current shared command/runtime contract
 
+D0 canonical ownership clarification: see [native-parallel-baseline.md](native-parallel-baseline.md). Historical W2-TEXT means W3-TEXT and W2-DOCUMENT means W3-WEB; these are not additional packages. Exact production and generated evidence remain unchanged.
+
 Integration owner: D0. This document supersedes all earlier C1-only and
 W1 pilot handoff descriptions (available in git history). The initial
 chief-accepted W1 foundation is 207f831588f2a0cc7900f6dc190cfc6b1ba6a16a.
