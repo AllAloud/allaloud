@@ -260,7 +260,7 @@ impl std::task::Wake for CommandWakeState {
             // Diagnostic only, never used to authorize or count commands.
             let _ = self
                 .signals
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                     Some(count.saturating_add(1))
                 });
         }

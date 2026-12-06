@@ -852,3 +852,103 @@ no budget increase, lease extension, activation/main merge, extra
 worktree or physical Mac work. Formatting, standalone overlay
 format, shell syntax, diagnostic classifier13/13, OpenSpec29/29,
 diff check PASS. New hosted tests pending. Free disk6.2GiB.
+
+## Checkpoint 18 — qualified direct native demand and real command wake
+
+Exact6d98ab49 CI47602190570 all seven standard jobs SUCCESS
+(optional stress/soak not run). Inspected native artifact15967577541:
+middle50000 126622us, end99993 112300us, beginning0 158826us,
+exact middle refetch157536us, terminal100001 79139us; 32 exact
+children over five requests max8, same-count independently witnessed
+reorder, original receipt retired852us, unchanged rejected
+destination, cooperative original provider exit. This qualifies
+direct native demand under independently witnessed synthetic original
+authority, NOT shared credits/directory or production rich navigation.
+
+Exact58a03da8 CI47602404679 artifact15967668085: receipt-bound
+normal command FAIL at second pending discovery (missing Name after
+Role Progress). Underlying retirement/deadline cause unproven.
+Independent revision-revoked case PASS: role4951us, retirement6778us,
+zero reducer deliveries, one terminal/drained, title registration
+true but delivery NOT_OBSERVED; both original providers exited
+cooperatively. Preserve failure, no retroactive promotion.
+
+8b36c000/d2690d97 use fixed native handle slots (16 root, 1 group,
+64 child), bounded 64-byte expected identifier formatting, original
+128-unit metadata scratch, existing checked native child acquisition
+and no heap-backed child Vec/identifier String in NEW demand path.
+Historical standalone traversal retains its prior bounded Vec-facing
+interface via same native validation, no exhaustive rerun. Additional
+native metadata pre-call guards, actual parent type validation,
+capacity regression rejects before IPC. No total stack/opaque native
+allocation claim. ceb4e784 removes duplicated outer native scalar
+pre-dispatch lookups: original local scope/lease/privacy/revision
+checks, actual original native target pre/post validation, independent
+final acceptance revalidation. Typed verified_anchor requires both
+native handles and uses strict paired focus/window query, checks
+owner PIDs/process birth/focus/permission; legacy focus_is_current
+unchanged. Failure diagnostic distinguishes deadline/current lease,
+receipt, notice, independent witness, sink and original terminal if
+Name no longer pending. No deadlines, leases, retries or replacement
+targets changed. Exact6b9de5b8 CI47603106319 all seven standard jobs
+SUCCESS. Inspected artifact15967898780 original structural receipt
+all assertions PASS 171ms; fixed-slot structural demand PASS middle
+249616us, end129542us, beginning154732us, refetch175851us, terminal
+68698us, retirement1233us, unchanged destination and both provider
+self-exits. Different hosted samples, not a measured speedup.
+Separate exact87b0696f CI47603111488 command correction still running
+at checkpoint; retain previous and current evidence.
+
+8e2a85dd implements owner-confined CFRunLoop version-0 wake source
+(no context/payload/provider call/queue), thread-safe retained CF
+signal/wake handles with retired flag, owner-local invalidation
+before release, level-trigger signal even before wait, diagnostic
+signal count only. Shared NativeOwner::register_command_waker now
+wired into passive typed host and isolated actual C1 test. Unit test
+cross-thread pre-wait wake and old-waker retirement/replacement
+passes on native Apple Silicon. Exact targeted7c3d1139699c8da154539d0651e03fa39b1ff8c1
+CI47603784702 SUCCESS, independently inspected artifact15967569693:
+actual original C1 role/name PASS role2958us, total5835us, two
+actual shared broker wake signals, one reducer delivery/terminal,
+reservation drain; original revision rejection PASS role3252us,
+retirement276us, two signals, zero reducer deliveries, exact terminal/
+drain. Title registration true NOT_OBSERVED, both cooperative exits
+PASS. Simulated contract-test input, no OS input interception, native
+effect or speech. Targeted wake review is not all-standard CI or
+production activation. Native-lane432db619 CI47603698959 running
+standard plus actual packaged passive wake fixture.
+
+7208ced0 terminal ReaderSession drop now retires local observer and
+wake source/receipt/handles without issuing new per-notification
+remote provider IPC. This is not proof of opaque destruction bound or
+remote cleanup. 2ccdfbfb adds original owner-stop predicate to native
+scalar service and passive capture, independent shared/permission/
+revision gates unchanged, stop wakes existing runloop, 400ms bounded
+join unchanged, no native IPC preemption claim. 45b75eae adds actual
+isolated original command owner-stop case between Role and Name:
+unchanged independent provider revision, stop gate checked, original
+receipt retired, zero reducer deliveries, noncompleted exact terminal,
+reservation drain, existing provider cleanup oracle. Test not yet
+passed. Exact11bc1c03471ebe0ee4e1611414345a5fdd9717e8
+CI47604273363 targeted command stop queued; native-lane
+17bef83cbf021b3f1f9e2a4a02db6d683465fe88 CI47604301418 queued
+standard/native packaged passive. Existing running and pending
+qualification evidence not cancelled. New review-only command wake
+ref/workflow isolated to avoid cancellation of older queued review;
+no production workflow modification or main merge.
+
+D0 e97c6eb5 second combined native-ready review candidate cc052a64
+NOT common qualified pin, approved3cb47061 specifically Windows
+isolated; MAC stays0321f2cc exact core/runtime. W3 259aaee0 latest
+acknowledgement/demand-recovery followup requires D0 common review.
+Native rich integration cannot unilaterally repin. Remaining: actual
+approved rich linked/scratch/traversal owner/directory integration,
+general AX positive revision/sensitivity (notification silence
+unqualified), opaque memory/deadline/drain, W2 production modality
+owner and physical acceptance; original pathological single-line
+fixture still fails safely, no false completed qualification.
+Local fmt/standalone overlay fmt, all Mac shell syntax, classifier13/13,
+OpenSpec29/29, diff PASS. Disk ~6.0GiB, no local heavy build, other
+worktree edits, physical Mac, active interception, lease/budget
+increase or accepted exhaustive rerun. Native lane source published
+through exact review refs, W1 branch locally ahead.
