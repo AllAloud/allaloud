@@ -334,3 +334,12 @@ manual-release native in-flight cancellation fixture added; independent
 GIO peer oracle and existing aggregate transport regression pass.
 Combined new test compilation/execution pending. No production activation
 or claim of full native accounting, C1, remote drain or GTK/inotify fix.
+
+Exact strengthened 68c57563 native shared-credit review passed all eight
+applicable jobs (47594372970), including explicit four native tests and
+independent supervisor provider identity loss; full Unicode/retry 0.55s.
+Added native typed C1 role/name test via existing broker/focus route in
+isolated exact-pin runner. Native sender/bus/fixture revision and role
+revalidation, original request continuity, output and broker drain
+assertions. Actual synthetic GIO scalar oracle passed; combined Rust
+qualification pending. No production C1 registration or physical input.

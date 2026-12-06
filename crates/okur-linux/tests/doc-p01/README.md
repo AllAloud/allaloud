@@ -377,3 +377,33 @@ peer. New combined Rust test requires exact hosted compile/execution;
 no pass claimed for it yet. No budget, production transport, ABI or
 active interception change. W3 subordinate scratch proposal remains
 under D0 review; existing approved pin remains unchanged.
+
+## Strengthened native scope qualification and typed C1 scalar fixture
+
+Exact 68c57563 / run 47594372970 all eight applicable jobs passed.
+Inspected native job 145909407743: 3 controlled tests passed and all four
+native tests separately executed/pass; full native Unicode/retry 0.55 s,
+retirement 0.03 s, independent supervisor confirmed original provider exit
+and absence of its bus identity. This qualifies the scope-borrow revision,
+not the later deterministic in-flight cancellation review 639db88a
+(run 47595355286, running at checkpoint). No production adoption.
+
+The new `native-command-review.rs` is included only in the temporary
+exact-0321f2cc runtime contract-test module. It uses the existing C1
+native owner, pending request discovery, typed role/name query and focus
+route (one broker, no new queue). The independent synthetic D-Bus peer
+now provides numeric button role and a harmless Name property. The test
+pins native bus ID, unique owner, and fixture revision; verifies reply
+sender, rechecks role before name, rejects names beyond 64 bytes, and
+returns the actual native scalar facts via query_command. It verifies
+same original request target/revision/generation, two retained charges
+at delivery, one output callback and complete final broker drain. The
+existing synthetic command fixture supplies registration and input;
+these IDs are not independently discovered production C1 authority.
+No hardware input or acoustic output. The patched per-frame ceiling is
+used, not full aggregate command transport accounting. The name bound
+is checked after native deserialization; no universal privacy/revision
+proof. Independent GIO role/name/revision and existing frame fixture
+passed locally. New typed Rust test requires hosted compile/execution;
+no combined pass claimed. Production registration and actual shared
+activation/dispatch remain open. D0 has not yet approved updated W3 pin.

@@ -30,6 +30,7 @@ cp -a "${sources[0]}" "$lab/zvariant"
 (cd "$lab/zvariant"; sha256sum -c "$p/aggregate-zvariant-source.sha256")
 patch --fuzz=0 -d "$lab/zvariant" -p1 < "$p/aggregate-zvariant.patch"
 cp "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$lab/crates/okur-runtime/src/events/"
+cp "$here/native-command-review.rs" "$lab/crates/okur-runtime/src/"
 cat >> "$lab/crates/okur-runtime/src/events/shared-credit-review.rs" <<'RS'
 
 mod native {
@@ -49,6 +50,15 @@ p.write_text(s.replace(needle,needle+'''
         include!("shared-credit-review.rs");
     }
 '''))
+p=root/"crates/okur-runtime/src/command_admission.rs"
+s=p.read_text()
+needle="mod tests {\n    use super::*;\n"
+assert s.count(needle)==1
+p.write_text(s.replace(needle,needle+"""
+    mod linux_native_command_review {
+        include!("native-command-review.rs");
+    }
+"""))
 p=root/"Cargo.toml"
 s=p.read_text()
 assert "[patch.crates-io]" not in s
@@ -66,7 +76,7 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io", 
 ''')
 PY
 printf 'Shared pin: %s\n' "$pin"
-sha256sum "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$p/"*.patch
+sha256sum "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$here/native-command-review.rs" "$p/"*.patch
 export CARGO_TARGET_DIR="$target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 # Only this temporary lockfile resolves the exact source-verified patches.
 cargo test --offline --manifest-path "$lab/Cargo.toml" -p okur-runtime --lib -j 1 --no-run --message-format=json > "$lab/build.json"

@@ -8,7 +8,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
 cc -Wall -Wextra -Werror -O2 "$here/document_range_peer.c" -o "$lab/peer" $(pkg-config --cflags --libs gio-2.0)
-for case in native_shared_full_unicode_and_retry native_shared_revision_change native_shared_retained_cancel_pressure native_shared_provider_retirement native_shared_cancel_inflight; do
+for case in native_shared_full_unicode_and_retry native_shared_revision_change native_shared_retained_cancel_pressure native_shared_provider_retirement native_shared_cancel_inflight native_shared_typed_focus; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"
     env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
         XDG_RUNTIME_DIR="$lab/$case" XDG_CACHE_HOME="$lab/$case/cache" ALLALOUD_ISOLATED_ATSPI_TEST=1 \
@@ -29,6 +29,8 @@ try:
     env["ALLALOUD_FIXTURE_OWNER"]=daemon("GetNameOwner","org.allaloud.DocumentFixture")
     env["ALLALOUD_FIXTURE_BUS_ID"]=daemon("GetId")
     name="events::document_publication::tests::linux_fixture_review::native::"+sys.argv[3]
+    if sys.argv[3]=="native_shared_typed_focus":
+        name="command_admission::tests::linux_native_command_review::"+sys.argv[3]
     result=subprocess.run([sys.argv[2],"--ignored","--exact",name,"--nocapture"],
         env=env,capture_output=True,text=True,timeout=90)
     print(result.stdout,end="")

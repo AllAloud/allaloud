@@ -41,6 +41,8 @@ static gboolean deliver(gpointer data) {
 static const char xml[] =
     "<node><interface name='org.a11y.atspi.Accessible'>"
     "<property name='ChildCount' type='i' access='read'/>"
+    "<property name='Name' type='s' access='read'/>"
+    "<method name='GetRole'><arg type='u' direction='out'/></method>"
     "<method name='GetChildAtIndex'><arg type='i' direction='in'/>"
     "<arg type='(so)' direction='out'/></method></interface>"
     "<interface name='org.a11y.atspi.Text'>"
@@ -91,6 +93,9 @@ static void method(GDBusConnection *connection, const gchar *sender,
             g_dbus_method_invocation_return_value(invocation, NULL);
             return;
         }
+    } else if (!strcmp(name, "GetRole")) {
+        g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", 43u));
+        return;
     } else if (!strcmp(name, "GetChildAtIndex")) {
         g_variant_get(args, "(i)", &start);
         if (mode == 3 && start == 50000) {
@@ -150,6 +155,7 @@ static GVariant *property(GDBusConnection *connection, const gchar *sender,
     (void)connection; (void)sender; (void)path; (void)interface; (void)error; (void)data;
     if (!strcmp(name, "Revision")) return g_variant_new_uint32(revision);
     if (!strcmp(name, "Pending")) return g_variant_new_uint32(pending);
+    if (!strcmp(name, "Name")) return g_variant_new_string("Fixture button");
     if (!strcmp(name, "ChildCount")) return g_variant_new_int32(CHILDREN);
     if (!strcmp(name, "CharacterCount")) return g_variant_new_int32(TEXT_CHARS);
     return NULL;
