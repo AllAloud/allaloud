@@ -862,9 +862,85 @@ struct Entry {
     completion_bound: bool,
     history_generation: Option<u64>,
     native_pitch: Option<i32>,
+    backing: Option<NativeBackingState>,
     marks: Arc<[SpeechMark]>,
     charge: usize,
     text: Option<Box<str>>,
+}
+
+// Additional adapter-owned operation backing is part of the same
+// entry charge. Once reserved, never reuse the slot for this tag.
+struct NativeBackingState {
+    manager_revision: u64,
+    bytes: usize,
+    drained: bool,
+}
+
+/// Single-use backing reservation for the exact original selected
+/// operation. The adapter must reserve before allocating its measured
+/// supported capacities, and retain this token until actual release.
+/// This is a logical accounting ceiling, not a bound on opaque OS
+/// allocations. Drop is NOT release evidence.
+#[must_use = "retain until actual backing drain, including on Busy"]
+pub struct NativeBackingReservation {
+    owner: Arc<Inner>,
+    identity: crate::synthesizer::NativeOperationIdentity,
+    bytes: usize,
+    drained: bool,
+}
+
+impl NativeBackingReservation {
+    pub fn identity(&self) -> crate::synthesizer::NativeOperationIdentity {
+        self.identity
+    }
+
+    pub fn reserved_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Only the actual backing owner may assert drain, after releasing
+    /// its buffers and handles, including partial construction. The
+    /// exact native identity is required even after route replacement.
+    /// Busy leaves both the token and its original charge intact.
+    pub fn release_after_drain(
+        &mut self,
+        identity: crate::synthesizer::NativeOperationIdentity,
+    ) -> Result<(), ErrorCode> {
+        if self.drained || identity != self.identity {
+            return Err(ErrorCode::Stale);
+        }
+        let port = OutputPort(self.owner.clone());
+        let mut ledger = port.ledger()?;
+        let entry = ledger
+            .entries
+            .iter_mut()
+            .find(|entry| entry.tag == identity.tag())
+            .ok_or(ErrorCode::Stale)?;
+        let backing = entry.backing.as_mut().ok_or(ErrorCode::Stale)?;
+        if backing.drained
+            || backing.manager_revision != identity.manager_revision()
+            || backing.bytes != self.bytes
+        {
+            return Err(ErrorCode::Stale);
+        }
+        backing.drained = true;
+        entry.charge -= self.bytes;
+        ledger.charged -= self.bytes;
+        self.drained = true;
+        drop(ledger);
+        self.owner.work.wake();
+        Ok(())
+    }
+}
+
+impl Drop for NativeBackingReservation {
+    fn drop(&mut self) {
+        if !self.drained {
+            // Lost ownership is uncertain effect, not evidence of
+            // drain. Fail closed; leave the charge and terminal gate.
+            let _ = OutputControl(self.owner.clone()).native_operation_lost(self.identity.tag());
+        }
+    }
 }
 
 /// A prepared token exposes no text; the final dispatch fence transfers
@@ -961,6 +1037,77 @@ impl NativeDispatch {
             .map(|mark| mark.id))
     }
 
+    pub(crate) fn reserve_backing(
+        &self,
+        port: &OutputPort,
+        route: Route,
+        manager_revision: u64,
+        bytes: usize,
+    ) -> Result<NativeBackingReservation, ErrorCode> {
+        if bytes == 0 || bytes > MAX_OUTPUT_BYTES {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        if self.invoked
+            || manager_revision == 0
+            || route != self.tag.route
+            || !self.owner.ptr_eq(&Arc::downgrade(&port.0))
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let mut ledger = port.ledger()?;
+        port.reap_pending(&mut ledger)?;
+        let index = ledger
+            .entries
+            .iter()
+            .position(|entry| entry.tag == self.tag)
+            .ok_or(ErrorCode::Stale)?;
+        let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+        if entry.native_pitch.is_none()
+            || ledger.native_manager_revision != Some(manager_revision)
+            || entry.stage != Stage::Attempted
+            || entry.backing.is_some()
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let total = entry
+            .charge
+            .checked_add(bytes)
+            .ok_or(ErrorCode::InvalidBudget)?;
+        if total > Ledger::class_ceiling(entry.priority) {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        let (_, available) = ledger.capacity_for(entry.priority);
+        if ledger
+            .charged
+            .checked_add(bytes)
+            .ok_or(ErrorCode::InvalidBudget)?
+            > available
+        {
+            return Err(ErrorCode::Busy);
+        }
+        if entry.preempted
+            || port.0.native_owner.load(Ordering::Acquire) != self.tag.id
+            || port.0.payload_owner.load(Ordering::Acquire) != self.tag.id
+            || !port.presentation_current(&ledger, &entry.origin, entry.priority)?
+        {
+            return Err(ErrorCode::CancelledBeforeDispatch);
+        }
+        let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
+        entry.backing = Some(NativeBackingState {
+            manager_revision,
+            bytes,
+            drained: false,
+        });
+        entry.charge = total;
+        ledger.charged += bytes;
+        Ok(NativeBackingReservation {
+            owner: port.0.clone(),
+            identity: crate::synthesizer::NativeOperationIdentity::new(self.tag, manager_revision),
+            bytes,
+            drained: false,
+        })
+    }
+
     /// Single-use final call boundary for the native-ready fixture.
     /// The selected route owner supplies its current route and actual
     /// native operation. The call runs outside the ledger; a later stop
@@ -997,6 +1144,9 @@ impl NativeDispatch {
                 return Err(ErrorCode::Stale);
             }
             if entry.stage != Stage::Attempted
+                || entry.backing.as_ref().is_some_and(|backing| {
+                    backing.drained || backing.manager_revision != manager_revision
+                })
                 || entry.preempted
                 || port.0.native_owner.load(Ordering::Acquire) != self.tag.id
                 || port.0.payload_owner.load(Ordering::Acquire) != self.tag.id
@@ -1406,6 +1556,8 @@ pub struct Accounting {
     /// Invisible preparation counts toward entries and charged_bytes.
     pub rendering: usize,
     pub charged_bytes: usize,
+    /// Adapter-owned operation backing, already included in charged_bytes.
+    pub native_backing_bytes: usize,
 }
 
 /// Content-free history metadata. Every stage describes the native
@@ -1856,6 +2008,56 @@ impl Ledger {
                 }
             }
         }
+    }
+
+    fn class_ceiling(class: Priority) -> usize {
+        let mut maximum = MAX_OUTPUT_BYTES;
+        if class != Priority::Critical {
+            maximum -= CRITICAL_RESERVED_BYTES;
+        }
+        if class != Priority::Interactive {
+            maximum -= INTERACTIVE_RESERVED_BYTES;
+        }
+        maximum
+    }
+
+    // Same reserve calculation for a new preparation and additional
+    // backing of an existing entry. Backing consumes no extra slot.
+    fn capacity_for(&self, capacity_class: Priority) -> (usize, usize) {
+        let (mut slots, mut bytes) = (MAX_OUTPUTS, MAX_OUTPUT_BYTES);
+        for (class, reserved_slots, reserved_bytes) in [
+            (
+                Priority::Critical,
+                CRITICAL_RESERVED_SLOTS,
+                CRITICAL_RESERVED_BYTES,
+            ),
+            (
+                Priority::Interactive,
+                INTERACTIVE_RESERVED_SLOTS,
+                INTERACTIVE_RESERVED_BYTES,
+            ),
+        ] {
+            if class != capacity_class {
+                let (used_slots, used_bytes) = self
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.priority == class)
+                    .fold((0usize, 0usize), |(count, bytes), entry| {
+                        (count + 1, bytes + entry.charge)
+                    });
+                let (used_slots, used_bytes) = self
+                    .rendering
+                    .iter()
+                    .flatten()
+                    .filter(|r| r.priority == class)
+                    .fold((used_slots, used_bytes), |(slots, bytes), r| {
+                        (slots + 1, bytes + r.charge)
+                    });
+                slots -= reserved_slots.saturating_sub(used_slots);
+                bytes -= reserved_bytes.saturating_sub(used_bytes);
+            }
+        }
+        (slots, bytes)
     }
 
     fn retire(&mut self, index: usize, event: NativeEvent) {
@@ -3576,13 +3778,7 @@ impl OutputPort {
         // consumes the unused part of its reserve while it owns scratch;
         // release or transfer reduces both charge and used reserve together.
         let capacity_class = priority;
-        let mut maximum = MAX_OUTPUT_BYTES;
-        if capacity_class != Priority::Critical {
-            maximum -= CRITICAL_RESERVED_BYTES;
-        }
-        if capacity_class != Priority::Interactive {
-            maximum -= INTERACTIVE_RESERVED_BYTES;
-        }
+        let maximum = Ledger::class_ceiling(capacity_class);
         if peak_charge > maximum {
             return Err(ErrorCode::InvalidBudget);
         }
@@ -3632,39 +3828,7 @@ impl OutputPort {
         }
         // Keep the unused part of each other essential class's reserve.
         // Count retained native resources as well as pending output.
-        let (mut slots, mut bytes) = (MAX_OUTPUTS, MAX_OUTPUT_BYTES);
-        for (class, reserved_slots, reserved_bytes) in [
-            (
-                Priority::Critical,
-                CRITICAL_RESERVED_SLOTS,
-                CRITICAL_RESERVED_BYTES,
-            ),
-            (
-                Priority::Interactive,
-                INTERACTIVE_RESERVED_SLOTS,
-                INTERACTIVE_RESERVED_BYTES,
-            ),
-        ] {
-            if class != capacity_class {
-                let (used_slots, used_bytes) = ledger
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.priority == class)
-                    .fold((0usize, 0usize), |(count, bytes), entry| {
-                        (count + 1, bytes + entry.charge)
-                    });
-                let (used_slots, used_bytes) = ledger
-                    .rendering
-                    .iter()
-                    .flatten()
-                    .filter(|r| r.priority == class)
-                    .fold((used_slots, used_bytes), |(slots, bytes), r| {
-                        (slots + 1, bytes + r.charge)
-                    });
-                slots -= reserved_slots.saturating_sub(used_slots);
-                bytes -= reserved_bytes.saturating_sub(used_bytes);
-            }
-        }
+        let (slots, bytes) = ledger.capacity_for(capacity_class);
         if ledger.occupied() >= slots || ledger.charged + peak_charge > bytes {
             return Err(ErrorCode::Busy);
         }
@@ -3805,6 +3969,7 @@ impl OutputPort {
                     .then_some(ledger.history.generation)
             },
             native_pitch: policy.native_plan.map(|plan| plan.pitch),
+            backing: None,
             marks: Arc::from(marks),
             charge,
             text: Some(rendered),
@@ -4006,7 +4171,13 @@ impl OutputPort {
         {
             return Ok(CallbackDisposition::InvalidOrder);
         }
-        if event.terminal() && self.0.payload_owner.load(Ordering::Acquire) == tag.id {
+        if event.terminal()
+            && (self.0.payload_owner.load(Ordering::Acquire) == tag.id
+                || entry
+                    .backing
+                    .as_ref()
+                    .is_some_and(|backing| !backing.drained))
+        {
             // Even genuine native terminal evidence cannot return the
             // shared charge while its owned Rust payload is still alive.
             // Retain the exact terminal event and retry after Drop.
@@ -4194,6 +4365,13 @@ impl OutputPort {
             entries: ledger.occupied(),
             rendering: ledger.rendering_count(),
             charged_bytes: ledger.charged,
+            native_backing_bytes: ledger
+                .entries
+                .iter()
+                .filter_map(|entry| entry.backing.as_ref())
+                .filter(|backing| !backing.drained)
+                .map(|backing| backing.bytes)
+                .sum(),
             ..ledger.counts
         })
     }
@@ -6635,6 +6813,161 @@ mod tests {
             port.accounting().map_err(|e| e.to_string())?.charged_bytes,
             0
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_backing_reservation_exact_drain_and_priority_capacity() -> Result<(), String> {
+        use crate::synthesizer::NativeOperationIdentity;
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let port = &f.port;
+        let map = |e: ErrorCode| e.to_string();
+        let preparation = NativePreparation {
+            profile: NativePronunciation {
+                route: origin.route,
+                manager_revision: 1,
+                pitch: 0,
+                level: okur_core::settings::Punctuation::All,
+                processing: okur_core::settings::TextProcessing::default(),
+            },
+            dictionary: &[],
+            stage_limit: 128,
+        };
+        let tag = port
+            .submit_pronounced(
+                &origin,
+                Priority::Background,
+                "original backing",
+                &[],
+                preparation,
+            )
+            .map_err(map)?;
+        let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+        let mut native = port.begin_native_call(&ready).map_err(map)?;
+        let base = port.accounting().map_err(map)?;
+        assert_eq!(base.native_backing_bytes, 0);
+        assert!(matches!(
+            native.reserve_backing(port, origin.route, 2, 100),
+            Err(ErrorCode::Stale)
+        ));
+        assert!(matches!(
+            native.reserve_backing(port, origin.route, 1, MAX_OUTPUT_BYTES),
+            Err(ErrorCode::InvalidBudget)
+        ));
+        {
+            let _held = port.ledger().map_err(map)?;
+            assert!(matches!(
+                native.reserve_backing(port, origin.route, 1, 100),
+                Err(ErrorCode::Busy)
+            ));
+        }
+        assert_eq!(port.accounting().map_err(map)?, base);
+        // Test-only capacities chosen from the existing logical ceiling,
+        // not proposed production platform allowances.
+        let bytes = Ledger::class_ceiling(Priority::Background) - base.charged_bytes;
+        let mut backing = native
+            .reserve_backing(port, origin.route, 1, bytes)
+            .map_err(map)?;
+        let identity = backing.identity();
+        assert_eq!(identity.tag(), tag);
+        assert_eq!(backing.reserved_bytes(), bytes);
+        assert!(matches!(
+            native.reserve_backing(port, origin.route, 1, 1),
+            Err(ErrorCode::Stale)
+        ));
+        let charged = port.accounting().map_err(map)?;
+        assert_eq!(charged.native_backing_bytes, bytes);
+        assert_eq!(charged.charged_bytes, base.charged_bytes + bytes);
+        assert_eq!(charged.entries, base.entries);
+        assert!(matches!(
+            port.submit(&origin, Priority::Background, "extra"),
+            Err(ErrorCode::Busy)
+        ));
+        port.submit(&origin, Priority::Critical, "urgent")
+            .map_err(map)?;
+        port.submit(&origin, Priority::Interactive, "interactive")
+            .map_err(map)?;
+        assert!(port.accounting().map_err(map)?.charged_bytes <= MAX_OUTPUT_BYTES);
+        native
+            .invoke_prepared(port, origin.route, 1, |_, _, _| Ok(()))
+            .map_err(map)?;
+        let mut receipt = native.release(NativeTerminal::Completed);
+        assert_eq!(receipt.acknowledge(port), Err(ErrorCode::Busy));
+        assert!(port.take_dispatch().map_err(map)?.is_none());
+        assert_eq!(
+            backing.release_after_drain(NativeOperationIdentity::new(tag, 2)),
+            Err(ErrorCode::Stale)
+        );
+        {
+            let _held = port.ledger().map_err(map)?;
+            assert_eq!(backing.release_after_drain(identity), Err(ErrorCode::Busy));
+        }
+        assert_eq!(port.accounting().map_err(map)?.native_backing_bytes, bytes);
+        port.control().interrupt().map_err(map)?;
+        assert_eq!(port.accounting().map_err(map)?.native_backing_bytes, bytes);
+        assert_eq!(receipt.acknowledge(port), Err(ErrorCode::Busy));
+        backing.release_after_drain(identity).map_err(map)?;
+        assert_eq!(backing.release_after_drain(identity), Err(ErrorCode::Stale));
+        assert_eq!(port.accounting().map_err(map)?.native_backing_bytes, 0);
+        assert_eq!(
+            receipt.acknowledge(port),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_backing_unused_release_and_abandonment_fail_closed() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let port = &f.port;
+        let map = |e: ErrorCode| e.to_string();
+        let preparation = NativePreparation {
+            profile: NativePronunciation {
+                route: origin.route,
+                manager_revision: 1,
+                pitch: 0,
+                level: okur_core::settings::Punctuation::All,
+                processing: okur_core::settings::TextProcessing::default(),
+            },
+            dictionary: &[],
+            stage_limit: 128,
+        };
+        for abandoned in [false, true] {
+            port.submit_pronounced(&origin, Priority::Interactive, "backing", &[], preparation)
+                .map_err(map)?;
+            let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+            let mut native = port.begin_native_call(&ready).map_err(map)?;
+            let mut backing = native
+                .reserve_backing(port, origin.route, 1, 512)
+                .map_err(map)?;
+            if !abandoned {
+                backing
+                    .release_after_drain(backing.identity())
+                    .map_err(map)?;
+                assert_eq!(
+                    native.invoke_prepared(port, origin.route, 1, |_, _, _| Ok(())),
+                    Err(ErrorCode::CancelledBeforeDispatch)
+                );
+                let mut terminal = native.release(NativeTerminal::Cancelled);
+                assert_eq!(terminal.acknowledge(port), Ok(CallbackDisposition::Current));
+                assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+            } else {
+                drop(backing);
+                let mut terminal = native.release(NativeTerminal::Cancelled);
+                assert_eq!(terminal.acknowledge(port), Err(ErrorCode::Busy));
+                assert_eq!(port.accounting().map_err(map)?.native_backing_bytes, 512);
+                assert!(port.take_dispatch().map_err(map)?.is_none());
+            }
+        }
         Ok(())
     }
 
