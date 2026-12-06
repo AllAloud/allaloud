@@ -2563,5 +2563,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod committed_reading;
+/// Existing-reducer reading attachment and continuation; explicit owner
+/// integration only. Does not enable live command interception.
+pub mod committed_reading;
