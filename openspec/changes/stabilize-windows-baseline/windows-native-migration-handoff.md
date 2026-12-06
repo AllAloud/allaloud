@@ -32,3 +32,47 @@ EdgeAddress x64 settled copy differs from h123 (length 15); rapid return to docu
 ## Next dependency/checkpoint
 
 Native owner context acquisition and C1 source lifecycle/registered provider and action dispatch remain outstanding. Coordinate W2 interface before output integration. Preserve legacy rollback and require physical independent qualification before activation. Use hosted x64/ARM64 CI and retain existing tests.
+
+## D0-accepted milestones and new traversal/typed qualification checkpoint
+
+D0 binding decision 0353942d accepts linked native IA2 structural projection
+and staged cancellation (6b87bfb7 both native architectures, seven CI jobs)
+and read-only browser document focus deferral (21.520ms x64 / 41.162ms ARM64
+total focus read, text acquisition skipped). No new standalone repeats.
+Legacy LargeDocument still FullFault before publication, independent equal-text
+Notification fails, Firefox DOM readiness blocked. Both address suites pass
+two consecutive native matrices; intermittent gates remain open.
+
+- e92c93cc isolated typed role/name host fixture: 47600028157 seven CI jobs
+  passed; native ARM64 job 145925881525 passes actual provider + shared broker,
+  modeled input and synthetic output. x64 145925881583 fails before provider
+  button readiness, no command dispatch; 95 other tests passed.
+- e7ebe4d6 independent negative receipt retirement on sink fault/close/stop,
+  destroy/IA2 role boundaries; no positive C1 grant. 6f8eb30e adds bounded
+  button discovery diagnostics, exact expected label/role, no longer rejects
+  a whole search merely because a container role is unsupported.
+- 18f5140c pins original owned fixture root identity without retaining readiness
+  COM object; traversal root acquired only under caller reservation-current
+  callback. 328e1975 fixed inline owned frame storage uses same traversal
+  implementation; actual page-current checks and deepest-first COM release.
+- 542aec9c Firefox setup event-driven DOM focus reporting, bounded F6 and Tab
+  in exact original disposable profile/process/window. Original DOM readiness,
+  provider probes and h123 assertions unchanged. No claim of passed Firefox.
+- 25b3a553 isolated review CI 47601548717 fails test compilation due private
+  EventSink::bounded. ad67765f uses actual bounded host startup with no-hook
+  sentinel for fault test and standalone public channel for close/stop; also
+  records original negative-only notification window/thread/PID creation/session
+  and receipt on capture and revalidates on owner. No content added to diagnostics.
+  No C1 or W2 authority established; compatibility dedup unchanged.
+- fd26b150 isolated review (only typed fixture enabled compared to ad67765f)
+  native 47602086890 and strict 47602084526 dispatched, pending at checkpoint.
+- W3 proposed shared traversal at 3cb47061; Windows staged integration
+  26e8c76c doc-p01-ia2-traversal-fixture.rs reserves original shared cache
+  before COM root and tests charged ancestor across accepted root, next real
+  page, pending child cancellation, independent old-owner drain. This file
+  is formatted source proposal, NOT compiled/native qualified. D0 exact pin
+  pending; common sources unchanged. W3 needs accepted-page receipt-bound
+  post-admission local continuation commit seam including final page; credit
+  consumed on allocate/accept, no new credit or early commit workaround.
+  Opaque COM/provider allocation and production revision/protection remain
+  unqualified. Coordination issue #3; notification issue #2.
