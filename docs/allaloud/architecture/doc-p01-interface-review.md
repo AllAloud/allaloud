@@ -705,3 +705,66 @@ Format/diff/OpenSpec29/reconciliation passed. Fresh exact hosted
 CI with stress/soak and OpenSpec dispatched; not yet qualified.
 First accepted combined baseline remains authoritative; no main
 merge, active interception, budget change or heavy local build.
+
+## Linux consolidated native acceptance and measured connection accounting gap
+
+D0 independently retrieved d7292328 / 47604886272 exact hosted logs:
+all nine applicable jobs green, optional stress/soak skipped.
+145941141830 three targeted native tests passed: retained pressure
+13794/16112 B original scratch16384/final zero, oversized refusal
+with exact old-owner retirement/retained slice drain/distinct fresh
+registration, pending cancellation and independently observed remote
+drain. 145941141893 20 ordinary unit tests plus eight explicit native
+opt-ins green, including real GTK/XRes linked scalar 0.95s, independent
+event-only A-B-A revocation, original registry/alias/sender retirement,
+128 raw content-free boundaries during pending native work, malformed/
+inconsistent state rejection, no protected content acquisition.
+Accept consolidated isolated transport/lifetime/foreground milestones.
+Not generic production window/object identity, composition/security
+or active authority. No need to repeat equivalent milestones.
+
+Heap diagnostic exact ca4cb2435940cb8c3dc1370bdca3774b2e300a08
+47605358526 job145942611384 passed; D0 independently inspected actual
+log. Tracked shared sources/manifests/lock exact dc09f2af. Requested
+Rust layout bytes process-wide baseline79530, connected152686,
+connected peak170388, retained156656, closed with slice147874,
+drained144789, peak170388, delta90858, 272 allocation calls delta,
+frame2373, pool11029/16112, original scratch16384, shared final0.
+Measurement passes, NOT memory qualification. Process-wide concurrent
+activity, allocator rounding/realloc transients and non-Rust native
+storage not measured independently; remaining live bytes not proof of
+leak nor transport-specific attribution. Connection setup alone exceeds
+page scratch estimate; do not increase scratch or infer exact bound
+from a single observed peak.
+
+D0 approves next focused engineering step: propose and implement
+isolated same-ledger connection/control lifetime reservation using
+original provider registration and existing cache/provider ceilings,
+in coordination with W3 and C1 owners. Separate lifetime connection/
+handshake/control/queue/decoded metadata from per-page payload and
+traversal leases; reserve before actual creation, account real capacities,
+retain through true drain, bounded outstanding ownership and replacement.
+No independent budget, second transport or scheduler. Validate measured
+attribution with controlled repeated baseline/setup/retention/drain,
+multiple connections, pressure and failure injection, distinguish native
+opaque resources and remote work. Independent lifecycle control cannot
+be starved by document payload or silently dropped. Use exact existing
+source-verified zbus/zvariant patch series; prepare reproducible
+dependency/provenance/default-compatibility/upstream review. Approve
+isolated implementation and packaging review, NOT production dependency
+adoption while measured accounting gap remains unresolved. D0 will
+review concrete bounded integration and then decide adoption; no need
+for further standalone acquisition reports.
+
+GTK 600k single-line provider stall remains failed; local retirement
+qualified by agent, not upstream correction or remote stop. Continue
+bounded failure recovery and upstream reproducer/report; no provider
+patch or relaxed deadline needed to hide failure. General foreground
+registration remains negative-only pending independent object/window/
+process identity, event continuity, composition/security. Unknown
+ineligible. Inotify errno24/128 and orphan session counts agent-reported;
+authorize read-only host inventory and narrow remediation proposal,
+NOT broad process kills, unrelated session shutdown or global sysctl.
+Explicit host-owner authorization required for actual remediation.
+Root free ~5.9GiB; no new checkout/heavy local build. No main merge,
+production activation or modified budgets.
