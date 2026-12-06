@@ -219,7 +219,10 @@ impl NativeObservationLifetime {
     }
 }
 
-pub(crate) struct NativeObservationTicket {
+/// Opaque original native observation receipt. External consumers cannot
+/// create, refresh or inspect one. This negative-only fence complements,
+/// but never replaces, independent provider permission and C1 authority.
+pub struct NativeObservationTicket {
     lifetime: NativeObservationLifetime,
     receipt: u64,
 }
