@@ -162,6 +162,13 @@ fn browser_executable() -> Result<PathBuf, String> {
 
 /// Start only a newly created private Chromium profile and local fixture.
 fn launch_owned_browser(body: &str) -> Result<(Browser, u32, Vec<u16>), String> {
+    launch_owned_browser_with(|file| std::io::Write::write_all(file, body.as_bytes()))
+}
+
+fn launch_owned_browser_with(
+    body: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(Browser, u32, Vec<u16>), String> {
+    use std::io::Write;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "fixture clock unavailable".to_owned())?
@@ -174,9 +181,16 @@ fn launch_owned_browser(body: &str) -> Result<(Browser, u32, Vec<u16>), String> 
         directory,
     };
     let page = browser.directory.join("fixture.html");
-    std::fs::write(&page, format!(
-        "<!doctype html><meta charset=utf-8><title>Isolated fixture loading</title><body>{body}<script>document.title='{title}'</script></body>"
-    )).map_err(|e| format!("fixture HTML: {e}"))?;
+    // Stream the synthetic DOM to disk. A large fixture must not retain
+    // a second, whole-document HTML string in the reader test process.
+    let mut file = std::fs::File::create(&page).map_err(|e| format!("fixture HTML: {e}"))?;
+    file.write_all(
+        b"<!doctype html><meta charset=utf-8><title>Isolated fixture loading</title><body>",
+    )
+    .and_then(|()| body(&mut file))
+    .and_then(|()| write!(file, "<script>document.title='{title}'</script></body>"))
+    .map_err(|e| format!("fixture HTML: {e}"))?;
+    drop(file);
     let executable = browser_executable()?;
     let child = Command::new(executable)
         .arg(format!(
@@ -254,6 +268,54 @@ struct FirefoxFixtureOwner {
     handle: crate::elevation::windows_impl::Owned,
     pid: u32,
     creation: u64,
+    cleanup_owned: bool,
+}
+
+/// Compare exact file identity, not drive-letter, case, short-name or
+/// architecture-dependent path spelling. Both handles must identify a
+/// real file with a nonzero file index. No basename-based fallback.
+fn fixture_image_identity(path: &std::path::Path) -> Result<(u32, u64), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let file = std::fs::File::open(path).map_err(|e| format!("fixture image open: {e}"))?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: original read-only file handle remains alive.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+        .map_err(|e| format!("fixture image identity: {e}"))?;
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    if index == 0 {
+        return Err("fixture image identity unavailable".into());
+    }
+    Ok((info.dwVolumeSerialNumber, index))
+}
+
+fn fixture_process_image_identity(
+    handle: windows::Win32::Foundation::HANDLE,
+) -> Result<(u32, u64), String> {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
+    let mut image = [0u16; 1024];
+    let mut length = u32::try_from(image.len()).map_err(|_| "fixture image capacity")?;
+    // SAFETY: retained process handle and bounded caller-owned output.
+    unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(image.as_mut_ptr()),
+            &mut length,
+        )
+    }
+    .map_err(|e| format!("Firefox fixture image: {e}"))?;
+    let actual = String::from_utf16(
+        image
+            .get(..usize::try_from(length).map_err(|_| "image length")?)
+            .ok_or("image extent")?,
+    )
+    .map_err(|_| "Firefox fixture image Unicode")?;
+    fixture_image_identity(std::path::Path::new(&actual))
 }
 
 fn fixture_creation(handle: windows::Win32::Foundation::HANDLE) -> Option<u64> {
@@ -284,7 +346,7 @@ impl Drop for FirefoxFixtureOwner {
         use windows::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
         // Only the independently verified original owned process object;
         // never reopen a PID for termination or kill by executable name.
-        if self.current() {
+        if self.cleanup_owned && self.current() {
             // SAFETY: this is the retained private fixture process handle.
             let stopped = unsafe { TerminateProcess(self.handle.0, 0) };
             if stopped.is_ok() {
@@ -301,7 +363,6 @@ fn firefox_owner(
     title: &[u16],
 ) -> Result<Option<FirefoxFixtureOwner>, String> {
     use std::os::windows::io::AsRawHandle;
-    use windows::core::PWSTR;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -309,13 +370,12 @@ fn firefox_owner(
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
     let launch_creation = fixture_creation(HANDLE(launch.as_raw_handle()))
         .ok_or("original Firefox launcher stamp unavailable")?;
     let session = crate::desktop::session_id().ok_or("fixture session unavailable")?;
-    let expected = executable.to_string_lossy();
+    let expected = fixture_image_identity(executable)?;
     // SAFETY: read-only process metadata snapshot; no process memory reads.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
         .map(crate::elevation::windows_impl::Owned)
@@ -325,12 +385,21 @@ fn firefox_owner(
             .map_err(|_| "process entry size")?,
         ..Default::default()
     };
-    let mut found = None;
-    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_ok();
+    let mut found: Option<FirefoxFixtureOwner> = None;
+    let mut more = match unsafe { Process32FirstW(snapshot.0, &mut entry) } {
+        Ok(()) => true,
+        Err(error) => return Err(format!("Firefox process discovery start: {error}")),
+    };
     // Bound metadata discovery work; reject exhaustion, never silently
     // select a partial search as unique.
     for _ in 0..4096 {
         if !more {
+            if let Some(owner) = found.as_mut() {
+                if !owner.current() || firefox_fixture_window(owner.pid, title).is_none() {
+                    return Err("Firefox fixture owner changed during discovery".into());
+                }
+                owner.cleanup_owned = true;
+            }
             return Ok(found);
         }
         let pid = entry.th32ProcessID;
@@ -357,35 +426,20 @@ fn firefox_owner(
             .map_err(|e| format!("fixture owner: {e}"))?;
             let creation =
                 fixture_creation(handle.0).ok_or("Firefox process creation unavailable")?;
-            let mut image = [0u16; 1024];
-            let mut length = u32::try_from(image.len()).map_err(|_| "fixture image capacity")?;
-            // SAFETY: bounded caller-owned image path output.
-            unsafe {
-                QueryFullProcessImageNameW(
-                    handle.0,
-                    PROCESS_NAME_WIN32,
-                    PWSTR(image.as_mut_ptr()),
-                    &mut length,
-                )
+            if creation < launch_creation || (pid == launch.id() && creation != launch_creation) {
+                return Err("Firefox fixture process-incarnation mismatch".into());
             }
-            .map_err(|e| format!("Firefox fixture image: {e}"))?;
-            let actual = String::from_utf16(
-                image
-                    .get(..usize::try_from(length).map_err(|_| "image length")?)
-                    .ok_or("image extent")?,
-            )
-            .map_err(|_| "Firefox fixture image Unicode")?;
-            if creation < launch_creation
-                || (pid == launch.id() && creation != launch_creation)
-                || !actual.eq_ignore_ascii_case(&expected)
-                || firefox_fixture_window(pid, title).is_none()
-            {
-                return Err("Firefox fixture original ownership mismatch".into());
+            if fixture_process_image_identity(handle.0)? != expected {
+                return Err("Firefox fixture executable file-identity mismatch".into());
+            }
+            if firefox_fixture_window(pid, title).is_none() {
+                return Err("Firefox fixture window changed during ownership verification".into());
             }
             let candidate = FirefoxFixtureOwner {
                 handle,
                 pid,
                 creation,
+                cleanup_owned: false,
             };
             if !candidate.current() {
                 return Err("Firefox fixture owner exited".into());
@@ -393,9 +447,77 @@ fn firefox_owner(
             found = Some(candidate);
         }
         // SAFETY: next initialized entry of the same read-only snapshot.
-        more = unsafe { Process32NextW(snapshot.0, &mut entry) }.is_ok();
+        more = match unsafe { Process32NextW(snapshot.0, &mut entry) } {
+            Ok(()) => true,
+            Err(error)
+                if error.code()
+                    == windows::core::HRESULT::from_win32(
+                        windows::Win32::Foundation::ERROR_NO_MORE_FILES.0,
+                    ) =>
+            {
+                false
+            }
+            Err(error) => return Err(format!("Firefox process discovery: {error}")),
+        };
     }
     Err("Firefox fixture process discovery budget exhausted".into())
+}
+
+#[derive(Default, Debug)]
+struct FirefoxFieldProbe {
+    nodes: usize,
+    text_objects: usize,
+    edit_objects: usize,
+    exact_extent: usize,
+    last_edit_extent: Option<i32>,
+}
+
+// The original fixture declares a single named editable field. Do not
+// infer its identity from length alone (a document can have the same
+// hypertext length). Collect only synthetic metadata for diagnostics.
+fn find_firefox_field(
+    node: FixtureIa2Node,
+    extent: i32,
+    depth: usize,
+    probe: &mut FirefoxFieldProbe,
+    current: &impl Fn() -> bool,
+) -> Result<Option<FixtureIa2Node>, Ia2RangeError> {
+    if depth > 8 || probe.nodes >= 64 {
+        return Err(Ia2RangeError::InvalidBudget);
+    }
+    probe.nodes += 1;
+    let role = node.role(current)?;
+    let length = match node.text_extent(current) {
+        Ok(length) => {
+            probe.text_objects += 1;
+            if length == extent {
+                probe.exact_extent += 1;
+            }
+            Some(length)
+        }
+        Err(Ia2RangeError::Unsupported) => None,
+        Err(error) => return Err(error),
+    };
+    if role == 0x2a {
+        probe.edit_objects += 1;
+        probe.last_edit_extent = length;
+        if length == Some(extent) {
+            let name = "Synthetic Firefox field";
+            let actual = node.fixture_exact_name(name.encode_utf16().count(), current)?;
+            if !actual.iter().copied().eq(name.encode_utf16()) {
+                return Err(Ia2RangeError::Stale);
+            }
+            return Ok(Some(node));
+        }
+    }
+    let count = node.child_count(current)?;
+    for index in 0..count {
+        let child = node.child_at(index, current)?;
+        if let Some(field) = find_firefox_field(child, extent, depth + 1, probe, current)? {
+            return Ok(Some(field));
+        }
+    }
+    Ok(None)
 }
 
 /// Independent Firefox document discovery, with no DOM focus assumption,
@@ -439,7 +561,7 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     let page = browser.directory.join("fixture.html");
     let text = "Synthetic Firefox e\u{301} 😀 range";
     std::fs::write(&page, format!(
-        "<!doctype html><meta charset=utf-8><title>{title}</title><textarea aria-label='Synthetic Firefox field'>{text}</textarea>"
+        "<!doctype html><meta charset=utf-8><title>Isolated Firefox fixture loading</title><textarea aria-label='Synthetic Firefox field'>{text}</textarea><script>addEventListener('load',()=>{{document.title='{title}'}})</script>"
     )).map_err(|e| format!("fixture HTML: {e}"))?;
     let process = Command::new(&executable)
         .args(["-no-remote", "-new-instance", "-profile"])
@@ -456,7 +578,11 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut owner: Option<FirefoxFixtureOwner> = None;
     let mut last_failure = None;
-    let (window, document) = loop {
+    let extent =
+        i32::try_from(text.encode_utf16().count()).map_err(|e| format!("fixture extent: {e}"))?;
+    let mut last_probe = FirefoxFieldProbe::default();
+    let mut original_root = None;
+    let (window, field) = loop {
         if owner.is_none() {
             owner = firefox_owner(
                 browser.process.as_ref().ok_or("fixture launch missing")?,
@@ -475,13 +601,40 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
                         && Instant::now() < deadline
                 };
                 match FixtureIa2Node::open_document_in_client(window, current) {
-                    Ok(document) => break (window, document),
-                    Err(error) => last_failure = Some(error),
+                    Ok(document) => {
+                        // A native document may exist before its children
+                        // have been exposed. Pin the first verified root;
+                        // retries may observe readiness, not replace it.
+                        let identity = document.native_id();
+                        if original_root.is_some_and(|previous| previous != identity) {
+                            return Err(
+                                "original Firefox document replaced during readiness".into()
+                            );
+                        }
+                        original_root = Some(identity);
+                        last_probe = FirefoxFieldProbe::default();
+                        match find_firefox_field(document, extent, 0, &mut last_probe, &current) {
+                            Ok(Some(field)) => break (window, field),
+                            Ok(None) => last_failure = Some(Ia2RangeError::Unsupported),
+                            Err(
+                                error @ (Ia2RangeError::Unsupported | Ia2RangeError::NativeFailure),
+                            ) => last_failure = Some(error),
+                            Err(error) => {
+                                return Err(format!(
+                                    "Firefox field: {error:?}, probe={last_probe:?}"
+                                ))
+                            }
+                        }
+                    }
+                    Err(error @ (Ia2RangeError::Unsupported | Ia2RangeError::NativeFailure)) => {
+                        last_failure = Some(error)
+                    }
+                    Err(error) => return Err(format!("Firefox root: {error:?}")),
                 }
             }
         }
         if Instant::now() >= deadline {
-            return Err(format!("Firefox document discovery timed out: owned_window={} last_failure={last_failure:?}", owner.is_some()));
+            return Err(format!("Firefox field readiness timed out: owned_window={} root_seen={} expected_utf16={extent} probe={last_probe:?} last_failure={last_failure:?}", owner.is_some(), original_root.is_some()));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -493,12 +646,6 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
             && firefox_fixture_window(owned.pid, &units) == Some(window)
             && Instant::now() < deadline
     };
-    let extent =
-        i32::try_from(text.encode_utf16().count()).map_err(|e| format!("fixture extent: {e}"))?;
-    let mut remaining = 64usize;
-    let field = find_field(document, extent, 0, &mut remaining, &current)
-        .map_err(|e| format!("Firefox field: {e:?}"))?
-        .ok_or("Firefox exact range field not found")?;
     let reply = field
         .read_utf16_range(0, extent, current)
         .map_err(|e| format!("Firefox range: {e:?}"))?;
@@ -876,10 +1023,20 @@ pub(super) fn with_owned_document_origin(
     body: &str,
     exercise: impl FnOnce(OwnedStructureOrigin<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
+    with_owned_document_writer(
+        |file| std::io::Write::write_all(file, body.as_bytes()),
+        exercise,
+    )
+}
+
+pub(super) fn with_owned_document_writer(
+    body: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    exercise: impl FnOnce(OwnedStructureOrigin<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     let _fixture = FIXTURE_BROWSER_LOCK
         .lock()
         .map_err(|_| "previous owned fixture failed")?;
-    let (mut browser, pid, title) = launch_owned_browser(body)?;
+    let (mut browser, pid, title) = launch_owned_browser_with(body)?;
     let expected_title = String::from_utf16(&title).map_err(|e| format!("fixture title: {e}"))?;
     let apartment = crate::com::Mta::enter().map_err(|e| format!("COM: {e}"))?;
     let cancel = CancellationToken::new();
