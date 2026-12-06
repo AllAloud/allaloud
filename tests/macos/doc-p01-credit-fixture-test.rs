@@ -97,16 +97,44 @@ fn doc_p01_ax_native_credit_fixture(
     let witness = format!("{pid}:immutable-credit-root:1");
     let journal = directory.join("revision");
     let started = Instant::now();
+    let denial = std::cell::Cell::new(None::<&'static str>);
+    let acquired_pages = std::cell::Cell::new(0usize);
+    let ready = std::cell::Cell::new(false);
     let basic = || {
-        active.load(Ordering::Acquire)
-            && !sink.is_closed()
-            && started.elapsed() < Duration::from_secs(18)
-            && xa11y_macos::reader_accessibility_trusted()
-            && !secure_input()
-            && xa11y_macos::reader_application_matches(pid, &["org.allaloud.validation"])
-            && xa11y_macos::reader_frontmost_pid() == Some(pid)
-            && fixture_journal_matches(&journal, witness.as_bytes())
-            && !secure_input()
+        let reason = if !active.load(Ordering::Acquire) || sink.is_closed() {
+            Some("host-retired")
+        } else if started.elapsed() >= Duration::from_secs(18) {
+            Some("deadline")
+        } else if !xa11y_macos::reader_accessibility_trusted() {
+            Some("accessibility")
+        } else if secure_input() {
+            Some("secure-input")
+        } else if !xa11y_macos::reader_application_matches(pid, &["org.allaloud.validation"]) {
+            Some("provider")
+        } else if xa11y_macos::reader_frontmost_pid() != Some(pid) {
+            Some("foreground")
+        } else if !fixture_journal_matches(&journal, witness.as_bytes()) {
+            Some("revision")
+        } else if secure_input() {
+            Some("secure-input")
+        } else {
+            None
+        };
+        if ready.get() {
+            if let Some(reason) = reason {
+                if denial.get().is_none() {
+                    denial.set(Some(reason));
+                    eprintln!(
+                        "DOC-P01 original guard denied: {reason}; pages={}; elapsed_ms={}",
+                        acquired_pages.get(),
+                        started.elapsed().as_millis()
+                    );
+                }
+            }
+            denial.get().is_none()
+        } else {
+            reason.is_none()
+        }
     };
     let mut reader = ReaderSession::new().map_err(|_| ErrorCode::NativeFailure)?;
     let anchor: ReaderAnchor = loop {
@@ -126,6 +154,7 @@ fn doc_p01_ax_native_credit_fixture(
         }
         reader.wait(Duration::from_millis(25));
     };
+    ready.set(true);
     let independent = || basic() && reader.fixture_credit_root_matches(pid, anchor, basic);
     let extent = reader
         .fixture_text_extent(pid, anchor.focus_generation, independent)
@@ -174,6 +203,7 @@ fn doc_p01_ax_native_credit_fixture(
         health: ProviderHealth::Healthy,
     };
     let generation = sink.publish_live_contexts(original_ticket, &[context])?;
+    let original_epoch = sink.document_epoch().current();
     let source = SourceRef {
         session: scope.session,
         provider: scope.provider,
@@ -199,7 +229,7 @@ fn doc_p01_ax_native_credit_fixture(
             },
             None,
             generation,
-            sink.document_epoch().current(),
+            original_epoch,
         )
         .map_err(native_error)
     };
@@ -260,6 +290,7 @@ fn doc_p01_ax_native_credit_fixture(
                 extent_utf16: extent,
                 range_utf16: start..end,
                 original_authority: &independent,
+                native_policy: &basic,
             },
         )
         .map_err(native_error)?;
@@ -298,6 +329,7 @@ fn doc_p01_ax_native_credit_fixture(
         )?;
         drop(retained);
         pages += 1;
+        acquired_pages.set(pages);
         max_page_us = max_page_us.max(page_start.elapsed().as_micros());
         start = end;
         if !last {
@@ -348,6 +380,7 @@ fn doc_p01_ax_native_credit_fixture(
             extent_utf16: extent,
             range_utf16: 0..4096,
             original_authority: &guarded,
+            native_policy: &guarded,
         },
     )
     .map_err(native_error)?;
@@ -365,6 +398,59 @@ fn doc_p01_ax_native_credit_fixture(
     if sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 != 0 {
         return Err(ErrorCode::Fault);
     }
+    // A shared terminal may retire while the native result is still owned.
+    // Its real ingress/cache charge must remain until the late page drops.
+    key.transfer = key.transfer.checked_next().ok_or(ErrorCode::Fault)?;
+    key.source_sequence = key.source_sequence.checked_next().ok_or(ErrorCode::Fault)?;
+    if !independent() || sink.publish_live_contexts(generation, &[context])? != generation {
+        return Err(ErrorCode::Stale);
+    }
+    let mut retired = begin(key)?;
+    let header = DocumentPageHeader {
+        key,
+        sequence: Sequence::FIRST,
+        requested: None,
+        next: None,
+    };
+    let prepared = acquire_fixture_range(
+        &retired,
+        header,
+        FixtureRange {
+            reader: &reader,
+            pid,
+            anchor,
+            original_key: key,
+            extent_utf16: extent,
+            range_utf16: 0..4096,
+            original_authority: &independent,
+            native_policy: &basic,
+        },
+    )
+    .map_err(native_error)?;
+    let cache_held = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let ingress_held = sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0;
+    if cache_held < 24576
+        || ingress_held < 16384
+        || !retired.terminate(DocumentTerminal::Cancelled)
+        || sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 != cache_held
+        || sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0 != ingress_held
+        || !matches!(
+            prepared.accept(&mut retired),
+            AxPageAcceptance::Rejected(DocumentAdmissionError::Stale)
+        )
+        || retired.declared_end()
+    {
+        return Err(ErrorCode::Fault);
+    }
+    drop(retired);
+    if sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 != 0
+        || sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0 != 0
+    {
+        return Err(ErrorCode::Fault);
+    }
+    println!(
+        r#"{{"event":"doc_p01_ax_terminal_retained_credit","passed":true,"cache_held":{cache_held},"ingress_held":{ingress_held},"drained":true}}"#
+    );
     println!(
         r#"{{"event":"doc_p01_ax_shared_credit","status":"PASS","utf16_units":{extent},"utf8_bytes":{},"pages":{pages},"elapsed_ms":{},"max_page_us":{max_page_us},"cache_high_water":{high_water},"revoked_after_acquisition":true,"cache_drained":true,"complete_disabled":true,"synthetic_revision_only":true}}"#,
         coverage.utf8_end(),

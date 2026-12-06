@@ -23,6 +23,10 @@ pub struct FixtureRange<'a> {
     /// Independent fixture revision/cancellation and native privacy guard.
     /// Must not be derived from the credit itself or from matching extent.
     pub original_authority: &'a dyn Fn() -> bool,
+    /// Lightweight privacy, original provider witness and cancellation gate
+    /// at each internal native acquisition boundary. Full root attestation
+    /// additionally runs before and after the native range acquisition.
+    pub native_policy: &'a dyn Fn() -> bool,
 }
 
 /// Retain the exact header and acquired payload on WouldBlock. No reread
@@ -84,12 +88,13 @@ impl<'a> PreparedAxPage<'a> {
 
 impl FixtureRange<'_> {
     fn current(&self) -> bool {
-        (self.original_authority)()
+        (self.native_policy)()
+            && (self.original_authority)()
             && self
                 .reader
                 .verified_anchor(self.anchor.focus_generation, self.anchor.window_generation)
                 == Some(self.anchor)
-            && (self.original_authority)()
+            && (self.native_policy)()
     }
 }
 
@@ -117,11 +122,7 @@ pub fn acquire_fixture_range<'a>(
         .ok_or(Rejection::InvalidChunk)?;
     if native.range_utf16.end > native.extent_utf16
         || header.key != native.original_key
-        || !(native.original_authority)()
-        || native.reader.verified_anchor(
-            native.anchor.focus_generation,
-            native.anchor.window_generation,
-        ) != Some(native.anchor)
+        || !native.current()
     {
         return Err(Rejection::Stale);
     }
@@ -155,13 +156,18 @@ pub fn acquire_fixture_range<'a>(
                 scratch.get_mut(..length).ok_or(Rejection::InvalidChunk)?,
                 acquired.bytes_mut(),
             ),
-            native.original_authority,
+            native.native_policy,
         )
-        .map_err(|error| match error {
-            ReaderTextError::Protected | ReaderTextError::PermissionDenied => Rejection::Protected,
-            ReaderTextError::Stale => Rejection::Stale,
-            ReaderTextError::Unsupported => Rejection::Unsupported,
-            _ => Rejection::InvalidChunk,
+        .map_err(|error| {
+            eprintln!("DOC-P01 native range result: {error:?}");
+            match error {
+                ReaderTextError::Protected | ReaderTextError::PermissionDenied => {
+                    Rejection::Protected
+                }
+                ReaderTextError::Stale => Rejection::Stale,
+                ReaderTextError::Unsupported => Rejection::Unsupported,
+                _ => Rejection::InvalidChunk,
+            }
         })?;
     // If the post-return C1 fence is contended, retain the acquired
     // allocation and original coordinates. Acceptance retries finalize
