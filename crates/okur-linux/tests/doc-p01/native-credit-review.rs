@@ -92,7 +92,7 @@ impl Scope {
         credit: &DocumentCredit,
         address: Option<&str>,
     ) -> Result<Self, FixtureError> {
-        control.validate(credit)?;
+        control.claim_construction(credit)?;
         let result = Self::build(
             pool,
             ControlOwner::Connection {
@@ -102,6 +102,10 @@ impl Scope {
             address,
         )?;
         control.validate(credit)?;
+        let conn = result.conn()?;
+        if conn.inner().initial_receive_queue_slots() != 1 || conn.max_queued() != 1 {
+            return Err(FixtureError::Oracle);
+        }
         Ok(result)
     }
     fn build(
@@ -939,6 +943,12 @@ fn native_shared_connection_control_lifetime() -> Result<(), ErrorCode> {
     let baseline_heap = crate::linux_fixture_heap::begin();
     let mut scope = Scope::new_controlled(pool.clone(), control.clone(), &credit, None)
         .map_err(|_| ErrorCode::Fault)?;
+    // The retained Arc is not another construction permit. Reject
+    // before entering the builder, even using the exact original credit.
+    assert!(matches!(
+        Scope::new_controlled(pool.clone(), control.clone(), &credit, None),
+        Err(FixtureError::Shared(Rejection::Stale))
+    ));
     let after_connect = crate::linux_fixture_heap::sample();
     let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
     source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
@@ -1008,6 +1018,11 @@ fn native_shared_connection_control_failure() -> Result<(), ErrorCode> {
     let lab = std::env::var("XDG_RUNTIME_DIR").map_err(|_| ErrorCode::Fault)?;
     let address = format!("unix:path={lab}/nonexistent-control-fixture.sock");
     assert!(Scope::new_controlled(pool.clone(), control.clone(), &credit, Some(&address)).is_err());
+    // Even a native construction failure consumes the original attempt.
+    assert!(matches!(
+        Scope::new_controlled(pool.clone(), control.clone(), &credit, None),
+        Err(FixtureError::Shared(Rejection::Stale))
+    ));
     assert!(transaction.terminate(DocumentTerminal::Cancelled));
     drop(credit);
     drop(pool);
@@ -1056,6 +1071,8 @@ fn native_shared_connection_control_default() -> Result<(), ErrorCode> {
     let conn = Builder::session()
         .and_then(|b| b.method_timeout(Duration::from_secs(2)).build())
         .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(conn.inner().initial_receive_queue_slots(), 64);
+    assert_eq!(conn.max_queued(), 64);
     source.check_bus(&conn).map_err(|_| ErrorCode::Fault)?;
     let reply = source
         .range(&conn, 0..UNITS)
@@ -1066,7 +1083,19 @@ fn native_shared_connection_control_default() -> Result<(), ErrorCode> {
     drop(body);
     drop(reply);
     conn.close().map_err(|_| ErrorCode::Fault)?;
-    eprintln!("PASS: unconfigured default builder and ordinary Unicode reply remain functional");
+    let conn = Builder::session()
+        .and_then(|b| {
+            b.max_queued(1)
+                .method_timeout(Duration::from_secs(2))
+                .build()
+        })
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(conn.inner().initial_receive_queue_slots(), 64);
+    assert_eq!(conn.max_queued(), 1);
+    conn.close().map_err(|_| ErrorCode::Fault)?;
+    eprintln!(
+        "PASS: default builder, explicit unguarded queue configuration and ordinary Unicode reply remain functional"
+    );
     Ok(())
 }
 

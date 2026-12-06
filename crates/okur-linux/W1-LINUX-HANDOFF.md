@@ -656,3 +656,17 @@ failure preserved, local retirement already qualified. Host inotify
 remediation proposal prepared separately. Root free fell from ~5.2
 GiB to below 3.6 GiB during source-only work; hard-floor blocker,
 no additional local build, checkout, artifact or unrelated cleanup.
+
+Exact ec95929c native connection-control job145967801299 passed all
+four cases; single charge131304 B + scratch16384 B. Process requested
+peak delta90970 B (baseline80158/peak171128), drained140900. Three
+two-provider rounds same ledger: total charges295376 B, peak184715,
+shared final0 each. Actual retained Connection independent scratch
+release and retained native Data, partial build failure, default
+compatibility passed. Successor closes duplicate construction via
+cloned guard (single atomic claim before Builder; failure cannot
+retry), and directly allocates one initial guarded main queue slot
+instead of default64 then shrink. Source-verified queue patch and
+format/diff/OpenSpec pass. No full allocator capacity/enforcement
+claim. Hosted successor pending. Server root recovered above build
+threshold at start but fluctuates; no heavy local build.

@@ -333,3 +333,28 @@ ledger, cancellation isolation and final shared drain; ordinary
 unconfigured builder compatibility. All source hashes and zero-fuzz
 reapplication, C syntax and runner Python/shell syntax verified.
 New combined compile/run not yet executed. No production adoption.
+
+Exact ec95929c / 47613337893 native job145967801299 passed all four
+connection-control cases. Single connection charge131304 B, scratch
+16384 B, observed requested-layout baseline80158 / setup peak171128 /
+retained157292 / drained140900. Three repeated two-provider rounds:
+shared charge295376 B each, peak184715; baseline80682 then141432 and
+141432, drain140504/140651/140504, shared final0 every round.
+Requested-layout measurements are process-wide, not precise per-owner
+attribution. Default path and actual retained Connection and Data
+lifetime tests passed; no complete allocation bound claimed.
+
+Successor corrects cloned-control-lease reuse: exactly one construction
+attempt can be claimed even if the caller retains multiple Arcs;
+failed construction also consumes the attempt. No duplicate builder
+execution on a single charge. Adds source-verified queue-zbus.patch:
+the guarded path directly constructs its requested initial main queue
+instead of allocating DEFAULT_MAX_QUEUED=64 then reducing the logical
+capacity. Guarded initial count must be 1..64; the fixture selects one.
+The new diagnostic exposes the count passed to the queue constructor,
+not actual allocator capacity. Unconfigured default path retains 64
+initial slots, including old unguarded explicit one-slot configuration
+behavior. Exact patch reapplication passed. Successor native cases
+verify the single-use and constructor-count behavior. This does not
+bound all dynamic subscriptions, future queue growth or allocator
+overhead, and is not production dependency adoption.
