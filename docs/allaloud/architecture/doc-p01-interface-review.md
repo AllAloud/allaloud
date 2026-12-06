@@ -867,3 +867,49 @@ baseline pending combined descendant review. W3 newer sentence/
 connection proposals require separate review; no mandatory repin.
 Server free14GiB verified after coordinated cleanup; no D0 deletion
 or local heavy build. Existing 5GiB safety floor remains.
+
+## Linux common connection ownership pin approved
+
+Reviewed Linux 294ec3b597b990c456d0f88bd91022bbfa1674b5
+W3-CONNECTION-INTEGRATION.md and w3-connection-binding-review.rs,
+W3 0c4a876f1c89ae70627c7281a311a0748080d03b native_connection.rs,
+provider-wide known-provider claim and original page credit checks.
+Exact W3 CI47614597656 all seven standard jobs green (optional
+stress/soak skipped). APPROVE exact 0c4a876f for isolated Linux
+native connection integration. Replace temporary local control
+registration with common owner/pool/lease; preserve original
+provider, runtime, source/generation/epoch, exact transfer key
+and page credit, one connection, sequential native requests.
+Preserve earlier dc09f2af evidence and tracked shared trees.
+Source-only adapter not compiled or native-qualified at review.
+Use existing runner and targeted native two-page qualification,
+not another registry or budget. 112KiB storage/16KiB control is
+a provisional partition within same ledger, not a proven bound.
+Actual connection, driver, frame, signal, wrapper and teardown
+storage must remain charged to last real owner. Test setup failure,
+Busy exact page retention, old backing drain, pressure before builder,
+provider-wide alias/foreign credit rejection, independent terminal
+notification and local/remote drain distinction.
+
+Accept Linux review finding: try_reserve_control validates via live
+try_read and may reject under writer contention even with unused
+control capacity. No silent signal loss, unchecked content or retry
+on unknown delivery; terminal retirement is fail-closed. W3/C1
+authorized to design narrow pre-reserved content-free retirement/
+teardown notification ownership, independent of live-state lock,
+bounded and tied to original registration; negative authority only,
+no action/content grant or post-retirement new allocation. Both
+partitions close on retire; charge necessary teardown storage before
+builder, keep actual owner close/join outside lifecycle locks, no
+new capacity, no release from revoked future alone. Qualify event
+loss/pressure and Busy while independent retirement remains live.
+
+Newer W3 a8c3f47f58cfda200c2503b45c8c9e9d0a1b74d0 all seven
+standard jobs green 47615987636, native connection source unchanged,
+but sealed-window retained charge reduction is separate experimental
+accounting change (2x estimate,64KiB floor). Do not automatically
+repin. Production zbus/zvariant dependency adoption remains gated
+on actual complete allocation accounting, compatibility/provenance,
+native correlation and recovery. General foreground authority and
+GTK upstream failure remain open. Root ~13GiB; no new checkout,
+heavy build, main merge, production activation or budget increase.
