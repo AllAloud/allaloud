@@ -999,3 +999,66 @@ e22b6586. D0 common review branch remains 3a2cfd11; not merged.
   Previous W2 OpenSpec run 47596123660 passed; prior CI still pending
   at initial inspection. No main merge, activation, budget increase
   or claim of native/acoustic/independent tactile qualification.
+
+### Bounded borrowed sentence continuation — 2026-12-06
+
+Code 6acb34339614c0cea8264bb3fd6d4caaba57b506, previous handoff
+b3456503. D0 common review branch 3a2cfd11 inspected read-only,
+not independently merged.
+
+- Refactor the existing editing::sentences rules into lazy borrowed
+  sentence_ranges, and the existing VirtualCursor line sentence
+  rendering into borrowed triples (prefix, original text, suffix).
+  Legacy sentence_units_of collects the same iterator. Preserve list
+  marks as their own piece, link-name split, Unicode byte offsets,
+  leading/trailing structural markers and no-sentence fallback.
+  No replacement sentence grammar, formatter or full-page unit list.
+- Existing bind_page_reading_unit now supports SayAllUnit::Sentence
+  alongside Line and Paragraph. Initial selection follows the current
+  line's last sentence start at or before the cursor, falling back
+  to the previous line or page start when necessary. Only bounded
+  original lines are examined. A conservative per-line source inspection
+  limit uses the existing 16 KiB utterance ceiling for combined source
+  text and stored speech; larger input fails InvalidBudget, never
+  silently skips/truncates. This is a fixture work bound, not a document
+  limit or a new storage allowance. Iteration can rescan a bounded
+  line for a subsequent ordinal; further efficiency/fragmentation
+  should be qualified with actual W3 logical coverage.
+- Source line, sentence ordinal, original offset/node, and a monotonic
+  session-local marker are bound in the existing charged Entry. Borrow
+  the selected chunks and materialize precisely one utterance only
+  after existing ledger admission/reservation. No new queue, budget or
+  cursor ownership. Advance producer position and marker only on
+  successful final commitment. The reducer validates the immutable
+  source line/offset binding and exact native tag/mark/session at final
+  progress commitment, then uses the existing move_to. The original
+  exclusive cursor borrow is required, never a refreshed substitute.
+  Missing/empty source is Partial or InvalidBudget, not logical end.
+  Existing discontinuity policy preserves last committed position.
+- New runtime regression begins at a Unicode sentence within a line,
+  compares the ordered speech against legacy Say All sentence units,
+  checks exact advancing markers, wrong mark rejection, cursor movement,
+  and zero residual charged inventory. Existing fixed-expectation core
+  sentence/paragraph and renderer regressions also pass. Shared iterator
+  comparison alone is not independent historical parity proof.
+- Full local lib suites: 788 core passed (3 optional ignored);
+  221 runtime passed (2 optional ignored), zero failures. Strict
+  Clippy core/runtime all targets/features, workspace format, diff,
+  reference separation, OpenSpec 29/29 PASS. Initial full compile/test
+  ran 140.51s; test execution 0.43s core and 2.21s runtime. Local
+  target 842 MiB, root free 6.2 GiB; aiserver only.
+- Prior hosted candidate 8fe916af run 47595570946 completed all
+  eight enabled jobs successfully (ingress soak not requested).
+  Windows logs confirm both historical replay baseline tests and
+  buffer/Linux replay/live baseline checks passed. D0 combined
+  3a2cfd11 run 47593919299 completed all nine jobs including command
+  stress and ingress soak successfully. e22b6586 OpenSpec green;
+  its CI was queued at inspection. New exact source still requires
+  hosted workspace, replay and native qualification; no inference
+  from earlier source. No production activation or main merge.
+
+Remaining: W3 actual window/anchor coverage and reducer integration,
+long-unit continuation without truncation, full field/skim/end/margin
+behavior, real native owners, independent modality delivery and acoustic
+qualification. Existing isolated fixtures do not establish these.
+No other worktree changes or common integration merge.
