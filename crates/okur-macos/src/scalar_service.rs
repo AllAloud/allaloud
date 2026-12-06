@@ -80,7 +80,7 @@ fn original_scalar_meta_matches(
 
 impl FixtureScalarService<'_> {
     fn policy_current(&self) -> bool {
-        allowed(self.pid)
+        let valid = allowed(self.pid)
             && self
                 .source
                 .provider
@@ -108,7 +108,11 @@ impl FixtureScalarService<'_> {
                         && self.session.observation_unrevoked(observation)
                 }
                 _ => false,
-            }
+            };
+        if let Some(observation) = self.observation.filter(|_| !valid) {
+            self.session.retire_observation(observation);
+        }
+        valid
     }
 
     fn current(&self) -> bool {
@@ -118,7 +122,7 @@ impl FixtureScalarService<'_> {
             text_revision: None,
             ..self.context.resolved
         };
-        self.policy_current()
+        let valid = self.policy_current()
             && self.scopes.matches_original(self.anchor.into(), structural)
             && match self.observation {
                 Some(observation) => self
@@ -131,7 +135,11 @@ impl FixtureScalarService<'_> {
                     ) == Some(self.anchor)
                 }
             }
-            && self.policy_current()
+            && self.policy_current();
+        if let Some(observation) = self.observation.filter(|_| !valid) {
+            self.session.retire_observation(observation);
+        }
+        valid
     }
 
     /// Owner-side adapter for an already admitted, original object-scoped

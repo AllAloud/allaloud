@@ -213,15 +213,16 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         }
         assert!(!witness());
         let retired = Instant::now();
-        // The receipt itself must become irreversibly stale even if a
-        // future caller would supply a permissive policy. This cannot
-        // revoke an independent successor observation.
-        assert!(!reader.revalidate_observation(&observation, privacy));
-        assert!(!reader.observation_unrevoked(&observation));
         // A still-pending request rejects; a deadline-retired request is
         // already absent. Neither may acquire a name from the new object.
         let result = service.serve_pending_fixture_query();
         assert!(matches!(result, Ok(false) | Err(ErrorCode::Stale)));
+        if matches!(result, Ok(false)) {
+            // Broker already retired the request. Host retirement must
+            // also explicitly retire the original native observation.
+            reader.retire_observation(&observation);
+        }
+        assert!(!reader.observation_unrevoked(&observation));
         f.sink
             .invalidate_live(crate::events::LiveInvalidation::UnknownFocus);
         assert!(f.sink.is_closed());

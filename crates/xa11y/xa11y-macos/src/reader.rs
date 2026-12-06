@@ -853,6 +853,12 @@ impl ReaderSession {
                 }
     }
 
+    /// Permanently retire only the original owner observation. No native
+    /// calls, fresh capture, or modification of an independent successor.
+    pub fn retire_observation(&self, receipt: &ReaderObservationReceipt) {
+        self.observations.revoke_if_original(&receipt.stamp);
+    }
+
     /// Revalidate the original structure and caller's privacy policy, with
     /// the receipt checked before and after native IPC. No retarget/retry or
     /// fresh receipt can be minted here. A failed original revalidation
