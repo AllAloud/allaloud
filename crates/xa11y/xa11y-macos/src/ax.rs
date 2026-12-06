@@ -22,7 +22,7 @@ use xa11y_core::{
 #[path = "reader.rs"]
 mod reader;
 pub use reader::{
-    reader_accessibility_trusted, ReaderAnchor, ReaderFocus, ReaderNoticeFence,
+    reader_accessibility_trusted, FixtureRichRoot, ReaderAnchor, ReaderFocus, ReaderNoticeFence,
     ReaderObservationReceipt, ReaderSession, ReaderStructure, ReaderText, ReaderTextError,
 };
 

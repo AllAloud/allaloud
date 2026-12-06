@@ -241,6 +241,38 @@
             (void)timer; [self creditLifecycle:@"autonomous-exit"]; [NSApp terminate:nil];
         }];
     }
+    // Explicit independently authored rich-document fixture. Use native
+    // roles, exact parent links and native string values; no reader-side
+    // synthetic AOM or role substitution. The provider journal precedes
+    // all acquisition, and this fixture is immutable for its lifetime.
+    if ([arguments containsObject:@"--document-linked-rich-fixture"]) {
+        if (!self.creditLifecycleDirectory) { [NSApp terminate:nil]; return; }
+        NSRect frame = [self.window convertRectToScreen:NSMakeRect(20,20,20,20)];
+        NSAccessibilityElement *root = [NSAccessibilityElement
+            accessibilityElementWithRole:@"AXDocument" frame:frame label:nil parent:self.window];
+        root.accessibilityIdentifier = @"allaloud.doc.linked-rich";
+        NSArray<NSString *> *values = @[@"First paragraph.", @"A😀e\u0301 אב", @"Last paragraph."];
+        NSMutableArray *children = [NSMutableArray arrayWithCapacity:values.count];
+        for (NSUInteger i = 0; i < values.count; ++i) {
+            NSAccessibilityElement *paragraph = [NSAccessibilityElement
+                accessibilityElementWithRole:@"AXParagraph" frame:frame label:nil parent:root];
+            paragraph.accessibilityIdentifier = [NSString stringWithFormat:@"rich-paragraph-%lu", (unsigned long)i];
+            paragraph.accessibilityValue = values[i];
+            paragraph.accessibilityChildren = @[];
+            [children addObject:paragraph];
+        }
+        root.accessibilityChildren = children;
+        self.window.accessibilityChildren = @[button, root];
+        if (![self.window makeFirstResponder:button]) { [NSApp terminate:nil]; return; }
+        NSString *journal = [self.creditLifecycleDirectory stringByAppendingPathComponent:@"rich-revision"];
+        NSString *witness = [NSString stringWithFormat:@"%d:linked-rich:1", NSProcessInfo.processInfo.processIdentifier];
+        if (![witness writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
+            [NSApp terminate:nil]; return;
+        }
+        [NSTimer scheduledTimerWithTimeInterval:25.0 repeats:NO block:^(NSTimer *timer) {
+            (void)timer; [self creditLifecycle:@"autonomous-exit"]; [NSApp terminate:nil];
+        }];
+    }
     if ([arguments containsObject:@"--document-structure-fixture"]) {
         // Independently generated provider-side accessibility elements. The
         // reader never receives a complete tree or an oracle copy.

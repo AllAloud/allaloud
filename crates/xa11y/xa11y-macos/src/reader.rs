@@ -155,6 +155,171 @@ pub struct ReaderObservationReceipt {
     notice: u64,
 }
 
+/// A retained native root for the explicit linked rich fixture. Created
+/// only under the caller's original traversal/page reservations. Borrows
+/// the original receipt; no clone, Send, arbitrary app or generic revision
+/// authority. The adapter must account separately for opaque native storage.
+pub struct FixtureRichRoot<'a> {
+    reader: &'a ReaderSession,
+    receipt: &'a ReaderObservationReceipt,
+    root: AXElement,
+    extent: usize,
+}
+
+impl FixtureRichRoot<'_> {
+    pub fn extent(&self) -> usize {
+        self.extent
+    }
+
+    fn current(&self, allowed: &dyn Fn() -> bool) -> bool {
+        allowed()
+            && self.reader.revalidate_observation(self.receipt, allowed)
+            && self
+                .reader
+                .fixture_rich_root(self.receipt, allowed)
+                .is_ok_and(|(root, extent)| {
+                    same(Some(&root), Some(&self.root)) && extent == self.extent
+                })
+            && allowed()
+    }
+
+    /// Read exactly one native paragraph at its original ordinal into
+    /// caller-reserved bytes. The fixture declares no name/other field;
+    /// verify those attributes rather than manufacturing a role or value.
+    pub fn paragraph_into(
+        &self,
+        ordinal: usize,
+        destination: &mut [u8],
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<(usize, usize), ReaderTextError> {
+        use ReaderTextError::*;
+        let result = (|| {
+            if ordinal >= self.extent || destination.len() > 384 {
+                return Err(Oversize);
+            }
+            let guard = || allowed() && self.reader.observation_unrevoked(self.receipt);
+            if !self.current(&guard) {
+                return Err(Stale);
+            }
+            let pid = self.receipt.structure().application_pid;
+            let (count, children) =
+                fixture_fixed_children::<1>(&self.root, pid, ordinal, 1, &guard)?;
+            let child = children.into_iter().flatten().next().ok_or(Malformed)?;
+            if count != self.extent || !guard() {
+                return Err(Stale);
+            }
+            if !fixture_identifier_matches(&child, format_args!("rich-paragraph-{ordinal}"))? {
+                return Err(Stale);
+            }
+            fixture_rich_role(&child, "AXParagraph", &guard)?;
+            if !guard() {
+                return Err(Protected);
+            }
+            let parent = checked_attribute(&child, "AXParent")?;
+            if !unsafe { safe_reader_is_element(parent.as_ptr()) }
+                || !same(Some(&self.root), Some(&parent))
+            {
+                return Err(Stale);
+            }
+            drop(parent);
+            if !guard() {
+                return Err(Protected);
+            }
+            let (child_count, _) = fixture_fixed_children::<1>(&child, pid, 0, 1, &guard)?;
+            if child_count != 0 {
+                return Err(Unsupported);
+            }
+            fixture_rich_absent(&child, "AXTitle", &guard)?;
+            fixture_rich_absent(&child, "AXDescription", &guard)?;
+            if !guard() {
+                return Err(Protected);
+            }
+            let value = checked_attribute(&child, "AXValue")?;
+            if !guard() {
+                return Err(Protected);
+            }
+            let count = usize::try_from(unsafe { safe_reader_string_length(value.as_ptr()) })
+                .map_err(|_| Malformed)?;
+            let mut units = [0u16; 128];
+            let slice = units.get_mut(..count).ok_or(Oversize)?;
+            if !unsafe {
+                safe_reader_copy_utf16(value.as_ptr(), count as isize, slice.as_mut_ptr())
+            } {
+                return Err(Malformed);
+            }
+            drop(value);
+            drop(child);
+            if !self.current(&guard) {
+                return Err(Stale);
+            }
+            let length =
+                char::decode_utf16(slice.iter().copied()).try_fold(0usize, |n, scalar| {
+                    n.checked_add(scalar.map_err(|_| Malformed)?.len_utf8())
+                        .ok_or(Oversize)
+                })?;
+            if length > destination.len() {
+                return Err(Oversize);
+            }
+            let mut written = 0usize;
+            for scalar in char::decode_utf16(slice.iter().copied()) {
+                let scalar = scalar.map_err(|_| Malformed)?;
+                let end = written + scalar.len_utf8();
+                scalar.encode_utf8(destination.get_mut(written..end).ok_or(Oversize)?);
+                written = end;
+            }
+            if !guard() {
+                return Err(Protected);
+            }
+            Ok((written, count))
+        })();
+        if result.is_err() {
+            self.reader.retire_observation(self.receipt);
+        }
+        result
+    }
+}
+
+fn fixture_rich_role(
+    node: &AXElement,
+    role: &str,
+    allowed: &dyn Fn() -> bool,
+) -> std::result::Result<(), ReaderTextError> {
+    use ReaderTextError::*;
+    if !allowed() {
+        return Err(Protected);
+    }
+    let value = checked_attribute(node, "AXRole")?;
+    if !allowed() {
+        return Err(Protected);
+    }
+    if !fixture_matches_literal(&value, role)? {
+        return Err(Unsupported);
+    }
+    drop(value);
+    fixture_rich_absent(node, "AXSubrole", allowed)
+}
+
+fn fixture_rich_absent(
+    node: &AXElement,
+    name: &str,
+    allowed: &dyn Fn() -> bool,
+) -> std::result::Result<(), ReaderTextError> {
+    use ReaderTextError::*;
+    if !allowed() {
+        return Err(Protected);
+    }
+    let value = checked_attribute(node, name);
+    if !allowed() {
+        return Err(Protected);
+    }
+    match value {
+        Err(Missing | Unsupported) => Ok(()),
+        Ok(value) if fixture_matches_literal(&value, "")? => Ok(()),
+        Ok(_) => Err(Unsupported),
+        Err(error) => Err(error),
+    }
+}
+
 impl ReaderObservationReceipt {
     pub fn structure(&self) -> ReaderStructure {
         self.structure
@@ -2285,6 +2450,89 @@ impl ReaderSession {
             return Err(Protected);
         }
         Ok((total, requested))
+    }
+
+    fn fixture_rich_root(
+        &self,
+        receipt: &ReaderObservationReceipt,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<(AXElement, usize), ReaderTextError> {
+        use ReaderTextError::*;
+        let pid = receipt.structure().application_pid;
+        let guard = || allowed() && self.observation_unrevoked(receipt);
+        if !guard() || !crate::reader_application_matches(pid, &["org.allaloud.validation"]) {
+            return Err(Stale);
+        }
+        let window = self.previous_window.as_ref().ok_or(Stale)?;
+        let (count, nodes) = fixture_fixed_children::<16>(window, pid, 0, 16, &guard)?;
+        if count > 16 {
+            return Err(Oversize);
+        }
+        let mut root = None;
+        for node in nodes.into_iter().flatten() {
+            if !guard() {
+                return Err(Protected);
+            }
+            match fixture_identifier_matches(&node, format_args!("allaloud.doc.linked-rich")) {
+                Ok(true) if root.is_none() => root = Some(node),
+                Ok(true) => return Err(Malformed),
+                Ok(false) | Err(Missing | Unsupported) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let root = root.ok_or(Unsupported)?;
+        fixture_rich_role(&root, "AXDocument", &guard)?;
+        if !guard() {
+            return Err(Protected);
+        }
+        let parent = checked_attribute(&root, "AXParent")?;
+        if !unsafe { safe_reader_is_element(parent.as_ptr()) } || !same(Some(window), Some(&parent))
+        {
+            return Err(Stale);
+        }
+        drop(parent);
+        for attribute in ["AXTitle", "AXDescription", "AXValue"] {
+            fixture_rich_absent(&root, attribute, &guard)?;
+        }
+        if !guard() {
+            return Err(Protected);
+        }
+        let mut count = 0isize;
+        let status = unsafe { safe_reader_child_count(root.as_ptr(), &mut count) };
+        if status != AX_ERROR_SUCCESS {
+            return Err(text_error(status));
+        }
+        let extent = usize::try_from(count).map_err(|_| Malformed)?;
+        if extent != 3 || !guard() {
+            return Err(Stale);
+        }
+        Ok((root, extent))
+    }
+
+    pub fn fixture_bind_rich_root<'a>(
+        &'a self,
+        receipt: &'a ReaderObservationReceipt,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<FixtureRichRoot<'a>, ReaderTextError> {
+        let result = (|| {
+            if !self.revalidate_observation(receipt, &allowed) {
+                return Err(ReaderTextError::Stale);
+            }
+            let (root, extent) = self.fixture_rich_root(receipt, &allowed)?;
+            if !self.revalidate_observation(receipt, &allowed) {
+                return Err(ReaderTextError::Stale);
+            }
+            Ok(FixtureRichRoot {
+                reader: self,
+                receipt,
+                root,
+                extent,
+            })
+        })();
+        if result.is_err() {
+            self.retire_observation(receipt);
+        }
+        result
     }
 
     /// Isolated native demand seam for the independently witnessed synthetic
