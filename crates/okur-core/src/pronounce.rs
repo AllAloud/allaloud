@@ -347,9 +347,6 @@ impl WholeUnitBarrier {
         stage_limit: usize,
     ) -> Result<Self, ErrorCode> {
         check_dictionary_budget(processing, dictionary, stage_limit)?;
-        if processing.numbers == NumberProcessing::ByJaws {
-            return Err(ErrorCode::Unsupported);
-        }
         let mut phrase_left = 0u128;
         let mut guarded = false;
         if processing.use_dictionary {
@@ -618,6 +615,28 @@ pub fn spoken_symbols_in(
     )
 }
 
+/// Bounded equivalent of spoken_symbols_in. Keep its original
+/// numeric-point rule distinct from running text at Punctuation::All.
+pub fn spoken_symbols_bounded(
+    text: &str,
+    processing: TextProcessing,
+    dictionary: &[crate::dictionary::DictionaryEntry],
+    max_stage_bytes: usize,
+) -> Result<String, ErrorCode> {
+    if max_stage_bytes == 0 || text.len() > max_stage_bytes {
+        return Err(ErrorCode::InvalidBudget);
+    }
+    check_dictionary_budget(processing, dictionary, max_stage_bytes)?;
+    render_with_limit(
+        text,
+        Punctuation::All,
+        processing.numbers == NumberProcessing::SingleDigits,
+        processing,
+        dictionary,
+        max_stage_bytes,
+    )
+}
+
 /// `text` without the marks that set the direction of what follows: File Explorer wraps a
 /// file's date in them ("\u{200E}1/\u{200E}2/\u{200E}2026 \u{200F}\u{200E}3:04 AM"). JAWS's
 /// history keeps them; its voice is given the text without them [obs, 3161/s9].
@@ -786,11 +805,32 @@ const SPOKEN_COMMA: char = '';
 const SPOKEN_POINT: char = '';
 
 /// Words Okur writes itself, their commas and points kept from punctuation's names.
-fn spoken_words(words: &[String]) -> String {
-    words
-        .join(" ")
-        .replace(',', &SPOKEN_COMMA.to_string())
-        .replace('.', &SPOKEN_POINT.to_string())
+// Emit the existing number-word sequence directly into the bounded
+// text stage. No source-sized vector of cloned words or joined copy.
+fn push_spoken_word(out: &mut RenderText, first: &mut bool, word: &str) -> Result<(), ErrorCode> {
+    if !*first {
+        out.push(' ')?;
+    }
+    *first = false;
+    for ch in word.chars() {
+        out.push(match ch {
+            ',' => SPOKEN_COMMA,
+            '.' => SPOKEN_POINT,
+            other => other,
+        })?;
+    }
+    Ok(())
+}
+
+fn push_spoken_words(
+    out: &mut RenderText,
+    first: &mut bool,
+    words: &[String],
+) -> Result<(), ErrorCode> {
+    for word in words {
+        push_spoken_word(out, first, word)?;
+    }
+    Ok(())
 }
 
 /// Filter Repeated Characters at JAWS's default, Three: of an unbroken run of one symbol, three
@@ -1210,20 +1250,38 @@ impl NumberWords {
         words
     }
 
-    /// Digits one by one: "zero three".
-    fn digits(&self, digits: &str) -> Vec<String> {
-        digits
-            .chars()
-            .filter_map(|d| d.to_digit(10))
-            .map(|d| self.unit(u64::from(d)))
-            .collect()
+    /// Digits one by one: "zero three". The existing stage bound
+    /// applies before each word, including arbitrarily many digits.
+    fn append_digits(
+        &self,
+        digits: &str,
+        out: &mut RenderText,
+        first: &mut bool,
+    ) -> Result<(), ErrorCode> {
+        for digit in digits.chars().filter_map(|d| d.to_digit(10)) {
+            let word = self
+                .units
+                .get(digit as usize)
+                .map(String::as_str)
+                .unwrap_or_default();
+            push_spoken_word(out, first, word)?;
+        }
+        Ok(())
     }
 
-    /// A run of digits: in words, or digit by digit when it starts with a zero ("00").
-    fn number(&self, digits: &str) -> Vec<String> {
+    /// Cardinal vectors contain only the fixed u64 grammar. Longer
+    /// numbers and leading zeros use direct bounded digit emission.
+    fn append_number(
+        &self,
+        digits: &str,
+        out: &mut RenderText,
+        first: &mut bool,
+    ) -> Result<(), ErrorCode> {
         match digits.parse::<u64>() {
-            Ok(n) if !(digits.starts_with('0') && digits.len() > 1) => self.cardinal(n),
-            _ => self.digits(digits),
+            Ok(n) if !(digits.starts_with('0') && digits.len() > 1) => {
+                push_spoken_words(out, first, &self.cardinal(n))
+            }
+            _ => self.append_digits(digits, out, first),
         }
     }
 }
@@ -1263,54 +1321,55 @@ fn in_words(text: &str, limit: usize) -> Result<String, ErrorCode> {
             out.push_str(&token)?;
             continue;
         }
-        let spoken: Vec<String> = if money {
+        let mut first = true;
+        if money {
             let (whole, cents) = token.split_once('.').unwrap_or((&token, ""));
             let whole: String = whole.chars().filter(char::is_ascii_digit).collect();
             let dollars = whole.parse::<u64>().unwrap_or(0);
-            let mut spoken = words.cardinal(dollars);
-            spoken.push(if dollars == 1 {
-                msg::number_words_dollar().to_string()
+            push_spoken_words(&mut out, &mut first, &words.cardinal(dollars))?;
+            let unit = if dollars == 1 {
+                msg::number_words_dollar()
             } else {
-                msg::number_words_dollars().to_string()
-            });
+                msg::number_words_dollars()
+            };
+            push_spoken_word(&mut out, &mut first, unit.as_str())?;
             if let Ok(cents) = cents.parse::<u64>() {
                 if cents > 0 {
-                    spoken.push(words.and.clone());
-                    spoken.extend(words.cardinal(cents));
-                    spoken.push(if cents == 1 {
-                        msg::number_words_cent().to_string()
+                    push_spoken_word(&mut out, &mut first, &words.and)?;
+                    push_spoken_words(&mut out, &mut first, &words.cardinal(cents))?;
+                    let unit = if cents == 1 {
+                        msg::number_words_cent()
                     } else {
-                        msg::number_words_cents().to_string()
-                    });
+                        msg::number_words_cents()
+                    };
+                    push_spoken_word(&mut out, &mut first, unit.as_str())?;
                 }
             }
-            spoken
         } else if token.contains('-') {
-            let groups: Vec<String> = token
-                .split('-')
-                .map(|group| words.number(group).join(" "))
-                .collect();
-            vec![groups.join("-")]
+            for (index, group) in token.split('-').enumerate() {
+                if index > 0 {
+                    out.push('-')?;
+                }
+                let mut first = true;
+                words.append_number(group, &mut out, &mut first)?;
+            }
         } else if let Some((whole, fraction)) = token.split_once('.') {
             let whole: String = whole.chars().filter(char::is_ascii_digit).collect();
-            let mut spoken = words.number(&whole);
-            spoken.push(words.point.clone());
-            spoken.extend(words.digits(fraction));
-            spoken
+            words.append_number(&whole, &mut out, &mut first)?;
+            push_spoken_word(&mut out, &mut first, &words.point)?;
+            words.append_digits(fraction, &mut out, &mut first)?;
         } else {
             let plain: String = token.chars().filter(char::is_ascii_digit).collect();
             if is_ordinal_ending(&chars, end) {
-                // Its letters ("st", "nd", "rd", "th") are the ordinal's.
                 i += 2;
-                plain
-                    .parse::<u64>()
-                    .map(|n| words.ordinal(n))
-                    .unwrap_or_else(|_| words.digits(&plain))
+                match plain.parse::<u64>() {
+                    Ok(n) => push_spoken_words(&mut out, &mut first, &words.ordinal(n))?,
+                    Err(_) => words.append_digits(&plain, &mut out, &mut first)?,
+                }
             } else {
-                words.number(&plain)
+                words.append_number(&plain, &mut out, &mut first)?;
             }
-        };
-        out.push_str(&spoken_words(&spoken))?;
+        }
     }
     Ok(out.finish())
 }
@@ -1496,6 +1555,7 @@ mod tests {
                 NumberProcessing::Pairs,
                 NumberProcessing::FullNumbers,
                 NumberProcessing::SingleDigits,
+                NumberProcessing::ByJaws,
             ] {
                 for mixed_case in [false, true] {
                     let processing = TextProcessing {
@@ -1574,6 +1634,7 @@ mod tests {
                 NumberProcessing::Pairs,
                 NumberProcessing::FullNumbers,
                 NumberProcessing::SingleDigits,
+                NumberProcessing::ByJaws,
             ] {
                 for dates in [
                     DateProcessing::NoTranslation,
@@ -2144,6 +2205,30 @@ mod tests {
     }
 
     /// Controlled by JAWS: numbers in words [obs, 1161/s7-s27].
+    #[test]
+    fn number_words_emit_into_existing_stage_limit() -> Result<(), ErrorCode> {
+        let processing = TextProcessing {
+            numbers: NumberProcessing::ByJaws,
+            ..TextProcessing::default()
+        };
+        let normal = "10:30 42 1234 2.5 1,000,000 1st 03-16-00 $1,250.50 2nd";
+        assert_eq!(
+            spoken_bounded(normal, Punctuation::Most, processing, &[], 512)?,
+            spoken_in(normal, Punctuation::Most, processing, &[])
+        );
+        for source in [
+            "0".repeat(256),
+            format!("1.{}", "9".repeat(250)),
+            "123-".repeat(63) + "123",
+        ] {
+            assert_eq!(
+                spoken_bounded(&source, Punctuation::Most, processing, &[], 256),
+                Err(ErrorCode::InvalidBudget)
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn numbers_controlled_by_okur_are_words() {
         let words = spoken_with(

@@ -12,7 +12,9 @@ use crate::speech::TtsManager;
 use okur_core::semantic_contract::{DocumentAdmissionError as Rejection, DocumentTerminal};
 use okur_core::settings::SayAllUnit;
 use okur_core::{VirtualBuffer, VirtualCursor};
-pub use plain_reading::{BoundPlainUnitReading, PlainReadingOpen, PlainReadingStep};
+pub use plain_reading::{
+    BoundPlainUnitReading, FencedPlainRefetch, PlainReadingOpen, PlainReadingStep,
+};
 use std::borrow::Borrow;
 
 fn rejection(error: Rejection) -> ErrorCode {
