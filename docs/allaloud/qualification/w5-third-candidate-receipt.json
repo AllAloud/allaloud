@@ -1,0 +1,5240 @@
+{
+  "third_common_ci": {
+    "run_id": 47685484847,
+    "reader_sha": "5979e6d732d5881b7639b7299bd0623e4e9689b9",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "metadata_sha256": "4e08e6af243dfc99c6c934d0a218a12c20acdf2197cffa9a7d6b21cd56da8b1b",
+    "jobs": [
+      {
+        "id": 146195938733,
+        "name": "Format and reference data",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Formatting",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reference data and engine code in separate commits",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146195939012,
+        "name": "ubuntu-24.04 (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146195939027,
+        "name": "Shared command admission stress",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run rustup toolchain install",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Extended actual shared admission offers",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146195939031,
+        "name": "Windows (gate, clippy, tests)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "No unwrap, expect or panicking macros",
+            "conclusion": "success"
+          },
+          {
+            "name": "Crate layers and structure ratchets",
+            "conclusion": "success"
+          },
+          {
+            "name": "Clippy (warnings, indexing and string slicing denied)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146195939045,
+        "name": "macos-latest (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146195939057,
+        "name": "ubuntu-24.04 (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "success"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146195939159,
+        "name": "macos-latest (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146195939166,
+        "name": "RustSec advisories",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify and run pinned cargo-audit binary",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146195939913,
+        "name": "Controlled synthetic ingress soak",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      }
+    ],
+    "native_product_matrix": "NOT RUN; focused editing is separately recorded"
+  },
+  "third_common_openspec": {
+    "run_id": 47685493148,
+    "reader_sha": "5979e6d732d5881b7639b7299bd0623e4e9689b9",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "metadata_sha256": "203976661ec5ae703fa2e62b984569aacfd1f34b9121e259a6b5472ffbc42851",
+    "jobs": [
+      {
+        "id": 146195964886,
+        "name": "validate",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/setup-node@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install pinned OpenSpec CLI",
+            "conclusion": "success"
+          },
+          {
+            "name": "Validate baseline specifications and proposals",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/setup-node@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ]
+  },
+  "native_text": [
+    {
+      "run_id": 47683230277,
+      "reader_sha": "d0eee05f80e55c840299536b93e5c8be229a0e73",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "metadata_sha256": "89d3b34d4d23f3ac2ed16a55a28cdc956e15913cdac446b9952319537b3c6168",
+      "jobs": [
+        {
+          "id": 146188854580,
+          "name": "Text review (x64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": "success"
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": "success"
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": "success"
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": "success"
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146188854859,
+          "name": "Text review (arm64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": "success"
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": "success"
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": "success"
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": "success"
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ],
+      "architectures": {
+        "x64": {
+          "manifest_sha256": "3f8ade314b60bee40d2b9bd3f6091430669d992ff44d887edf7d6134edede1ab",
+          "verified_files": 44,
+          "build_inputs": "3242061fb15a5c75c82bdcf1f7de6323987b249ade51a4460d07c14127bd499c",
+          "compiled_commit": "d0eee05f80e55c840299536b93e5c8be229a0e73",
+          "executable_hashes": {
+            "okur.exe": "052c9bd3c3d0add2a8ae8082dd4b56a1eb17fadb9cf76c894618b2c972e4eebe",
+            "okur-ui.exe": "17c9f307d0202d00d661888eca1fc6e357bf9f9f767e0319c68482a91ae21c86",
+            "okur-lab.exe": "a496e16fa2b836da4664c6d15619a23858d2334c18c4307ecd5542b77be7b8f1"
+          },
+          "os_build": "26100",
+          "os_architecture": "x64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261129.326.1",
+          "artifact": {
+            "id": 16001886939,
+            "name": "text-review-x64",
+            "digest": "sha256:270364009cfc9534ffa2318645a99a32cb34ce3d489fa653dcb58b9c6e94d2eb",
+            "size_in_bytes": 35130
+          },
+          "suites": {
+            "TextReview": {
+              "passed": 24,
+              "cases": [
+                "reader-startup",
+                "text-review-ready",
+                "text-review-start",
+                "text-review-end",
+                "text-review-unicode-select",
+                "text-review-unicode-delete",
+                "text-review-undo",
+                "text-review-redo",
+                "text-review-replace",
+                "text-review-extend",
+                "text-review-reduce",
+                "text-review-reverse",
+                "text-review-copy",
+                "text-review-cut",
+                "text-review-paste",
+                "text-review-delete-forward",
+                "text-review-backward-range",
+                "text-review-delete-backward",
+                "text-review-deletion-feedback",
+                "text-review-before-review",
+                "text-review-independent-native-state",
+                "text-review-review-feedback",
+                "text-review-readonly",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "0116a082b2ac2b8ab7aedea51f9126905eecb7d85f5b8bed78213d0f5cede03a"
+            },
+            "Protected": {
+              "passed": 9,
+              "cases": [
+                "reader-startup",
+                "protected-fixture-ready",
+                "protected-ordinary-before",
+                "protected-focus",
+                "protected-input-delivered",
+                "protected-speech-redaction",
+                "protected-ordinary-after",
+                "graceful-stop",
+                "protected-diagnostic-redaction"
+              ],
+              "live_results_sha256": "2eece7c17510c408eefd08b7803cb4de5719360d796f85cb6798056668ce5bcc"
+            },
+            "Notepad": {
+              "passed": 5,
+              "cases": [
+                "reader-startup",
+                "application-startup",
+                "application-title",
+                "notepad-line",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "893c88135184ecd4f5cb26d04cbbe6d4bcd16af051f791fa18eb7a1d623e9d3e"
+            },
+            "ChromeModes": {
+              "passed": 6,
+              "cases": [
+                "reader-startup",
+                "forms-edit-navigation",
+                "dynamic-live-region",
+                "forms-input-delivered",
+                "browse-mode-restored",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "725095e3f3c661add2da363227db2460a9c24e08d8909b190583e77044b3821f"
+            }
+          },
+          "independently_rechecked_snapshots": [
+            {
+              "case": "text-review-start",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:3",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-end",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:4",
+              "text_utf16": 32,
+              "selection_start_utf16": 32,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-unicode-select",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:5",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 32,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-unicode-delete",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:6",
+              "text_utf16": 0,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-undo",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:7",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 32,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-redo",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:8",
+              "text_utf16": 0,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-replace",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:9",
+              "text_utf16": 4,
+              "selection_start_utf16": 4,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-extend",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:10",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-reduce",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:11",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-reverse",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:12",
+              "text_utf16": 4,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-copy",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:13",
+              "text_utf16": 4,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-cut",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:14",
+              "text_utf16": 3,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-paste",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:15",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-delete-forward",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:16",
+              "text_utf16": 3,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-backward-range",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:17",
+              "text_utf16": 3,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-delete-backward",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:18",
+              "text_utf16": 2,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-before-review",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:19",
+              "text_utf16": 2,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-independent-native-state",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:20",
+              "text_utf16": 2,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-readonly",
+              "event_id": "9f3665d5c9a0487eb8d4c169b6c602bf:22",
+              "text_utf16": 24,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 24,
+              "active_endpoint_known": false
+            }
+          ]
+        },
+        "arm64": {
+          "manifest_sha256": "8f652532e7c171e94de0016eb1a4a73535f84029418a76cd5ddbc6e894152c0e",
+          "verified_files": 44,
+          "build_inputs": "3242061fb15a5c75c82bdcf1f7de6323987b249ade51a4460d07c14127bd499c",
+          "compiled_commit": "d0eee05f80e55c840299536b93e5c8be229a0e73",
+          "executable_hashes": {
+            "okur.exe": "1fae27fde5be09861d179c81856c956b4a4286d8cb7a3b4bc8775cb4ff1a6bcb",
+            "okur-ui.exe": "af252ad2f999ecfb7bdb533e88ab71bcb1877775f30ea3bf12a6032398a5d28a",
+            "okur-lab.exe": "66e7bc3bcffda5769a2afed3ea6372838f8e07d6ade54f5ca625ace9c62d76d1"
+          },
+          "os_build": "26200",
+          "os_architecture": "arm64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261127.230.1",
+          "artifact": {
+            "id": 16001648110,
+            "name": "text-review-arm64",
+            "digest": "sha256:6ef49d4100ea01cc27f156285bfcbfa451783c7fc03fae43b68e12d1787df5ea",
+            "size_in_bytes": 40219
+          },
+          "suites": {
+            "TextReview": {
+              "passed": 24,
+              "cases": [
+                "reader-startup",
+                "text-review-ready",
+                "text-review-start",
+                "text-review-end",
+                "text-review-unicode-select",
+                "text-review-unicode-delete",
+                "text-review-undo",
+                "text-review-redo",
+                "text-review-replace",
+                "text-review-extend",
+                "text-review-reduce",
+                "text-review-reverse",
+                "text-review-copy",
+                "text-review-cut",
+                "text-review-paste",
+                "text-review-delete-forward",
+                "text-review-backward-range",
+                "text-review-delete-backward",
+                "text-review-deletion-feedback",
+                "text-review-before-review",
+                "text-review-independent-native-state",
+                "text-review-review-feedback",
+                "text-review-readonly",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "217e69d48a886851bd6cf8050ae000bfd29d6b857e909c01ee6bcc6a23fb9427"
+            },
+            "Protected": {
+              "passed": 9,
+              "cases": [
+                "reader-startup",
+                "protected-fixture-ready",
+                "protected-ordinary-before",
+                "protected-focus",
+                "protected-input-delivered",
+                "protected-speech-redaction",
+                "protected-ordinary-after",
+                "graceful-stop",
+                "protected-diagnostic-redaction"
+              ],
+              "live_results_sha256": "5a8fa3ab0e3f39420f7afc0e17527464ab0862f4fd9e53a8ce3c0adff0720540"
+            },
+            "Notepad": {
+              "passed": 5,
+              "cases": [
+                "reader-startup",
+                "application-startup",
+                "application-title",
+                "notepad-line",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "19f2e2f23c59c6556aaa4c97f48a82bfa79c4016d95b208c59e1fd286c5a8215"
+            },
+            "ChromeModes": {
+              "passed": 6,
+              "cases": [
+                "reader-startup",
+                "forms-edit-navigation",
+                "dynamic-live-region",
+                "forms-input-delivered",
+                "browse-mode-restored",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "d9d3b360d0a9b893fe21b1052c20a1a740ed5f0b48e93fd9d5c5b53234dad26c"
+            }
+          },
+          "independently_rechecked_snapshots": [
+            {
+              "case": "text-review-start",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:3",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-end",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:4",
+              "text_utf16": 32,
+              "selection_start_utf16": 32,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-unicode-select",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:5",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 32,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-unicode-delete",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:6",
+              "text_utf16": 0,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-undo",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:7",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 32,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-redo",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:8",
+              "text_utf16": 0,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-replace",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:9",
+              "text_utf16": 4,
+              "selection_start_utf16": 4,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-extend",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:10",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-reduce",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:11",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-reverse",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:12",
+              "text_utf16": 4,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-copy",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:13",
+              "text_utf16": 4,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-cut",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:14",
+              "text_utf16": 3,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-paste",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:15",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-delete-forward",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:16",
+              "text_utf16": 3,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-backward-range",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:17",
+              "text_utf16": 3,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-delete-backward",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:18",
+              "text_utf16": 2,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-before-review",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:19",
+              "text_utf16": 2,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-independent-native-state",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:20",
+              "text_utf16": 2,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-readonly",
+              "event_id": "440060d479444f4dbb96ed3d2fb80324:22",
+              "text_utf16": 24,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 24,
+              "active_endpoint_known": false
+            }
+          ]
+        }
+      },
+      "qualification_limit": "Native fixture text/control state, clipboard and speech log only. No actual C0 native edit receipt, active endpoint for nonempty range, IME, acoustic or complete DP-03."
+    },
+    {
+      "run_id": 47685500261,
+      "reader_sha": "5979e6d732d5881b7639b7299bd0623e4e9689b9",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "metadata_sha256": "f8ae24305ce190afb157bd634c1aa2f71a9c07863def7b8e3e8c1230f3038ba7",
+      "jobs": [
+        {
+          "id": 146195989000,
+          "name": "Text review (x64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": "success"
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": "success"
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": "success"
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": "success"
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146195989336,
+          "name": "Text review (arm64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": "success"
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": "success"
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": "success"
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": "success"
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ],
+      "architectures": {
+        "x64": {
+          "manifest_sha256": "10cb0612dd421eebb9f6108131ad64861e1b7e8005edf81d56263854236c4cb7",
+          "verified_files": 44,
+          "build_inputs": "a45fd6460e789dbcc1cf470b20531d94134cd87d18eb474f9d7bd16ebccc851d",
+          "compiled_commit": "5979e6d732d5881b7639b7299bd0623e4e9689b9",
+          "executable_hashes": {
+            "okur.exe": "aae80a59431278df10044c570ca71fe34705fbc984be6c24ecf024c4c9d1aeb4",
+            "okur-ui.exe": "4a4f26efedab85040dddb6f5e14de7f5b2e8546855f5ffbd6b1d4a9ab3a4ea90",
+            "okur-lab.exe": "e02a580f0d623a161ff639c299773c05ebb6f5c2a3671fef52538c508c8cd02c"
+          },
+          "os_build": "26100",
+          "os_architecture": "x64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261129.326.1",
+          "artifact": {
+            "id": 16002634169,
+            "name": "text-review-x64",
+            "digest": "sha256:b7d54baf9e8974a9690ce5058edf901055d15141c295e75dc635d1a0571c7df0",
+            "size_in_bytes": 35013
+          },
+          "suites": {
+            "TextReview": {
+              "passed": 24,
+              "cases": [
+                "reader-startup",
+                "text-review-ready",
+                "text-review-start",
+                "text-review-end",
+                "text-review-unicode-select",
+                "text-review-unicode-delete",
+                "text-review-undo",
+                "text-review-redo",
+                "text-review-replace",
+                "text-review-extend",
+                "text-review-reduce",
+                "text-review-reverse",
+                "text-review-copy",
+                "text-review-cut",
+                "text-review-paste",
+                "text-review-delete-forward",
+                "text-review-backward-range",
+                "text-review-delete-backward",
+                "text-review-deletion-feedback",
+                "text-review-before-review",
+                "text-review-independent-native-state",
+                "text-review-review-feedback",
+                "text-review-readonly",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "e9dc8fdf73399dba10844f3e7a57229761185ba3c5a821f7a3b39c286cccd169"
+            },
+            "Protected": {
+              "passed": 9,
+              "cases": [
+                "reader-startup",
+                "protected-fixture-ready",
+                "protected-ordinary-before",
+                "protected-focus",
+                "protected-input-delivered",
+                "protected-speech-redaction",
+                "protected-ordinary-after",
+                "graceful-stop",
+                "protected-diagnostic-redaction"
+              ],
+              "live_results_sha256": "0d44a0173bf4f958560c3e0606b9e56bcd779c71f3bf47337940807f19952330"
+            },
+            "Notepad": {
+              "passed": 5,
+              "cases": [
+                "reader-startup",
+                "application-startup",
+                "application-title",
+                "notepad-line",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "117ce6ffdc9fd36f2224fc9026543431a9cc2e6aad6f215d51583c5ac3d6304f"
+            },
+            "ChromeModes": {
+              "passed": 6,
+              "cases": [
+                "reader-startup",
+                "forms-edit-navigation",
+                "dynamic-live-region",
+                "forms-input-delivered",
+                "browse-mode-restored",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "237999ce13f454eaebe6f4042faa2321e6569416d59a8b6daaffa53b33f7fe3b"
+            }
+          },
+          "independently_rechecked_snapshots": [
+            {
+              "case": "text-review-start",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:3",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-end",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:4",
+              "text_utf16": 32,
+              "selection_start_utf16": 32,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-unicode-select",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:5",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 32,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-unicode-delete",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:6",
+              "text_utf16": 0,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-undo",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:7",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 32,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-redo",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:8",
+              "text_utf16": 0,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-replace",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:9",
+              "text_utf16": 4,
+              "selection_start_utf16": 4,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-extend",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:10",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-reduce",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:11",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-reverse",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:12",
+              "text_utf16": 4,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-copy",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:13",
+              "text_utf16": 4,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-cut",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:14",
+              "text_utf16": 3,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-paste",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:15",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-delete-forward",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:16",
+              "text_utf16": 3,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-backward-range",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:17",
+              "text_utf16": 3,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-delete-backward",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:18",
+              "text_utf16": 2,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-before-review",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:19",
+              "text_utf16": 2,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-independent-native-state",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:20",
+              "text_utf16": 2,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-readonly",
+              "event_id": "b253bf8d2d024d29b96d528717de4efc:22",
+              "text_utf16": 24,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 24,
+              "active_endpoint_known": false
+            }
+          ]
+        },
+        "arm64": {
+          "manifest_sha256": "78e8832c91fe3bb5cd9331bc7adc956210b5ffe3b0c60344bf2d2b0dbc95e6db",
+          "verified_files": 44,
+          "build_inputs": "a45fd6460e789dbcc1cf470b20531d94134cd87d18eb474f9d7bd16ebccc851d",
+          "compiled_commit": "5979e6d732d5881b7639b7299bd0623e4e9689b9",
+          "executable_hashes": {
+            "okur.exe": "5b4fdbba9aa4d75dc8518bc8214fde731d0526601e39296eedb8cac2e68dfb26",
+            "okur-ui.exe": "f4187bce3c39e43b08788c42ab281393cec7284014f22d5324946ed07beca8eb",
+            "okur-lab.exe": "c37e95220e9726619617431c6f5d3fbabd8c60f3ed350c38d67cccb4658236be"
+          },
+          "os_build": "26200",
+          "os_architecture": "arm64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261127.230.1",
+          "artifact": {
+            "id": 16003160868,
+            "name": "text-review-arm64",
+            "digest": "sha256:72aaf5ea85510acc6bb882fcb5f730af444a8dbe2da8e379bffd9d154d600bc1",
+            "size_in_bytes": 35736
+          },
+          "suites": {
+            "TextReview": {
+              "passed": 24,
+              "cases": [
+                "reader-startup",
+                "text-review-ready",
+                "text-review-start",
+                "text-review-end",
+                "text-review-unicode-select",
+                "text-review-unicode-delete",
+                "text-review-undo",
+                "text-review-redo",
+                "text-review-replace",
+                "text-review-extend",
+                "text-review-reduce",
+                "text-review-reverse",
+                "text-review-copy",
+                "text-review-cut",
+                "text-review-paste",
+                "text-review-delete-forward",
+                "text-review-backward-range",
+                "text-review-delete-backward",
+                "text-review-deletion-feedback",
+                "text-review-before-review",
+                "text-review-independent-native-state",
+                "text-review-review-feedback",
+                "text-review-readonly",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "7fbf3b6c19bcfd59e98ca810848a17a98007833be12f100fc59fb22b2be72961"
+            },
+            "Protected": {
+              "passed": 9,
+              "cases": [
+                "reader-startup",
+                "protected-fixture-ready",
+                "protected-ordinary-before",
+                "protected-focus",
+                "protected-input-delivered",
+                "protected-speech-redaction",
+                "protected-ordinary-after",
+                "graceful-stop",
+                "protected-diagnostic-redaction"
+              ],
+              "live_results_sha256": "e93a7edea58d6fa91ae0a561ee5d783661065b04d19f82b2c1e0e04fa26e4280"
+            },
+            "Notepad": {
+              "passed": 5,
+              "cases": [
+                "reader-startup",
+                "application-startup",
+                "application-title",
+                "notepad-line",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "8db2712ec85f73e5239cd5e0e1c443a605de50e8eaf4a8a3e1e7fab33339376f"
+            },
+            "ChromeModes": {
+              "passed": 6,
+              "cases": [
+                "reader-startup",
+                "forms-edit-navigation",
+                "dynamic-live-region",
+                "forms-input-delivered",
+                "browse-mode-restored",
+                "graceful-stop"
+              ],
+              "live_results_sha256": "6848f38f21e70d02a2ea83366f93f8a7fd670827062949d6d9d4b9f7a1406636"
+            }
+          },
+          "independently_rechecked_snapshots": [
+            {
+              "case": "text-review-start",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:3",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-end",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:4",
+              "text_utf16": 32,
+              "selection_start_utf16": 32,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-unicode-select",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:5",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 32,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-unicode-delete",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:6",
+              "text_utf16": 0,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-undo",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:7",
+              "text_utf16": 32,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 32,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-redo",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:8",
+              "text_utf16": 0,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-replace",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:9",
+              "text_utf16": 4,
+              "selection_start_utf16": 4,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-extend",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:10",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-reduce",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:11",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-reverse",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:12",
+              "text_utf16": 4,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-copy",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:13",
+              "text_utf16": 4,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-cut",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:14",
+              "text_utf16": 3,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-paste",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:15",
+              "text_utf16": 4,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-delete-forward",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:16",
+              "text_utf16": 3,
+              "selection_start_utf16": 2,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-backward-range",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:17",
+              "text_utf16": 3,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 1,
+              "active_endpoint_known": false
+            },
+            {
+              "case": "text-review-delete-backward",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:18",
+              "text_utf16": 2,
+              "selection_start_utf16": 1,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-before-review",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:19",
+              "text_utf16": 2,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-independent-native-state",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:20",
+              "text_utf16": 2,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 0,
+              "active_endpoint_known": true
+            },
+            {
+              "case": "text-review-readonly",
+              "event_id": "7862b459dbe346bfb8e0814f5108a63f:22",
+              "text_utf16": 24,
+              "selection_start_utf16": 0,
+              "selection_length_utf16": 24,
+              "active_endpoint_known": false
+            }
+          ]
+        }
+      },
+      "qualification_limit": "Native fixture text/control state, clipboard and speech log only. No actual C0 native edit receipt, active endpoint for nonempty range, IME, acoustic or complete DP-03."
+    }
+  ],
+  "windows_handoff": [
+    {
+      "run_id": 47683504683,
+      "reader_sha": "ba43e114b434910a9fc250fd5ec1ea7eca2da1bc",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "metadata_sha256": "a581acf7b47fc5f1d69362f48317979e1b5f5e0c95f05e97a41c6f03639135ca",
+      "jobs": [
+        {
+          "id": 146189749599,
+          "name": "Native host handoff (arm64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Source and architecture gates",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact handoff and retained refetch tests",
+              "conclusion": "success"
+            },
+            {
+              "name": "Clippy of changed crate and test code",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146189749797,
+          "name": "Native host handoff (x64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Source and architecture gates",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact handoff and retained refetch tests",
+              "conclusion": "success"
+            },
+            {
+              "name": "Clippy of changed crate and test code",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ],
+      "artifacts": 0,
+      "architectures": {
+        "arm64": {
+          "job": 146189749599,
+          "log_sha256": "ee42f3f7fc94a7d7efb3c3d256ffd2c15a6fb4b365b530aab1a0de01bc79c7e3",
+          "passed_cases": [
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_cancellation_retires_busy_install_without_reacquisition",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_abandonment_retires_only_original",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_rejects_native_retirement",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_rejects_replacement",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_resumes_exact_refetch_across_turns",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_native_receipt_retirement_rejects_busy_install",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_retains_original_page_and_installation_under_pressure",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_native_retirement_after_install",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_native_retirement_rejects_original_work",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_normal_withdrawal_preserves_transfer",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_permission_denial_rejects_original_work",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_preserves_original_work_across_verifier_contention",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_shared_retirement_after_install",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_unexpected_abandonment_retires_transfer",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_withdrawal_after_unvalidated_install"
+          ],
+          "chromium_fixture": "NOT RUN (not configured at this revision)"
+        },
+        "x64": {
+          "job": 146189749797,
+          "log_sha256": "1f4d6cd771d525b12db76f4d630771c30c15f96387fd2094284d169f5b6a7eb2",
+          "passed_cases": [
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_cancellation_retires_busy_install_without_reacquisition",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_abandonment_retires_only_original",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_rejects_native_retirement",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_rejects_replacement",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_resumes_exact_refetch_across_turns",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_native_receipt_retirement_rejects_busy_install",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_retains_original_page_and_installation_under_pressure",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_native_retirement_after_install",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_native_retirement_rejects_original_work",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_normal_withdrawal_preserves_transfer",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_permission_denial_rejects_original_work",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_preserves_original_work_across_verifier_contention",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_shared_retirement_after_install",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_unexpected_abandonment_retires_transfer",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_withdrawal_after_unvalidated_install"
+          ],
+          "chromium_fixture": "NOT RUN (not configured at this revision)"
+        }
+      },
+      "qualification_limit": "Native isolated owner/serial refetch and fixture Chromium only, not actual executable integration or native product gate."
+    },
+    {
+      "run_id": 47683522064,
+      "reader_sha": "89f4a507a12230fd3d75c769f85f21ca592b9151",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "metadata_sha256": "48fb93e7edd703321bf203e462d3a9b1dbe375851a23df70789e5d8e5ee07563",
+      "jobs": [
+        {
+          "id": 146189805625,
+          "name": "Native host handoff (arm64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Source and architecture gates",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact handoff and retained refetch tests",
+              "conclusion": "success"
+            },
+            {
+              "name": "Original owned Chromium 5000-paragraph recovery",
+              "conclusion": "success"
+            },
+            {
+              "name": "Clippy of changed crate and test code",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146189805973,
+          "name": "Native host handoff (x64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Source and architecture gates",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact handoff and retained refetch tests",
+              "conclusion": "success"
+            },
+            {
+              "name": "Original owned Chromium 5000-paragraph recovery",
+              "conclusion": "success"
+            },
+            {
+              "name": "Clippy of changed crate and test code",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ],
+      "artifacts": 0,
+      "architectures": {
+        "arm64": {
+          "job": 146189805625,
+          "log_sha256": "2ebbd56a432f54bfb8e77a10bdf4af19d8ba6ab35803c13bfaff77898a404992",
+          "passed_cases": [
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_cancellation_retires_busy_install_without_reacquisition",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_abandonment_retires_only_original",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_rejects_native_retirement",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_rejects_replacement",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_resumes_exact_refetch_across_turns",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_native_receipt_retirement_rejects_busy_install",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_retains_original_page_and_installation_under_pressure",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_native_retirement_after_install",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_native_retirement_rejects_original_work",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_normal_withdrawal_preserves_transfer",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_permission_denial_rejects_original_work",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_preserves_original_work_across_verifier_contention",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_shared_retirement_after_install",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_unexpected_abandonment_retires_transfer",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_withdrawal_after_unvalidated_install"
+          ],
+          "chromium_fixture": {
+            "nodes": 10001,
+            "source_bytes": 4800045,
+            "windows": 5000,
+            "pages": 20002,
+            "peak_observed_cache": 1223905,
+            "elapsed_us": 234232924
+          }
+        },
+        "x64": {
+          "job": 146189805973,
+          "log_sha256": "39f75d38851c1317f91545e5d38938a2da89bb7f71e429101508b9bd2e2a3896",
+          "passed_cases": [
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_cancellation_retires_busy_install_without_reacquisition",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_abandonment_retires_only_original",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_rejects_native_retirement",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_rejects_replacement",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_host_handoff_resumes_exact_refetch_across_turns",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_native_receipt_retirement_rejects_busy_install",
+            "bounded_document_consumer_fixture::consumer_tests::bounded_consumer_retains_original_page_and_installation_under_pressure",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_native_retirement_after_install",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_native_retirement_rejects_original_work",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_normal_withdrawal_preserves_transfer",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_permission_denial_rejects_original_work",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_preserves_original_work_across_verifier_contention",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_shared_retirement_after_install",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_unexpected_abandonment_retires_transfer",
+            "bounded_document_consumer_fixture::consumer_tests::retained_refetch_tests::retained_refetch_withdrawal_after_unvalidated_install"
+          ],
+          "chromium_fixture": {
+            "nodes": 10001,
+            "source_bytes": 4800045,
+            "windows": 5000,
+            "pages": 20002,
+            "peak_observed_cache": 1223905,
+            "elapsed_us": 105978940
+          }
+        }
+      },
+      "qualification_limit": "Native isolated owner/serial refetch and fixture Chromium only, not actual executable integration or native product gate."
+    }
+  ],
+  "expanded_app": {
+    "run_id": 47681546648,
+    "reader_sha": "4f10bb345e5a709b03c4aa0e82f8930f0a72e60c",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "metadata_sha256": "3714c946702eb4026b4177c7b0cc85b2d41d63388c9de0e250a23b84a2666327",
+    "jobs": [
+      {
+        "id": 146183520763,
+        "name": "Native workspace tests (arm64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run cargo \"+$env:ALLALOUD_TOOLCHAIN\" test --locked --workspace",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183520966,
+        "name": "Lab harness static and unit checks",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Parse all lab PowerShell scripts",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run python3 -B -m unittest discover -s tests/windows -p 'test_*.py'",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run node --check tests/windows/electron-fixture/main.cjs",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183520974,
+        "name": "Native compilation (arm64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Native build input fingerprint",
+            "conclusion": "success"
+          },
+          {
+            "name": "Restore identical native release outputs",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build native binaries",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Verify and seal native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Restore identical native release outputs",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183520978,
+        "name": "Native workspace tests (x64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run cargo \"+$env:ALLALOUD_TOOLCHAIN\" test --locked --workspace",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183521048,
+        "name": "Native compilation (x64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Native build input fingerprint",
+            "conclusion": "success"
+          },
+          {
+            "name": "Restore identical native release outputs",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build native binaries",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Verify and seal native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Restore identical native release outputs",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800456,
+        "name": "Recorded parity (x64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Recorded parity",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800463,
+        "name": "Portable package (x64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run ./tests/windows/package.ps1 -Machine 34404 -Architecture x64",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run ./tests/windows/package-smoke.ps1 -Architecture x64",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800475,
+        "name": "Recorded parity (arm64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Recorded parity",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800482,
+        "name": "Portable package (arm64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run ./tests/windows/package.ps1 -Machine 43620 -Architecture arm64",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run ./tests/windows/package-smoke.ps1 -Architecture arm64",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800546,
+        "name": "Native speech synthesis (arm64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run ./tests/windows/speech-smoke.ps1",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800563,
+        "name": "Performance laboratory (arm64)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run python -m unittest discover -s tests/windows -p test_performance_report.py",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run ./tests/windows/live-smoke.ps1 -Suite Performance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rapid focus workload and recovery",
+            "conclusion": "success"
+          },
+          {
+            "name": "Large document navigation",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Aggregate independent workloads",
+            "conclusion": "success"
+          },
+          {
+            "name": "Aggregate timing measurements",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800590,
+        "name": "Native speech synthesis (x64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run ./tests/windows/speech-smoke.ps1",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800614,
+        "name": "Performance laboratory (x64)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run python -m unittest discover -s tests/windows -p test_performance_report.py",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run ./tests/windows/live-smoke.ps1 -Suite Performance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rapid focus workload and recovery",
+            "conclusion": "success"
+          },
+          {
+            "name": "Large document navigation",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Aggregate independent workloads",
+            "conclusion": "success"
+          },
+          {
+            "name": "Aggregate timing measurements",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800615,
+        "name": "Desktop framework (arm64, Electron)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-input native reader",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build and drive native framework fixture",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800640,
+        "name": "Live native desktop (x64, reader)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Desktop live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Advanced live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Protected input qualification",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notification live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess with notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess without notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Native keyboard ownership and separate provider focus probes",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Interactive synthetic console",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notepad live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Explorer live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Settings live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Profiles live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "OwnUi live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Recovery live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Switch live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Crash live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Independent stop and restored native keyboard",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800681,
+        "name": "Desktop framework (x64, Tauri)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-input native reader",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build and drive native framework fixture",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800691,
+        "name": "Live native desktop (arm64, recovery)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Desktop live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Advanced live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Protected input qualification",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notification live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess with notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess without notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Native keyboard ownership and separate provider focus probes",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Interactive synthetic console",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notepad live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Explorer live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Settings live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Profiles live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "OwnUi live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Recovery live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Switch live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Crash live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Independent stop and restored native keyboard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800696,
+        "name": "Live native desktop (x64, controls)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Desktop live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Advanced live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Protected input qualification",
+            "conclusion": "success"
+          },
+          {
+            "name": "Notification live acceptance",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Synthetic chess with notation",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Synthetic chess without notation",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Native keyboard ownership and separate provider focus probes",
+            "conclusion": "success"
+          },
+          {
+            "name": "Interactive synthetic console",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notepad live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Explorer live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Settings live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Profiles live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "OwnUi live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Recovery live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Switch live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Crash live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Independent stop and restored native keyboard",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800701,
+        "name": "Desktop framework (x64, Electron)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-input native reader",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build and drive native framework fixture",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800721,
+        "name": "Live native desktop (x64, applications)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Desktop live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Advanced live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Protected input qualification",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notification live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess with notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess without notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Native keyboard ownership and separate provider focus probes",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Interactive synthetic console",
+            "conclusion": "success"
+          },
+          {
+            "name": "Notepad live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Explorer live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Settings live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Profiles live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "OwnUi live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Recovery live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Switch live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Crash live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Independent stop and restored native keyboard",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800726,
+        "name": "Live native desktop (arm64, applications)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Desktop live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Advanced live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Protected input qualification",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notification live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess with notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess without notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Native keyboard ownership and separate provider focus probes",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Interactive synthetic console",
+            "conclusion": "success"
+          },
+          {
+            "name": "Notepad live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Explorer live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Settings live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Profiles live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "OwnUi live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Recovery live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Switch live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Crash live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Independent stop and restored native keyboard",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800775,
+        "name": "Desktop framework (arm64, Tauri)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-input native reader",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build and drive native framework fixture",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800795,
+        "name": "Live native desktop (x64, recovery)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Desktop live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Advanced live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Protected input qualification",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notification live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess with notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess without notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Native keyboard ownership and separate provider focus probes",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Interactive synthetic console",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notepad live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Explorer live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Settings live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Profiles live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "OwnUi live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Recovery live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Switch live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Crash live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Independent stop and restored native keyboard",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800800,
+        "name": "Live browser (x64, Edge)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800807,
+        "name": "Live native desktop (arm64, controls)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Desktop live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Advanced live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Protected input qualification",
+            "conclusion": "success"
+          },
+          {
+            "name": "Notification live acceptance",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Synthetic chess with notation",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Synthetic chess without notation",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Native keyboard ownership and separate provider focus probes",
+            "conclusion": "success"
+          },
+          {
+            "name": "Interactive synthetic console",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notepad live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Explorer live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Settings live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Profiles live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "OwnUi live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Recovery live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Switch live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Crash live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Independent stop and restored native keyboard",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800819,
+        "name": "Live native desktop (arm64, reader)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Desktop live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Advanced live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Protected input qualification",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notification live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess with notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Synthetic chess without notation",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Native keyboard ownership and separate provider focus probes",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Interactive synthetic console",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Notepad live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Explorer live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Settings live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Profiles live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "OwnUi live acceptance",
+            "conclusion": "success"
+          },
+          {
+            "name": "Recovery live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Switch live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Crash live acceptance",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Independent stop and restored native keyboard",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800880,
+        "name": "Live browser (x64, ChromeAddress)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800895,
+        "name": "Live browser (x64, EdgeModes)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800896,
+        "name": "Live browser (arm64, ChromeAddress)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800906,
+        "name": "Live browser (x64, EdgeAddress)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800941,
+        "name": "Live browser (x64, Chrome)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800979,
+        "name": "Live browser (arm64, EdgeModes)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800987,
+        "name": "Live browser (arm64, Edge)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800996,
+        "name": "Live browser (arm64, Chrome)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183800997,
+        "name": "Live browser (x64, ChromeModes)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183801006,
+        "name": "Live browser (arm64, EdgeLandmarks)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183801007,
+        "name": "Live browser (arm64, ChromeLandmarks)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183801018,
+        "name": "Live browser (arm64, ChromeModes)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183801032,
+        "name": "Live browser (arm64, FirefoxProviders)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183801038,
+        "name": "Live browser (x64, ChromeLandmarks)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183801041,
+        "name": "Live browser (arm64, EdgeAddress)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183801045,
+        "name": "Live browser (x64, FirefoxProviders)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146183801128,
+        "name": "Live browser (x64, EdgeLandmarks)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify same-commit native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Synthetic browser interaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt qualification evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146186755516,
+        "name": "Consolidated coverage and acceptance",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Render consolidated machine-readable coverage",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ],
+    "coverage_artifact": {
+      "id": 16002185565,
+      "name": "consolidated-windows-coverage",
+      "digest": "sha256:3124d68e846f801dcc33861f91b6c9d07750364ac4a0f14b2aa0b56b6f41ed5a",
+      "size_in_bytes": 31092
+    },
+    "coverage_sha256": "43d96f7bb9c388652789f75f94ad2f394eb5507a8f5f57c09f3032de516ecf9a",
+    "suite_counts": {
+      "passed": 50,
+      "failed": 12,
+      "not-run": 2,
+      "not-reached": 2,
+      "blocked": 2
+    },
+    "verified_artifacts": {
+      "desktop-x64-controls": {
+        "manifest_sha256": "86f10dc0f3246dcf68b2089756dc61a957eb50c8fde8c9df4d77867a9ec3812f",
+        "verified_files": 98,
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "compiled_commit": "679ed81d8b0b7626f09e50152c39269cf9c25c8b",
+        "executable_hashes": {
+          "okur.exe": "1f3b186338fc388c754246f3cf4170b30cc95638e801f7bb29488fb4f8a37107",
+          "okur-ui.exe": "fadd7cd379933a088c16f605c5dac192d6747acfa2ec8f66ce3f57a9ed4640a9",
+          "okur-lab.exe": "6411dd896f444cb090e8af64bbe9c2c350a223704d6786a749fad44cc0b24d7b"
+        },
+        "os_build": "26100",
+        "os_architecture": "x64",
+        "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+        "runner_image": "20261129.326.1",
+        "artifact": {
+          "id": 16001063454,
+          "name": "desktop-x64-controls",
+          "digest": "sha256:8d88e5dd41002765b566f3631d3f36c06ff5e80544cc7ff83f595c0f3e2819fa",
+          "size_in_bytes": 68763
+        }
+      },
+      "desktop-x64-applications": {
+        "manifest_sha256": "6122b6a509626e626d61a9d3cb10654ecf4e6a23fcb7acbc59fce00d01f0c039",
+        "verified_files": 48,
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "compiled_commit": "679ed81d8b0b7626f09e50152c39269cf9c25c8b",
+        "executable_hashes": {
+          "okur.exe": "1f3b186338fc388c754246f3cf4170b30cc95638e801f7bb29488fb4f8a37107",
+          "okur-ui.exe": "fadd7cd379933a088c16f605c5dac192d6747acfa2ec8f66ce3f57a9ed4640a9",
+          "okur-lab.exe": "6411dd896f444cb090e8af64bbe9c2c350a223704d6786a749fad44cc0b24d7b"
+        },
+        "os_build": "26100",
+        "os_architecture": "x64",
+        "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+        "runner_image": "20261129.326.1",
+        "artifact": {
+          "id": 15999984961,
+          "name": "desktop-x64-applications",
+          "digest": "sha256:15e7a97179ea4d75fd448d95f31b73756f097e680719c6bd9a018d3509719ae8",
+          "size_in_bytes": 34989
+        }
+      },
+      "browser-x64-ChromeModes": {
+        "manifest_sha256": "5891deac212d1a2af463fcb9a46fad886269f1be0f9672d153b8c1e96c7f1b10",
+        "verified_files": 11,
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "compiled_commit": "679ed81d8b0b7626f09e50152c39269cf9c25c8b",
+        "executable_hashes": {
+          "okur.exe": "1f3b186338fc388c754246f3cf4170b30cc95638e801f7bb29488fb4f8a37107",
+          "okur-ui.exe": "fadd7cd379933a088c16f605c5dac192d6747acfa2ec8f66ce3f57a9ed4640a9",
+          "okur-lab.exe": "6411dd896f444cb090e8af64bbe9c2c350a223704d6786a749fad44cc0b24d7b"
+        },
+        "os_build": "26100",
+        "os_architecture": "x64",
+        "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+        "runner_image": "20261129.326.1",
+        "artifact": {
+          "id": 16000993922,
+          "name": "browser-x64-ChromeModes",
+          "digest": "sha256:bc90ad483ddcf229c3a06553fd88ccb61da3d13d32c328d017d45e4c28c9cfbc",
+          "size_in_bytes": 12261
+        }
+      },
+      "browser-x64-EdgeModes": {
+        "manifest_sha256": "f74176df59e5cebf5843ae5afe32175c72666ad7fe8eb998c48396b8339ee12d",
+        "verified_files": 11,
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "compiled_commit": "679ed81d8b0b7626f09e50152c39269cf9c25c8b",
+        "executable_hashes": {
+          "okur.exe": "1f3b186338fc388c754246f3cf4170b30cc95638e801f7bb29488fb4f8a37107",
+          "okur-ui.exe": "fadd7cd379933a088c16f605c5dac192d6747acfa2ec8f66ce3f57a9ed4640a9",
+          "okur-lab.exe": "6411dd896f444cb090e8af64bbe9c2c350a223704d6786a749fad44cc0b24d7b"
+        },
+        "os_build": "26100",
+        "os_architecture": "x64",
+        "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+        "runner_image": "20261129.326.1",
+        "artifact": {
+          "id": 16001880022,
+          "name": "browser-x64-EdgeModes",
+          "digest": "sha256:a6804c659cdd569c14d5e0b857191ffd0af3cb55131166ed36026b673d258deb",
+          "size_in_bytes": 11900
+        }
+      },
+      "desktop-arm64-controls": {
+        "manifest_sha256": "265a9e63da4f74fa770da1f893a5d891b516168a74993135632568a4a8d15796",
+        "verified_files": 98,
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "compiled_commit": "679ed81d8b0b7626f09e50152c39269cf9c25c8b",
+        "executable_hashes": {
+          "okur.exe": "7ca1c16abcef858985a7938a915a9e140a197c592001fe13b0a3ee3b3c92d182",
+          "okur-ui.exe": "521cf2d3aa211f2ad293a42279645fd0ec27ae8136558c885d08c206d4496c97",
+          "okur-lab.exe": "b47a4be5869f51b70be843af6968c38f9da89d3c7817f6f0e7660a74f9eba11f"
+        },
+        "os_build": "26200",
+        "os_architecture": "arm64",
+        "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+        "runner_image": "20261127.230.1",
+        "artifact": {
+          "id": 16001860121,
+          "name": "desktop-arm64-controls",
+          "digest": "sha256:657cabceef269a676e86f9ebdc62d184e7a3a44d4b487c428d1f55a2cfd33ddf",
+          "size_in_bytes": 69459
+        }
+      },
+      "desktop-arm64-applications": {
+        "manifest_sha256": "bc67a0e6e2136061ae4c785f93f9d76383d825b29c7efea9fe6c7374cac308ff",
+        "verified_files": 48,
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "compiled_commit": "679ed81d8b0b7626f09e50152c39269cf9c25c8b",
+        "executable_hashes": {
+          "okur.exe": "7ca1c16abcef858985a7938a915a9e140a197c592001fe13b0a3ee3b3c92d182",
+          "okur-ui.exe": "521cf2d3aa211f2ad293a42279645fd0ec27ae8136558c885d08c206d4496c97",
+          "okur-lab.exe": "b47a4be5869f51b70be843af6968c38f9da89d3c7817f6f0e7660a74f9eba11f"
+        },
+        "os_build": "26200",
+        "os_architecture": "arm64",
+        "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+        "runner_image": "20261127.230.1",
+        "artifact": {
+          "id": 16001490641,
+          "name": "desktop-arm64-applications",
+          "digest": "sha256:08d13a551bb7fb7c1f91e50d3f54600019876250b90c08045c6fe2cd508a747a",
+          "size_in_bytes": 34385
+        }
+      },
+      "browser-arm64-ChromeModes": {
+        "manifest_sha256": "09b5a2baeace2884a04641e21b41be185078f9a5a4eaafb2010b78293ad0d159",
+        "verified_files": 11,
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "compiled_commit": "679ed81d8b0b7626f09e50152c39269cf9c25c8b",
+        "executable_hashes": {
+          "okur.exe": "7ca1c16abcef858985a7938a915a9e140a197c592001fe13b0a3ee3b3c92d182",
+          "okur-ui.exe": "521cf2d3aa211f2ad293a42279645fd0ec27ae8136558c885d08c206d4496c97",
+          "okur-lab.exe": "b47a4be5869f51b70be843af6968c38f9da89d3c7817f6f0e7660a74f9eba11f"
+        },
+        "os_build": "26200",
+        "os_architecture": "arm64",
+        "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+        "runner_image": "20261127.230.1",
+        "artifact": {
+          "id": 16000129842,
+          "name": "browser-arm64-ChromeModes",
+          "digest": "sha256:23fe3cb1ee26fa2359dab1d3a8fd210aab7a656537b00a99d9798b51e871c43e",
+          "size_in_bytes": 13253
+        }
+      },
+      "browser-arm64-EdgeModes": {
+        "manifest_sha256": "c5c782f2257dce427cbba76770d4068373f84fbc06f2298822c70d63a233d75e",
+        "verified_files": 11,
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "compiled_commit": "679ed81d8b0b7626f09e50152c39269cf9c25c8b",
+        "executable_hashes": {
+          "okur.exe": "7ca1c16abcef858985a7938a915a9e140a197c592001fe13b0a3ee3b3c92d182",
+          "okur-ui.exe": "521cf2d3aa211f2ad293a42279645fd0ec27ae8136558c885d08c206d4496c97",
+          "okur-lab.exe": "b47a4be5869f51b70be843af6968c38f9da89d3c7817f6f0e7660a74f9eba11f"
+        },
+        "os_build": "26200",
+        "os_architecture": "arm64",
+        "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+        "runner_image": "20261127.230.1",
+        "artifact": {
+          "id": 16001022801,
+          "name": "browser-arm64-EdgeModes",
+          "digest": "sha256:e1a18825f42eb84e4cd8b66b59460dab06b44a27b43129b19b4906ba78dab0df",
+          "size_in_bytes": 12699
+        }
+      }
+    },
+    "failed_assertions": [
+      {
+        "arch": "x64",
+        "suite": "Notification",
+        "name": "notification-repeat-announced",
+        "detail": "Timed out: second independent equal-text announcement",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "Chess",
+        "name": "chess-repeat-announced",
+        "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+        "metrics": {
+          "matching_entries": 0
+        }
+      },
+      {
+        "arch": "x64",
+        "suite": "ChessHidden",
+        "name": "chess-repeat-announced",
+        "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+        "metrics": {
+          "matching_entries": 0
+        }
+      },
+      {
+        "arch": "x64",
+        "suite": "ChromeModes",
+        "name": "web-task-link-effect",
+        "detail": "Timed out: local link activation independently observed by DOM title",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "EdgeModes",
+        "name": "web-task-link-effect",
+        "detail": "Timed out: local link activation independently observed by DOM title",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "LargeDocument",
+        "name": "web-page-ready",
+        "detail": "Timed out: reader published virtual buffer for AllAloud Web CI in intended foreground",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "LargeDocument",
+        "name": "graceful-stop",
+        "detail": "Reader exited unexpectedly: 1",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "Notification",
+        "name": "notification-repeat-announced",
+        "detail": "Timed out: second independent equal-text announcement",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "Chess",
+        "name": "chess-repeat-announced",
+        "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+        "metrics": {
+          "matching_entries": 0
+        }
+      },
+      {
+        "arch": "arm64",
+        "suite": "ChessHidden",
+        "name": "chess-repeat-announced",
+        "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+        "metrics": {
+          "matching_entries": 0
+        }
+      },
+      {
+        "arch": "arm64",
+        "suite": "ChromeModes",
+        "name": "web-task-link-effect",
+        "detail": "Timed out: local link activation independently observed by DOM title",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "EdgeModes",
+        "name": "web-task-link-effect",
+        "detail": "Timed out: local link activation independently observed by DOM title",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "LargeDocument",
+        "name": "web-page-ready",
+        "detail": "Timed out: reader published virtual buffer for AllAloud Web CI in intended foreground",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "LargeDocument",
+        "name": "graceful-stop",
+        "detail": "Reader exited unexpectedly: 1",
+        "metrics": {}
+      }
+    ],
+    "expanded_cases": [
+      {
+        "arch": "x64",
+        "suite": "Chess",
+        "name": "chess-rewind-effect",
+        "outcome": "passed",
+        "detail": "Independent fixture restored e2 without creating a move",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "Chess",
+        "name": "chess-repeat-delivered",
+        "outcome": "passed",
+        "detail": "Independent fixture observed second distinct action with equal speech text",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "Chess",
+        "name": "chess-repeat-announced",
+        "outcome": "failed",
+        "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+        "metrics": {
+          "matching_entries": 0
+        }
+      },
+      {
+        "arch": "x64",
+        "suite": "ChessHidden",
+        "name": "chess-rewind-effect",
+        "outcome": "passed",
+        "detail": "Independent fixture restored e2 without creating a move",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "ChessHidden",
+        "name": "chess-repeat-delivered",
+        "outcome": "passed",
+        "detail": "Independent fixture observed second distinct action with equal speech text",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "ChessHidden",
+        "name": "chess-repeat-announced",
+        "outcome": "failed",
+        "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+        "metrics": {
+          "matching_entries": 0
+        }
+      },
+      {
+        "arch": "x64",
+        "suite": "Notepad",
+        "name": "notepad-save-dialog-cancel",
+        "outcome": "passed",
+        "detail": "Owned native Save As dialog cancelled, original window restored, exact file and inventory unchanged",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "Console",
+        "name": "console-burst-effect",
+        "outcome": "passed",
+        "detail": "Independent console journal recorded every burst emission and final prompt; not speech coverage",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "Console",
+        "name": "console-provenance",
+        "outcome": "not-run",
+        "detail": "Reader-owned diagnostics versus independent output requires C1 provenance instrumentation",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "ChromeModes",
+        "name": "web-task-link-effect",
+        "outcome": "failed",
+        "detail": "Timed out: local link activation independently observed by DOM title",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "ChromeModes",
+        "name": "web-task-checkbox-effect",
+        "outcome": "not-reached",
+        "detail": "Prerequisite or earlier dependent step failed",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "ChromeModes",
+        "name": "web-task-submit-effect",
+        "outcome": "not-reached",
+        "detail": "Prerequisite or earlier dependent step failed",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "EdgeModes",
+        "name": "web-task-link-effect",
+        "outcome": "failed",
+        "detail": "Timed out: local link activation independently observed by DOM title",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "EdgeModes",
+        "name": "web-task-checkbox-effect",
+        "outcome": "not-reached",
+        "detail": "Prerequisite or earlier dependent step failed",
+        "metrics": {}
+      },
+      {
+        "arch": "x64",
+        "suite": "EdgeModes",
+        "name": "web-task-submit-effect",
+        "outcome": "not-reached",
+        "detail": "Prerequisite or earlier dependent step failed",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "Chess",
+        "name": "chess-rewind-effect",
+        "outcome": "passed",
+        "detail": "Independent fixture restored e2 without creating a move",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "Chess",
+        "name": "chess-repeat-delivered",
+        "outcome": "passed",
+        "detail": "Independent fixture observed second distinct action with equal speech text",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "Chess",
+        "name": "chess-repeat-announced",
+        "outcome": "failed",
+        "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+        "metrics": {
+          "matching_entries": 0
+        }
+      },
+      {
+        "arch": "arm64",
+        "suite": "ChessHidden",
+        "name": "chess-rewind-effect",
+        "outcome": "passed",
+        "detail": "Independent fixture restored e2 without creating a move",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "ChessHidden",
+        "name": "chess-repeat-delivered",
+        "outcome": "passed",
+        "detail": "Independent fixture observed second distinct action with equal speech text",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "ChessHidden",
+        "name": "chess-repeat-announced",
+        "outcome": "failed",
+        "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+        "metrics": {
+          "matching_entries": 0
+        }
+      },
+      {
+        "arch": "arm64",
+        "suite": "Notepad",
+        "name": "notepad-save-dialog-cancel",
+        "outcome": "passed",
+        "detail": "Owned native Save As dialog cancelled, original window restored, exact file and inventory unchanged",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "Console",
+        "name": "console-burst-effect",
+        "outcome": "passed",
+        "detail": "Independent console journal recorded every burst emission and final prompt; not speech coverage",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "Console",
+        "name": "console-provenance",
+        "outcome": "not-run",
+        "detail": "Reader-owned diagnostics versus independent output requires C1 provenance instrumentation",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "ChromeModes",
+        "name": "web-task-link-effect",
+        "outcome": "failed",
+        "detail": "Timed out: local link activation independently observed by DOM title",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "ChromeModes",
+        "name": "web-task-checkbox-effect",
+        "outcome": "not-reached",
+        "detail": "Prerequisite or earlier dependent step failed",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "ChromeModes",
+        "name": "web-task-submit-effect",
+        "outcome": "not-reached",
+        "detail": "Prerequisite or earlier dependent step failed",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "EdgeModes",
+        "name": "web-task-link-effect",
+        "outcome": "failed",
+        "detail": "Timed out: local link activation independently observed by DOM title",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "EdgeModes",
+        "name": "web-task-checkbox-effect",
+        "outcome": "not-reached",
+        "detail": "Prerequisite or earlier dependent step failed",
+        "metrics": {}
+      },
+      {
+        "arch": "arm64",
+        "suite": "EdgeModes",
+        "name": "web-task-submit-effect",
+        "outcome": "not-reached",
+        "detail": "Prerequisite or earlier dependent step failed",
+        "metrics": {}
+      }
+    ],
+    "product_gate": false
+  },
+  "release_decision": "HOLD"
+}
