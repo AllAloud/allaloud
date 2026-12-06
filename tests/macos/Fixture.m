@@ -282,6 +282,40 @@
         root.accessibilityChildren = groups;
         self.window.accessibilityChildren = @[button, root];
         [self.window makeFirstResponder:button];
+        // Explicit independent structure-demand witness. The ordinary
+        // exhaustive fixture is unchanged. A same-count reorder invalidates
+        // the original witness BEFORE mutating the actual provider children.
+        if ([arguments containsObject:@"--document-structure-demand"]) {
+            if (!self.creditLifecycleDirectory ||
+                [arguments containsObject:@"--document-structure-full"]) {
+                [NSApp terminate:nil]; return;
+            }
+            NSString *journal = [self.creditLifecycleDirectory stringByAppendingPathComponent:@"structure-revision"];
+            NSString *witness = [NSString stringWithFormat:@"%d:structure-root:1",
+                NSProcessInfo.processInfo.processIdentifier];
+            if (![witness writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
+                [NSApp terminate:nil]; return;
+            }
+            NSString *request = [self.creditLifecycleDirectory stringByAppendingPathComponent:@"structure-revise"];
+            NSAccessibilityElement *wide = groups[2];
+            NSTimer *revisionTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:request]) return;
+                [timer invalidate];
+                if (!NSApp.isActive || !self.window.isKeyWindow ||
+                    self.window.firstResponder != button) return;
+                if (![@"revoking" writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return;
+                NSMutableArray *items = [wide.accessibilityChildren mutableCopy];
+                if (items.count != 100001) return;
+                [items exchangeObjectAtIndex:50000 withObjectAtIndex:50001];
+                wide.accessibilityChildren = items;
+                NSString *next = [NSString stringWithFormat:@"%d:structure-root:2",
+                    NSProcessInfo.processInfo.processIdentifier];
+                if (![next writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return;
+                [self creditLifecycle:@"structure-revised"];
+            }];
+            [[NSRunLoop mainRunLoop] addTimer:revisionTimer forMode:NSRunLoopCommonModes];
+        }
+
         [NSTimer scheduledTimerWithTimeInterval:([arguments containsObject:@"--document-structure-full"] ? 660.0 : 25.0) repeats:NO block:^(NSTimer *timer) {
             (void)timer; [NSApp terminate:nil];
         }];
@@ -341,14 +375,29 @@
         NSString *journal = arguments[typedIndex + 1];
         // Only the fixture changes its own first responder. No external
         // input, activation, or unrelated application access.
-        [NSTimer scheduledTimerWithTimeInterval:2.5 repeats:NO block:^(NSTimer *timer) {
-            (void)timer;
-            if (NSApp.isActive && self.window.isKeyWindow
-                && [self.window makeFirstResponder:check]) {
-                [@"checkbox" writeToFile:journal atomically:YES
-                    encoding:NSUTF8StringEncoding error:NULL];
-            }
-        }];
+        NSUInteger triggerIndex = [arguments indexOfObject:@"--typed-focus-switch-trigger"];
+        if (triggerIndex != NSNotFound && triggerIndex + 1 < arguments.count) {
+            NSString *trigger = arguments[triggerIndex + 1];
+            NSTimer *switchTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:trigger]) return;
+                [timer invalidate];
+                if (NSApp.isActive && self.window.isKeyWindow
+                    && [self.window makeFirstResponder:check]) {
+                    [@"checkbox" writeToFile:journal atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL];
+                }
+            }];
+            [[NSRunLoop mainRunLoop] addTimer:switchTimer forMode:NSRunLoopCommonModes];
+        } else {
+            [NSTimer scheduledTimerWithTimeInterval:2.5 repeats:NO block:^(NSTimer *timer) {
+                (void)timer;
+                if (NSApp.isActive && self.window.isKeyWindow
+                    && [self.window makeFirstResponder:check]) {
+                    [@"checkbox" writeToFile:journal atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL];
+                }
+            }];
+        }
     }
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--scenario"]) {
         // Only change this synthetic app's own controls; never steal focus back.

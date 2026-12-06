@@ -34,8 +34,11 @@ pub struct FixtureScalarService<'a> {
     /// Required for object-scoped command queries; never inferred from
     /// matching role/name, focus, or request metadata.
     pub revision_current: Option<&'a dyn Fn() -> bool>,
-    /// Original negative-only observer fence; captured before command
-    /// admission, never synthesized from a pending request.
+    /// Original negative-only structural receipt; captured before command
+    /// admission, never synthesized from a pending request. Its owner stamp
+    /// also retires on a successor observation with identical native IDs.
+    pub observation: Option<&'a xa11y_macos::ReaderObservationReceipt>,
+    /// Additional native notification evidence, not a positive revision.
     pub notice_fence: Option<&'a xa11y_macos::ReaderNoticeFence<'a>>,
 }
 
@@ -77,7 +80,7 @@ fn original_scalar_meta_matches(
 
 impl FixtureScalarService<'_> {
     fn policy_current(&self) -> bool {
-        allowed(self.pid)
+        let valid = allowed(self.pid)
             && self
                 .source
                 .provider
@@ -89,17 +92,27 @@ impl FixtureScalarService<'_> {
                 self.context.resolved.object,
                 self.context.resolved.revision,
                 self.revision_current,
+                self.observation,
                 self.notice_fence,
             ) {
-                (None, None, None, None) => true,
-                (Some(object), Some(revision), Some(witness), Some(fence)) => {
+                (None, None, None, None, None) => true,
+                (Some(object), Some(revision), Some(witness), Some(observation), Some(fence)) => {
+                    let structure = observation.structure();
                     revision.object == object
+                        && structure.application_pid == self.pid
+                        && structure.anchor == self.anchor
+                        && self.session.observation_unrevoked(observation)
                         && fence.is_unrevoked_for(self.session, self.anchor)
                         && witness()
                         && fence.is_unrevoked_for(self.session, self.anchor)
+                        && self.session.observation_unrevoked(observation)
                 }
                 _ => false,
-            }
+            };
+        if let Some(observation) = self.observation.filter(|_| !valid) {
+            self.session.retire_observation(observation);
+        }
+        valid
     }
 
     fn current(&self) -> bool {
@@ -109,13 +122,24 @@ impl FixtureScalarService<'_> {
             text_revision: None,
             ..self.context.resolved
         };
-        self.policy_current()
+        let valid = self.policy_current()
             && self.scopes.matches_original(self.anchor.into(), structural)
-            && self
-                .session
-                .verified_anchor(self.anchor.focus_generation, self.anchor.window_generation)
-                == Some(self.anchor)
-            && self.policy_current()
+            && match self.observation {
+                Some(observation) => self
+                    .session
+                    .revalidate_observation(observation, || self.policy_current()),
+                None => {
+                    self.session.verified_anchor(
+                        self.anchor.focus_generation,
+                        self.anchor.window_generation,
+                    ) == Some(self.anchor)
+                }
+            }
+            && self.policy_current();
+        if let Some(observation) = self.observation.filter(|_| !valid) {
+            self.session.retire_observation(observation);
+        }
+        valid
     }
 
     /// Owner-side adapter for an already admitted, original object-scoped
