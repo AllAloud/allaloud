@@ -15,7 +15,7 @@ use okur_windows_model::event_trace::{
 use okur_windows_model::uia_snapshot::UiaNode;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::core::implement;
 use windows::Win32::Foundation::{CloseHandle, HWND};
@@ -75,9 +75,31 @@ impl SeenFocus {
     }
 }
 
+/// Native notification receipt evidence stays outside the replay schema.
+/// Registration-local ordinals distinguish receipts, not semantic causal
+/// events. They cannot establish C1 source identity or pair a chess move.
+#[derive(Clone, Copy)]
+pub(crate) struct NativeNotificationEvidence {
+    pub ordinal: u64,
+    pub received_at: u128,
+    pub kind: i32,
+    pub processing: i32,
+    pub has_activity: bool,
+    pub sender_pid: u32,
+    pub original_foreground: isize,
+    pub foreground_source: bool,
+}
+
+struct NativeNotificationCapture {
+    notification: okur_windows_model::event_trace::TraceNotification,
+    evidence: NativeNotificationEvidence,
+}
+
+type NativeTraceSink = Box<dyn FnMut(TraceEvent, Option<NativeNotificationEvidence>)>;
+
 struct TraceState {
     /// Receives every event: the trace file, or the live screen reader.
-    sink: Box<dyn FnMut(TraceEvent)>,
+    sink: NativeTraceSink,
     uia: Option<IUIAutomation>,
     count: usize,
     /// Feeding the live screen reader: events it does not use are dropped before any
@@ -344,7 +366,7 @@ fn record_console_text() {
             structure: None,
             line: None,
         });
-        (state.sink)(event);
+        (state.sink)(event, None);
         state.count += 1;
     });
 }
@@ -1485,7 +1507,7 @@ unsafe fn on_page_change_guarded(
                 netui_control: None,
                 modal_dialog: None,
             };
-            (state.sink)(event);
+            (state.sink)(event, None);
             state.count += 1;
             return;
         }
@@ -1707,7 +1729,7 @@ struct UiaQueues {
     /// switcher window's own focus right after it.
     focused: Arc<UiaQueue<MtaElement>>,
     selected: Arc<UiaQueue<MtaElement>>,
-    notifications: Arc<UiaQueue<okur_windows_model::event_trace::TraceNotification>>,
+    notifications: Arc<UiaQueue<NativeNotificationCapture>>,
     live_regions: Arc<UiaQueue<MtaElement>>,
     windows_opened: Arc<UiaQueue<(MtaElement, u32)>>,
 }
@@ -1742,6 +1764,17 @@ fn enqueue_uia<T>(
     health: Option<&okur_runtime::EventSink>,
     kind: &'static str,
 ) -> bool {
+    enqueue_uia_with(queue, health, kind, || Some(value))
+}
+
+/// Construct receipt metadata only after the original registration and
+/// queue capacity have been accepted. No native calls in this closure.
+fn enqueue_uia_with<T>(
+    queue: &UiaQueue<T>,
+    health: Option<&okur_runtime::EventSink>,
+    kind: &'static str,
+    value: impl FnOnce() -> Option<T>,
+) -> bool {
     let Ok(mut pending) = queue.pending.lock() else {
         if let Some(health) = health {
             health.fault(kind);
@@ -1768,6 +1801,13 @@ fn enqueue_uia<T>(
         queue.pop_front();
         tracing::warn!(kind, "UIA trace queue overflow");
     }
+    let Some(value) = value() else {
+        drop(pending);
+        if let Some(health) = health {
+            health.fault(kind);
+        }
+        return false;
+    };
     let wake = queue.is_empty();
     queue.push_back(value);
     wake
@@ -2064,18 +2104,26 @@ fn processes_of_front(foreground: HWND) -> [u32; 2] {
 #[implement(IUIAutomationNotificationEventHandler)]
 struct UiaNotificationHandler {
     thread: u32,
-    queue: Arc<UiaQueue<okur_windows_model::event_trace::TraceNotification>>,
+    queue: Arc<UiaQueue<NativeNotificationCapture>>,
     health: Option<okur_runtime::EventSink>,
+    next_receipt: AtomicU64,
+}
+
+fn notification_receipt(next: &AtomicU64) -> Option<u64> {
+    next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        value.checked_add(1)
+    })
+    .ok()
 }
 
 impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl {
     fn HandleNotificationEvent(
         &self,
         sender: windows::core::Ref<IUIAutomationElement>,
-        _kind: NotificationKind,
+        kind: NotificationKind,
         processing: NotificationProcessing,
         display: &windows::core::BSTR,
-        _activity: &windows::core::BSTR,
+        activity: &windows::core::BSTR,
     ) -> windows::core::Result<()> {
         guarded_uia(self.health.as_ref(), "UIA notification", || {
             if !self.queue.is_open()
@@ -2086,25 +2134,31 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
             {
                 return Ok(());
             }
-            let text = display.to_string();
-            if text.trim().is_empty() {
-                return Ok(());
-            }
-            // SAFETY: a property read on the element UIA passed in.
+            let received_at = now_ms();
+            use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+            // SAFETY: native foreground observation before querying the sender.
+            let original_foreground = unsafe { GetForegroundWindow() };
+            let foreground = processes_of_front(original_foreground);
+            // SAFETY: property-only query on the element UIA passed in.
             let pid = sender
                 .as_ref()
                 .and_then(|e| unsafe { e.CurrentProcessId() }.ok())
                 .and_then(|p| u32::try_from(p).ok())
                 .unwrap_or(0);
-            if pid == 0 || !(foreground_processes().contains(&pid) || is_notification_host(pid)) {
-                // What an application behind says stays out of the log: only its length
-                // (performance review 2026-10-25, 20).
-                let chars = text.chars().count();
+            let foreground_source = pid != 0 && foreground.contains(&pid)
+                && !original_foreground.is_invalid()
+                // SAFETY: verify the original front did not change during the PID query.
+                && unsafe { GetForegroundWindow() } == original_foreground;
+            if pid == 0 || !(foreground_source || is_notification_host(pid)) {
+                // Do not materialize text from an unrelated process.
                 tracing::debug!(
-                    pid,
-                    chars,
+                    units = display.len(),
                     "UIA notification from a process behind, not taken"
                 );
+                return Ok(());
+            }
+            let text = display.to_string();
+            if text.trim().is_empty() {
                 return Ok(());
             }
             tracing::debug!(chars = text.chars().count(), "UIA notification");
@@ -2113,11 +2167,28 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
                 processing: processing.0,
                 process: process_name_of(pid),
             };
-            if enqueue_uia(
+            // This registration's accepted mailbox order is monotonic even
+            // when COM invokes handlers concurrently. The original receipt
+            // time remains independent of acquisition and drain latency.
+            if enqueue_uia_with(
                 &self.queue,
-                notification,
                 self.health.as_ref(),
                 "UIA notification",
+                || {
+                    Some(NativeNotificationCapture {
+                        notification,
+                        evidence: NativeNotificationEvidence {
+                            ordinal: notification_receipt(&self.next_receipt)?,
+                            received_at,
+                            kind: kind.0,
+                            processing: processing.0,
+                            has_activity: !activity.is_empty(),
+                            sender_pid: pid,
+                            original_foreground: original_foreground.0 as isize,
+                            foreground_source,
+                        },
+                    })
+                },
             ) {
                 wake_uia(self.thread, WM_UIA_NOTIFICATION, self.health.as_ref());
             }
@@ -2127,14 +2198,21 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
 }
 
 /// Records the notifications UIA reported, on the tracer thread.
-fn record_uia_notifications(queue: &UiaQueue<okur_windows_model::event_trace::TraceNotification>) {
-    let notifications: Vec<okur_windows_model::event_trace::TraceNotification> = queue.drain();
-    for notification in notifications {
+fn record_uia_notifications(queue: &UiaQueue<NativeNotificationCapture>) {
+    for NativeNotificationCapture {
+        notification,
+        evidence,
+    } in queue.drain()
+    {
         STATE.with(|state| {
             let mut state = state.borrow_mut();
             let Some(state) = state.as_mut() else { return };
             let event = TraceEvent {
-                t_ms: now_ms(),
+                t_ms: if state.live {
+                    evidence.received_at
+                } else {
+                    now_ms()
+                },
                 event: "uia_notification".to_owned(),
                 win_event: UIA_NOTIFICATION_EVENT,
                 hwnd: 0,
@@ -2181,7 +2259,7 @@ fn record_uia_notifications(queue: &UiaQueue<okur_windows_model::event_trace::Tr
                 netui_control: None,
                 modal_dialog: None,
             };
-            (state.sink)(event);
+            (state.sink)(event, state.live.then_some(evidence));
             state.count += 1;
         });
     }
@@ -2221,7 +2299,7 @@ fn record_mouse_move() {
                     event.event = "mouse_point".to_owned();
                     event.focus_chain = chain;
                     event.point = Some(TracePoint { at, texts });
-                    (state.sink)(event);
+                    (state.sink)(event, None);
                     state.count += 1;
                 }
             }
@@ -2229,7 +2307,7 @@ fn record_mouse_move() {
         }
         state.last_mouse = Some(at);
         state.mouse_moved_at = Some(std::time::Instant::now());
-        (state.sink)(mouse_event(Some(at)));
+        (state.sink)(mouse_event(Some(at)), None);
         state.count += 1;
     });
 }
@@ -2419,7 +2497,7 @@ fn record_uia_live_regions(queue: &UiaQueue<MtaElement>) {
                 netui_control: None,
                 modal_dialog: None,
             };
-            (state.sink)(event);
+            (state.sink)(event, None);
             state.count += 1;
         });
     }
@@ -2542,7 +2620,7 @@ fn record_uia_windows_opened(queue: &UiaQueue<(MtaElement, u32)>) {
                 netui_control: None,
                 modal_dialog: None,
             };
-            (state.sink)(event);
+            (state.sink)(event, None);
             state.count += 1;
         });
     }
@@ -2707,7 +2785,7 @@ fn record_at(
                 ),
                 ..bare_event(t_ms, name)
             };
-            (state.sink)(event);
+            (state.sink)(event, None);
             state.count += 1;
             return;
         }
@@ -2726,7 +2804,7 @@ fn record_at(
                 window_title: Some(title).filter(|s| !s.is_empty()),
                 ..bare_event(t_ms, name)
             };
-            (state.sink)(event);
+            (state.sink)(event, None);
             state.count += 1;
             return;
         }
@@ -3374,7 +3452,7 @@ fn record_at(
                     .miss(target, std::time::Instant::now());
             }
         }
-        (state.sink)(event);
+        (state.sink)(event, None);
         state.count += 1;
     });
     // A focus left out while its window was not yet in front is read as the window comes to
@@ -3411,19 +3489,27 @@ fn record_at(
 /// reordered are delivered too, as `page_change` events with their object ids and nothing
 /// read.
 pub fn run_recording(
-    sink: Box<dyn FnMut(TraceEvent)>,
+    mut sink: Box<dyn FnMut(TraceEvent)>,
     page_changes: bool,
     keep_running: impl Fn() -> bool,
 ) -> usize {
-    run_hooks(sink, None, page_changes, None, None, None, keep_running)
+    run_hooks(
+        Box::new(move |event, _| sink(event)),
+        None,
+        page_changes,
+        None,
+        None,
+        None,
+        keep_running,
+    )
 }
 
 /// Delivers accessibility events to `sink` as they happen, with the same capture as
 /// [`run_recording`], until `stop` is set. This is the live screen reader's event source,
 /// so the engine consumes exactly the event stream the harness records and replays.
 /// `page_changed` is told of each change to the page in front outside live regions.
-pub fn run_live(
-    sink: Box<dyn FnMut(TraceEvent)>,
+pub(crate) fn run_live(
+    sink: NativeTraceSink,
     page_changed: Box<dyn FnMut(PageChange)>,
     stop: &Arc<AtomicBool>,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
@@ -3444,7 +3530,7 @@ pub fn run_live(
 /// and returns the number of events delivered. Live (with `page_changed`), page changes
 /// are hooked too.
 fn run_hooks(
-    sink: Box<dyn FnMut(TraceEvent)>,
+    sink: NativeTraceSink,
     page_changed: Option<Box<dyn FnMut(PageChange)>>,
     record_page_changes: bool,
     ready: Option<std::sync::mpsc::SyncSender<Result<(), String>>>,
@@ -3640,6 +3726,7 @@ fn run_hooks(
         thread,
         queue: queues.notifications.clone(),
         health: health.clone(),
+        next_receipt: AtomicU64::new(1),
     }
     .into();
     let uia5 = uia.as_ref().filter(|_| can_register()).and_then(|uia| {
@@ -3873,6 +3960,46 @@ fn run_hooks(
 #[cfg(test)]
 mod live_queue_tests {
     use super::*;
+
+    #[test]
+    fn independent_equal_text_notification_receipts_keep_mailbox_order() {
+        let queue = UiaQueue::default();
+        let next = AtomicU64::new(1);
+        let make = |received_at| {
+            Some(NativeNotificationCapture {
+                notification: okur_windows_model::event_trace::TraceNotification {
+                    text: "same synthetic text".to_owned(),
+                    processing: 1,
+                    process: None,
+                },
+                evidence: NativeNotificationEvidence {
+                    ordinal: notification_receipt(&next)?,
+                    received_at,
+                    kind: 2,
+                    processing: 1,
+                    has_activity: true,
+                    sender_pid: 1,
+                    original_foreground: 1,
+                    foreground_source: true,
+                },
+            })
+        };
+        assert!(enqueue_uia_with(&queue, None, "fixture", || make(10)));
+        assert!(!enqueue_uia_with(&queue, None, "fixture", || make(11)));
+        let drained = queue.drain();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained.first().map(|n| n.evidence.ordinal), Some(1));
+        assert_eq!(drained.last().map(|n| n.evidence.ordinal), Some(2));
+        assert_eq!(drained.first().map(|n| n.evidence.received_at), Some(10));
+        assert_eq!(drained.last().map(|n| n.evidence.received_at), Some(11));
+        assert_eq!(
+            drained.first().map(|n| &n.notification.text),
+            drained.last().map(|n| &n.notification.text)
+        );
+        next.store(u64::MAX, Ordering::Relaxed);
+        assert!(!enqueue_uia_with(&queue, None, "fixture", || make(12)));
+        assert!(queue.drain().is_empty());
+    }
 
     #[test]
     fn stop_request_rejects_callback_before_owner_can_unregister() {

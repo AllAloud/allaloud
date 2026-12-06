@@ -467,8 +467,27 @@ impl EventSource for WindowsAccessibilityEventListener {
                         }
                     }
                 };
-                let sink = move |event: TraceEvent| {
+                let sink = move |event: TraceEvent,
+                                 receipt: Option<
+                    crate::event_capture::NativeNotificationEvidence,
+                >| {
                     if !capture_stop.load(Ordering::Acquire) && !sender.is_closed() {
+                        if let Some(receipt) = receipt {
+                            // Receipt provenance is not a C1 grant or cross-provider
+                            // causal proof. Keep compatibility conversion until the
+                            // scoped notification/output route is qualified.
+                            tracing::debug!(
+                                ordinal = receipt.ordinal,
+                                kind = receipt.kind,
+                                processing = receipt.processing,
+                                has_activity = receipt.has_activity,
+                                foreground_source = receipt.foreground_source,
+                                sender_known = receipt.sender_pid != 0,
+                                original_front_current =
+                                    ForegroundWindow::now().0 == receipt.original_foreground,
+                                "native notification receipt"
+                            );
+                        }
                         deliver(&event, &mut converter, &mut page, &sender, &pages);
                     }
                 };
