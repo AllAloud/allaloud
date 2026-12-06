@@ -4563,19 +4563,43 @@ mod tests {
     ) -> Result<(), String> {
         use crate::events::{notification_output::IsolatedNotificationReduction, LiveEnvelope};
         use crate::speech::{SilentSynthesizers, TtsManager};
-        use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
+        use crate::synthesizer::{
+            NativeOperationIdentity, NativePlaybackControl, TtsEngine, TtsError, VoiceInfo,
+        };
         use okur_core::event::{AccessibilityEvent, LiveRegionEvent, Politeness};
-        struct Recording(Arc<Mutex<Vec<String>>>);
+        type Calls = Arc<Mutex<Vec<(NativeOperationIdentity, String)>>>;
+        type Controls = Arc<Mutex<Vec<(NativeOperationIdentity, NativePlaybackControl)>>>;
+        struct Recording(Calls, Controls);
         impl TtsEngine for Recording {
             fn name(&self) -> &str {
                 "Notification recording fixture"
             }
-            fn speak(&mut self, text: &str, interrupt: bool) -> Result<(), TtsError> {
-                assert!(!interrupt);
+            fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
+                Err(TtsError::Unsupported("untagged fixture invocation".into()))
+            }
+            fn speak_tagged(
+                &mut self,
+                identity: NativeOperationIdentity,
+                text: &str,
+                mark: Option<u64>,
+                _: i32,
+            ) -> Result<(), TtsError> {
+                assert_eq!(mark, None);
                 self.0
                     .lock()
                     .map_err(|_| TtsError::InitFailed("fixture".into()))?
-                    .push(text.to_owned());
+                    .push((identity, text.to_owned()));
+                Ok(())
+            }
+            fn control_tagged(
+                &mut self,
+                identity: NativeOperationIdentity,
+                control: NativePlaybackControl,
+            ) -> Result<(), TtsError> {
+                self.1
+                    .lock()
+                    .map_err(|_| TtsError::InitFailed("fixture".into()))?
+                    .push((identity, control));
                 Ok(())
             }
             fn stop(&mut self) -> Result<(), TtsError> {
@@ -4613,9 +4637,10 @@ mod tests {
             }
         }
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let controls = Arc::new(Mutex::new(Vec::new()));
         let mut manager = TtsManager::with_engine(
             Arc::new(SilentSynthesizers),
-            Box::new(Recording(calls.clone())),
+            Box::new(Recording(calls.clone(), controls.clone())),
             okur_core::settings::Synthesizer::Auto,
         );
         let mut reducer = IsolatedNotificationReduction::new(|| {});
@@ -4766,6 +4791,27 @@ mod tests {
                 .retain_progress(NativeProgress::Started)
                 .map_err(map)?;
             assert_eq!(started.acknowledge(&port), Ok(CallbackDisposition::Current));
+            let identity = calls.lock().map_err(|_| "calls")?.last().ok_or("call")?.0;
+            assert_eq!(identity.tag(), tag);
+            assert_ne!(identity.manager_revision(), 0);
+            manager
+                .pause_fenced_speech(&port, route, &mut native)
+                .map_err(map)?;
+            let mut paused = native
+                .retain_progress(NativeProgress::Paused)
+                .map_err(map)?;
+            assert_eq!(paused.acknowledge(&port), Ok(CallbackDisposition::Current));
+            manager
+                .resume_fenced_speech(&port, route, &mut native)
+                .map_err(map)?;
+            let mut resumed = native
+                .retain_progress(NativeProgress::Resumed)
+                .map_err(map)?;
+            assert_eq!(resumed.acknowledge(&port), Ok(CallbackDisposition::Current));
+            assert_eq!(
+                controls.lock().map_err(|_| "controls")?.last().copied(),
+                Some((identity, NativePlaybackControl::Resume))
+            );
             let mut terminal = native.release(NativeTerminal::Completed);
             assert_eq!(
                 terminal.acknowledge(&port),
@@ -4774,10 +4820,26 @@ mod tests {
             sequence = sequence.checked_next().ok_or("sequence")?;
         }
         assert!(tags.windows(2).all(|pair| matches!(pair, [a,b] if a != b)));
+        let calls = calls.lock().map_err(|_| "calls")?;
         assert_eq!(
-            &*calls.lock().map_err(|_| "calls")?,
-            &["same move", "same move", "same move"]
+            calls
+                .iter()
+                .map(|(identity, _)| identity.tag())
+                .collect::<Vec<_>>(),
+            tags
         );
+        assert!(calls.iter().all(|(_, text)| text == "same move"));
+        let controls = controls.lock().map_err(|_| "controls")?;
+        assert_eq!(controls.len(), 6);
+        for ((identity, _), pair) in calls.iter().zip(controls.as_chunks::<2>().0) {
+            assert_eq!(
+                pair,
+                &[
+                    (*identity, NativePlaybackControl::Pause),
+                    (*identity, NativePlaybackControl::Resume)
+                ]
+            );
+        }
         let history = port.history_summaries().map_err(map)?;
         assert_eq!(history.iter().map(|s| s.tag).collect::<Vec<_>>(), tags);
         for item in history {

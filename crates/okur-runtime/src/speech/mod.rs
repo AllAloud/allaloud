@@ -6,7 +6,10 @@ pub mod thread;
 
 pub use thread::{MarkReport, SpeechIdle, SpeechThread};
 
-use crate::synthesizer::{NoSpeechEngine, SynthesizerFactory, TtsEngine, TtsError, VoiceInfo};
+use crate::synthesizer::{
+    NativeOperationIdentity, NativePlaybackControl, NoSpeechEngine, SynthesizerFactory, TtsEngine,
+    TtsError, VoiceInfo,
+};
 use okur_core::settings::Synthesizer;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -530,16 +533,13 @@ impl TtsManager {
         {
             return Err(ErrorCode::Unsupported);
         }
-        dispatch.invoke_prepared(
-            port,
-            route,
-            self.manager_revision
-                .load(std::sync::atomic::Ordering::Acquire),
-            |text, mark, pitch| match mark {
-                Some(id) => self.engine.speak_marked(text, id, pitch, false),
-                None => self.engine.speak_pitched(text, pitch, false),
-            },
-        )
+        let revision = self
+            .manager_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        let identity = NativeOperationIdentity::new(dispatch.tag(), revision);
+        dispatch.invoke_prepared(port, route, revision, |text, mark, pitch| {
+            self.engine.speak_tagged(identity, text, mark, pitch)
+        })
     }
 
     /// Existing selected native owner executes the exact cancellation
@@ -552,13 +552,14 @@ impl TtsManager {
         original_route: output_port::Route,
         dispatch: &mut output_port::NativeDispatch,
     ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
-        dispatch.invoke_cancel(
-            port,
-            original_route,
-            self.manager_revision
-                .load(std::sync::atomic::Ordering::Acquire),
-            || self.engine.stop(),
-        )
+        let revision = self
+            .manager_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        let identity = NativeOperationIdentity::new(dispatch.tag(), revision);
+        dispatch.invoke_cancel(port, original_route, revision, || {
+            self.engine
+                .control_tagged(identity, NativePlaybackControl::Stop)
+        })
     }
 
     /// Apply the existing authorized pause/resume request to this exact
@@ -570,14 +571,14 @@ impl TtsManager {
         route: output_port::Route,
         dispatch: &mut output_port::NativeDispatch,
     ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
-        dispatch.invoke_playback_control(
-            port,
-            route,
-            self.manager_revision
-                .load(std::sync::atomic::Ordering::Acquire),
-            true,
-            || self.engine.pause(),
-        )
+        let revision = self
+            .manager_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        let identity = NativeOperationIdentity::new(dispatch.tag(), revision);
+        dispatch.invoke_playback_control(port, route, revision, true, || {
+            self.engine
+                .control_tagged(identity, NativePlaybackControl::Pause)
+        })
     }
 
     pub fn resume_fenced_speech(
@@ -586,14 +587,14 @@ impl TtsManager {
         route: output_port::Route,
         dispatch: &mut output_port::NativeDispatch,
     ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
-        dispatch.invoke_playback_control(
-            port,
-            route,
-            self.manager_revision
-                .load(std::sync::atomic::Ordering::Acquire),
-            false,
-            || self.engine.resume(),
-        )
+        let revision = self
+            .manager_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        let identity = NativeOperationIdentity::new(dispatch.tag(), revision);
+        dispatch.invoke_playback_control(port, route, revision, false, || {
+            self.engine
+                .control_tagged(identity, NativePlaybackControl::Resume)
+        })
     }
 
     /// Blocks until ongoing speech finishes rendering or until timeout.
