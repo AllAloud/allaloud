@@ -32,6 +32,7 @@ pub mod start_options;
 pub mod text_context;
 pub mod top_windows;
 pub mod tts;
+pub mod typed_text;
 pub mod ui_spawner;
 pub mod uia_capture;
 pub mod virtual_desktop;
