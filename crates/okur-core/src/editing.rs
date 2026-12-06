@@ -613,6 +613,11 @@ fn deleted_before_caret(before: Option<&TextContext>, after: &TextContext) -> St
     let Some(before) = before else {
         return String::new();
     };
+    // A backward selection may have its caret at the lower endpoint. Verify
+    // the actual selected text disappeared instead of using caret displacement.
+    if let Some((start, end)) = before.selection.filter(|(start, end)| start != end) {
+        return deleted_selection(before, after, start, end).unwrap_or_default();
+    }
     let was = chars(&before.text);
     // What the text lost, or how far the caret came back where a console's rows, padded to
     // its width, keep the text's length (Windows Terminal: Backspace in "echo abc" deleted
@@ -626,6 +631,32 @@ fn deleted_before_caret(before: Option<&TextContext>, after: &TextContext) -> St
         .unwrap_or_default()
         .iter()
         .collect()
+}
+
+/// Verify removal using legacy scalar snapshots, not a native action receipt.
+fn deleted_selection(
+    before: &TextContext,
+    after: &TextContext,
+    start: usize,
+    end: usize,
+) -> Option<String> {
+    use crate::semantic_contract::{offset_to_byte, OffsetUnit};
+
+    if start >= end
+        || (before.caret != start && before.caret != end)
+        || after.caret != start
+        || after.selection.is_some_and(|range| range != (start, start))
+    {
+        return None;
+    }
+    let start = offset_to_byte(&before.text, OffsetUnit::UnicodeScalar, start as u64).ok()?;
+    let end = offset_to_byte(&before.text, OffsetUnit::UnicodeScalar, end as u64).ok()?;
+    let prefix = before.text.get(..start)?;
+    let suffix = before.text.get(end..)?;
+    if after.text.strip_prefix(prefix)? != suffix {
+        return None;
+    }
+    Some(before.text.get(start..end)?.to_owned())
 }
 
 /// `text` trimmed, or a line break when nothing is left. JAWS's reading keys keep nothing of
@@ -1102,6 +1133,36 @@ mod tests {
             speech(EditKey::DeleteWordBackward, Some(&before), &after, "").as_deref(),
             Some("test")
         );
+    }
+
+    #[test]
+    fn selected_backspace_reports_exact_unicode_removal_in_both_directions() {
+        let text = "A😀e\u{301}אב";
+        let after = ctx("Aאב", 1, None);
+        for caret in [1, 4] {
+            let before = ctx(text, caret, Some((1, 4)));
+            assert_eq!(deleted_before_caret(Some(&before), &after), "😀e\u{301}");
+            assert_eq!(
+                speech(EditKey::DeleteBackward, Some(&before), &after, "").as_deref(),
+                Some("😀e\u{301}")
+            );
+        }
+    }
+
+    #[test]
+    fn selected_backspace_does_not_infer_removal_from_length_or_caret_alone() {
+        let before = ctx("A😀e\u{301}אב", 1, Some((1, 4)));
+        for after in [
+            ctx("Bאב", 1, None),
+            ctx("Aאג", 1, None),
+            ctx("Aאב", 2, None),
+            ctx("Aאב", 1, Some((1, 2))),
+            ctx("A😀e\u{301}אב", 1, Some((1, 4))),
+        ] {
+            assert_eq!(deleted_before_caret(Some(&before), &after), "");
+        }
+        let invalid = ctx("abc", 1, Some((1, 99)));
+        assert_eq!(deleted_before_caret(Some(&invalid), &ctx("a", 1, None)), "");
     }
 
     /// A word move says the word it reaches, and at a line's end the line break, which the
