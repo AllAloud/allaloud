@@ -370,3 +370,59 @@ is not yet in the W1 crate graph and has not been compile-checked
 against W3. W3/D0 must choose the isolated example or review the
 narrow integration patch; no shared runtime or Cargo changes here.
 No native opaque allocation proof, live install, or Complete.
+
+## Checkpoint 10 — exhaustive native qualification and isolated lab integration
+
+Native run 47590244869 at b06fce08: all existing 16 capabilities PASS,
+sampled post-return child cancellation PASS; exhaustive failed with
+Protected after 1.07 s (incomplete reader RSS 6684672 B), no group
+completed. Artifact 15962596910. No bypass or successful retry inferred.
+4105260a adds content-free guard denial classification, retains original
+denial, verifies previous fixture self-exit and runs exhaustive before
+sampled. These changes do not prove the specific original denial cause.
+
+Exact ARM64 run 47591757826 at 4105260a PASS; independently inspected
+artifact 15963441860 and all 18 synthetic capability rows. Full 135001
+wide child identities/order/parents and 160-edge deep traversal:
+10000/157 pages/6.631871 s/max page 119106 us;
+25000/391 pages/18.059937 s/max page 117789 us;
+100001/1563 pages/166.697178 s/max page 283994 us.
+Reader process elapsed 191.86 s; peak RSS 6881280 B, peak memory
+footprint 3310464 B. Reader max child batch 64 handles, no retained
+whole tree. Actual opaque CF/provider allocation and all retained
+allocation are NOT established by RSS. Post-native-return child
+cancellation PASS, not OS call interruption. Full single text field
+270 pages / 1,100,000 UTF-16 units / 1,100,005 UTF-8 bytes / 735 ms,
+max fragment 31431 us, max returned string capacity 8192 B.
+Direct caller-buffer native sample PASS 1766 us, 8192 B UTF-16
+scratch, 12288 B UTF-8 destination, post-return denial PASS; not
+shared-credit evidence. Package artifact 15962784478. Physical NOT RUN.
+
+D0 be6d9c9c pinned 0321f2cc fixture interface. Isolated review ref
+review/doc-p01-macos-fixture-0321f2cc was created via a temporary Git
+index, no new checkout, no edits to other worktrees or main. Initial
+8b2523f5 macOS workspace compile job passed (47592017131), but overall
+CI failed neutral runtime dev-dependency R1 and neutral platform cfg
+ratchets. No weakening of those gates. Superseded test-only-runtime
+successor 9befe053 is not accepted.
+
+Corrected isolated ref 0d519549350061f79c8a713348cdba18db54b586
+restores byte-identical pinned okur-core and okur-runtime trees;
+adds narrow existing okur-lab-only provider dependency, lab binary,
+native provider fixture extension and hosted test scenario.
+The actual existing runtime host constructs the bounded sink, and
+the real AX owner receives it via EventSource; mock input, silent
+synthesizer, no actions/UI/active interception. No alternative queue.
+Native W1 source commits d872b6a2 (preserve native authority and
+acquired bytes on retry), 82213751 (independent immutable AppKit root
+identifier/revision journal), 8ce7d8ed (real shared credit harness),
+df2e6f5b (lab/host boundary). The isolated test requires original
+native root and independently authored immutable fixture witness,
+actual 270 native ranges with real page/scratch reservation and shared
+acceptance, exact UTF-16 and UTF-8 coverage, revocation after acquisition
+without advancing order, drained cache and disabled Complete.
+Fixture-only original authority; no general AX revision or opaque
+allocation claim. Actual isolated native execution remains pending:
+47592779397. W1 successor df2e6f5b native run 47592825654 queued.
+No physical acceptance, shared merge, budget change, new scheduler
+or production activation. D0/W3 review remains required for integration.
