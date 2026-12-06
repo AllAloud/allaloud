@@ -959,3 +959,43 @@ full local workspace build or change to another lane. Real W3
 revision-pinned continuation, native owner integration, independent
 Braille/cue delivery and physical device/acoustic qualification
 remain open. Prior modality patch was not applied; no claim of support.
+
+### Borrowed paragraph continuation fixture — 2026-12-06
+
+Code 3076e9cfbdb4cba8a54d6e48ff5761862c6fd8ae, previous handoff
+e22b6586. D0 common review branch remains 3a2cfd11; not merged.
+
+- The existing exclusive VirtualCursor fixture now accepts the existing
+  SayAllUnit::Paragraph setting through bind_page_reading_unit.
+  Borrow the prelinearized BufferParagraph speech (or stored line speech
+  outside a paragraph). The same indexed paragraph selection as legacy
+  paragraph_units is used, advancing by line/paragraph boundaries with
+  binary searches instead of building a second full-page unit list.
+  No new source buffer, speech queue, formatter or budget.
+- Original fixed charged entry binding includes the source line and
+  optional paragraph index, original offset/node and exact native mark.
+  At the final reducer boundary rederive the original piece from the
+  exclusively borrowed buffer, verify its binding and original reading
+  session authority, then use existing move_to for paragraph mode and
+  move_to_line for line mode. Queued admission does not move the cursor.
+  Starting inside a wrapped paragraph reads that original whole paragraph.
+  Missing/unrendered data stays Partial; sentence mode explicitly
+  Unsupported. The existing payload cap rejects oversized units rather
+  than truncating them. Fragmentation into complete logical units still
+  requires W3 coverage and revision-bound anchors; do not fabricate end.
+- New regression uses an actual committed W1 reading command and
+  wrapped Unicode paragraph, compares each borrowed utterance to
+  legacy say_all_units(Paragraph), verifies native mark-driven cursor
+  position, and drains exact charges. This is isolated prelinearized
+  fixture evidence, not a proof of all paragraph boundary shapes or
+  production continuation across W3 windows. The additional proposed
+  oversized-paragraph regression and adapter example edit were blocked
+  before execution, so they are not included or claimed tested.
+- Local runtime library 220 passed, 0 failed, 2 optional soaks ignored
+  (2.28s), strict runtime Clippy all targets/features, workspace fmt,
+  reference separation and OpenSpec 29/29 passed. Initial Clippy
+  double-ended iterator warning in the new test corrected and full
+  verification rerun. Target 819 MiB, root free approximately 6.0 GiB.
+  Previous W2 OpenSpec run 47596123660 passed; prior CI still pending
+  at initial inspection. No main merge, activation, budget increase
+  or claim of native/acoustic/independent tactile qualification.
