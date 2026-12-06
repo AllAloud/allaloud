@@ -2622,7 +2622,7 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
     };
     use crate::speech::{SilentSynthesizers, TtsManager};
     use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
-    use okur_core::settings::{Punctuation, Synthesizer, TextProcessing};
+    use okur_core::settings::{Punctuation, SayAllUnit, Synthesizer, TextProcessing};
     use std::borrow::Borrow;
     use std::sync::{Arc, Mutex};
 
@@ -2682,7 +2682,12 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
 
     // Distinct scenarios share the real W3 pipeline, not a fabricated
     // PublishedDocumentSegment or same-numbered transfer.
-    for cancel in [false, true] {
+    for (unit, cancel) in [
+        (SayAllUnit::Line, false),
+        (SayAllUnit::Line, true),
+        (SayAllUnit::Paragraph, false),
+        (SayAllUnit::Sentence, false),
+    ] {
         let (mut f, port) = reading_fixture()?;
         let map = |e: ErrorCode| format!("semantic: {e:?}");
         let reject = |e: Rejection| format!("document: {e:?}");
@@ -2697,8 +2702,10 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
         let mut consumer = storage.start_linked(&mut transaction).map_err(reject)?;
         let root = key.root.object;
         let reference = root_header().with_children(vec![
-            AomNode::new(1, Role::Heading { level: 1 }).with_text("First שלום😀"),
-            AomNode::new(2, Role::Heading { level: 2 }).with_text("Second café é"),
+            AomNode::new(1, Role::Paragraph).with_text(
+                "First שלום😀. Next sentence! The paragraph continues with words. ".repeat(3),
+            ),
+            AomNode::new(2, Role::Heading { level: 2 }).with_text("Second café é. Final sentence!"),
         ]);
         let mut payload = Vec::new();
         payload_tree(&reference, &mut payload);
@@ -2810,12 +2817,13 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
             Err(ErrorCode::Unsupported)
         );
         let mut cursor = reader
-            .initial_cursor(
+            .initial_cursor_for_unit(
                 &port,
                 &session,
                 consumer.transaction(),
                 &directory,
                 a.start.lines,
+                unit,
             )
             .map_err(map)?;
         let old_revocation = reader.revoked();
@@ -2832,11 +2840,75 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
             Box::new(RecordingEngine(calls.clone())),
             Synthesizer::Auto,
         );
+        // Independent owned-buffer legacy oracle is permitted in the
+        // synthetic test only. Production uses the exact resident Arc.
+        let mut expected_units = Vec::new();
+        for descriptor in [a, b] {
+            let ClosedLineLookup::Resident { segment, .. } = reader
+                .line(
+                    &port,
+                    &session,
+                    consumer.transaction(),
+                    &directory,
+                    descriptor.start.lines,
+                )
+                .map_err(map)?
+            else {
+                return Err("oracle resident".into());
+            };
+            let mut legacy = okur_core::VirtualCursor::new(segment.buffer().clone());
+            let units = if unit == SayAllUnit::Line {
+                legacy
+                    .buffer
+                    .lines
+                    .iter()
+                    .map(|l| (l.start_offset, l.speech.clone()))
+                    .collect()
+            } else {
+                legacy.say_all_units(unit).ok_or("legacy reading mode")?
+            };
+            for (offset, speech) in units {
+                let local = legacy
+                    .buffer
+                    .lines
+                    .partition_point(|l| l.start_offset <= offset)
+                    .saturating_sub(1);
+                match unit {
+                    SayAllUnit::Line => legacy.move_to_line(local),
+                    _ => legacy.move_to(offset),
+                }
+                expected_units.push((
+                    descriptor.start.lines + local as u64,
+                    offset,
+                    legacy.current_node_id,
+                    speech,
+                ));
+            }
+        }
+        if unit == SayAllUnit::Paragraph {
+            assert!(
+                (expected_units.len() as u64) < coverage.position().lines,
+                "fixture needs a wrapped paragraph"
+            );
+        }
+        if unit == SayAllUnit::Sentence {
+            assert!(
+                expected_units
+                    .windows(2)
+                    .any(|pair| matches!(pair, [a,b] if a.0 == b.0)),
+                "fixture needs multiple sentences on one line"
+            );
+        }
         // The resident first window stays pinned while the next window
         // is evicted; real refetch must restore the original descriptor.
         drop(directory.evict(b.anchor.range));
-        for ordinal in a.start.lines..coverage.position().lines {
-            if ordinal == b.start.lines {
+        let mut refetched = false;
+        let mut last_mark = 0;
+        for (unit_index, (ordinal, expected_offset, expected_node, expected_speech)) in
+            expected_units.into_iter().enumerate()
+        {
+            if ordinal == b.start.lines && !refetched {
+                refetched = true;
                 let demand = match reader
                     .prepare_next_line(
                         &port,
@@ -2854,6 +2926,16 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
                     _ => return Err("exact refetch demand".into()),
                 };
                 assert_eq!(demand, b);
+                assert!(matches!(
+                    reader.request_refetch(
+                        &port,
+                        &session,
+                        consumer.transaction(),
+                        &mut directory,
+                        a,
+                    ),
+                    Err(ErrorCode::Stale)
+                ));
                 let req = reader
                     .request_refetch(
                         &port,
@@ -2889,21 +2971,17 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
                     ClosedRefetchInstallation::Installed
                 ));
             }
-            let (pin, local) = match reader
+            let pin = match reader
                 .line(&port, &session, consumer.transaction(), &directory, ordinal)
                 .map_err(map)?
             {
-                ClosedLineLookup::Resident {
-                    segment,
-                    local_line,
-                } => (segment, local_line),
+                ClosedLineLookup::Resident { segment, .. } => segment,
                 _ => return Err("resident expected".into()),
             };
-            let expected = pin.buffer().lines.get(local).ok_or("line")?;
             let before = (cursor.offset, cursor.current_node_id);
             let before_buffer: &VirtualBuffer = cursor.buffer.borrow();
             let before_ptr = std::ptr::from_ref(before_buffer);
-            if ordinal == a.start.lines {
+            if unit_index == 0 {
                 let dropped = match reader
                     .prepare_next_line(
                         &port,
@@ -2960,7 +3038,7 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
             assert_eq!(
                 said.0,
                 okur_core::pronounce::spoken_in(
-                    &expected.speech,
+                    &expected_speech,
                     Punctuation::default(),
                     TextProcessing::default(),
                     &[]
@@ -2974,6 +3052,8 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
                 CallbackDisposition::Current
             );
             let mark = native.logical_start_mark(tag.id()).ok_or("mark")?;
+            assert!(mark > last_mark);
+            last_mark = mark;
             let mut progress = native
                 .retain_progress(NativeProgress::Mark(mark))
                 .map_err(map)?;
@@ -3041,7 +3121,7 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
             assert!(std::ptr::eq(current, pin.buffer()));
             assert_eq!(
                 (cursor.offset, cursor.current_node_id),
-                (expected.start_offset, Some(expected.node_id))
+                (expected_offset, expected_node)
             );
             assert_eq!(
                 terminal.acknowledge(&port).map_err(map)?,

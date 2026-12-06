@@ -9,6 +9,7 @@ use crate::events::document_publication::{
 };
 use crate::speech::TtsManager;
 use okur_core::semantic_contract::{DocumentAdmissionError as Rejection, DocumentTerminal};
+use okur_core::settings::SayAllUnit;
 use okur_core::{VirtualBuffer, VirtualCursor};
 use std::borrow::Borrow;
 
@@ -41,8 +42,12 @@ impl ReadingDocumentFence for DocumentReadingBinding {
 pub struct BoundDocumentReading {
     binding: Arc<DocumentReadingBinding>,
     revocation: ReadingRevocation,
+    unit: SayAllUnit,
     next_line: Option<u64>,
-    last_progress: Option<u64>,
+    next_sentence: usize,
+    next_mark: u64,
+    expected_cursor: Option<CursorBefore>,
+    has_progress: bool,
     pending: Option<PendingLine>,
 }
 
@@ -86,8 +91,12 @@ impl OutputPort {
         Ok(BoundDocumentReading {
             binding,
             revocation: session.revocation(),
+            unit: SayAllUnit::Line,
             next_line: None,
-            last_progress: None,
+            next_sentence: 0,
+            next_mark: 1,
+            expected_cursor: None,
+            has_progress: false,
             pending: None,
         })
     }
@@ -142,6 +151,13 @@ impl BoundDocumentReading {
         descriptor: ClosedWindowDescriptor,
     ) -> Result<ClosedRefetchRequest, ErrorCode> {
         self.check(port, session, transaction)?;
+        if let Some(line) = self.next_line {
+            if !matches!(self.line(port, session, transaction, directory, line)?,
+                ClosedLineLookup::Demand(expected) if expected == descriptor)
+            {
+                return Err(ErrorCode::Stale);
+            }
+        }
         directory
             .request_closed_refetch(transaction, descriptor)
             .map_err(rejection)
@@ -186,9 +202,23 @@ struct CursorBefore {
     node: Option<usize>,
 }
 
+impl CursorBefore {
+    fn capture(cursor: &DocumentWindowCursor) -> Self {
+        Self {
+            segment: Arc::downgrade(&cursor.buffer.segment),
+            offset: cursor.offset,
+            node: cursor.current_node_id,
+        }
+    }
+    fn matches(&self, cursor: &DocumentWindowCursor) -> bool {
+        self.segment.ptr_eq(&Arc::downgrade(&cursor.buffer.segment))
+            && self.offset == cursor.offset
+            && self.node == cursor.current_node_id
+    }
+}
+
 struct PendingLine {
     tag: OutputTag,
-    ordinal: u64,
     target: PageLineBinding,
     segment: Arc<PublishedDocumentSegment>,
     before: CursorBefore,
@@ -208,8 +238,9 @@ pub enum WindowReadingStep<'a> {
 pub struct FencedWindowPreparation<'a> {
     reader: &'a mut BoundDocumentReading,
     session: &'a ReadingSession,
-    ordinal: u64,
     next: u64,
+    next_sentence: usize,
+    next_mark: u64,
     target: PageLineBinding,
     before: CursorBefore,
     segment: Arc<PublishedDocumentSegment>,
@@ -218,12 +249,16 @@ pub struct FencedWindowPreparation<'a> {
 
 impl FencedWindowPreparation<'_> {
     pub fn run(self) -> Result<OutputTag, ErrorCode> {
-        let line = self
-            .segment
-            .buffer()
-            .lines
-            .get(self.target.index)
-            .ok_or(ErrorCode::Stale)?;
+        let piece = window_piece(
+            self.segment.buffer(),
+            self.reader.unit,
+            self.target.index,
+            self.target.sentence.unwrap_or(0),
+            self.target.mark,
+        )?;
+        if piece.binding != self.target {
+            return Err(ErrorCode::Stale);
+        }
         let marks = [SpeechMark {
             id: self.target.mark,
             byte_offset: 0,
@@ -231,13 +266,14 @@ impl FencedWindowPreparation<'_> {
         let tag = self.render.run(
             &self.session.origin,
             Priority::Reading,
-            &[&line.speech],
+            &piece.chunks,
             &marks,
         )?;
         self.reader.next_line = Some(self.next);
+        self.reader.next_sentence = self.next_sentence;
+        self.reader.next_mark = self.next_mark;
         self.reader.pending = Some(PendingLine {
             tag,
-            ordinal: self.ordinal,
             target: self.target,
             segment: self.segment,
             before: self.before,
@@ -245,6 +281,22 @@ impl FencedWindowPreparation<'_> {
         });
         Ok(tag)
     }
+}
+
+/// Share the existing borrowed Line/Paragraph/Sentence selection.
+/// Only the complete admitted resident window is supplied, never a
+/// transport fragment. One session-local mark per selected logical unit.
+fn window_piece(
+    buffer: &VirtualBuffer,
+    unit: SayAllUnit,
+    line: usize,
+    sentence: usize,
+    mark: u64,
+) -> Result<ReadingPiece<'_>, ErrorCode> {
+    let mut piece = reading_piece_from(buffer, unit, line, sentence, mark)?;
+    piece.binding.mark = mark;
+    piece.next_mark = mark.checked_add(1).ok_or(ErrorCode::Fault)?;
+    Ok(piece)
 }
 
 impl Drop for BoundDocumentReading {
@@ -263,29 +315,6 @@ impl BoundDocumentReading {
             && cursor.selection.is_none()
     }
 
-    fn cursor_at_line(cursor: &DocumentWindowCursor, ordinal: u64) -> bool {
-        let Some(local) = cursor
-            .buffer
-            .segment
-            .closed_position()
-            .and_then(|p| ordinal.checked_sub(p.lines))
-            .and_then(|n| usize::try_from(n).ok())
-        else {
-            return false;
-        };
-        cursor
-            .buffer
-            .segment
-            .buffer()
-            .lines
-            .get(local)
-            .is_some_and(|line| {
-                line.line_index == local
-                    && cursor.offset == line.start_offset
-                    && cursor.current_node_id == Some(line.node_id)
-            })
-    }
-
     /// Adopt a resident window at the reducer's original starting line.
     /// This initializes the existing cursor view, not spoken progress.
     /// Demand/Unknown must be resolved by the existing W3 owner first.
@@ -296,6 +325,30 @@ impl BoundDocumentReading {
         transaction: &DocumentTransaction,
         directory: &DocumentDirectory,
         ordinal: u64,
+    ) -> Result<DocumentWindowCursor, ErrorCode> {
+        self.initial_cursor_for_unit(
+            port,
+            session,
+            transaction,
+            directory,
+            ordinal,
+            SayAllUnit::Line,
+        )
+    }
+
+    /// Start at the reducer's original line, with a fixed reading
+    /// mode. Paragraph mode includes lines outside paragraphs as the
+    /// legacy renderer does. Sentence mode starts with that line's
+    /// first sentence; arbitrary in-line start anchors are not inferred.
+    #[allow(clippy::too_many_arguments)]
+    pub fn initial_cursor_for_unit(
+        &mut self,
+        port: &OutputPort,
+        session: &ReadingSession,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        ordinal: u64,
+        unit: SayAllUnit,
     ) -> Result<DocumentWindowCursor, ErrorCode> {
         if self.next_line.is_some() {
             return Err(ErrorCode::Busy);
@@ -312,7 +365,9 @@ impl BoundDocumentReading {
             binding: Arc::downgrade(&self.binding),
         });
         cursor.move_to_line(local_line);
+        self.unit = unit;
         self.next_line = Some(ordinal);
+        self.expected_cursor = Some(CursorBefore::capture(&cursor));
         Ok(cursor)
     }
 
@@ -351,7 +406,10 @@ impl BoundDocumentReading {
         self.drained(port)?;
         let ordinal = self.next_line.ok_or(ErrorCode::Partial)?;
         if !self.cursor_current(cursor)
-            || !Self::cursor_at_line(cursor, self.last_progress.unwrap_or(ordinal))
+            || !self
+                .expected_cursor
+                .as_ref()
+                .is_some_and(|expected| expected.matches(cursor))
         {
             self.revocation.cancel();
             return Err(ErrorCode::Stale);
@@ -369,38 +427,31 @@ impl BoundDocumentReading {
                     return Ok(WindowReadingStep::Unknown { line })
                 }
             };
-        let line = segment
-            .buffer()
+        let piece = window_piece(
+            segment.buffer(),
+            self.unit,
+            local_line,
+            self.next_sentence,
+            self.next_mark,
+        )?;
+        let next = segment
+            .closed_position()
+            .ok_or(ErrorCode::InvalidBoundary)?
             .lines
-            .get(local_line)
+            .checked_add(u64::try_from(piece.next_line).map_err(|_| ErrorCode::InvalidBoundary)?)
             .ok_or(ErrorCode::InvalidBoundary)?;
-        if line.line_index != local_line
-            || !segment.buffer().text.is_char_boundary(line.start_offset)
-        {
-            return Err(ErrorCode::InvalidBoundary);
-        }
-        let next = ordinal.checked_add(1).ok_or(ErrorCode::Fault)?;
-        let target = PageLineBinding {
-            index: local_line,
-            offset: line.start_offset,
-            node: line.node_id,
-            mark: next,
-            paragraph: None,
-            sentence: None,
-        };
+        let target = piece.binding;
+        let next_sentence = piece.next_sentence;
+        let next_mark = piece.next_mark;
         let marks = [SpeechMark {
             id: target.mark,
             byte_offset: 0,
         }];
-        let before = CursorBefore {
-            segment: Arc::downgrade(&cursor.buffer.segment),
-            offset: cursor.offset,
-            node: cursor.current_node_id,
-        };
+        let before = CursorBefore::capture(cursor);
         let render = port.reserve_detached(
             &session.origin,
             Priority::Reading,
-            &[&line.speech],
+            &piece.chunks,
             &marks,
             manager.fenced_preparation(route, true, stage_limit)?,
             &manager.dictionary,
@@ -414,8 +465,9 @@ impl BoundDocumentReading {
         Ok(WindowReadingStep::Ready(FencedWindowPreparation {
             reader: self,
             session,
-            ordinal,
             next,
+            next_sentence,
+            next_mark,
             target,
             before,
             segment,
@@ -440,8 +492,7 @@ impl BoundDocumentReading {
             .map_err(rejection)?;
         let end = receipt.coverage().position().lines;
         self.check(port, session, transaction)?;
-        Ok(self.next_line == Some(end)
-            && self.last_progress.and_then(|n| n.checked_add(1)) == Some(end))
+        Ok(self.next_line == Some(end) && self.next_sentence == 0 && self.has_progress)
     }
 }
 
@@ -538,9 +589,13 @@ impl NativeProgressReceipt {
                 binding: Arc::downgrade(&reader.binding),
             },
         );
-        cursor.move_to_line(pending.target.index);
+        match reader.unit {
+            SayAllUnit::Line => cursor.move_to_line(pending.target.index),
+            SayAllUnit::Paragraph | SayAllUnit::Sentence => cursor.move_to(pending.target.offset),
+        }
         pending.progressed = true;
-        reader.last_progress = Some(pending.ordinal);
+        reader.expected_cursor = Some(CursorBefore::capture(cursor));
+        reader.has_progress = true;
         drop(ledger);
         drop(old);
         self.consume();

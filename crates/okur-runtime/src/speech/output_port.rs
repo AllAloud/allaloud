@@ -303,9 +303,24 @@ struct ReadingPiece<'a> {
 }
 
 fn reading_piece<'a>(reading: &'a FencedPageReading<'_>) -> Result<ReadingPiece<'a>, ErrorCode> {
-    if reading.unit != okur_core::settings::SayAllUnit::Sentence {
-        let (binding, next_line, text) =
-            page_reading_piece(reading.cursor, reading.unit, reading.next_line)?;
+    reading_piece_from(
+        &reading.cursor.buffer,
+        reading.unit,
+        reading.next_line,
+        reading.next_sentence,
+        reading.next_sentence_mark,
+    )
+}
+
+fn reading_piece_from(
+    buffer: &okur_core::VirtualBuffer,
+    unit: okur_core::settings::SayAllUnit,
+    line_index: usize,
+    sentence_index: usize,
+    mark: u64,
+) -> Result<ReadingPiece<'_>, ErrorCode> {
+    if unit != okur_core::settings::SayAllUnit::Sentence {
+        let (binding, next_line, text) = page_reading_piece(buffer, unit, line_index)?;
         if text.is_empty() || text.len() > MAX_UTTERANCE_BYTES {
             return Err(ErrorCode::InvalidBudget);
         }
@@ -313,28 +328,22 @@ fn reading_piece<'a>(reading: &'a FencedPageReading<'_>) -> Result<ReadingPiece<
             binding,
             chunks: [text, "", ""],
             next_line,
-            next_sentence: reading.next_sentence,
-            next_mark: reading.next_sentence_mark,
+            next_sentence: sentence_index,
+            next_mark: mark,
             bytes: text.len(),
         });
     }
-    let index = reading.next_line;
-    let line = reading
-        .cursor
-        .buffer
-        .lines
-        .get(index)
-        .ok_or(ErrorCode::Partial)?;
+    let index = line_index;
+    let line = buffer.lines.get(index).ok_or(ErrorCode::Partial)?;
     if line.line_index != index {
         return Err(ErrorCode::InvalidBoundary);
     }
-    let mut pieces = reading
-        .cursor
+    let mut pieces = buffer
         .bounded_sentence_pieces(index, MAX_UTTERANCE_BYTES)?
-        .skip(reading.next_sentence)
+        .skip(sentence_index)
         .peekable();
     let (offset, chunks) = pieces.next().ok_or(ErrorCode::Partial)?;
-    if !reading.cursor.buffer.text.is_char_boundary(offset)
+    if !buffer.text.is_char_boundary(offset)
         || offset < line.start_offset
         || offset > line.end_offset
     {
@@ -348,15 +357,11 @@ fn reading_piece<'a>(reading: &'a FencedPageReading<'_>) -> Result<ReadingPiece<
     let (next_line, next_sentence) = if pieces.peek().is_some() {
         (
             index,
-            reading
-                .next_sentence
-                .checked_add(1)
-                .ok_or(ErrorCode::Fault)?,
+            sentence_index.checked_add(1).ok_or(ErrorCode::Fault)?,
         )
     } else {
         (index.checked_add(1).ok_or(ErrorCode::Fault)?, 0)
     };
-    let mark = reading.next_sentence_mark;
     let next_mark = mark.checked_add(1).ok_or(ErrorCode::Fault)?;
     let binding = PageLineBinding {
         index,
@@ -364,7 +369,7 @@ fn reading_piece<'a>(reading: &'a FencedPageReading<'_>) -> Result<ReadingPiece<
         node: line.node_id,
         mark,
         paragraph: None,
-        sentence: Some(reading.next_sentence),
+        sentence: Some(sentence_index),
     };
     Ok(ReadingPiece {
         binding,
@@ -392,12 +397,12 @@ struct PageLineBinding {
 /// iterator. Advance by indexed ranges, not by copying all page units.
 /// The existing VirtualBuffer guarantees sorted line/paragraph offsets.
 fn page_reading_piece(
-    cursor: &okur_core::VirtualCursor,
+    buffer: &okur_core::VirtualBuffer,
     unit: okur_core::settings::SayAllUnit,
     index: usize,
 ) -> Result<(PageLineBinding, usize, &str), ErrorCode> {
     use okur_core::settings::SayAllUnit;
-    let lines = &cursor.buffer.lines;
+    let lines = &buffer.lines;
     let line = lines.get(index).ok_or(ErrorCode::Partial)?;
     if line.line_index != index {
         return Err(ErrorCode::InvalidBoundary);
@@ -416,7 +421,7 @@ fn page_reading_piece(
         SayAllUnit::Line => (next, line.speech.as_str()),
         SayAllUnit::Sentence => return Err(ErrorCode::Unsupported),
         SayAllUnit::Paragraph => {
-            let paragraphs = &cursor.buffer.paragraphs;
+            let paragraphs = &buffer.paragraphs;
             let after = paragraphs.partition_point(|p| p.start_offset <= line.start_offset);
             let paragraph = after
                 .checked_sub(1)
@@ -443,7 +448,7 @@ fn page_reading_piece(
     if text.is_empty() {
         return Err(ErrorCode::Partial);
     }
-    if !cursor.buffer.text.is_char_boundary(binding.offset) {
+    if !buffer.text.is_char_boundary(binding.offset) {
         return Err(ErrorCode::InvalidBoundary);
     }
     Ok((binding, next, text))
@@ -2729,7 +2734,8 @@ impl OutputPort {
                 return Ok(CallbackDisposition::Stale);
             }
         } else {
-            let (original, _, _) = page_reading_piece(reading.cursor, reading.unit, target.index)?;
+            let (original, _, _) =
+                page_reading_piece(&reading.cursor.buffer, reading.unit, target.index)?;
             if original != target {
                 return Ok(CallbackDisposition::Stale);
             }
