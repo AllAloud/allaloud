@@ -151,3 +151,13 @@ No main merge, shared spec task changes, or reference fixture changes.
 - D0 seam remains required for provider/object lifetime, actual sensitivity,
   native query dispatch and independently verified effects. Normalized
   notification counter is not an original native source sequence.
+
+## DOC-P01 coordination checkpoint
+
+Read and accepted D0's binding contract at 4366c9f0 and issue #3. See
+`tests/doc-p01/README.md` for the inherited full-tree/focus-text acquisition
+limitations, required bounded provider seam and independently executable
+synthetic D-Bus fixture. Initial range samples passed; no shared pipeline
+or production document acquisition is implemented by this checkpoint.
+W3-WEB/D0 shared producer/credit checkpoint and provider seam are required
+before authoritative integration. Existing budgets and legacy replay unchanged.

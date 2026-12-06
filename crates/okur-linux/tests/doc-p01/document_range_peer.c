@@ -1,0 +1,96 @@
+/* DOC-P01: synthetic D-Bus AT-SPI-shaped range peer. No desktop registration,
+ * input interception or user data. This is protocol evidence, not C1 authority. */
+#include <gio/gio.h>
+#include <stdio.h>
+#include <string.h>
+
+#define BUS "org.allaloud.DocumentFixture"
+#define ROOT "/org/allaloud/DocumentFixture"
+#define CHILDREN 100001
+#define TEXT_CHARS 600000
+#define MAX_RANGE 1024
+
+static const char xml[] =
+    "<node><interface name='org.a11y.atspi.Accessible'>"
+    "<property name='ChildCount' type='i' access='read'/>"
+    "<method name='GetChildAtIndex'><arg type='i' direction='in'/>"
+    "<arg type='(so)' direction='out'/></method></interface>"
+    "<interface name='org.a11y.atspi.Text'>"
+    "<property name='CharacterCount' type='i' access='read'/>"
+    "<method name='GetText'><arg type='i' direction='in'/>"
+    "<arg type='i' direction='in'/><arg type='s' direction='out'/>"
+    "</method></interface></node>";
+
+static void method(GDBusConnection *connection, const gchar *sender,
+                   const gchar *path, const gchar *interface,
+                   const gchar *name, GVariant *args,
+                   GDBusMethodInvocation *invocation, gpointer data) {
+    (void)sender; (void)path; (void)interface; (void)data;
+    gint start, end;
+    if (!strcmp(name, "GetChildAtIndex")) {
+        g_variant_get(args, "(i)", &start);
+        if (start >= 0 && start < CHILDREN) {
+            gchar *child = g_strdup_printf(ROOT "/child_%d", start);
+            g_dbus_method_invocation_return_value(invocation,
+                g_variant_new("((so))", g_dbus_connection_get_unique_name(connection), child));
+            g_free(child);
+            return;
+        }
+    } else if (!strcmp(name, "GetText")) {
+        g_variant_get(args, "(ii)", &start, &end);
+        if (start >= 0 && end >= start && end <= TEXT_CHARS && end - start <= MAX_RANGE) {
+            /* Repeating four scalar values, including combining and RTL.
+             * Generate only the requested range, not the logical string. */
+            const gunichar pattern[] = {0x05d0, 0x1f642, 0x0061, 0x0301};
+            GString *text = g_string_sized_new((gsize)(end - start) * 4);
+            for (gint i = start; i < end; ++i)
+                g_string_append_unichar(text, pattern[i % 4]);
+            g_dbus_method_invocation_return_value(invocation, g_variant_new("(s)", text->str));
+            g_string_free(text, TRUE);
+            return;
+        }
+    }
+    g_dbus_method_invocation_return_dbus_error(invocation,
+        "org.freedesktop.DBus.Error.InvalidArgs", "Invalid fixture range");
+}
+
+static GVariant *property(GDBusConnection *connection, const gchar *sender,
+                          const gchar *path, const gchar *interface,
+                          const gchar *name, GError **error, gpointer data) {
+    (void)connection; (void)sender; (void)path; (void)interface; (void)error; (void)data;
+    if (!strcmp(name, "ChildCount")) return g_variant_new_int32(CHILDREN);
+    if (!strcmp(name, "CharacterCount")) return g_variant_new_int32(TEXT_CHARS);
+    return NULL;
+}
+
+static const GDBusInterfaceVTable vtable = {.method_call = method, .get_property = property};
+
+int main(void) {
+    if (g_strcmp0(g_getenv("ALLALOUD_ISOLATED_ATSPI_TEST"), "1") ||
+        g_getenv("DISPLAY") || g_getenv("WAYLAND_DISPLAY")) return 2;
+    GError *error = NULL;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+    if (!bus) goto fail;
+    GDBusNodeInfo *info = g_dbus_node_info_new_for_xml(xml, &error);
+    if (!info) goto fail;
+    for (guint i = 0; info->interfaces[i]; ++i)
+        if (!g_dbus_connection_register_object(bus, ROOT, info->interfaces[i],
+                &vtable, NULL, NULL, &error)) goto fail;
+    GVariant *reply = g_dbus_connection_call_sync(bus, "org.freedesktop.DBus",
+        "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+        g_variant_new("(su)", BUS, 4u), G_VARIANT_TYPE("(u)"),
+        G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
+    if (!reply) goto fail;
+    guint result;
+    g_variant_get(reply, "(u)", &result);
+    g_variant_unref(reply);
+    if (result != 1) return 3;
+    puts("ready"); fflush(stdout);
+    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+    g_main_loop_run(loop);
+    return 0;
+fail:
+    if (error) g_printerr("fixture setup failed: %s\n", error->message);
+    return 1;
+}
+
