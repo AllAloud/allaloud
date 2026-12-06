@@ -22,10 +22,22 @@ impl SynthesizerFactory for SilentSynthesizers {
     }
 }
 
+// Process-local identity of the actual selected manager configuration.
+// No registry or native resource is created by this counter.
+static NEXT_MANAGER_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_manager_revision() -> u64 {
+    use std::sync::atomic::Ordering;
+    NEXT_MANAGER_REVISION
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .unwrap_or(0)
+}
+
 /// Synthesizer manager managing the active TTS engine and runtime fallback.
 pub struct TtsManager {
     /// Where its synthesizers come from: the platform's.
     synthesizers: Arc<dyn SynthesizerFactory>,
+    manager_revision: u64,
     engine: Box<dyn TtsEngine>,
     // A temporary audition owns a separate engine; restoring the configured
     // voice must not destroy the sample while it is still rendering.
@@ -125,6 +137,7 @@ impl TtsManager {
     ) -> Self {
         Self {
             synthesizers,
+            manager_revision: next_manager_revision(),
             engine,
             preview: None,
             kind: engine_type,
@@ -149,6 +162,7 @@ impl TtsManager {
     /// One restart of the current provider, then a platform-specific alternate.
     /// Never silently recover to No Speech unless it was explicitly selected.
     pub(crate) fn restart(&mut self) -> bool {
+        self.manager_revision = next_manager_revision();
         self.failed_in_a_row = 0;
         if self.cancel_preview().is_err() {
             return false;
@@ -250,6 +264,7 @@ impl TtsManager {
 
     /// Sets speech rate (-10 to 10).
     pub fn set_rate(&mut self, rate: i32) -> Result<(), TtsError> {
+        self.manager_revision = next_manager_revision();
         self.engine.set_rate(rate)
     }
 
@@ -260,6 +275,7 @@ impl TtsManager {
 
     /// Sets volume (0 to 100).
     pub fn set_volume(&mut self, volume: u16) -> Result<(), TtsError> {
+        self.manager_revision = next_manager_revision();
         self.engine.set_volume(volume)
     }
 
@@ -288,7 +304,149 @@ impl TtsManager {
 
     /// Sets active voice by identifier.
     pub fn set_voice(&mut self, voice_id: &str) -> Result<(), TtsError> {
+        self.manager_revision = next_manager_revision();
         self.engine.set_voice(voice_id)
+    }
+
+    /// Selected route owner has already retired/drained the old route.
+    /// Apply the exact locally permitted voice once on the existing TTS
+    /// owner. A failed native call is not grounds to try another voice:
+    /// its outcome may be unknown. The owner must report independent
+    /// selected-route health after success; this is not audio evidence.
+    pub fn configure_recovery_voice<'a>(
+        &mut self,
+        catalog: &'a [VoiceInfo],
+        requested: &str,
+        permitted_fallback: Option<&str>,
+    ) -> Result<
+        crate::synthesizer::VoiceRecoverySelection<'a>,
+        okur_core::semantic_contract::ErrorCode,
+    > {
+        use crate::synthesizer::VoiceRecoverySelection;
+        use okur_core::semantic_contract::ErrorCode;
+        let choice = crate::synthesizer::recovery_voice(catalog, requested, permitted_fallback)?;
+        let id = match choice {
+            VoiceRecoverySelection::Requested(id)
+            | VoiceRecoverySelection::ExplicitFallback(id) => id,
+        };
+        // Do not report NoSpeech as a successfully selected voice.
+        if self.kind == Synthesizer::NoSpeech || self.engine.name() == "No Speech" {
+            return Err(ErrorCode::Unsupported);
+        }
+        // The native call may have changed the backend even on error.
+        // Invalidate the legacy applied-settings/catalog cache rather
+        // than claiming that its earlier selection is still installed.
+        // Keep the requested persistent settings untouched.
+        self.manager_revision = next_manager_revision();
+        self.applied = None;
+        self.voice_list = None;
+        self.voice = None;
+        self.engine
+            .set_voice(id)
+            .map_err(|_| ErrorCode::OutcomeUnknown)?;
+        self.voice = Some(id.to_owned());
+        Ok(choice)
+    }
+
+    /// Borrow the selected owner's existing pronunciation profile.
+    /// Route identity must describe the actual current backend/settings
+    /// revision; a change retires the old route before reconfiguration.
+    /// The fixture rejects multipart capitals and engines without
+    /// genuine start-mark capability rather than fabricating progress.
+    fn fenced_preparation(
+        &self,
+        route: output_port::Route,
+        marked: bool,
+        stage_limit: usize,
+    ) -> Result<output_port::NativePreparation<'_>, okur_core::semantic_contract::ErrorCode> {
+        use okur_core::semantic_contract::ErrorCode;
+        if self.kind == Synthesizer::NoSpeech
+            || self.engine.name() == "No Speech"
+            || self.preview.is_some()
+            || (marked && (self.say_all_caps || !self.engine.follows_marks()))
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        Ok(output_port::NativePreparation {
+            profile: output_port::NativePronunciation {
+                route,
+                manager_revision: self.manager_revision,
+                level: self.punctuation,
+                processing: self.text,
+                pitch: self.pitch,
+            },
+            dictionary: &self.dictionary,
+            stage_limit,
+        })
+    }
+
+    /// Existing TTS owner prepares an ordinary presentation under its
+    /// original route and the same W2 ledger reservation. No native call
+    /// or speech history side effect during preparation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_fenced_speech(
+        &self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        origin: &output_port::OutputOrigin,
+        priority: output_port::Priority,
+        text: &str,
+        marks: &[output_port::SpeechMark],
+        stage_limit: usize,
+    ) -> Result<output_port::OutputTag, okur_core::semantic_contract::ErrorCode> {
+        port.submit_pronounced(
+            origin,
+            priority,
+            text,
+            marks,
+            self.fenced_preparation(route, !marks.is_empty(), stage_limit)?,
+        )
+    }
+
+    /// Same logical Line/Paragraph/Sentence producer and cursor binding,
+    /// with the actual selected profile's native-ready speech.
+    pub fn queue_fenced_page_unit(
+        &self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        reading: &mut output_port::FencedPageReading<'_>,
+        stage_limit: usize,
+    ) -> Result<output_port::OutputTag, okur_core::semantic_contract::ErrorCode> {
+        port.submit_next_pronounced_page_line(
+            reading,
+            self.fenced_preparation(route, true, stage_limit)?,
+        )
+    }
+
+    /// Execute exactly one existing native TTS method for the original
+    /// prepared payload. No second pronunciation, automatic fallback,
+    /// retry, implicit interrupt or fabricated playback acknowledgement.
+    /// The one native owner serializes this with its actual backend
+    /// identity, device configuration and handle lifecycle. Independent
+    /// native cancellation/terminal evidence is still required.
+    pub fn invoke_fenced_speech(
+        &mut self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        dispatch: &mut output_port::NativeDispatch,
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        use okur_core::semantic_contract::ErrorCode;
+        if self.kind == Synthesizer::NoSpeech
+            || self.engine.name() == "No Speech"
+            || self.preview.is_some()
+            || (!dispatch.marks().is_empty() && (self.say_all_caps || !self.engine.follows_marks()))
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        dispatch.invoke_prepared(
+            port,
+            route,
+            self.manager_revision,
+            |text, mark, pitch| match mark {
+                Some(id) => self.engine.speak_marked(text, id, pitch, false),
+                None => self.engine.speak_pitched(text, pitch, false),
+            },
+        )
     }
 
     /// Blocks until ongoing speech finishes rendering or until timeout.
@@ -321,6 +479,7 @@ impl TtsManager {
         voice: &okur_core::settings::VoiceSettings,
         text: &str,
     ) -> Result<(), TtsError> {
+        self.manager_revision = next_manager_revision();
         self.cancel_preview()?;
         self.engine.stop()?;
         let mut preview = self.synthesizers.make(voice.synthesizer)?;
@@ -361,6 +520,7 @@ impl TtsManager {
 
     /// Replaces the active engine; the next voice settings are applied to it in full.
     pub fn set_engine(&mut self, engine: Box<dyn TtsEngine>) {
+        self.manager_revision = next_manager_revision();
         self.engine = engine;
         self.applied = None;
     }
@@ -368,6 +528,7 @@ impl TtsManager {
 
 impl okur_core::speech::SpeechOutput for TtsManager {
     fn set_dictionary(&mut self, entries: &[okur_core::dictionary::DictionaryEntry]) {
+        self.manager_revision = next_manager_revision();
         self.dictionary = entries.into();
     }
 
@@ -490,6 +651,7 @@ impl okur_core::speech::SpeechOutput for TtsManager {
 impl TtsManager {
     /// Sets the voice of one context: what differs from the voice last applied.
     fn apply(&mut self, voice: &okur_core::settings::VoiceSettings) {
+        self.manager_revision = next_manager_revision();
         self.pitch = voice.pitch;
         self.punctuation = voice.punctuation;
         self.indicate_caps = voice.indicate_caps;
@@ -691,6 +853,192 @@ mod tests {
         let tts = TtsManager::starting(trying, Synthesizer::Sapi5);
         assert_eq!(tts.kind, Synthesizer::Sapi5);
         assert_eq!(tts.not_started, None);
+    }
+
+    #[test]
+    fn recovery_voice_requires_exact_installed_identity_and_explicit_fallback() {
+        use crate::synthesizer::{recovery_voice, VoiceRecoverySelection};
+        use okur_core::semantic_contract::ErrorCode;
+        let mut catalog = vec![
+            VoiceInfo {
+                id: "local-one".into(),
+                name: "Same".into(),
+                language: None,
+            },
+            VoiceInfo {
+                id: "local-two".into(),
+                name: "Same".into(),
+                language: None,
+            },
+            VoiceInfo {
+                id: "third".into(),
+                name: "local-one".into(),
+                language: None,
+            },
+        ];
+        assert_eq!(
+            recovery_voice(&catalog, "local-one", Some("local-two")),
+            Ok(VoiceRecoverySelection::Requested("local-one"))
+        );
+        assert_eq!(
+            recovery_voice(&catalog, "Same", None),
+            Err(ErrorCode::ProviderLost)
+        );
+        assert_eq!(
+            recovery_voice(&catalog, "removed", Some("local-two")),
+            Ok(VoiceRecoverySelection::ExplicitFallback("local-two"))
+        );
+        assert_eq!(
+            recovery_voice(&catalog, "removed", Some("missing")),
+            Err(ErrorCode::ProviderLost)
+        );
+        catalog.push(VoiceInfo {
+            id: "local-one".into(),
+            name: "duplicate ID".into(),
+            language: None,
+        });
+        assert_eq!(
+            recovery_voice(&catalog, "local-one", Some("local-two")),
+            Err(ErrorCode::InvalidVersion)
+        );
+        assert_eq!(
+            TtsManager::silent().configure_recovery_voice(&catalog, "local-two", None),
+            Err(ErrorCode::Unsupported)
+        );
+    }
+
+    #[test]
+    fn exact_recovery_executes_once_and_preserves_saved_settings_on_unknown_effect() {
+        use crate::synthesizer::VoiceRecoverySelection;
+        use okur_core::semantic_contract::ErrorCode;
+        use okur_core::settings::VoiceSettings;
+
+        struct VoiceProbe {
+            calls: Arc<Mutex<Vec<String>>>,
+            fail: bool,
+            unexpected: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl TtsEngine for VoiceProbe {
+            fn name(&self) -> &str {
+                "Synthetic installed voice fixture"
+            }
+            fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
+                self.unexpected
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(TtsError::SynthesisFailed(
+                    "unexpected synthetic speech".into(),
+                ))
+            }
+            fn stop(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn resume(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_rate(&self) -> i32 {
+                0
+            }
+            fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_volume(&self) -> u16 {
+                100
+            }
+            fn is_speaking(&self) -> bool {
+                false
+            }
+            fn get_voices(&self) -> Vec<VoiceInfo> {
+                self.unexpected
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Vec::new()
+            }
+            fn set_voice(&mut self, id: &str) -> Result<(), TtsError> {
+                self.calls
+                    .lock()
+                    .map_err(|_| TtsError::InitFailed("fixture".into()))?
+                    .push(id.to_owned());
+                if self.fail {
+                    Err(TtsError::SynthesisFailed("synthetic unknown effect".into()))
+                } else {
+                    Ok(())
+                }
+            }
+            fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+                Ok(())
+            }
+        }
+        let catalog = [
+            VoiceInfo {
+                id: "local-a".into(),
+                name: "Same".into(),
+                language: None,
+            },
+            VoiceInfo {
+                id: "local-b".into(),
+                name: "Same".into(),
+                language: None,
+            },
+        ];
+        for fail in [false, true] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let unexpected = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let factory = Arc::new(Trying {
+                failing: Synthesizer::Auto,
+                tries: Mutex::default(),
+            });
+            let mut tts = TtsManager::with_engine(
+                factory.clone(),
+                Box::new(VoiceProbe {
+                    calls: calls.clone(),
+                    fail,
+                    unexpected: unexpected.clone(),
+                }),
+                Synthesizer::Auto,
+            );
+            let saved = VoiceSettings {
+                voice: Some("removed".into()),
+                ..Default::default()
+            };
+            tts.settings = Some(saved.clone());
+            tts.applied = Some(saved.clone());
+            tts.voice = Some("old".into());
+            tts.voice_list = Some(catalog.to_vec());
+            assert_eq!(
+                tts.configure_recovery_voice(&catalog, "removed", None),
+                Err(ErrorCode::ProviderLost)
+            );
+            assert!(calls.lock().map(|c| c.is_empty()).unwrap_or(false));
+            assert_eq!(tts.voice.as_deref(), Some("old"));
+            let result = tts.configure_recovery_voice(&catalog, "removed", Some("local-b"));
+            if fail {
+                assert_eq!(result, Err(ErrorCode::OutcomeUnknown));
+                assert_eq!(tts.voice, None);
+            } else {
+                assert_eq!(
+                    result,
+                    Ok(VoiceRecoverySelection::ExplicitFallback("local-b"))
+                );
+                assert_eq!(tts.voice.as_deref(), Some("local-b"));
+            }
+            assert_eq!(
+                calls.lock().map(|c| c.clone()).ok(),
+                Some(vec!["local-b".into()])
+            );
+            assert!(factory.tries.lock().map(|c| c.is_empty()).unwrap_or(false));
+            assert_eq!(unexpected.load(std::sync::atomic::Ordering::Relaxed), 0);
+            assert!(tts.applied.is_none());
+            assert!(tts.voice_list.is_none());
+            assert_eq!(
+                tts.settings.as_ref().and_then(|s| s.voice.as_deref()),
+                Some("removed")
+            );
+        }
     }
 
     #[test]

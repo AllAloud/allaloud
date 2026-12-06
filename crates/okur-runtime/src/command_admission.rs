@@ -1626,6 +1626,9 @@ impl CommandOutputOrigin {
         self.origin.command.output_policy_intent()
             == Some(okur_core::command::migration::OutputPolicyIntent::StartContinuousRead)
     }
+    pub(crate) fn speaks_on_demand(&self) -> bool {
+        self.origin.command.speaks_on_demand()
+    }
     pub(crate) fn document_epoch(&self) -> u64 {
         self.origin.snapshot.eligibility.document_epoch
     }
@@ -3941,6 +3944,818 @@ mod tests {
             CallbackDisposition::Current
         );
         assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        Ok(())
+    }
+
+    fn semantic_reading_cursor() -> okur_core::VirtualCursor {
+        use okur_core::{AomNode, Role, VirtualBuffer, VirtualCursor};
+        let page = AomNode::new(1, Role::Document).with_children(
+            (0..8)
+                .map(|i| {
+                    AomNode::new(i + 2, Role::Paragraph).with_children(vec![AomNode::new(
+                        i + 20,
+                        Role::Text,
+                    )
+                    .with_text(format!("Logical line {} שלום😀", i + 1))])
+                })
+                .collect(),
+        );
+        VirtualCursor::new(VirtualBuffer::from_aom_owned(page))
+    }
+
+    #[test]
+    fn on_demand_uses_original_explicit_reading_intent_and_mode_epoch() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, HealthEvidence, NativeEvent};
+        use okur_core::settings::{LessSpeech, SpeechMode};
+        let (mut f, port) = reading_fixture()?;
+        let previous = commit_reading(&mut f)?;
+        let old = previous.output_origin();
+        previous.finish(TerminalOutcome::Completed).checked()?;
+        port.set_speech_mode(SpeechMode::Less, LessSpeech::OnDemand)
+            .checked()?;
+        let ticket = port.health_ticket().checked()?;
+        port.report_health(
+            ticket,
+            HealthEvidence::SelectedUsable {
+                observed_at: Instant::now(),
+            },
+        )
+        .checked()?;
+        assert!(port.command_origin(&old).is_err());
+        f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+        f.eligibility.expires_at = f
+            .eligibility
+            .lease
+            .expires_at
+            .min(port.health_deadline().checked()?);
+        rearm(&mut f)?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let tag = port
+            .submit_reading(&session, "explicit on demand", &[])
+            .checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        drop(native);
+        assert_eq!(
+            port.callback(tag, NativeEvent::Completed).checked()?,
+            CallbackDisposition::Current
+        );
+        port.set_speech_mode(SpeechMode::Full, LessSpeech::OnDemand)
+            .checked()?;
+        assert!(!port.reading_session_current(&session).checked()?);
+        assert_eq!(
+            port.submit_reading(&session, "old mode", &[]),
+            Err(ErrorCode::Stale)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn actual_tts_owner_fixture_uses_bounded_renderer_exact_call_and_cursor_fence(
+    ) -> Result<(), String> {
+        use crate::speech::output_port::{
+            CallbackDisposition, NativeEvent, NativeTerminal, Priority, Route,
+        };
+        use crate::speech::{SilentSynthesizers, TtsManager};
+        use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
+        use okur_core::settings::{Punctuation, SayAllUnit, Synthesizer, VoiceSettings};
+        use okur_core::speech::SpeechOutput;
+        use std::sync::Mutex;
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct Call {
+            text: String,
+            marker: Option<u64>,
+            pitch: i32,
+            interrupt: bool,
+        }
+        struct FixtureEngine {
+            calls: Arc<Mutex<Vec<Call>>>,
+            fail: bool,
+        }
+        impl FixtureEngine {
+            fn record(
+                &self,
+                text: &str,
+                marker: Option<u64>,
+                pitch: i32,
+                interrupt: bool,
+            ) -> Result<(), TtsError> {
+                self.calls
+                    .lock()
+                    .map_err(|_| TtsError::InitFailed("fixture".into()))?
+                    .push(Call {
+                        text: text.to_owned(),
+                        marker,
+                        pitch,
+                        interrupt,
+                    });
+                if self.fail {
+                    Err(TtsError::SynthesisFailed("synthetic uncertain call".into()))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        impl TtsEngine for FixtureEngine {
+            fn name(&self) -> &str {
+                "Synthetic native owner"
+            }
+            fn speak(&mut self, text: &str, interrupt: bool) -> Result<(), TtsError> {
+                self.record(text, None, 0, interrupt)
+            }
+            fn speak_pitched(
+                &mut self,
+                text: &str,
+                pitch: i32,
+                interrupt: bool,
+            ) -> Result<(), TtsError> {
+                self.record(text, None, pitch, interrupt)
+            }
+            fn speak_marked(
+                &mut self,
+                text: &str,
+                mark: u64,
+                pitch: i32,
+                interrupt: bool,
+            ) -> Result<(), TtsError> {
+                self.record(text, Some(mark), pitch, interrupt)
+            }
+            fn follows_marks(&self) -> bool {
+                true
+            }
+            fn stop(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn resume(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_rate(&self) -> i32 {
+                0
+            }
+            fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_volume(&self) -> u16 {
+                100
+            }
+            fn is_speaking(&self) -> bool {
+                false
+            }
+            fn get_voices(&self) -> Vec<VoiceInfo> {
+                Vec::new()
+            }
+            fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+                Ok(())
+            }
+        }
+        let make = |calls: Arc<Mutex<Vec<Call>>>, fail| {
+            TtsManager::with_engine(
+                Arc::new(SilentSynthesizers),
+                Box::new(FixtureEngine { calls, fail }),
+                Synthesizer::Auto,
+            )
+        };
+
+        for (unit, fail) in [
+            (SayAllUnit::Line, false),
+            (SayAllUnit::Paragraph, false),
+            (SayAllUnit::Sentence, false),
+            (SayAllUnit::Line, true),
+        ] {
+            let (mut f, port) = reading_fixture()?;
+            let work = commit_reading(&mut f)?;
+            let command = work.output_origin();
+            let feedback = port.command_origin(&command).checked()?;
+            let root = f.context.resolved.revision.checked()?;
+            let session = port.start_reading(&command, root, root.object).checked()?;
+            work.finish(TerminalOutcome::Completed).checked()?;
+            let route = Route {
+                backend_revision: 1,
+                settings_revision: 1,
+            };
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let mut owner = make(calls.clone(), fail);
+            let mut wrong_owner = make(calls.clone(), false);
+            let dictionary = [okur_core::dictionary::DictionaryEntry::new(
+                "Logical", "Semantic",
+            )];
+            let profile = VoiceSettings {
+                punctuation: Punctuation::All,
+                pitch: 3,
+                ..VoiceSettings::default()
+            };
+            SpeechOutput::configure(&mut owner, &profile);
+            SpeechOutput::set_dictionary(&mut owner, &dictionary);
+            let mut cursor = semantic_reading_cursor();
+            let expected = match unit {
+                SayAllUnit::Line => cursor
+                    .buffer
+                    .lines
+                    .iter()
+                    .map(|line| (line.start_offset, line.speech.clone()))
+                    .collect(),
+                _ => cursor.say_all_units(unit).checked()?,
+            };
+            let start = expected
+                .iter()
+                .position(|(_, text)| text.contains("Logical line 1"))
+                .checked()?;
+            let (initial, first) = expected.get(start).checked()?;
+            cursor.move_to(*initial);
+            let mut reading = port
+                .bind_page_reading_unit(session, &mut cursor, unit)
+                .checked()?;
+            let next_line = reading.next_line();
+            assert_eq!(
+                owner.queue_fenced_page_unit(&port, route, &mut reading, 1),
+                Err(ErrorCode::InvalidBudget)
+            );
+            assert_eq!(reading.next_line(), next_line);
+            assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+            let tag = owner
+                .queue_fenced_page_unit(&port, route, &mut reading, 512)
+                .checked()?;
+            assert_eq!(reading.cursor_offset(), *initial);
+            assert_eq!(
+                wrong_owner.queue_fenced_speech(
+                    &port,
+                    route,
+                    &feedback,
+                    Priority::Interactive,
+                    "wrong owner",
+                    &[],
+                    512
+                ),
+                Err(ErrorCode::Stale)
+            );
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            let mut native = port.begin_native_call(&prepared).checked()?;
+            let spoken = okur_core::pronounce::spoken_in(
+                first,
+                profile.punctuation,
+                profile.text,
+                &dictionary,
+            );
+            assert_eq!(native.text(), spoken);
+            assert!(native.logical_start_mark(tag.id()).is_none());
+            assert_eq!(
+                wrong_owner.invoke_fenced_speech(&port, route, &mut native),
+                Err(ErrorCode::Stale)
+            );
+            let other_route = Route {
+                settings_revision: 2,
+                ..route
+            };
+            assert_eq!(
+                owner.invoke_fenced_speech(&port, other_route, &mut native),
+                Err(ErrorCode::Stale)
+            );
+            f.sink
+                .with_live_write_held(|| {
+                    assert_eq!(
+                        owner.invoke_fenced_speech(&port, route, &mut native),
+                        Err(ErrorCode::Busy)
+                    );
+                })
+                .checked()?;
+            assert!(calls.lock().checked()?.is_empty());
+            let result = owner.invoke_fenced_speech(&port, route, &mut native);
+            assert_eq!(
+                result,
+                if fail {
+                    Err(ErrorCode::OutcomeUnknown)
+                } else {
+                    Ok(())
+                }
+            );
+            assert_eq!(
+                owner.invoke_fenced_speech(&port, route, &mut native),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(
+                &*calls.lock().checked()?,
+                &[Call {
+                    text: spoken,
+                    marker: Some(tag.id()),
+                    pitch: 3,
+                    interrupt: false
+                }]
+            );
+            assert_eq!(port.accounting().checked()?.accepted, 0);
+            assert_eq!(port.accounting().checked()?.started, 0);
+            assert!(native.logical_start_mark(tag.id() + 1).is_none());
+            let mark = native.logical_start_mark(tag.id()).checked()?;
+            if fail {
+                assert!(port.control().cancellation_requested(tag));
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::InvalidOrder
+                );
+                let mut release = native.release(NativeTerminal::Unknown);
+                assert_eq!(
+                    release.acknowledge(&port).checked()?,
+                    CallbackDisposition::StaleRetired
+                );
+                assert_eq!(
+                    owner.queue_fenced_page_unit(&port, route, &mut reading, 512),
+                    Err(ErrorCode::Stale)
+                );
+            } else {
+                // The controlled native owner independently supplies
+                // these fixture observations; method return alone did not.
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Started).checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::Current
+                );
+                let mut release = native.release(NativeTerminal::Completed);
+                assert_eq!(
+                    release.acknowledge(&port).checked()?,
+                    CallbackDisposition::Current
+                );
+                // A later profile mutation cannot silently reuse the
+                // original route binding or advance a reading unit.
+                owner.set_rate(4).checked()?;
+                let next = reading.next_line();
+                assert_eq!(
+                    owner.queue_fenced_page_unit(&port, route, &mut reading, 512),
+                    Err(ErrorCode::Stale)
+                );
+                assert_eq!(reading.next_line(), next);
+            }
+            assert_eq!(reading.cursor_offset(), *initial);
+            assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn page_reading_continues_existing_cursor_only_on_exact_committed_marks() -> Result<(), String>
+    {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent};
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let mut cursor = semantic_reading_cursor();
+        // Begin on an actual existing line with stored speech, not page title.
+        let start = cursor
+            .buffer
+            .lines
+            .iter()
+            .position(|line| line.text.contains("Logical line 1"))
+            .checked()?;
+        cursor.move_to_line(start);
+        let expected: Vec<_> = cursor
+            .buffer
+            .lines
+            .iter()
+            .skip(start)
+            .take(5)
+            .map(|line| (line.start_offset, line.speech.clone()))
+            .collect();
+        assert_eq!(expected.len(), 5);
+        let initial = cursor.offset;
+        {
+            let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+            assert_eq!(reading.root(), root);
+            assert_eq!(reading.next_line(), start);
+            let mut tags = Vec::new();
+            for _ in 0..4 {
+                tags.push(port.submit_next_page_line(&mut reading).checked()?);
+            }
+            assert_eq!(reading.next_line(), start + 4);
+            assert_eq!(reading.cursor_offset(), initial);
+            assert_eq!(
+                port.submit_next_page_line(&mut reading),
+                Err(ErrorCode::Busy)
+            );
+            assert_eq!(reading.next_line(), start + 4);
+            for (i, (offset, text)) in expected.iter().enumerate() {
+                let prepared = port.take_dispatch().checked()?.checked()?;
+                let native = port.begin_native_call(&prepared).checked()?;
+                let tag = *tags.get(i).checked()?;
+                assert_eq!(native.tag(), tag);
+                assert_eq!(native.text(), text);
+                let mark = native.marks().first().checked()?.id;
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::InvalidOrder
+                );
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Started).checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Mark(mark)),
+                    Err(ErrorCode::Unsupported)
+                );
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark + 100)
+                        .checked()?,
+                    CallbackDisposition::InvalidOrder
+                );
+                f.sink
+                    .with_live_write_held(|| {
+                        assert_eq!(
+                            port.commit_page_line_progress(&mut reading, tag, mark),
+                            Err(ErrorCode::Busy)
+                        );
+                    })
+                    .checked()?;
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(reading.cursor_offset(), *offset);
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::InvalidOrder
+                );
+                drop(native);
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Completed).checked()?,
+                    CallbackDisposition::Current
+                );
+                if i == 0 {
+                    tags.push(port.submit_next_page_line(&mut reading).checked()?);
+                }
+            }
+            reading.cancel();
+        }
+        assert_eq!(cursor.offset, expected.last().checked()?.0);
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn sentence_reading_borrows_existing_units_and_fences_cursor() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent};
+        use okur_core::settings::SayAllUnit;
+        use okur_core::{AomNode, Role, VirtualBuffer, VirtualCursor};
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let page = AomNode::new(1, Role::Document).with_children(vec![
+            AomNode::new(2, Role::Paragraph).with_children(vec![
+                AomNode::new(3, Role::Text).with_text("First sentence. שלום😀 next? Third!")
+            ]),
+            AomNode::new(4, Role::Paragraph).with_children(vec![
+                AomNode::new(5, Role::Text).with_text("Fourth sentence. Last café.")
+            ]),
+        ]);
+        let mut cursor = VirtualCursor::new(VirtualBuffer::from_aom_owned(page));
+        let expected = cursor.say_all_units(SayAllUnit::Sentence).checked()?;
+        let start = expected
+            .iter()
+            .position(|(_, text)| text.contains("שלום"))
+            .checked()?;
+        let initial = expected.get(start).checked()?.0;
+        cursor.move_to(initial);
+        let mut reading = port
+            .bind_page_reading_unit(session, &mut cursor, SayAllUnit::Sentence)
+            .checked()?;
+        let mut prior_mark = 0;
+        for (offset, text) in expected.iter().skip(start) {
+            let tag = port.submit_next_page_line(&mut reading).checked()?;
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            let native = port.begin_native_call(&prepared).checked()?;
+            assert_eq!(native.text(), text);
+            let mark = native.marks().first().checked()?.id;
+            assert!(mark > prior_mark);
+            prior_mark = mark;
+            assert_eq!(
+                port.callback(tag, NativeEvent::Started).checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(
+                port.commit_page_line_progress(&mut reading, tag, mark + 1)
+                    .checked()?,
+                CallbackDisposition::InvalidOrder
+            );
+            assert_eq!(
+                port.commit_page_line_progress(&mut reading, tag, mark)
+                    .checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(reading.cursor_offset(), *offset);
+            drop(native);
+            assert_eq!(
+                port.callback(tag, NativeEvent::Completed).checked()?,
+                CallbackDisposition::Current
+            );
+        }
+        assert_eq!(
+            port.submit_next_page_line(&mut reading),
+            Err(ErrorCode::Partial)
+        );
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn paragraph_reading_borrows_legacy_units_and_fences_exact_progress() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent};
+        use okur_core::settings::SayAllUnit;
+        use okur_core::{AomNode, Role, VirtualBuffer, VirtualCursor};
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let page = AomNode::new(1, Role::Document).with_children(vec![
+            AomNode::new(2, Role::Paragraph).with_children(vec![
+                AomNode::new(3, Role::Text).with_text("First paragraph. שלום😀 ".repeat(12))
+            ]),
+            AomNode::new(4, Role::Paragraph).with_children(vec![
+                AomNode::new(5, Role::Text).with_text("Second paragraph. Unicode café.")
+            ]),
+            AomNode::new(6, Role::Paragraph).with_children(vec![
+                AomNode::new(7, Role::Text).with_text("Third paragraph. Final sentence.")
+            ]),
+        ]);
+        let mut cursor = VirtualCursor::new(VirtualBuffer::from_aom_owned(page));
+        let expected = cursor.say_all_units(SayAllUnit::Paragraph).checked()?;
+        let start = expected
+            .iter()
+            .position(|(_, text)| text.contains("First paragraph"))
+            .checked()?;
+        let (offset, _) = expected.get(start).checked()?;
+        let para = cursor
+            .buffer
+            .paragraphs
+            .iter()
+            .find(|p| p.start_offset == *offset)
+            .checked()?;
+        let within = cursor
+            .buffer
+            .lines
+            .iter()
+            .rfind(|line| {
+                line.start_offset >= para.start_offset && line.start_offset < para.end_offset
+            })
+            .checked()?;
+        let initial = within.start_offset;
+        assert!(
+            initial > *offset,
+            "fixture must contain a wrapped paragraph"
+        );
+        cursor.move_to(initial);
+        let mut reading = port
+            .bind_page_reading_unit(session, &mut cursor, SayAllUnit::Paragraph)
+            .checked()?;
+        assert_eq!(reading.cursor_offset(), initial);
+        for (offset, text) in expected.iter().skip(start) {
+            let tag = port.submit_next_page_line(&mut reading).checked()?;
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            let native = port.begin_native_call(&prepared).checked()?;
+            assert_eq!(native.text(), text);
+            let mark = native.marks().first().checked()?.id;
+            assert_eq!(
+                port.callback(tag, NativeEvent::Started).checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(
+                port.commit_page_line_progress(&mut reading, tag, mark)
+                    .checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(reading.cursor_offset(), *offset);
+            drop(native);
+            assert_eq!(
+                port.callback(tag, NativeEvent::Completed).checked()?,
+                CallbackDisposition::Current
+            );
+        }
+        assert_eq!(
+            port.submit_next_page_line(&mut reading),
+            Err(ErrorCode::Partial)
+        );
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn page_reading_missing_mark_or_cancel_retires_only_original_producer() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent, Priority};
+        for (event, marked) in [
+            (NativeEvent::Completed, false),
+            (NativeEvent::Cancelled, true),
+        ] {
+            let (mut f, port) = reading_fixture()?;
+            let work = commit_reading(&mut f)?;
+            let command = work.output_origin();
+            let feedback = port.command_origin(&command).checked()?;
+            let root = f.context.resolved.revision.checked()?;
+            let session = port.start_reading(&command, root, root.object).checked()?;
+            work.finish(TerminalOutcome::Completed).checked()?;
+            let mut cursor = semantic_reading_cursor();
+            let start = cursor
+                .buffer
+                .lines
+                .iter()
+                .position(|line| line.text.contains("Logical line 1"))
+                .checked()?;
+            cursor.move_to_line(start);
+            let initial = cursor.offset;
+            let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+            let tag = port.submit_next_page_line(&mut reading).checked()?;
+            let next = port.submit_next_page_line(&mut reading).checked()?;
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            let native = port.begin_native_call(&prepared).checked()?;
+            let mark = native.marks().first().checked()?.id;
+            assert_eq!(
+                port.callback(tag, NativeEvent::Started).checked()?,
+                CallbackDisposition::Current
+            );
+            if marked {
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::Current
+                );
+            }
+            let alert = port
+                .submit(&feedback, Priority::Interactive, "independent feedback")
+                .checked()?;
+            let epoch = port.control().epoch();
+            drop(native);
+            assert_eq!(
+                port.callback(tag, event).checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(port.control().epoch(), epoch);
+            assert_eq!(reading.cursor_offset(), initial);
+            assert_eq!(
+                port.submit_next_page_line(&mut reading),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(
+                port.commit_page_line_progress(&mut reading, tag, mark)
+                    .checked()?,
+                CallbackDisposition::Stale
+            );
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            assert_eq!(prepared.tag(), alert);
+            let native = port.begin_native_call(&prepared).checked()?;
+            assert_eq!(
+                port.callback(next, NativeEvent::Completed).checked()?,
+                CallbackDisposition::Stale
+            );
+            drop(native);
+            assert_eq!(
+                port.callback(alert, NativeEvent::Completed).checked()?,
+                CallbackDisposition::Current
+            );
+            let end = port.accounting().checked()?;
+            assert_eq!(end.reading_discontinuities, 1);
+            assert_eq!(end.committed, end.retired);
+            assert_eq!(end.charged_bytes, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn page_reading_abandoned_preparation_cannot_skip_to_following_line() -> Result<(), String> {
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let mut cursor = semantic_reading_cursor();
+        let start = cursor
+            .buffer
+            .lines
+            .iter()
+            .position(|line| line.text.contains("Logical line 1"))
+            .checked()?;
+        cursor.move_to_line(start);
+        let initial = cursor.offset;
+        let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+        let first = port.submit_next_page_line(&mut reading).checked()?;
+        port.submit_next_page_line(&mut reading).checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        assert_eq!(prepared.tag(), first);
+        drop(prepared);
+        assert!(port.take_dispatch().checked()?.is_none());
+        assert_eq!(
+            port.submit_next_page_line(&mut reading),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(reading.cursor_offset(), initial);
+        let end = port.accounting().checked()?;
+        assert_eq!(end.reading_discontinuities, 1);
+        assert_eq!(end.cancelled_before_dispatch, 2);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn page_reading_final_cursor_fence_rejects_cancelled_or_retired_revision() -> Result<(), String>
+    {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent};
+        for document_cut in [false, true] {
+            let (mut f, port) = reading_fixture()?;
+            let work = commit_reading(&mut f)?;
+            let command = work.output_origin();
+            let root = f.context.resolved.revision.checked()?;
+            let session = port.start_reading(&command, root, root.object).checked()?;
+            work.finish(TerminalOutcome::Completed).checked()?;
+            let mut cursor = semantic_reading_cursor();
+            let start = cursor
+                .buffer
+                .lines
+                .iter()
+                .position(|line| line.text.contains("Logical line 1"))
+                .checked()?;
+            cursor.move_to_line(start);
+            let initial = cursor.offset;
+            {
+                let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+                let first = port.submit_next_page_line(&mut reading).checked()?;
+                let second = port.submit_next_page_line(&mut reading).checked()?;
+                let prepared = port.take_dispatch().checked()?.checked()?;
+                let native = port.begin_native_call(&prepared).checked()?;
+                let mark = native.marks().first().checked()?.id;
+                assert_eq!(
+                    port.callback(first, NativeEvent::Started).checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, first, mark)
+                        .checked()?,
+                    CallbackDisposition::Current
+                );
+                drop(native);
+                assert_eq!(
+                    port.callback(first, NativeEvent::Completed).checked()?,
+                    CallbackDisposition::Current
+                );
+                let prepared = port.take_dispatch().checked()?.checked()?;
+                let native = port.begin_native_call(&prepared).checked()?;
+                let mark = native.marks().first().checked()?.id;
+                assert_eq!(native.tag(), second);
+                assert_eq!(
+                    port.callback(second, NativeEvent::Started).checked()?,
+                    CallbackDisposition::Current
+                );
+                let document = f.sink.document_epoch();
+                let control = port.control();
+                assert_eq!(
+                    port.commit_page_line_at_boundary(&mut reading, second, mark, || {
+                        if document_cut {
+                            assert!(document.retire_if_current(second.document_epoch()).is_ok());
+                        } else {
+                            assert!(control.interrupt().is_ok());
+                        }
+                    })
+                    .checked()?,
+                    CallbackDisposition::Stale
+                );
+                assert_eq!(reading.cursor_offset(), initial);
+                assert!(control.cancellation_requested(second));
+                assert_eq!(
+                    port.submit_next_page_line(&mut reading),
+                    Err(ErrorCode::Stale)
+                );
+                drop(native);
+                assert_eq!(
+                    port.callback(second, NativeEvent::Cancelled).checked()?,
+                    CallbackDisposition::StaleRetired
+                );
+            }
+            assert_eq!(cursor.offset, initial);
+            assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        }
         Ok(())
     }
 

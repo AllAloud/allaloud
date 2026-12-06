@@ -2041,51 +2041,85 @@ impl VirtualCursor {
 
     /// [`Self::sentence_units`] of the lines `lines`: a line's sentences are its own.
     fn sentence_units_of(&self, lines: std::ops::Range<usize>) -> Vec<(usize, String)> {
-        let mut units = Vec::new();
-        for line in self.buffer.lines.get(lines).unwrap_or_default() {
-            let (mark, text, speech) = split_list_mark(line);
-            if let Some(mark) = mark {
-                units.push((line.start_offset, mark.to_owned()));
-            }
-            let base = line.start_offset + line.text.len().saturating_sub(text.len());
-            let (before, after) = match speech.find(text).filter(|_| !text.is_empty()) {
-                Some(at) => (
-                    speech.get(..at).unwrap_or_default(),
-                    speech.get(at + text.len()..).unwrap_or_default(),
-                ),
-                None => ("", ""),
-            };
-            // A link's name, when its line goes on past it.
-            let link = matches!(line.role, Role::Link { .. })
-                .then(|| self.buffer.node(line.node_id))
-                .flatten()
-                .and_then(|node| node.name.as_deref())
-                .filter(|name| !name.is_empty() && text.len() > name.len())
-                .filter(|name| text.starts_with(*name))
-                .map(str::len);
-            let mut ranges = crate::editing::sentences(text);
-            if let Some(end) = link {
-                let rest = text.get(end..).unwrap_or_default();
-                ranges = std::iter::once((0, end))
-                    .chain(
-                        crate::editing::sentences(rest)
-                            .into_iter()
-                            .map(|(s, e)| (end + s, end + e)),
-                    )
-                    .collect();
-            }
-            if ranges.is_empty() && mark.is_none() {
-                units.push((line.start_offset, line.speech.clone()));
-            }
-            let last = ranges.len().saturating_sub(1);
-            for (i, (start, end)) in ranges.into_iter().enumerate() {
-                let part = text.get(start..end).unwrap_or_default();
-                let lead = if i == 0 { before } else { "" };
-                let trail = if i == last { after } else { "" };
-                units.push((base + start, format!("{lead}{part}{trail}")));
-            }
+        self.buffer
+            .lines
+            .get(lines)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|line| self.line_sentence_pieces(line))
+            .map(|(at, chunks)| (at, chunks.concat()))
+            .collect()
+    }
+
+    /// The same legacy sentence pieces, borrowing all speech fragments.
+    /// A list marker is a separate piece; the first/last sentence carries
+    /// the original structural prefix/suffix. No allocation or new rules.
+    fn line_sentence_pieces<'a>(
+        &'a self,
+        line: &'a BufferLine,
+    ) -> impl Iterator<Item = (usize, [&'a str; 3])> + 'a {
+        let (mark, text, speech) = split_list_mark(line);
+        let base = line.start_offset + line.text.len().saturating_sub(text.len());
+        let (before, after) = match speech.find(text).filter(|_| !text.is_empty()) {
+            Some(at) => (
+                speech.get(..at).unwrap_or_default(),
+                speech.get(at + text.len()..).unwrap_or_default(),
+            ),
+            None => ("", ""),
+        };
+        let link = matches!(line.role, Role::Link { .. })
+            .then(|| self.buffer.node(line.node_id))
+            .flatten()
+            .and_then(|node| node.name.as_deref())
+            .filter(|name| !name.is_empty() && text.len() > name.len())
+            .filter(|name| text.starts_with(*name))
+            .map(str::len);
+        let split = link.unwrap_or(0);
+        let mut ranges = link
+            .map(|end| (0, end))
+            .into_iter()
+            .chain(
+                crate::editing::sentence_ranges(text.get(split..).unwrap_or_default())
+                    .map(move |(s, e)| (split + s, split + e)),
+            )
+            .peekable();
+        let fallback = ranges.peek().is_none() && mark.is_none();
+        let mut first = true;
+        mark.map(|m| (line.start_offset, ["", m, ""]))
+            .into_iter()
+            .chain(fallback.then_some((line.start_offset, ["", line.speech.as_str(), ""])))
+            .chain(std::iter::from_fn(move || {
+                let (start, end) = ranges.next()?;
+                let lead = if first { before } else { "" };
+                first = false;
+                let trail = if ranges.peek().is_none() { after } else { "" };
+                Some((
+                    base + start,
+                    [lead, text.get(start..end).unwrap_or_default(), trail],
+                ))
+            }))
+    }
+
+    /// Read one bounded original line's sentence pieces, without copying
+    /// speech or collecting the page. A caller must still prove committed
+    /// document coverage and reserve rendered output before copying it.
+    pub fn bounded_sentence_pieces(
+        &self,
+        index: usize,
+        max_source_bytes: usize,
+    ) -> Result<impl Iterator<Item = (usize, [&str; 3])> + '_, crate::semantic_contract::ErrorCode>
+    {
+        use crate::semantic_contract::ErrorCode;
+        let line = self.buffer.lines.get(index).ok_or(ErrorCode::Partial)?;
+        if line
+            .text
+            .len()
+            .checked_add(line.speech.len())
+            .is_none_or(|n| n > max_source_bytes)
+        {
+            return Err(ErrorCode::InvalidBudget);
         }
-        units
+        Ok(self.line_sentence_pieces(line))
     }
 
     /// Sentence `index` of `units` (Say All by sentence's), as skim reading by sentence reads

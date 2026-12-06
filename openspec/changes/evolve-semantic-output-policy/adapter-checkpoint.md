@@ -806,3 +806,433 @@ implementations/qualification. Do not extend W1 command lease, count
 synthetic timings as acoustic, or independently merge conflicting
 W2/W3 runtime patches. Keep legacy rollback path until common candidate
 passes acceptance.
+
+### Semantic cursor, payload lifetime and selected route recovery — 2026-12-06
+
+D0 accepts a66ea349 and publishes common review candidate
+3a2cfd1139cb33ab3d867f15b34675748796ec3a (integration/review-w2-w3-doc-p01).
+W2 continues from its own branch. Exact code candidate
+23cc7a67ccff91acd8a4beeb6201c06d85fc42da. The common candidate was
+inspected read-only, not merged; D0 retains overlapping runtime ownership.
+
+- Isolated page-line reducer adapter FencedPageReading consumes the
+  existing independently revocable ReadingSession and exclusively
+  borrows the original VirtualCursor. It does not copy the buffer or
+  introduce a scheduler, transport, or alternative semantic document.
+  Use actual prelinearized complete BufferLine.speech (the inherited
+  line_text path when speech is present). No new rendering vocabulary.
+  Source acquisition, richer logical units and original committed root/
+  anchor linkage remain W3/D0 integration requirements; a caller's
+  fixture buffer is not evidence of native committed coverage.
+- Submit the next existing line under the original session and queue
+  limit; advance producer position only on successful commitment.
+  Each charged Entry records exact line index, original offset,
+  node ID and mark. Busy retains the same next unit. Absent/unrendered
+  line reports Partial, not end or truncation. No new inventory budget.
+  The existing four-outstanding reading limit still applies.
+- Native marks for these entries must be delivered to the existing
+  reducer via commit_page_line_progress, not consumed in callback()
+  and then used as a stale Current permit. This operation verifies
+  exact tag/session/stage/registered mark and the pinned line,
+  rechecks original authority and native ownership at its final
+  bounded boundary, and only then moves the existing VirtualCursor
+  using move_to_line. No external effect, allocation, new acquisition,
+  native caret action or GUI tracking inside the final fence.
+  Busy retains the exact event. A stale/repeated/wrong mark cannot
+  move it; generic callback cannot consume a bound line mark.
+  Existing exclusive cursor borrow prevents a replacement buffer from
+  being silently retargeted. The actual host integration must provide
+  the equivalent exclusive reducer ownership across W3 windows,
+  without holding an engine lock while waiting for native work.
+  Do not activate this fixture in legacy Say All or copy a full
+  document to use it. Sentence/paragraph/skim/field reading, initial
+  margin announcements, empty-line policy, page-ending word,
+  native caret and highlight remain open. Legacy Say All/replay
+  unchanged. This is actual virtual cursor mutation in an isolated
+  fixture, not complete live semantic reading integration.
+- NativeDispatch now mechanically owns its shared Rust payload until
+  Drop. The exact atomic payload claim is cleared only after freeing
+  its text and releasing its marks Arc, with a wake independent of
+  the ledger. A terminal event while payload remains live returns
+  Busy. Dropping payload alone never proves native resource release
+  or physical stop; the native owner still owes exact terminal
+  evidence. The conservative Entry charge includes the fixed native
+  dispatch header as well as the ledger header and manifest, within
+  existing 64/256 KiB limits. No cap increase. Native converted text,
+  SSML, native handles and callback storage remain separately charged.
+- Existing replace_route retires the old epoch, sets the replacement
+  route and enters a drain gate. route_ready checks the exact route
+  revision and actual inventory retirement; health_ticket rejects
+  Busy until the old native claim, payload and prepared inventory
+  drain. No old route health ticket can reauthorize the new route.
+  The single native owner must serialize actual reconfiguration/
+  handle replacement; route_ready is advisory, not a permission to
+  replay native effects. Fresh independent selected-route probe still
+  required. Same-route health loss/recovery behavior unchanged.
+- Added exact installed-ID recovery selection using the existing
+  VoiceInfo catalog and TtsManager. Duplicate IDs fail; display names
+  do not select; missing saved ID yields explicit failure or an
+  explicitly permitted locally installed fallback ID. No enumeration,
+  network, download, retry or implicit fallback introduced by this
+  path. configure_recovery_voice executes one existing backend
+  set_voice call, maps uncertain error to OutcomeUnknown, and refuses
+  NoSpeech. Selection acknowledgement is not independent route health.
+  Catalog identity/provenance, native local/offline availability,
+  persistent settings, actual selected device and acoustic recovery
+  require native owner validation. Legacy TtsManager fallback path
+  remains unchanged; no mixed production operation authorized.
+- Compile-checked adapter example demonstrates line binding, progress,
+  exact payload release and replacement readiness.
+
+Local aiserver verification: 216 runtime tests passed, zero failed,
+two existing optional soaks ignored (2.22s test execution). Five new
+regressions: actual W1 committed reading through existing virtual
+cursor and four-unit lookahead including Busy/invalid/duplicate mark;
+stop/document retirement at final cursor boundary; payload lifetime
+vs native release; replacement drain/stale probe; exact voice identity
+and explicit fallback. Strict runtime Clippy all targets/features,
+fmt, reference separation and OpenSpec 29/29 pass; final adapter edit
+compile checked. Target 819 MiB; free root 6.3 GiB. Combined CI
+47593919299 at 3a2cfd11 has passed all standard jobs plus shared command
+stress; controlled ingress soak still running at inspection. This
+does not qualify the W2 descendant. No heavy local build.
+
+Independent modality limitation: a proposed mode/tactile-readiness
+patch was rejected by the execution tool before applying; no changes
+or tests from that attempt exist. Real independently delivered Braille
+and cue ownership remain open. Do not publish shared Usable solely
+from a configured or discovered tactile device, or infer speech
+health from Braille. Muted-without-alternative and safe passive
+remain current behavior. Full on-demand and independent tactile
+delivery require the existing owner/route integration, not a second
+scheduler or unverified modality promotion.
+
+Native coordination: see w2-native-output-integration.md in this
+change for the three W1 owners. D0 reviews this descendant and
+serializes the common integration. No common merge, active interception,
+production qualification, native acoustic claim or budget increase.
+
+### Bound-line continuity and exact voice-effect regression — 2026-12-06
+
+Code 8d004da55b421f2e8bf03c5f74fd063130360bf2; previous handoff
+8fe916af. D0 combined candidate remains 3a2cfd11, inspected read-only
+and not merged. W2-owned speech code plus isolated W1 command fixtures.
+
+- An acknowledged terminal outcome does not establish logical reading
+  progress. For a bound page line, completion without its exact committed
+  mark, any non-completed terminal, or abandoned/stale preparation retires
+  that exact active reading session. Subsequent queued units cannot skip
+  the gap. The last committed virtual cursor position is preserved;
+  no synthetic mark, automatic replay, or new reading authorization.
+  Other notifications retain their original authority. Independent real
+  backend failure still uses the established route/epoch policy.
+  Pending invalidated bound entries reap through the existing bounded
+  ledger; no extra queue or budget. The new content-free
+  reading_discontinuities counter records exact session retirement,
+  separately from native completion/cancellation counts. Current on a
+  terminal callback means the terminal was recognized, not permission
+  to continue. Recheck the retained session at each new submission.
+- Explicit voice recovery invalidates cached applied settings and voice
+  catalog before a potentially effective native set_voice call. An
+  uncertain error leaves applied voice unknown rather than claiming
+  the previous selection remains installed. Preserve the actual saved
+  preference, perform exactly one permitted native selection call, and
+  do not speak a warning outside the origin-fenced path, enumerate again,
+  or instantiate an alternate engine. Fresh route health remains
+  necessary. Legacy settings/renderer path unchanged.
+- Three regression functions: missing progress/cancelled line preserves
+  independent feedback, abandoned preparation cannot skip to a later
+  line, and fake existing TTS backend verifies exact once selection,
+  missing saved ID, explicit fallback, uncertain effect, no retry,
+  no extra enumeration or direct speech, persistent preference intact.
+  These are isolated fixtures, not actual native or audible evidence.
+
+Verification: full runtime library 219 passed, 0 failed, two existing
+optional soaks ignored (2.26s); strict Clippy all targets/features,
+format, OpenSpec 29/29, reference separation and diff checks passed.
+Local target 819 MiB, root free 6.3 GiB. D0 combined CI 47593919299
+has all standard jobs and command stress green; ingress soak still
+running at inspection. Previous W2 OpenSpec 47595573161 green; CI
+47595570946 still pending at inspection. These do not qualify this
+new descendant. No independent merge, activation, budget increase,
+full local workspace build or change to another lane. Real W3
+revision-pinned continuation, native owner integration, independent
+Braille/cue delivery and physical device/acoustic qualification
+remain open. Prior modality patch was not applied; no claim of support.
+
+### Borrowed paragraph continuation fixture — 2026-12-06
+
+Code 3076e9cfbdb4cba8a54d6e48ff5761862c6fd8ae, previous handoff
+e22b6586. D0 common review branch remains 3a2cfd11; not merged.
+
+- The existing exclusive VirtualCursor fixture now accepts the existing
+  SayAllUnit::Paragraph setting through bind_page_reading_unit.
+  Borrow the prelinearized BufferParagraph speech (or stored line speech
+  outside a paragraph). The same indexed paragraph selection as legacy
+  paragraph_units is used, advancing by line/paragraph boundaries with
+  binary searches instead of building a second full-page unit list.
+  No new source buffer, speech queue, formatter or budget.
+- Original fixed charged entry binding includes the source line and
+  optional paragraph index, original offset/node and exact native mark.
+  At the final reducer boundary rederive the original piece from the
+  exclusively borrowed buffer, verify its binding and original reading
+  session authority, then use existing move_to for paragraph mode and
+  move_to_line for line mode. Queued admission does not move the cursor.
+  Starting inside a wrapped paragraph reads that original whole paragraph.
+  Missing/unrendered data stays Partial; sentence mode explicitly
+  Unsupported. The existing payload cap rejects oversized units rather
+  than truncating them. Fragmentation into complete logical units still
+  requires W3 coverage and revision-bound anchors; do not fabricate end.
+- New regression uses an actual committed W1 reading command and
+  wrapped Unicode paragraph, compares each borrowed utterance to
+  legacy say_all_units(Paragraph), verifies native mark-driven cursor
+  position, and drains exact charges. This is isolated prelinearized
+  fixture evidence, not a proof of all paragraph boundary shapes or
+  production continuation across W3 windows. The additional proposed
+  oversized-paragraph regression and adapter example edit were blocked
+  before execution, so they are not included or claimed tested.
+- Local runtime library 220 passed, 0 failed, 2 optional soaks ignored
+  (2.28s), strict runtime Clippy all targets/features, workspace fmt,
+  reference separation and OpenSpec 29/29 passed. Initial Clippy
+  double-ended iterator warning in the new test corrected and full
+  verification rerun. Target 819 MiB, root free approximately 6.0 GiB.
+  Previous W2 OpenSpec run 47596123660 passed; prior CI still pending
+  at initial inspection. No main merge, activation, budget increase
+  or claim of native/acoustic/independent tactile qualification.
+
+### Bounded borrowed sentence continuation — 2026-12-06
+
+Code 6acb34339614c0cea8264bb3fd6d4caaba57b506, previous handoff
+b3456503. D0 common review branch 3a2cfd11 inspected read-only,
+not independently merged.
+
+- Refactor the existing editing::sentences rules into lazy borrowed
+  sentence_ranges, and the existing VirtualCursor line sentence
+  rendering into borrowed triples (prefix, original text, suffix).
+  Legacy sentence_units_of collects the same iterator. Preserve list
+  marks as their own piece, link-name split, Unicode byte offsets,
+  leading/trailing structural markers and no-sentence fallback.
+  No replacement sentence grammar, formatter or full-page unit list.
+- Existing bind_page_reading_unit now supports SayAllUnit::Sentence
+  alongside Line and Paragraph. Initial selection follows the current
+  line's last sentence start at or before the cursor, falling back
+  to the previous line or page start when necessary. Only bounded
+  original lines are examined. A conservative per-line source inspection
+  limit uses the existing 16 KiB utterance ceiling for combined source
+  text and stored speech; larger input fails InvalidBudget, never
+  silently skips/truncates. This is a fixture work bound, not a document
+  limit or a new storage allowance. Iteration can rescan a bounded
+  line for a subsequent ordinal; further efficiency/fragmentation
+  should be qualified with actual W3 logical coverage.
+- Source line, sentence ordinal, original offset/node, and a monotonic
+  session-local marker are bound in the existing charged Entry. Borrow
+  the selected chunks and materialize precisely one utterance only
+  after existing ledger admission/reservation. No new queue, budget or
+  cursor ownership. Advance producer position and marker only on
+  successful final commitment. The reducer validates the immutable
+  source line/offset binding and exact native tag/mark/session at final
+  progress commitment, then uses the existing move_to. The original
+  exclusive cursor borrow is required, never a refreshed substitute.
+  Missing/empty source is Partial or InvalidBudget, not logical end.
+  Existing discontinuity policy preserves last committed position.
+- New runtime regression begins at a Unicode sentence within a line,
+  compares the ordered speech against legacy Say All sentence units,
+  checks exact advancing markers, wrong mark rejection, cursor movement,
+  and zero residual charged inventory. Existing fixed-expectation core
+  sentence/paragraph and renderer regressions also pass. Shared iterator
+  comparison alone is not independent historical parity proof.
+- Full local lib suites: 788 core passed (3 optional ignored);
+  221 runtime passed (2 optional ignored), zero failures. Strict
+  Clippy core/runtime all targets/features, workspace format, diff,
+  reference separation, OpenSpec 29/29 PASS. Initial full compile/test
+  ran 140.51s; test execution 0.43s core and 2.21s runtime. Local
+  target 842 MiB, root free 6.2 GiB; aiserver only.
+- Prior hosted candidate 8fe916af run 47595570946 completed all
+  eight enabled jobs successfully (ingress soak not requested).
+  Windows logs confirm both historical replay baseline tests and
+  buffer/Linux replay/live baseline checks passed. D0 combined
+  3a2cfd11 run 47593919299 completed all nine jobs including command
+  stress and ingress soak successfully. e22b6586 OpenSpec green;
+  its CI was queued at inspection. New exact source still requires
+  hosted workspace, replay and native qualification; no inference
+  from earlier source. No production activation or main merge.
+
+Remaining: W3 actual window/anchor coverage and reducer integration,
+long-unit continuation without truncation, full field/skim/end/margin
+behavior, real native owners, independent modality delivery and acoustic
+qualification. Existing isolated fixtures do not establish these.
+No other worktree changes or common integration merge.
+
+### Speech mode policy, native offset and terminal receipts — 2026-12-06
+
+Exact code 3ea4e4176f840ff7881fcd5ba14460609cec7559, previous
+handoff ad510e9e. D0 combined 3a2cfd11 not merged. Latest D0 integration
+review inspected at 9d460f99; no production activation authorized.
+
+- Correct the earlier Windows reliability gate failure: 47596121413,
+  Windows job 145915903967 rejected two panic macros in the synthetic
+  recovery backend. Replace these with explicit unexpected-call counters
+  and error/empty results, and assert zero unexpected invocations.
+  Keep all previous exact selection, no-retry and saved preference
+  checks. A local Python scan implements the two source reliability
+  regex checks from check-sources.ps1 over all nonvendored Rust sources:
+  zero violations. This is not the full Windows PowerShell gate.
+  ad510e9e CI 47597499231 also failed Windows while the seven other
+  enabled jobs passed. Require fresh exact-revision Windows gate,
+  workspace/replay and Clippy qualification; do not treat either failed
+  run as green. No policy relaxation or source-gate edit.
+- Speech mode now uses existing SpeechMode/LessSpeech and the existing
+  Command::speaks_on_demand classification, through the original W1
+  command receipt (not newly inferred command identity or priority).
+  Full mode preserves prior behavior. OnDemand accepts explicit
+  eligible command output and ongoing authorized reading, suppresses
+  unsolicited observations. Muted suppresses all speech, including
+  urgent observations: no hidden priority override. A settings-mode
+  transition retires the original epoch/session, drains exact native
+  ownership and requires independently fresh route health. A working
+  device probe cannot restore speech usability while deliberate mute
+  is selected. Existing control stop and backend failure remain
+  independent. The settings owner must apply this seam; no new route,
+  persistence or live activation. Muted remains MutedWithoutAlternative
+  with no qualified tactile owner. No speech permission from a tactile
+  probe. Legacy muted-history behavior is unchanged; the W2 opt-in
+  dispatch history still only records actual attempts, not suppressed
+  presentations. Review the desired silent-history UI policy separately.
+- NativeDispatch::native_marks converts the registered exact original
+  UTF-8 payload coordinates into existing OffsetUnit UTF8/UTF16/scalar
+  units in linear traversal, borrowing the manifest. The reverse
+  mapping uses existing offset_to_byte and exact registered offsets.
+  Unregistered valid positions return None; invalid byte/surrogate or
+  out-of-range positions return InvalidBoundary. Mapping is not proof
+  of actual playback progress. Native providers must independently
+  establish their callback's handle identity and coordinate convention;
+  SSML/pronunciation transformation requires its own verified mapping.
+  W3 still owns logical grapheme/anchor validity.
+- NativeDispatch::release produces a noncloneable content-free exact
+  ReleasedNativeDispatch receipt using a terminal-only enum. Caller
+  must independently establish backend resource release BEFORE using
+  it; Rust payload release is not native release or silence proof.
+  Exact tag/event survive Busy, including global revocation during
+  contention; wrong port or duplicate acknowledgement rejected. No
+  extra callback queue, text copy or retry of native synthesis.
+  Receipt is smaller than the retained native header already charged;
+  same bounded ledger inventory remains until acknowledgement.
+  Compile-checked example demonstrates new receipt, mode and logical
+  unit paths. Native owners retain this exact receipt rather than
+  discard/recreate it. Nonterminal event retention and true native
+  callbacks still require actual platform owner integration.
+
+Four new regression functions: mode retirement/late probe/suppressed
+alert/return to full; actual W1 committed on-demand reading and mode
+revocation; Hebrew/emoji/combining-mark coordinate round-trip and
+invalid offsets; terminal receipt wrong port/Busy/epoch retirement/
+duplicate acknowledgement. Earlier voice-recovery test retains
+its exact assertions and now checks unexpected-call count.
+Local runtime library 225 passed, zero failed, 2 existing optional
+soaks ignored (2.18s). Strict runtime Clippy all targets/features,
+workspace fmt, reference separation, OpenSpec 29/29, diff checks and
+local nonvendored reliability scan pass. Previous exact core lib
+suite 788 passed / 3 ignored, unchanged core source in this slice.
+Local target 842 MiB; root free 6.1 GiB. No heavy local workspace build.
+D0 common 3a2cfd11 run 47593919299 all nine jobs passed, including
+controlled ingress soak and command stress, but this is not native
+or acoustic qualification of the descendant.
+
+Completion boundary: production C6 Braille transport/translator and
+actual qualified tactile delivery are separate approved ownership
+and device work, not emulated by speech health or a second scheduler.
+No tactile-only arming, fake delivery evidence or new driver. The
+remaining common W3 anchor/coverage and producer integration, all
+three actual native owners, native devices and acoustics require
+D0 common source and platform qualification. Do not merge D0 into
+this lane independently or activate interception. No budget increases.
+
+## Native-ready renderer and independent discovery checkpoint
+
+Code: df62bc110f93dadf6a06a1d043cc50730153bd67 (native-ready TTS),
+e13cb344817ca876fee432cf45754d1a2b02f52b (optional discovery and
+compile-checked owner example). Prior exact revision 848b6724:
+CI 47598863482 passed all eight enabled jobs, including Windows
+source gate/workspace/replay and command admission stress; controlled
+ingress soak not requested in this run. OpenSpec 47598865828 passed.
+D0 combined portable 3a2cfd11 separately passed its nine jobs including
+the controlled ingress soak. None of these older runs qualifies the
+new descendant or actual native/acoustic output.
+
+The existing renderer now supports checked bounded stage accumulation;
+the ordinary renderer retains the same rules and legacy behavior.
+Dictionary expansion checks before appending. The native-ready path
+borrows the existing selected TTS manager's pronunciation settings and
+dictionary, reserves temporary rendering scratch in the same output
+ledger and retains only the actual rendered payload. The provisional
+scratch estimate is 64 times stage limit plus 8192 bytes, in addition
+to exact payload/header accounting. This is conservative logical
+accounting, not allocator/RSS proof; it may reject large or contended
+units before allocation. Essential retained utterance reserves remain
+unchanged; scratch is not an independent guaranteed essential reserve.
+No partial/truncated output, new queue or enlarged budget. The native
+path rejects ByJaws number conversion, multipart capitals, transformed
+internal marks and missing actual start-mark capability where relevant;
+the shared bounded renderer itself exercises all five number modes.
+NoSpeak/preview paths are not promoted to qualified speech.
+
+A route binds the first committed native-ready manager configuration
+revision. Mutation of the existing manager settings invalidates old
+preparations. The current owner must still retire/drain its route
+before actual native reconfiguration; mixed legacy and fenced owner
+activation is not authorized. Native invocation is single-use and
+runs outside the ledger, with exact original origin, stage, route,
+manager and ownership checks. The existing engine receives its exact
+pronounced text once. Successful call return is not a native event.
+An uncertain effect claims that exact operation's failure, retires its
+authority and does not replay it; native release remains necessary.
+The existing cursor reducer can consume the exact logical start mark
+only after the actual native owner identifies its callback operation.
+Native-ready history remains excluded rather than storing transformed
+text as original history. Original history and locale/language-span
+integration require separate qualification.
+
+Two fixed discovery records on the existing ledger distinguish Cue
+and Tactile selection, unknown, unavailable and PresentUnqualified.
+Each selection has its own revision, ordered probe ticket and 250 ms
+observation lifetime; disabled/reselected and stale results cannot
+revive it. Discovery changes do not modify speech epoch, mode,
+inventory or W1 eligibility. MutedWithoutAlternative remains binding
+even with tactile discovery. No native cue invocation or Braille
+delivery, no alternative output admission, no new scheduler, no fake
+release/physical result. Current SoundOutput's boolean asynchronous
+launch cannot establish exact native ownership, release or scoped stop.
+
+Exact local code tests on aiserver: 789 core passed / 3 existing ignored;
+228 runtime passed / 2 existing ignored; zero failures. Core bounded
+pronunciation test covers four punctuation levels, five number modes,
+Unicode and expansion rejection. Runtime actual_tts_owner_fixture_uses_
+bounded_renderer_exact_call_and_cursor_fence exercises the existing
+TtsEngine API through a controlled recording backend, all three reading
+units, wrong route/manager, mutation, contention, one call, uncertain
+effect and exact cursor/terminal handling. pronounced_preparation_
+respects_protection_and_existing_shared_budget covers protected input,
+over-limit requests, unsupported marks and pressure. optional_modality_
+discovery_is_independent_and_never_arms_speech covers independent
+selection, mute, stale/out-of-order probes and expiry. These are
+portable fixtures, not actual device measurements. Initial test issues
+(line fixture construction and oversized duplicated plan metadata)
+were corrected; original essential reserve assertions pass without a
+budget increase. Both core/runtime all-target/all-feature strict Clippy,
+workspace format, reference separation, diff and OpenSpec 29/29 pass.
+Local target 842 MiB, root free 6.2 GiB. Full exact descendant hosted
+CI/replay still required.
+
+Windows LAB-P02 coordination: issue #2 comment 7450395146 records
+original independent receipt identity, positive same-action correlation
+only, no text/time suppression and the D0-reviewed common pin requirement.
+W1 previously observed both independent native receipts but legacy
+converter still suppresses the second equal-text event. Not accepted.
+Native integration handoff updated for all three W1 owners. D0 must
+reconcile overlapping common source; W3 actual revision-scoped window
+producer, genuine tagged callbacks, device/voice and acoustic tests,
+C6 licensed actual tactile owner and safe cue lifecycle remain open.
+Rollback: retain original legacy path and previously qualified
+848b6724 for W2 review; D0 controls common baseline. Do not activate,
+merge independently, archive acceptance, or mark blocked/manual cases
+as passed.
