@@ -244,7 +244,7 @@ mod tests {
                 }
                 .map_err(|_| ErrorCode::NativeFailure)?;
                 let expected = format!("Synthetic item {:04}", start as usize + index);
-                if label.to_string() != expected {
+                if !label.iter().copied().eq(expected.encode_utf16()) {
                     return Err(ErrorCode::Stale);
                 }
                 Ok(())
