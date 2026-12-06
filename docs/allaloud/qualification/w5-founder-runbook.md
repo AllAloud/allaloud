@@ -73,3 +73,44 @@ provider and workflow, with G1 safety and G2 actual audio, rollback and
 manual acceptance. Independent user daily-use and braille gates separate.
 Document unresolved failures and unsupported cases; do not promote solely
 on pass percentage or compiler success.
+
+## Seventh checkpoint — native qualification infrastructure preflight
+
+Not an authorization to start a founder trial. The hosted Windows x64
+and ARM64 executable preflight at cc8e753e / 47711067192 failed with
+zero active render endpoints. Actual dispatch and active interruption
+were not run. Do not repeat the same endpoint-free qualification or
+substitute file PCM, status or done signals for native terminal events.
+
+Before D0 schedules native reading qualification, an operator must
+explicitly approve a non-founder interactive Windows host per required
+architecture with supported active render endpoint and installed local
+SAPI voice. Record actual OS, architecture, interactive session, output
+device/voice, reviewed platform-only SHA and exact build fingerprint.
+Do not install virtual devices, change defaults, purchase infrastructure
+or use the founder's Mac under this procedure. If no eligible route,
+record BLOCKED and stop; never silently fall back.
+
+On the approved exact platform candidate, independently witness actual
+original START, MARK and END/cancel receipt identities, backing release,
+verified logical/global progress, bounded latency and independent
+emergency stop with normal typing restored. Exercise normal completion
+and active interruption separately. Capture acoustic onset/cessation
+with attributable physical or separately approved measurement evidence;
+native events and nonacoustic stream evidence are distinct. Keep
+incumbent fallback, isolated synthetic document, emergency recovery
+and rollback available. Abort on loss of access, unrelated action,
+unknown output or missing original drain. No founder package until
+the mandatory exact candidate gates and owner authorization.
+
+Mac: approved Apple Silicon SDK/runner path, original denied publication
+resolved by operator, independently observed input and selected AVSpeech
+health. Linux: approved exact isolated patched owner supervisor with
+source/lock/provenance review; no historical runner allowlist change
+or alternate execution. Neither platform gains positive authority from
+portable tests, endpoint presence, socket close or PCM alone.
+
+Ordinary legacy keyboard editing remains distinct from disabled
+experimental typed C0/IME path. Do not enable the latter merely because
+the focused legacy text and browser fixtures pass. Actual BlindBase
+repeated-move task and independent incumbent recovery remain required.
