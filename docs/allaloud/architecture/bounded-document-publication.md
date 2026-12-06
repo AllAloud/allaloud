@@ -141,9 +141,12 @@ AOM/VirtualBuffer/index and document transaction implementation plus
 portable fixtures; may propose narrowly scoped event_budget/events/host
 patches in this branch, but D0 reviews interfaces and serializes changes
 with W2 (which already edits events.rs/command_admission.rs); no unilateral
-frozen interface modification. W3-TEXT owns range/offset/fragment mapping
-review and bounded focused-text windows; no competing document model or
-full W3-TEXT launch. W1-WINDOWS owns UIA/IA2 bounded capture and original
+frozen interface modification. W3-TEXT is a future canonical work package, not an active agent. W3-WEB
+implements the minimum document-specific range/offset/fragment and bounded
+continuation semantics required for DOC-P01, with D0 review and native
+owner input. Do not wait for W3-TEXT or expand into general editing,
+review or text navigation. Preserve a documented handoff for eventual
+W3-TEXT adoption; no full W3-TEXT launch. W1-WINDOWS owns UIA/IA2 bounded capture and original
 tickets, stage instrumentation and native regression. W1-MAC owns AX
 provider pagination and W1-LINUX owns AT-SPI range/children retrieval;
 each uses same interface and explicitly reports provider capability
@@ -197,3 +200,30 @@ independent disarm/cancellation and drain; old oversized live document
 path is not a qualified large-document fallback. DOC-P01 closes only
 after D0/chief review of exact portable and native evidence, not a single
 successful publication or green compilation.
+
+## D0 Linux checkpoint review
+
+Accepted incremental evidence: a2d80badea77988c2728d97d0a3fa9bf4b45491f
+(passive focus normalization) and f3b336816e01bb46d0a4a30ca4c73a2ac8398da4
+(independent synthetic AT-SPI-shaped D-Bus range fixture). D0 independently
+ran the latter exact fixture from git archive: PASS for sampled indexed
+children (100001 logical) and bounded text (600000 scalars, 1350000 UTF-8
+bytes, 1024 scalars/request, 4096-byte bound). 179.9 ms includes process
+startup; no real-provider or latency qualification. Inotify resource
+warning persists; investigate separately, do not alter host limits blindly.
+CI 47586200865 targets a2d80bad, not f3b33681; latest fixture requires
+exact-revision regression evidence. No runtime merge or DOC-P01 closure.
+
+Native seam requirements accepted for interface design, not ABI freeze:
+registered bus/provider and object lifetime, content-free sensitivity
+classification, bounded indexed child and text range operations, original
+authority/revision evidence, retirement/cancellation and reply accounting.
+A bounded request alone does not prove bounded received/decoded allocation;
+measure transport, deserialization and native handle costs, reject providers
+that cannot honor bounds, and do not infer revision from counts or path.
+Use existing provider owner/request and document credit ledgers, not a
+second native queue. Test provider disappearance, mid-range changes,
+late/oversized replies, missing child and Unicode boundaries; exact full
+logical traversal/refetch remains required. D0 reviews the W3-WEB proposed
+common port before platform adapters converge. Continue independent passive
+native implementation; no new active W3-TEXT agent or blocking dependency.
