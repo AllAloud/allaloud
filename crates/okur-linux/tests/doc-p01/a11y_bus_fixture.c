@@ -21,10 +21,26 @@ static void method(GDBusConnection *conn, const gchar *sender, const gchar *path
         g_dbus_method_invocation_return_value(invocation, NULL);
         return;
     }
-    if (!strcmp(name, "GetAddress"))
+    if (!strcmp(name, "GetAddress")) {
+        // Only in the disposable private fixture: release our own alias
+        // before returning the real address from the still-live owner.
+        const gchar *arm = g_getenv("ALLALOUD_FIXTURE_LAUNCHER_ARM");
+        if (g_getenv("ALLALOUD_FIXTURE_LAUNCHER_LOSS") && arm && g_file_test(arm, G_FILE_TEST_IS_REGULAR)) {
+            GError *error = NULL;
+            GVariant *reply = g_dbus_connection_call_sync(conn,
+                "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                "org.freedesktop.DBus", "ReleaseName",
+                g_variant_new("(s)", "org.a11y.Bus"), G_VARIANT_TYPE("(u)"),
+                G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
+            if (!reply) g_error("fixture launcher release failed");
+            guint released;
+            g_variant_get(reply, "(u)", &released);
+            g_variant_unref(reply);
+            if (released != 1) g_error("fixture did not own launcher alias");
+        }
         g_dbus_method_invocation_return_value(invocation,
             g_variant_new("(s)", g_getenv("DBUS_SESSION_BUS_ADDRESS")));
-    else
+    } else
         g_dbus_method_invocation_return_dbus_error(invocation,
             "org.freedesktop.DBus.Error.UnknownMethod", "Test shim");
 }

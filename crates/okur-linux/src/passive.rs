@@ -309,6 +309,34 @@ mod tests {
     use okur_runtime::command_profile::CommandProfile;
 
     #[test]
+    #[ignore = "requires isolated launcher fixture which releases only its own alias"]
+    fn native_passive_launcher_changed() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(
+            std::env::var("ALLALOUD_FIXTURE_LAUNCHER_LOSS").as_deref(),
+            Ok("1")
+        );
+        assert!(
+            std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        );
+        let result = LinuxProvider::open_passive_observation(Box::new(|_| {}));
+        let Err(error) = result else {
+            return Err("changed launcher was accepted".into());
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("Original accessibility launcher disappeared"),
+            "{error}"
+        );
+        eprintln!("PASS: original launcher alias disappeared during GetAddress; no observation owner created");
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires independently supervised private real GTK long-line mutation"]
     fn native_gtk_stall_recovery() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(

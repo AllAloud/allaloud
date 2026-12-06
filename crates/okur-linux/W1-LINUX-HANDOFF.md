@@ -793,3 +793,25 @@ close/join. Two targeted cases include live writer with both actual
 shared partitions charged full; no new budget or worker. Exact
 hash/reapply passed, not compiled until D0-approved successor.
 No repeated equivalent native cases or production adoption.
+
+Passive same-connection sampled receive ordering: existing worker
+publishes zbus receive position only AFTER raw lifecycle handling;
+acquisition owner waits through each scalar reply position with
+existing one-second deadline, rejects uncertain/delayed processing
+or changed epoch, no extra connection, queue or scheduler. Existing
+unpatched transport cannot establish complete delivery continuity,
+atomic effect authority or general foreground registration. Fixed
+two-word state decode avoids dynamic Vec after exact shape checks.
+Reconfirm original launcher alias after GetAddress; no fallback
+when original alias disappears during acquisition. Private launcher
+fixture armed after registry ready: release own alias before actual
+address reply; test requires exact failure, external supervisor
+verifies alias absent and original unique owner/registry alive.
+First fixture setup attempt failed because registry queried launcher
+before test; arm ordering corrected, rerun passed. Targeted existing
+local build 38.57s, 20 enabled unit tests passed; actual new launcher
+and two affected scalar cases passed (same-owner0.01s, negative0.07s).
+OpenSpec29/29/fmt/diff/C/shell pass. Local inotify warning persists;
+no unauthorized host change. D0 exact d9f4da66 retirement pin remains
+unapproved for Linux at inspection; source-verified patch preserved.
+No positive authority, production dependency adoption or main merge.

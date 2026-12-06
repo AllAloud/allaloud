@@ -2,12 +2,58 @@
 //! No positive identity/permission grant, snapshot, or native action.
 use super::*;
 use std::sync::atomic::AtomicU64;
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 const DAEMON: &str = "org.freedesktop.DBus";
 const DAEMON_PATH: &str = "/org/freedesktop/DBus";
 const ID_LIMIT: usize = 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(1);
+
+// Only positions from this original connection are comparable. The
+// existing worker publishes its position AFTER processing the message.
+// No additional queue, scheduler, provider identity or positive grant.
+#[derive(Default)]
+struct ProcessedPosition {
+    last: Mutex<zbus::message::Sequence>,
+    changed: Condvar,
+}
+impl ProcessedPosition {
+    fn advance(&self, position: zbus::message::Sequence) -> bool {
+        let Ok(mut last) = self.last.lock() else {
+            return false;
+        };
+        if position <= *last {
+            return false;
+        }
+        *last = position;
+        drop(last);
+        self.changed.notify_all();
+        true
+    }
+
+    fn wait_through(
+        &self,
+        position: zbus::message::Sequence,
+        stop: &AtomicBool,
+        epoch: &AtomicU64,
+        original: u64,
+    ) -> bool {
+        let Ok(last) = self.last.lock() else {
+            return false;
+        };
+        let Ok((last, _)) = self.changed.wait_timeout_while(last, CALL_TIMEOUT, |last| {
+            *last < position
+                && !stop.load(Ordering::Acquire)
+                && epoch.load(Ordering::Acquire) == original
+        }) else {
+            return false;
+        };
+        *last >= position
+            && !stop.load(Ordering::Acquire)
+            && epoch.load(Ordering::Acquire) == original
+    }
+}
 
 /// Borrowed, content-free notification. The daemon ID scopes unique names.
 /// A signal is an invalidation hint, never proof of a live object.
@@ -151,6 +197,24 @@ fn connect() -> Result<Connection> {
     if address.len() > ID_LIMIT || !address.starts_with("unix:") {
         return Err(failure("Accessibility address exceeds allowance"));
     }
+    let confirmed = session
+        .call_method(
+            Some(DAEMON),
+            DAEMON_PATH,
+            Some(DAEMON),
+            "GetNameOwner",
+            &("org.a11y.Bus",),
+        )
+        .map_err(|_| failure("Original accessibility launcher disappeared"))?;
+    let confirmation = confirmed.body();
+    if !daemon_reply(&confirmed)
+        || confirmation.signature() != <&str as zbus::zvariant::Type>::SIGNATURE
+        || confirmation.len() > ID_LIMIT + 5
+        || !confirmation.data().fds().is_empty()
+        || confirmation.deserialize::<&str>().ok() != Some(owner)
+    {
+        return Err(failure("Accessibility launcher incarnation changed"));
+    }
     Builder::address(address)
         .and_then(|b| b.max_queued(32).method_timeout(CALL_TIMEOUT).build())
         .map_err(|_| failure("Passive accessibility connection unavailable"))
@@ -165,6 +229,7 @@ pub struct PassiveObservationOwner {
     bus_id: String,
     epoch: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
+    processed: Arc<ProcessedPosition>,
 }
 
 /// Native scalar evidence tied to this original owner's sampled epoch.
@@ -195,6 +260,16 @@ impl PassiveObservationOwner {
             Ok(())
         } else {
             Err(failure("Native observation retired"))
+        }
+    }
+    fn require_processed(&self, epoch: u64, reply: &zbus::Message) -> Result<()> {
+        if self
+            .processed
+            .wait_through(reply.recv_position(), &self.stop, &self.epoch, epoch)
+        {
+            Ok(())
+        } else {
+            Err(failure("Native observation delivery not confirmed"))
         }
     }
     fn scalar(
@@ -230,6 +305,7 @@ impl PassiveObservationOwner {
         let value = body
             .deserialize::<u32>()
             .map_err(|_| failure("Invalid native scalar"))?;
+        self.require_processed(epoch, &reply)?;
         self.require_current(epoch)?;
         Ok(value)
     }
@@ -261,14 +337,27 @@ impl PassiveObservationOwner {
         {
             return Err(failure("Invalid native state shape"));
         }
-        let words: Vec<u32> = body
-            .deserialize()
-            .map_err(|_| failure("Invalid native state"))?;
-        let [low, high] = words.as_slice() else {
-            return Err(failure("Invalid native state extent"));
+        // Fixed shape, checked serialized array extent, no dynamic
+        // state-vector allocation after the native frame is received.
+        let bytes = body.data().bytes();
+        let word = |at: usize| -> Result<u32> {
+            let word: [u8; 4] = bytes
+                .get(at..at + 4)
+                .and_then(|b| b.try_into().ok())
+                .ok_or_else(|| failure("Invalid native state word"))?;
+            Ok(match reply.primary_header().endian_sig() {
+                zbus::message::EndianSig::Little => u32::from_le_bytes(word),
+                zbus::message::EndianSig::Big => u32::from_be_bytes(word),
+            })
         };
+        if word(0)? != 8 {
+            return Err(failure("Invalid native state extent"));
+        }
+        let low = word(4)?;
+        let high = word(8)?;
+        self.require_processed(epoch, &reply)?;
         self.require_current(epoch)?;
-        Ok(u64::from(*low) | (u64::from(*high) << 32))
+        Ok(u64::from(low) | (u64::from(high) << 32))
     }
     /// Only one synchronous scalar observation at a time; never call on
     /// the raw event callback or physical input thread. No content reads.
@@ -421,6 +510,8 @@ pub(super) fn open_lifetime(notify: LifetimeObserver) -> Result<PassiveObservati
     let worker_stop = stop.clone();
     let epoch = Arc::new(AtomicU64::new(0));
     let worker_epoch = epoch.clone();
+    let processed = Arc::new(ProcessedPosition::default());
+    let worker_processed = processed.clone();
     let owner_id = id.clone();
     let iter = MessageIterator::from(conn.clone());
     // Start draining before match registration. No foreign snapshots or
@@ -451,12 +542,13 @@ pub(super) fn open_lifetime(notify: LifetimeObserver) -> Result<PassiveObservati
                             if terminal { worker_stop.store(true, Ordering::Release); }
                             notify(event);
                         });
-                        if terminal { break; }
+                        if terminal || !worker_processed.advance(msg.recv_position()) { break; }
                     }
                     Err(_) => break,
                 }
             }
             worker_stop.store(true, Ordering::Release);
+            worker_processed.changed.notify_all();
             notify(RawLifetime::TransportLost { bus_id: &id });
             drop(tx);
         })
@@ -550,5 +642,6 @@ pub(super) fn open_lifetime(notify: LifetimeObserver) -> Result<PassiveObservati
         bus_id: owner_id,
         epoch,
         stop: owner_stop,
+        processed,
     })
 }
