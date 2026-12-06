@@ -50,6 +50,7 @@ pub struct ReaderSession {
     process_generation: u64,
     observer: Option<AXElement>,
     observer_source: Option<AXElement>,
+    application_notifications: u8,
     observed_focus: Option<AXElement>,
     focus_notifications: u8,
     focus_retry_after: Option<Instant>,
@@ -88,14 +89,56 @@ fn same(a: Option<&AXElement>, b: Option<&AXElement>) -> bool {
     }
 }
 
-// Do not read, allocate, block, or send potentially sensitive contents in a callback.
-// Returning from the CFRunLoop source wakes the owner, which re-queries the current focus.
+// A callback has no native-data access, allocation, queue or raw Rust
+// context pointer. The CFRunLoop source is registered on the actual owner
+// thread. A thread-local serial conservatively invalidates all original
+// fences on that thread (even if another session caused the notification).
+// No inference from the absence of notifications: providers can omit or
+// delay them, and an observer registration is not a revision witness.
+thread_local! {
+    static AX_NOTICE_SERIAL: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(Some(0)) };
+}
+
+fn advance_notice_serial(serial: &std::cell::Cell<Option<u64>>) {
+    serial.set(serial.get().and_then(|value| value.checked_add(1)));
+}
+
+fn notice_serial() -> Option<u64> {
+    AX_NOTICE_SERIAL
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+}
+
 unsafe extern "C" fn wake(
     _observer: CFTypeRef,
     _element: AXUIElementRef,
     _notification: CFTypeRef,
     _context: *mut c_void,
 ) {
+    let _ = AX_NOTICE_SERIAL.try_with(advance_notice_serial);
+}
+
+/// Negative-only evidence, bound by borrowing to the original AX owner.
+/// Delivered notifications revoke it permanently. Quiet/unsupported
+/// notifications cannot prove object identity, content revision, permission,
+/// composition or any effect. Never mint a replacement from a pending request.
+pub struct ReaderNoticeFence<'a> {
+    reader: &'a ReaderSession,
+    anchor: ReaderAnchor,
+    serial: u64,
+}
+
+impl ReaderNoticeFence<'_> {
+    pub fn is_unrevoked_for(&self, reader: &ReaderSession, anchor: ReaderAnchor) -> bool {
+        std::ptr::eq(self.reader, reader)
+            && self.anchor == anchor
+            && reader.observer_source.is_some()
+            && reader.observed_pid == reader.previous_pid
+            && reader.application_notifications | reader.focus_notifications != 0
+            && notice_serial() == Some(self.serial)
+    }
 }
 
 impl ReaderSession {
@@ -129,6 +172,7 @@ impl ReaderSession {
             process_generation: 0,
             observer: None,
             observer_source: None,
+            application_notifications: 0,
             observed_focus: None,
             focus_notifications: 0,
             focus_retry_after: None,
@@ -162,15 +206,18 @@ impl ReaderSession {
         let observer = AXElement::from_owned(ptr);
         // Support is application-specific. Do not discard supported notifications merely
         // because another notification is unsupported.
-        for name in [
+        for (index, name) in [
             "AXFocusedUIElementChanged",
             "AXFocusedWindowChanged",
             "AXValueChanged",
             "AXSelectedChildrenChanged",
             "AXSelectedTextChanged",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let notification = CFString::new(name);
-            let _ = unsafe {
+            let status = unsafe {
                 safe_ax_observer_add_notification(
                     observer.as_ptr(),
                     app.as_ptr(),
@@ -178,6 +225,9 @@ impl ReaderSession {
                     std::ptr::null_mut(),
                 )
             };
+            if status == AX_ERROR_SUCCESS {
+                self.application_notifications |= 1u8 << index;
+            }
         }
         // Even if app notifications are unsupported, an individual element
         // may support them. Keep the single owner source.
@@ -348,6 +398,34 @@ impl ReaderSession {
             window_generation,
             focus_generation,
         })
+    }
+
+    /// Capture a negative notification fence at ORIGINAL observation time,
+    /// not when a queued request is serviced. Only useful alongside
+    /// independently established positive authority and privacy policy.
+    pub fn capture_notice_fence(
+        &self,
+        anchor: ReaderAnchor,
+        allowed: impl Fn() -> bool,
+    ) -> Option<ReaderNoticeFence<'_>> {
+        if !allowed() {
+            return None;
+        }
+        let serial = notice_serial()?;
+        let fence = ReaderNoticeFence {
+            reader: self,
+            anchor,
+            serial,
+        };
+        if !fence.is_unrevoked_for(self, anchor)
+            || self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                != Some(anchor)
+            || !allowed()
+            || !fence.is_unrevoked_for(self, anchor)
+        {
+            return None;
+        }
+        Some(fence)
     }
 
     /// Lab-only structural diagnostics for a caller-authorized synthetic fixture.
@@ -861,6 +939,7 @@ impl ReaderSession {
             unsafe { safe_cf_run_loop_remove_source(source.as_ptr()) };
         }
         self.observer = None;
+        self.application_notifications = 0;
     }
 
     // Re-resolve an explicitly scoped synthetic fixture target. No generic
@@ -1935,6 +2014,36 @@ fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notice_serial_is_monotonic_and_permanently_poisoned_on_overflow() {
+        let serial = std::cell::Cell::new(Some(u64::MAX - 1));
+        advance_notice_serial(&serial);
+        assert_eq!(serial.get(), Some(u64::MAX));
+        advance_notice_serial(&serial);
+        assert_eq!(serial.get(), None);
+        advance_notice_serial(&serial);
+        assert_eq!(serial.get(), None);
+    }
+
+    #[test]
+    fn native_notification_callback_changes_only_content_free_serial() {
+        let before = notice_serial();
+        // The callback intentionally never dereferences any argument.
+        unsafe {
+            wake(
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(
+            notice_serial(),
+            before.and_then(|value| value.checked_add(1))
+        );
+    }
+
     #[test]
     fn malformed_cf_values_are_not_reader_objects_or_ranges() {
         let number = CFNumber::from(42i64);

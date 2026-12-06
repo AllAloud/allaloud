@@ -78,6 +78,9 @@ pub struct FixtureScalarService<'a> {
     /// Required for object-scoped command queries; never inferred from
     /// matching role/name, focus, or request metadata.
     pub revision_current: Option<&'a dyn Fn() -> bool>,
+    /// Original negative-only observer fence; captured before command
+    /// admission, never synthesized from a pending request.
+    pub notice_fence: Option<&'a xa11y_macos::ReaderNoticeFence<'a>>,
 }
 
 fn original_typed_request_matches(
@@ -130,10 +133,14 @@ impl FixtureScalarService<'_> {
                 self.context.resolved.object,
                 self.context.resolved.revision,
                 self.revision_current,
+                self.notice_fence,
             ) {
-                (None, None, None) => true,
-                (Some(object), Some(revision), Some(witness)) => {
-                    revision.object == object && witness()
+                (None, None, None, None) => true,
+                (Some(object), Some(revision), Some(witness), Some(fence)) => {
+                    revision.object == object
+                        && fence.is_unrevoked_for(self.session, self.anchor)
+                        && witness()
+                        && fence.is_unrevoked_for(self.session, self.anchor)
                 }
                 _ => false,
             }
@@ -570,6 +577,7 @@ fn fixture_loop(
                 source,
                 ticket,
                 revision_current: None,
+                notice_fence: None,
             }
             .run(&mut next_request, role)?;
             scalar_scopes += 1;
