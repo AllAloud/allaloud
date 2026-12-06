@@ -151,7 +151,7 @@ jobs:
           test "$(uname -m)" = arm64
           cargo clippy --locked -p okur-macos -p xa11y-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
           cargo test --locked -p okur-macos -p xa11y-macos --lib
-      - name: Original passive structural receipt through real native provider
+      - name: Original structural demand and refetch through real native provider
         if: runner.os == 'macOS'
         timeout-minutes: 10
         shell: bash
@@ -163,10 +163,10 @@ jobs:
           cp target/debug/macos-lab dist/receipt-fixture/macos-lab
           codesign --force --sign - dist/receipt-fixture/macos-lab
           set +e
-          bash tests/macos/run-typed-focus-scenario.sh dist/receipt-fixture --receipt-only >diagnostics/receipt-structural.log 2>&1
+          bash tests/macos/run-typed-focus-scenario.sh dist/receipt-fixture --structure-demand >diagnostics/structure-demand.log 2>&1
           status=$?
           set -e
-          cat diagnostics/receipt-structural.log
+          cat diagnostics/structure-demand.log
           case "$status" in
             0) ;;
             77) echo 'BLOCKED: native Accessibility permission unavailable; not a pass';;
@@ -175,8 +175,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'macOS'
         with:
-          name: receipt-structural-fixture
-          path: diagnostics/receipt-structural.log
+          name: native-structure-demand-fixture
+          path: diagnostics/structure-demand.log
           if-no-files-found: warn
 
   advisory:

@@ -2043,6 +2043,145 @@ impl ReaderSession {
         Ok((total, requested))
     }
 
+    /// Isolated native demand seam for the independently witnessed synthetic
+    /// structure fixture. The requested original ordinal is used directly;
+    /// never walk preceding siblings or build an index. Caller owns the
+    /// destination and must independently reserve native backing/scratch
+    /// before the call. The receipt and revision predicate are separate:
+    /// neither child count nor notification silence grants a revision.
+    /// No shared directory/continuation implementation or production grant.
+    pub fn fixture_structure_window_into(
+        &self,
+        receipt: &ReaderObservationReceipt,
+        group_index: usize,
+        offset: usize,
+        destination: &mut [usize],
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<(usize, usize), ReaderTextError> {
+        use ReaderTextError::*;
+        let extent = [10000usize, 25000, 100001]
+            .get(group_index)
+            .copied()
+            .ok_or(Unsupported)?;
+        if destination.is_empty() || destination.len() > 64 || offset > extent {
+            return Err(Oversize);
+        }
+        let result = self.acquire_fixture_structure_window(
+            receipt,
+            group_index,
+            extent,
+            offset,
+            destination,
+            &allowed,
+        );
+        if result.is_err() {
+            // Original observed acquisition failure is terminal for this
+            // receipt. No partial output, retry or successor revocation.
+            self.observations.revoke_if_original(&receipt.stamp);
+        }
+        result
+    }
+
+    fn acquire_fixture_structure_window(
+        &self,
+        receipt: &ReaderObservationReceipt,
+        group_index: usize,
+        extent: usize,
+        offset: usize,
+        destination: &mut [usize],
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<(usize, usize), ReaderTextError> {
+        use ReaderTextError::*;
+        let guard = || allowed() && self.observation_unrevoked(receipt);
+        if !guard() || !self.revalidate_observation(receipt, &guard) {
+            return Err(Stale);
+        }
+        let pid = receipt.structure().application_pid;
+        if !crate::reader_application_matches(pid, &["org.allaloud.validation"]) {
+            return Err(Stale);
+        }
+        let window = self.previous_window.as_ref().ok_or(Stale)?;
+        let (window_count, roots) = fixture_children_slice(window, pid, 0, 16, &guard)?;
+        // Never silently truncate the bounded root resolution.
+        if window_count > 16 {
+            return Err(Oversize);
+        }
+        let mut root = None;
+        for candidate in roots {
+            if !guard() {
+                return Err(Protected);
+            }
+            match fixture_identifier(&candidate) {
+                Ok(identifier) if identifier == "allaloud.doc.structure" => {
+                    if root.is_some() {
+                        return Err(Malformed);
+                    }
+                    root = Some(candidate);
+                }
+                Ok(_) | Err(Missing | Unsupported) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let root = root.ok_or(Unsupported)?;
+        let parent = checked_attribute(&root, "AXParent")?;
+        if !same(Some(window), Some(&parent)) {
+            return Err(Stale);
+        }
+        drop(parent);
+        let (group_count, groups) = fixture_children_slice(&root, pid, group_index, 1, &guard)?;
+        if group_count != 4 || groups.len() != 1 {
+            return Err(Malformed);
+        }
+        let group = groups.into_iter().next().ok_or(Malformed)?;
+        if fixture_identifier(&group)? != format!("wide-{extent}") {
+            return Err(Stale);
+        }
+        let parent = checked_attribute(&group, "AXParent")?;
+        if !same(Some(&root), Some(&parent)) {
+            return Err(Stale);
+        }
+        drop(parent);
+        let (total, children) =
+            fixture_children_slice(&group, pid, offset, destination.len(), &guard)?;
+        let count = destination.len().min(extent - offset);
+        if total != extent || children.len() != count {
+            return Err(Stale);
+        }
+        // Validate the complete requested slice before touching caller
+        // output. Only exact provider-observed fixture identity/order is
+        // projected; native handles are dropped before final admission.
+        let mut verified = [0usize; 64];
+        for (index, child) in children.iter().enumerate() {
+            if !guard() {
+                return Err(Protected);
+            }
+            let ordinal = offset.checked_add(index).ok_or(Oversize)?;
+            if fixture_identifier(child)? != format!("leaf-{extent}-{ordinal}") {
+                return Err(Stale);
+            }
+            let role = checked_attribute(child, "AXRole")?;
+            if !fixture_matches_literal(&role, "AXStaticText")? {
+                return Err(Malformed);
+            }
+            let parent = checked_attribute(child, "AXParent")?;
+            if !same(Some(&group), Some(&parent)) {
+                return Err(Stale);
+            }
+            *verified.get_mut(index).ok_or(Oversize)? = ordinal;
+        }
+        drop(children);
+        drop(group);
+        drop(root);
+        if !guard() || !self.revalidate_observation(receipt, &guard) {
+            return Err(Stale);
+        }
+        destination
+            .get_mut(..count)
+            .ok_or(Oversize)?
+            .copy_from_slice(verified.get(..count).ok_or(Oversize)?);
+        Ok((total, count))
+    }
+
     /// Fixture-only bounded structural sampling. Resolves the original
     /// window/focus and exact synthetic root, then visits indexed child
     /// ranges and a single depth path. Full mode validates every wide child.

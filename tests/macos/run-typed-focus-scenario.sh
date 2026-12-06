@@ -5,7 +5,13 @@ base="$(cd -- "${1:-dist/allaloud-macos-arm64}" && pwd -P)"
 app="$base/AllAloudValidation.app"
 reader="$base/AllAloudPilot.app/Contents/MacOS/allaloud"
 receipt_only=0
-if [[ "$#" == 2 && "$2" == --receipt-only ]]; then
+structure_demand=0
+if [[ "$#" == 2 && "$2" == --structure-demand ]]; then
+  receipt_only=1
+  structure_demand=1
+  probe="$base/macos-lab"
+  test -x "$probe"
+elif [[ "$#" == 2 && "$2" == --receipt-only ]]; then
   receipt_only=1
   probe="$base/macos-lab"
   test -x "$probe"
@@ -49,7 +55,11 @@ trap 'status=$?; trap - EXIT; cleanup "$status"; exit $?' EXIT
 if [[ "$receipt_only" == 1 ]]; then
   "$probe" --preflight
   launched=1
-  open -n "$app" --args --recovery-fixture --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit-fixture" --typed-focus-switch-file "$scratch/switch" --typed-focus-switch-trigger "$scratch/trigger"
+  if [[ "$structure_demand" == 1 ]]; then
+    open -n "$app" --args --document-structure-fixture --document-structure-demand --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit-fixture"
+  else
+    open -n "$app" --args --recovery-fixture --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit-fixture" --typed-focus-switch-file "$scratch/switch" --typed-focus-switch-trigger "$scratch/trigger"
+  fi
 else
   if ! "$reader" doctor > "$scratch/doctor" 2>&1; then
     cat "$scratch/doctor" >&2
@@ -70,6 +80,15 @@ done
 test -s "$scratch/ready"
 pid="$(cat "$scratch/ready")"
 [[ "$pid" =~ ^[0-9]+$ ]]
+if [[ "$structure_demand" == 1 ]]; then
+  status=0
+  "$probe" --fixture-structure-demand "$pid" "$scratch" > "$scratch/reader" 2>&1 || status=$?
+  cat "$scratch/reader"
+  if [[ "$status" != 0 ]]; then exit "$status"; fi
+  grep -F '{"event":"native_structure_demand","status":"PASS",' "$scratch/reader"
+  test "$(cat "$scratch/structure-revised")" = "$pid"
+  exit 0
+fi
 if [[ "$receipt_only" == 1 ]]; then
   "$probe" --fixture-structural-receipt "$pid" "$scratch" > "$scratch/reader" 2>&1 || { cat "$scratch/reader" >&2; exit 1; }
   cat "$scratch/reader"
