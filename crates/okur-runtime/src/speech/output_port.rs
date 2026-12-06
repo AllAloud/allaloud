@@ -6,8 +6,8 @@ use crate::command_admission::{
 use crate::events::{AdmittedObservation, LiveLease};
 use atomic_waker::AtomicWaker;
 use okur_core::semantic_contract::{
-    Capability, ErrorCode, Fact, LiveMetadata, ProviderFact, ProviderKind, ScopeState, Sensitivity,
-    SessionId, SourceRef, SourceSequence,
+    Capability, ErrorCode, Fact, LiveMetadata, ObjectRef, ProviderFact, ProviderKind, RevisionRef,
+    ScopeState, Sensitivity, SessionId, SourceRef, SourceSequence,
 };
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,6 +57,7 @@ pub struct OutputTag {
     session: SessionId,
     id: u64,
     epoch: u64,
+    document_epoch: u64,
     route: Route,
 }
 
@@ -72,6 +73,9 @@ impl OutputTag {
     }
     pub fn route(self) -> Route {
         self.route
+    }
+    pub fn document_epoch(self) -> u64 {
+        self.document_epoch
     }
 }
 
@@ -133,6 +137,10 @@ pub struct OriginIdentity {
 #[derive(Clone)]
 enum Authority {
     Command(CommandOutputOrigin),
+    Reading {
+        original: CommandOutputOrigin,
+        session: u64,
+    },
     Observation {
         lease: LiveLease,
         document_epoch: u64,
@@ -156,6 +164,44 @@ pub struct OutputOrigin {
 impl OutputOrigin {
     pub fn identity(&self) -> OriginIdentity {
         self.identity
+    }
+}
+
+/// A single-use Say All start produces one independently revocable
+/// session, retaining original provenance. No constructor or refresh
+/// API; the existing producer keeps this token and validates logical
+/// units against the pinned document and anchor.
+pub struct ReadingSession {
+    origin: OutputOrigin,
+    root: RevisionRef,
+    anchor: ObjectRef,
+    id: u64,
+}
+
+impl ReadingSession {
+    pub fn root(&self) -> RevisionRef {
+        self.root
+    }
+    pub fn anchor(&self) -> ObjectRef {
+        self.anchor
+    }
+    pub fn cancel(&self) {
+        if let Some(owner) = self.origin.owner.upgrade() {
+            if owner
+                .active_reading
+                .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                owner.selective_cancel.wake();
+                owner.work.wake();
+            }
+        }
+    }
+}
+
+impl Drop for ReadingSession {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -557,7 +603,7 @@ struct Ledger {
     next_id: u64,
     next_probe: u64,
     last_reported_probe: u64,
-    reading_generation: u64,
+    last_started_reading_command: u64,
     critical_burst: usize,
     entries: Vec<Entry>,
     charged: usize,
@@ -596,6 +642,8 @@ struct Inner {
     native_owner: AtomicU64,
     // Selective reading interruption, never a replacement output epoch.
     preempted_native: AtomicU64,
+    active_reading: AtomicU64,
+    native_reading: AtomicU64,
     selective_cancel: AtomicWaker,
     work: AtomicWaker,
 }
@@ -629,7 +677,12 @@ impl OutputControl {
             && tag.session == self.0.session
             && self.0.native_owner.load(Ordering::Acquire) == tag.id
             && (self.epoch() != tag.epoch
-                || self.0.preempted_native.load(Ordering::Acquire) == tag.id)
+                || !self.0.admission.output_document_current(tag.document_epoch)
+                || self.0.preempted_native.load(Ordering::Acquire) == tag.id
+                || {
+                    let reading = self.0.native_reading.load(Ordering::Acquire);
+                    reading != 0 && self.0.active_reading.load(Ordering::Acquire) != reading
+                })
     }
 
     pub fn interrupt(&self) -> Result<u64, ErrorCode> {
@@ -731,7 +784,7 @@ impl OutputPort {
                 next_id: 1,
                 next_probe: 1,
                 last_reported_probe: 0,
-                reading_generation: 1,
+                last_started_reading_command: 0,
                 critical_burst: 0,
                 entries: Vec::with_capacity(MAX_OUTPUTS),
                 charged: 0,
@@ -742,6 +795,8 @@ impl OutputPort {
             prepared_owner: AtomicU64::new(0),
             native_owner: AtomicU64::new(0),
             preempted_native: AtomicU64::new(0),
+            active_reading: AtomicU64::new(0),
+            native_reading: AtomicU64::new(0),
             selective_cancel: AtomicWaker::new(),
             work: AtomicWaker::new(),
         }));
@@ -919,7 +974,7 @@ impl OutputPort {
             },
             authority: Authority::Command(command.clone()),
             epoch: health.epoch,
-            reading_generation: ledger.reading_generation,
+            reading_generation: command.reading_generation(),
             route: ledger.route,
             expires_at: health.expires_at.min(command.expires_at()),
         })
@@ -947,10 +1002,78 @@ impl OutputPort {
             source,
             sequence,
             epoch: health.epoch,
-            reading_generation: ledger.reading_generation,
+            reading_generation: self.0.admission.reading_generation(),
             route: ledger.route,
             expires_at: health.expires_at,
         })
+    }
+
+    /// Start once from a current, actually committed Say All command.
+    /// The fixture seam conservatively accepts a root revision explicitly
+    /// resolved by C1 and that exact object as the start anchor. W3 must
+    /// validate richer committed anchor coverage before integration.
+    /// No command route or input activation is added here.
+    pub fn start_reading(
+        &self,
+        command: &CommandOutputOrigin,
+        root: RevisionRef,
+        anchor: ObjectRef,
+    ) -> Result<ReadingSession, ErrorCode> {
+        if !command.is_say_all() {
+            return Err(ErrorCode::Unsupported);
+        }
+        let mut origin = self.command_origin(command)?;
+        let mut ledger = self.ledger()?;
+        let scope = command.scope_state();
+        if scope.scope.root.is_none()
+            || scope.scope.document.is_none()
+            || scope.revision != Some(root)
+            || scope.object != Some(root.object)
+            || anchor != root.object
+            || !anchor.belongs_to(scope.scope)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let id = command.command_id().get();
+        if id <= ledger.last_started_reading_command {
+            return Err(ErrorCode::Stale);
+        }
+        if self.0.active_reading.load(Ordering::Acquire) != 0 {
+            return Err(ErrorCode::Busy);
+        }
+        if origin.reading_generation != self.0.admission.reading_generation()
+            || !self.authority(&ledger, &origin)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        ledger.last_started_reading_command = id;
+        origin.authority = Authority::Reading {
+            original: command.clone(),
+            session: id,
+        };
+        self.0.active_reading.store(id, Ordering::Release);
+        Ok(ReadingSession {
+            origin,
+            root,
+            anchor,
+            id,
+        })
+    }
+
+    /// The existing semantic producer supplies validated logical units,
+    /// never raw transport fragments. Retain the same session for every
+    /// unit; a short command lease is not renewed.
+    pub fn submit_reading(
+        &self,
+        session: &ReadingSession,
+        text: &str,
+        marks: &[SpeechMark],
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_marked(&session.origin, Priority::Reading, text, marks)
+    }
+
+    pub fn reading_session_current(&self, session: &ReadingSession) -> Result<bool, ErrorCode> {
+        self.reading_is_current(&session.origin)
     }
 
     /// Last authority read at the bounded logical commitment/dispatch
@@ -960,12 +1083,21 @@ impl OutputPort {
             || origin.identity.scope.scope.session != self.0.session
             || origin.identity.sensitivity != Sensitivity::Ordinary
             || origin.route != ledger.route
-            || Instant::now() >= origin.expires_at
             || self.health(ledger).is_err()
         {
             return false;
         }
+        if let Authority::Reading { original, session } = &origin.authority {
+            return self.0.active_reading.load(Ordering::Acquire) == *session
+                && origin.reading_generation == self.0.admission.reading_generation()
+                && self.0.admission.reading_session_authority(original)
+                && self.0.active_reading.load(Ordering::Acquire) == *session;
+        }
+        if Instant::now() >= origin.expires_at {
+            return false;
+        }
         let current = match &origin.authority {
+            Authority::Reading { .. } => false,
             Authority::Command(command) => self
                 .0
                 .admission
@@ -999,7 +1131,9 @@ impl OutputPort {
         origin: &OutputOrigin,
         priority: Priority,
     ) -> bool {
-        (priority != Priority::Reading || origin.reading_generation == ledger.reading_generation)
+        (priority != Priority::Reading
+            || (origin.reading_generation == self.0.admission.reading_generation()
+                && !matches!(&origin.authority, Authority::Command(command) if command.is_say_all())))
             && self.authority(ledger, origin)
     }
 
@@ -1179,6 +1313,20 @@ impl OutputPort {
             .ok_or(ErrorCode::InvalidBudget)?;
         let mut ledger = self.ledger()?;
         self.reap_pending(&mut ledger);
+        if let Authority::Reading { session, .. } = &origin.authority {
+            if ledger
+                .entries
+                .iter()
+                .filter(|entry| {
+                    matches!(&entry.origin.authority,
+                Authority::Reading { session: old, .. } if old == session)
+                })
+                .count()
+                >= 4
+            {
+                return Err(ErrorCode::Busy);
+            }
+        }
         // Keep the unused part of each other essential class's reserve.
         // Count retained native resources as well as pending output.
         let (mut slots, mut bytes) = (MAX_OUTPUTS, MAX_OUTPUT_BYTES);
@@ -1215,8 +1363,9 @@ impl OutputPort {
         // Exhaustion is a typed failure, never wrapping or partial interruption.
         let next_reading = if policy.interrupt_reading {
             Some(
-                ledger
-                    .reading_generation
+                self.0
+                    .admission
+                    .reading_generation()
                     .checked_add(1)
                     .ok_or(ErrorCode::Fault)?,
             )
@@ -1228,6 +1377,13 @@ impl OutputPort {
             session: self.0.session,
             id,
             epoch: origin.epoch,
+            document_epoch: match &origin.authority {
+                Authority::Command(command)
+                | Authority::Reading {
+                    original: command, ..
+                } => command.document_epoch(),
+                Authority::Observation { document_epoch, .. } => *document_epoch,
+            },
             route: origin.route,
         };
         let entry = Entry {
@@ -1252,13 +1408,14 @@ impl OutputPort {
         ledger.counts.committed = ledger.counts.committed.saturating_add(1);
         ledger.entries.push(entry);
         let wake_cancel = if let Some(generation) = next_reading {
-            ledger.reading_generation = generation;
+            self.0.admission.commit_reading_cut(generation);
+            self.0.active_reading.store(0, Ordering::Release);
             self.preempt_reading(&mut ledger)
         } else {
             false
         };
         drop(ledger);
-        if wake_cancel {
+        if wake_cancel || next_reading.is_some() {
             self.0.selective_cancel.wake();
         }
         self.0.work.wake();
@@ -1330,6 +1487,11 @@ impl OutputPort {
         entry.stage = Stage::Attempted;
         self.0.prepared_owner.store(0, Ordering::Release);
         self.0.preempted_native.store(0, Ordering::Release);
+        let reading = match &entry.origin.authority {
+            Authority::Reading { session, .. } => *session,
+            _ => 0,
+        };
+        self.0.native_reading.store(reading, Ordering::Release);
         self.0.native_owner.store(entry.tag.id, Ordering::Release);
         let dispatch = NativeDispatch {
             tag: entry.tag,
@@ -1406,12 +1568,14 @@ impl OutputPort {
                     Ordering::Acquire,
                 );
             }
-            let _ = self.0.native_owner.compare_exchange(
-                tag.id,
-                0,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+            if self
+                .0
+                .native_owner
+                .compare_exchange(tag.id, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                self.0.native_reading.store(0, Ordering::Release);
+            }
             ledger.history.update(tag, event, current);
             ledger.retire(index, event);
             if matches!(event, NativeEvent::Failed | NativeEvent::Unknown) {
@@ -2544,6 +2708,14 @@ mod tests {
     #[tokio::test]
     async fn direct_document_epoch_retirement_fences_prepared_payload_and_marks(
     ) -> Result<(), String> {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         for dispatched in [false, true] {
             let mut f = Fixture::new()?;
             let origin = f
@@ -2568,7 +2740,24 @@ mod tests {
             } else {
                 None
             };
-            f.sink.document_epoch().advance();
+            let control = f.port.control();
+            let counter = Arc::new(Counter(AtomicUsize::new(0)));
+            let waker = Waker::from(counter.clone());
+            control.register_cancel_waker(&waker);
+            let document = f.sink.document_epoch();
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            let next = document
+                .retire_if_current(tag.document_epoch())
+                .map_err(|e| e.to_string())?;
+            assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+            assert_eq!(control.cancellation_requested(tag), dispatched);
+            assert_eq!(
+                document.retire_if_current(tag.document_epoch()),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(document.current(), next);
+            assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+            drop(held);
             assert_eq!(
                 f.port.submit(&origin, Priority::Interactive, "old"),
                 Err(ErrorCode::Stale)
@@ -2584,13 +2773,6 @@ mod tests {
                     Err(ErrorCode::CancelledBeforeDispatch)
                 ));
             }
-            // D0 must wire this independent revocation into the actual
-            // authoritative document retirement transaction. A bare
-            // compatibility epoch advance does not wake native stop.
-            let control = f.port.control();
-            let ledger = f.port.ledger().map_err(|e| e.to_string())?;
-            assert!(control.interrupt().map_err(|e| e.to_string())? > tag.epoch());
-            drop(ledger);
             drop(native);
             assert_eq!(
                 f.port.callback(tag, NativeEvent::Cancelled),
@@ -3846,8 +4028,8 @@ mod tests {
             .reading_is_current(&original)
             .map_err(|e| e.to_string())?);
         {
-            let mut ledger = f.port.ledger().map_err(|e| e.to_string())?;
-            ledger.reading_generation = u64::MAX;
+            let _ledger = f.port.ledger().map_err(|e| e.to_string())?;
+            f.admission.commit_reading_cut(u64::MAX);
         }
         let mut original = original;
         original.reading_generation = u64::MAX;

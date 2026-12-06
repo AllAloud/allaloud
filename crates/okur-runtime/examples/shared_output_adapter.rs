@@ -1,11 +1,11 @@
 //! Compile-checked W2 adapter pattern, not native/acoustic qualification.
 //! Each native owner supplies real selected route health and independent
 //! cancellation. No native API may execute inside a shared ledger lock.
-use okur_core::semantic_contract::{ErrorCode, SessionId};
+use okur_core::semantic_contract::{ErrorCode, ObjectRef, RevisionRef, SessionId};
 use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
 use okur_runtime::speech::output_port::{
     CallbackDisposition, HealthEvidence, HistoryText, NativeDispatch, NativeEvent, OutputControl,
-    OutputOrigin, OutputPort, OutputTag, Priority, Route, SpeechMark,
+    OutputOrigin, OutputPort, OutputTag, Priority, ReadingSession, Route, SpeechMark,
 };
 use std::task::Waker;
 use std::time::Instant;
@@ -170,6 +170,27 @@ pub fn interrupt_reading_for_feedback(
     rendered: &str,
 ) -> Result<OutputTag, ErrorCode> {
     port.submit_interrupting_reading(origin, priority, rendered)
+}
+
+/// Isolated producer fixture: actual committed Say All, independently
+/// validated root/anchor, and the existing semantic reducer. No active
+/// command route is enabled by this example.
+pub fn start_reading(
+    port: &OutputPort,
+    command: &CommandOutputOrigin,
+    root: RevisionRef,
+    anchor: ObjectRef,
+) -> Result<ReadingSession, ErrorCode> {
+    port.start_reading(command, root, anchor)
+}
+
+pub fn reading_unit(
+    port: &OutputPort,
+    session: &ReadingSession,
+    rendered: &str,
+    marks: &[SpeechMark],
+) -> Result<OutputTag, ErrorCode> {
+    port.submit_reading(session, rendered, marks)
 }
 
 fn main() {}

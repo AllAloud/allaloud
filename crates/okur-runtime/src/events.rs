@@ -149,12 +149,39 @@ fn validates_scope(
 
 /// Shared, monotonically advancing source-side document identity. This is
 /// separate from replay event types and from the engine's build generation.
+#[derive(Debug, Default)]
+struct DocumentEpochState {
+    value: AtomicU64,
+    output_cancel: atomic_waker::AtomicWaker,
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct DocumentEpoch(Arc<AtomicU64>);
+pub struct DocumentEpoch(Arc<DocumentEpochState>);
 
 impl DocumentEpoch {
     pub fn current(&self) -> u64 {
-        self.0.load(Ordering::Acquire)
+        self.0.value.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn register_output_cancel_waker(&self, waker: &std::task::Waker) {
+        self.0.output_cancel.register(waker);
+    }
+
+    /// A current committed document retirement, not cancellation of an
+    /// unpublished transfer. The caller must first prove transfer ownership.
+    /// An old expected epoch cannot retire a newer committed revision.
+    pub fn retire_if_current(&self, expected: u64) -> Result<u64, ErrorCode> {
+        let next = expected.checked_add(1).ok_or(ErrorCode::Fault)?;
+        self.0
+            .value
+            .compare_exchange(expected, next, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ErrorCode::Stale)?;
+        self.0.output_cancel.wake();
+        if next == u64::MAX {
+            Err(ErrorCode::Fault)
+        } else {
+            Ok(next)
+        }
     }
 
     /// MAX is a retired sentinel, never a valid epoch. Legacy callers retain
@@ -162,11 +189,13 @@ impl DocumentEpoch {
     pub fn try_advance(&self) -> Option<u64> {
         let old = self
             .0
+            .value
             .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 value.checked_add(1)
             })
             .ok()?;
         let next = old + 1;
+        self.0.output_cancel.wake();
         (next != u64::MAX).then_some(next)
     }
 
@@ -2691,7 +2720,10 @@ mod tests {
 
     #[test]
     fn document_epoch_exhaustion_never_wraps() {
-        let epoch = DocumentEpoch(Arc::new(AtomicU64::new(u64::MAX - 2)));
+        let epoch = DocumentEpoch(Arc::new(DocumentEpochState {
+            value: AtomicU64::new(u64::MAX - 2),
+            ..DocumentEpochState::default()
+        }));
         assert_eq!(epoch.try_advance(), Some(u64::MAX - 1));
         assert_eq!(epoch.try_advance(), None);
         assert_eq!(epoch.advance(), u64::MAX);

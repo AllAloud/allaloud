@@ -319,6 +319,8 @@ pub struct CommandIntent {
     pub pair: PairId,
     pub accepted_at: Instant,
     pub repeat: bool,
+    // Captured only at the original semantic-down/repeat commitment.
+    reading_generation: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -438,6 +440,7 @@ struct Inner {
     state: Mutex<State>,
     activation: AtomicU64,
     output_word: AtomicU64,
+    reading_generation: AtomicU64,
     output_owner_claimed: AtomicBool,
     output_cancel_waker: atomic_waker::AtomicWaker,
     output_health_clock: Instant,
@@ -540,6 +543,7 @@ pub(crate) struct CommandOrigin {
     snapshot: EligibilitySnapshot,
     command_id: CommandId,
     command: &'static Command,
+    reading_generation: u64,
 }
 impl CommandOrigin {
     pub(crate) fn current(&self) -> bool {
@@ -643,6 +647,7 @@ impl CommandAdmission {
                     4
                 },
             ),
+            reading_generation: AtomicU64::new(1),
             output_owner_claimed: AtomicBool::new(false),
             output_cancel_waker: atomic_waker::AtomicWaker::new(),
             output_health_clock: Instant::now(),
@@ -1137,6 +1142,17 @@ impl CommandAdmission {
             && self.0.output_word.load(Ordering::Acquire) == expected_word
     }
 
+    /// The one selective-reading watermark. Only the claimed W2
+    /// output owner writes it under its exclusive publication ledger.
+    /// Keyboard commitment only performs bounded atomic reads.
+    pub(crate) fn reading_generation(&self) -> u64 {
+        self.0.reading_generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn commit_reading_cut(&self, next: u64) {
+        self.0.reading_generation.store(next, Ordering::Release);
+    }
+
     pub(crate) fn output_session_alive(&self) -> bool {
         self.0.activation.load(Ordering::Acquire) & STOPPED == 0 && !self.0.sink.is_closed()
     }
@@ -1166,6 +1182,14 @@ impl CommandAdmission {
 
     pub(crate) fn register_output_cancel_waker(&self, waker: &std::task::Waker) {
         self.0.output_cancel_waker.register(waker);
+        self.0
+            .sink
+            .document_epoch()
+            .register_output_cancel_waker(waker);
+    }
+
+    pub(crate) fn output_document_current(&self, expected: u64) -> bool {
+        self.0.sink.document_epoch().accepts(Some(expected))
     }
 
     /// Proposed W2 checkpoint: compare-and-advance the one shared output
@@ -1237,6 +1261,34 @@ impl CommandAdmission {
                 .0
                 .sink
                 .output_observation_authority(lease, document_epoch)
+            && self.output_state() == state
+    }
+
+    /// Ongoing reading is not a renewed command. Require the independently
+    /// refreshed C1 lease for the exact original generation/context and
+    /// document epoch, and the original selected output epoch. No input
+    /// activation or old command deadline is extended.
+    pub(crate) fn reading_session_authority(&self, original: &CommandOutputOrigin) -> bool {
+        let state = self.output_state();
+        let context = original.live_context();
+        state.epoch == original.output_epoch()
+            && state.availability == OutputAvailability::Usable
+            && self.output_session_alive()
+            && !self.0.sleeping.load(Ordering::Acquire)
+            && self.0.resync_word.load(Ordering::Acquire) & 1 == 0
+            && context
+                .resolved
+                .scope
+                .provider
+                .and_then(|provider| self.0.sink.live_lease(provider))
+                .is_some_and(|lease| {
+                    lease.generation == original.generation()
+                        && lease.context == context
+                        && self
+                            .0
+                            .sink
+                            .output_observation_authority(lease, original.document_epoch())
+                })
             && self.output_state() == state
     }
 
@@ -1497,6 +1549,18 @@ impl CommandOutputOrigin {
     pub fn output_epoch(&self) -> u64 {
         OutputState::from_word(self.origin.snapshot.preparation.output_word).epoch
     }
+    pub(crate) fn reading_generation(&self) -> u64 {
+        self.origin.reading_generation
+    }
+    pub(crate) fn is_say_all(&self) -> bool {
+        self.origin.command == &Command::SayAll
+    }
+    pub(crate) fn document_epoch(&self) -> u64 {
+        self.origin.snapshot.eligibility.document_epoch
+    }
+    pub(crate) fn live_context(&self) -> crate::events::LiveContext {
+        self.origin.snapshot.eligibility.lease.context
+    }
     pub fn is_current(&self) -> bool {
         self.origin.current()
     }
@@ -1570,6 +1634,7 @@ impl CommandWork {
                 snapshot: self.intent.snapshot,
                 command_id: self.id,
                 command: self.intent.command,
+                reading_generation: self.intent.reading_generation,
             },
         }
     }
@@ -1602,6 +1667,7 @@ impl CommandWork {
             snapshot: self.intent.snapshot,
             command_id: self.id,
             command: self.intent.command,
+            reading_generation: self.intent.reading_generation,
         };
         let provider = meta.scope.provider.ok_or(ErrorCode::Stale)?;
         let link = NativeLink {
@@ -1676,6 +1742,7 @@ impl CommandWork {
                 snapshot,
                 command_id: self.id,
                 command: self.intent.command,
+                reading_generation: self.intent.reading_generation,
             };
             self.mark_phase(RunningPhase::NativeSubmitting)
                 .map_err(|_| ErrorCode::Fault)?;
@@ -2265,8 +2332,10 @@ impl InputOwner {
         if let Some(probe) = self.commit_probe.as_mut() {
             probe(false);
         }
+        let reading_generation = self.admission.reading_generation();
         if !self.admission.command_route_ready(command, snapshot)
             || !self.admission.authority(snapshot, snapshot.armed_token())
+            || self.admission.reading_generation() != reading_generation
         {
             return Pass(PassReason::Stale);
         }
@@ -2291,6 +2360,7 @@ impl InputOwner {
             pair,
             accepted_at: Instant::now(),
             repeat: false,
+            reading_generation,
         };
         let id = if command == &Command::PassKeyThrough {
             // The triggering chord is still held. No subsequent initial
@@ -2341,8 +2411,10 @@ impl InputOwner {
             return None;
         }
         let reservation = state.lane.reserve().ok()?;
+        let reading_generation = self.admission.reading_generation();
         if !self.admission.command_route_ready(command, snapshot)
             || !self.admission.authority(snapshot, snapshot.armed_token())
+            || self.admission.reading_generation() != reading_generation
         {
             return None;
         }
@@ -2352,6 +2424,7 @@ impl InputOwner {
             pair: owned.pair,
             accepted_at: Instant::now(),
             repeat: true,
+            reading_generation,
         });
         drop(state);
         self.admission.0.wake.signal();
@@ -3470,6 +3543,288 @@ mod tests {
             0
         );
         assert!(f.reducer.take_terminal().is_none());
+        Ok(())
+    }
+
+    fn reading_fixture() -> Result<(Fixture, crate::speech::output_port::OutputPort), String> {
+        use crate::speech::output_port::{HealthEvidence, OutputPort, Route};
+        let (mut f, _) = native_focus_fixture()?;
+        let port = OutputPort::new(
+            f.admission.clone(),
+            f.context.resolved.scope.session,
+            Route {
+                backend_revision: 1,
+                settings_revision: 1,
+            },
+        )
+        .checked()?;
+        let ticket = port.health_ticket().checked()?;
+        port.report_health(
+            ticket,
+            HealthEvidence::SelectedUsable {
+                observed_at: Instant::now(),
+            },
+        )
+        .checked()?;
+        f.eligibility.mode = ReaderMode::BrowseDocument;
+        f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+        f.eligibility.expires_at = f
+            .eligibility
+            .lease
+            .expires_at
+            .min(port.health_deadline().checked()?);
+        rearm(&mut f)?;
+        Ok((f, port))
+    }
+
+    fn commit_reading(f: &mut Fixture) -> Result<CommandWork, String> {
+        let modifier = input(f, Key::Insert, 50, true);
+        assert!(matches!(
+            f.owner.offer(&modifier),
+            InputDecision::ConsumeLocal(_)
+        ));
+        let mut down = input(f, Key::DownArrow, 1, true);
+        down.logical.modifiers.insert = true;
+        let (_, pair) = committed(f.owner.offer(&down))?;
+        let up = input(f, Key::DownArrow, 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let up = input(f, Key::Insert, 50, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+        let work = f.reducer.take_next().checked()?;
+        assert_eq!(work.intent().command, &Command::SayAll);
+        Ok(work)
+    }
+
+    #[test]
+    fn reading_cut_original_command_commit_order_and_rederivation() -> Result<(), String> {
+        use crate::speech::output_port::Priority;
+        for after in [false, true] {
+            let (mut f, port) = reading_fixture()?;
+            let first = commit_reading(&mut f)?;
+            let original = first.output_origin();
+            let feedback = port.command_origin(&original).checked()?;
+            first.finish(TerminalOutcome::Completed).checked()?;
+            let cut = port.clone();
+            f.owner.commit_probe = Some(Box::new(move |committed| {
+                if committed == after {
+                    assert!(cut
+                        .submit_interrupting_reading(
+                            &feedback,
+                            Priority::Interactive,
+                            "synthetic cut"
+                        )
+                        .is_ok());
+                }
+            }));
+            let work = commit_reading(&mut f)?;
+            let command = work.output_origin();
+            let derived = port.command_origin(&command).checked()?;
+            let again = port.command_origin(&command).checked()?;
+            assert_eq!(
+                command.reading_generation() == f.admission.reading_generation(),
+                !after
+            );
+            assert!(!port.reading_is_current(&derived).checked()?);
+            assert!(!port.reading_is_current(&again).checked()?);
+            assert_eq!(
+                port.submit(&derived, Priority::Reading, "no session"),
+                Err(ErrorCode::Stale)
+            );
+            let root = f.context.resolved.revision.checked()?;
+            if after {
+                assert!(matches!(
+                    port.start_reading(&command, root, root.object),
+                    Err(ErrorCode::Stale)
+                ));
+            } else {
+                let session = port.start_reading(&command, root, root.object).checked()?;
+                assert!(port.reading_session_current(&session).checked()?);
+            }
+            work.finish(TerminalOutcome::Completed).checked()?;
+            assert!(!port
+                .reading_is_current(&port.command_origin(&original).checked()?)
+                .checked()?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reading_session_single_use_survives_command_deadline_and_cancels_exact_inventory(
+    ) -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent, SpeechMark};
+        let (mut f, port) = reading_fixture()?;
+        // Short original command authorization, independently fresh C1
+        // and selected-route health continue to cover the reading session.
+        f.admission.disarm();
+        f.eligibility.expires_at = Instant::now() + std::time::Duration::from_millis(50);
+        rearm(&mut f)?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let reading = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        assert_eq!(reading.root(), root);
+        assert_eq!(reading.anchor(), root.object);
+        let epoch = port.control().epoch();
+        let started = Instant::now();
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            f.sink
+                .publish_live_contexts(f.eligibility.lease.generation, &[f.context])
+                .checked()?;
+            let ticket = port.health_ticket().checked()?;
+            port.report_health(
+                ticket,
+                crate::speech::output_port::HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                },
+            )
+            .checked()?;
+            assert_eq!(port.control().epoch(), epoch);
+            assert!(port.reading_session_current(&reading).checked()?);
+        }
+        assert!(started.elapsed() > crate::speech::output_port::OUTPUT_HEALTH_LEASE);
+        assert!(!command.is_current());
+        assert!(port.reading_session_current(&reading).checked()?);
+        let marks = [SpeechMark {
+            id: 1,
+            byte_offset: 0,
+        }];
+        let tag = port
+            .submit_reading(&reading, "synthetic reading", &marks)
+            .checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        assert_eq!(
+            port.callback(tag, NativeEvent::Started).checked()?,
+            CallbackDisposition::Current
+        );
+        assert_eq!(
+            port.callback(tag, NativeEvent::Mark(1)).checked()?,
+            CallbackDisposition::Current
+        );
+        for _ in 0..3 {
+            port.submit_reading(&reading, "ahead", &[]).checked()?;
+        }
+        assert_eq!(
+            port.submit_reading(&reading, "overflow", &[]),
+            Err(ErrorCode::Busy)
+        );
+        reading.cancel();
+        assert!(port.control().cancellation_requested(tag));
+        assert_eq!(
+            port.callback(tag, NativeEvent::Mark(1)).checked()?,
+            CallbackDisposition::Stale
+        );
+        assert_eq!(
+            port.submit_reading(&reading, "stale", &[]),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(port.accounting().checked()?.entries, 1);
+        drop(native);
+        assert_eq!(
+            port.callback(tag, NativeEvent::Cancelled).checked()?,
+            CallbackDisposition::StaleRetired
+        );
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        assert!(matches!(
+            port.start_reading(&command, root, root.object),
+            Err(ErrorCode::Stale)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn reading_cancel_before_short_deadline_cannot_be_rederived() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent, Priority};
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let reading = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let tag = port.submit_reading(&reading, "old", &[]).checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        reading.cancel();
+        assert!(command.is_current());
+        assert!(matches!(
+            port.start_reading(&command, root, root.object),
+            Err(ErrorCode::Stale)
+        ));
+        let rederived = port.command_origin(&command).checked()?;
+        assert_eq!(
+            port.submit(&rederived, Priority::Reading, "rederived"),
+            Err(ErrorCode::Stale)
+        );
+        let next = commit_reading(&mut f)?;
+        let fresh = next.output_origin();
+        let replacement = port.start_reading(&fresh, root, root.object).checked()?;
+        next.finish(TerminalOutcome::Completed).checked()?;
+        drop(reading);
+        assert!(port.reading_session_current(&replacement).checked()?);
+        assert!(port.control().cancellation_requested(tag));
+        let new_tag = port.submit_reading(&replacement, "new", &[]).checked()?;
+        assert!(port.take_dispatch().checked()?.is_none());
+        drop(native);
+        assert_eq!(
+            port.callback(tag, NativeEvent::Cancelled).checked()?,
+            CallbackDisposition::StaleRetired
+        );
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        assert_eq!(prepared.tag(), new_tag);
+        let native = port.begin_native_call(&prepared).checked()?;
+        assert!(!port.control().cancellation_requested(new_tag));
+        drop(native);
+        assert_eq!(
+            port.callback(new_tag, NativeEvent::Completed).checked()?,
+            CallbackDisposition::Current
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reading_session_document_retirement_cannot_renew() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, HealthEvidence, NativeEvent};
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let tag = port
+            .submit_reading(&session, "old revision", &[])
+            .checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        let mut replacement = f.context;
+        replacement.resolved.revision = Some(RevisionRef {
+            object: root.object,
+            revision: root.revision.checked_next().checked()?,
+        });
+        f.sink
+            .publish_live_contexts(f.eligibility.lease.generation, &[replacement])
+            .checked()?;
+        assert!(port.control().cancellation_requested(tag));
+        assert!(!port.reading_session_current(&session).checked()?);
+        let ticket = port.health_ticket().checked()?;
+        port.report_health(
+            ticket,
+            HealthEvidence::SelectedUsable {
+                observed_at: Instant::now(),
+            },
+        )
+        .checked()?;
+        assert_eq!(
+            port.submit_reading(&session, "old revision", &[]),
+            Err(ErrorCode::Stale)
+        );
+        drop(native);
+        assert_eq!(
+            port.callback(tag, NativeEvent::Cancelled).checked()?,
+            CallbackDisposition::StaleRetired
+        );
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
         Ok(())
     }
 
