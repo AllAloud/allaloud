@@ -154,6 +154,9 @@ jobs:
           mkdir -p diagnostics
           bash tests/macos/run-doc-p01-shared-credit-scenario.sh exit-only 2>&1 | tee diagnostics/doc-p01-macos-exit.txt
           grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/doc-p01-macos-exit.txt
+      - name: Verify distinct original and line-broken coverage oracles
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p okur-lab --bin doc-p01-macos-fixture layout_oracle_tests
       - name: Isolated native AX shared-credit fixture
         if: runner.os == 'macOS'
         timeout-minutes: 12
@@ -184,6 +187,23 @@ jobs:
           else
             grep -F '"event":"doc_p01_ax_demand_revision","status":"PASS"' diagnostics/doc-p01-macos-demand.txt
           fi
+      - name: Isolated equal-size short-line layout control
+        if: always() && runner.os == 'macOS'
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          if test -f diagnostics/doc-p01-fixture-cleanup-blocked; then
+            echo 'BLOCKED: previous fixture cleanup failed; refusing overlapping provider launch'
+            exit 1
+          fi
+          bash tests/macos/run-doc-p01-shared-credit-scenario.sh full-lines 2>&1 | tee diagnostics/doc-p01-macos-lines.txt
+          if grep -Fq '"event":"doc_p01_ax_shared_credit","status":"BLOCKED"' diagnostics/doc-p01-macos-lines.txt; then
+            echo 'BLOCKED: native Accessibility permission not granted; no native pass claimed'
+          else
+            grep -F '"event":"doc_p01_ax_shared_credit","status":"PASS","layout":"short-lines"' diagnostics/doc-p01-macos-lines.txt
+          fi
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'macOS'
         with:
@@ -192,6 +212,7 @@ jobs:
             diagnostics/doc-p01-macos-exit.txt
             diagnostics/doc-p01-macos-credit.txt
             diagnostics/doc-p01-macos-demand.txt
+            diagnostics/doc-p01-macos-lines.txt
             diagnostics/doc-p01-fixture-cleanup-blocked
           if-no-files-found: warn
 
