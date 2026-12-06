@@ -1902,7 +1902,8 @@ impl ReaderSession {
             Ok(false) => return Err(("root-mismatch", Stale)),
             Err(error) => return Err(("root-unavailable", error)),
         }
-        fixture_text_area_ordinary(&focus).map_err(|error| ("ordinary-role", error))?;
+        fixture_text_area_ordinary_guarded(&focus, allowed)
+            .map_err(|error| ("ordinary-role", error))?;
         if !allowed() {
             return Err(("policy-after-metadata", Protected));
         }
@@ -2088,6 +2089,9 @@ impl ReaderSession {
         if root.is_none() {
             fixture_text_area_ordinary(&focus).map_err(|error| report("role", error))?;
         }
+        if root.is_some() && !allowed() {
+            return Err(Protected);
+        }
         if checked_count(&focus).map_err(|error| report("pre-count", error))? != extent {
             return Err(report("pre-extent", Stale));
         }
@@ -2120,6 +2124,9 @@ impl ReaderSession {
         let current = resolve("post-focus")?;
         if !same(Some(&focus), Some(&current)) {
             return Err(report("post-focus-identity", Stale));
+        }
+        if root.is_some() && !allowed() {
+            return Err(Protected);
         }
         if checked_count(&current).map_err(|error| report("post-count", error))? != extent {
             return Err(report("post-extent", Stale));
@@ -2660,6 +2667,38 @@ fn fixture_text_area_ordinary(focus: &AXElement) -> std::result::Result<(), Read
     }
     drop(role);
     match checked_attribute(focus, "AXSubrole") {
+        Ok(value) if fixture_matches_literal(&value, "AXSecureTextField")? => Err(Protected),
+        Ok(_) | Err(Missing | Unsupported) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+// Credit-bound variant: check original policy around each native
+// metadata acquisition. No additional content is acquired after denial.
+fn fixture_text_area_ordinary_guarded(
+    focus: &AXElement,
+    allowed: &dyn Fn() -> bool,
+) -> std::result::Result<(), ReaderTextError> {
+    use ReaderTextError::*;
+    if !allowed() {
+        return Err(Protected);
+    }
+    let role = checked_attribute(focus, "AXRole")?;
+    if !allowed() {
+        return Err(Protected);
+    }
+    if !fixture_matches_literal(&role, "AXTextArea")? {
+        return Err(Unsupported);
+    }
+    drop(role);
+    if !allowed() {
+        return Err(Protected);
+    }
+    let subrole = checked_attribute(focus, "AXSubrole");
+    if !allowed() {
+        return Err(Protected);
+    }
+    match subrole {
         Ok(value) if fixture_matches_literal(&value, "AXSecureTextField")? => Err(Protected),
         Ok(_) | Err(Missing | Unsupported) => Ok(()),
         Err(error) => Err(error),
