@@ -25,10 +25,18 @@ fn bounded_id(id: String) -> Result<String, TtsError> {
     Ok(id)
 }
 
-fn default_endpoint_id() -> Result<String, TtsError> {
+fn default_endpoint_id(inventory: bool) -> Result<String, TtsError> {
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
             .map_err(|e| stage("Core Audio enumerator", e))?;
+    // Read-only inventory, independent of the default query. A non-default
+    // active device does not authorize automatic selection of that device.
+    if inventory {
+        let active = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }
+            .map_err(|e| stage("enumerate existing active render endpoints", e))?;
+        let count = unsafe { active.GetCount() }.map_err(|e| stage("active endpoint count", e))?;
+        eprintln!("SAPI endpoint inventory: active_render_endpoints={count}; no system configuration changes");
+    }
     let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
         .map_err(|e| stage("real render endpoint required (no fallback)", e))?;
     let state = unsafe { device.GetState() }.map_err(|e| stage("render endpoint state", e))?;
@@ -66,7 +74,7 @@ pub(super) struct EndpointIdentity {
 
 impl EndpointIdentity {
     pub(super) fn open(engine: &Sapi5Engine) -> Result<Self, TtsError> {
-        let endpoint = default_endpoint_id()?;
+        let endpoint = default_endpoint_id(true)?;
         // Explicitly select the documented default audio route. No system
         // setting is changed, no file or silent fallback is permitted.
         unsafe { engine.voice.SetOutput(None::<&IUnknown>, false) }
@@ -86,7 +94,7 @@ impl EndpointIdentity {
         let (stream, token) = output_identity(engine)?;
         if stream != self.sapi_stream
             || token != self.sapi_token
-            || default_endpoint_id()? != self.endpoint
+            || default_endpoint_id(false)? != self.endpoint
         {
             return Err(failure(
                 "original SAPI output or independently observed default endpoint changed",
