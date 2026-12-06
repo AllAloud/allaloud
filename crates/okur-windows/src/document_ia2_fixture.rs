@@ -148,9 +148,21 @@ fn find_field(
     Ok(None)
 }
 
-#[test]
-#[ignore = "requires explicit owned Chromium fixture qualification; no existing browser session"]
-fn native_chromium_ia2_complete_unicode_ranges() -> Result<(), String> {
+pub(super) struct OwnedField<'a> {
+    pub field: &'a FixtureIa2Node,
+    pub expected: &'a str,
+    pub expected_units: &'a [u16],
+    pub cancel: &'a CancellationToken,
+    pub current: &'a dyn Fn() -> bool,
+    pub journal: &'a Cell<u64>,
+    pub original: u64,
+}
+
+/// The exercise receives only the pinned owned fixture. Its native
+/// references, COM apartment and private profile outlive the exercise.
+pub(super) fn with_owned_field(
+    exercise: impl FnOnce(OwnedField<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     let expected: String = (0..2049)
         .flat_map(|i| [char::from(b'a' + (i % 23) as u8), 'é', '😀', 'e', '\u{301}'])
         .collect();
@@ -236,6 +248,33 @@ fn native_chromium_ia2_complete_unicode_ranges() -> Result<(), String> {
             && journal.get() == original
             && !cancel.is_cancelled()
     };
+    exercise(OwnedField {
+        field: &field,
+        expected: &expected,
+        expected_units: &expected_units,
+        cancel: &cancel,
+        current: &current,
+        journal: &journal,
+        original,
+    })
+}
+
+#[test]
+#[ignore = "requires explicit owned Chromium fixture qualification; no existing browser session"]
+fn native_chromium_ia2_complete_unicode_ranges() -> Result<(), String> {
+    with_owned_field(exercise_direct)
+}
+
+fn exercise_direct(case: OwnedField<'_>) -> Result<(), String> {
+    let OwnedField {
+        field,
+        expected,
+        expected_units,
+        cancel,
+        current,
+        journal,
+        original,
+    } = case;
     let native_id = field.native_id();
     let clock = Instant::now();
     let mut covered = 0usize;
@@ -256,7 +295,7 @@ fn native_chromium_ia2_complete_unicode_ranges() -> Result<(), String> {
             }
         };
         assert_eq!(expected_units.get(covered..end), Some(&*reply));
-        let stats = decode_fixture_utf8(&reply, &mut scratch, &cancel)
+        let stats = decode_fixture_utf8(&reply, &mut scratch, cancel)
             .map_err(|e| format!("fixture decode: {e:?}"))?;
         let next_utf8 = utf8.checked_add(stats.utf8_bytes).ok_or("UTF8 boundary")?;
         assert_eq!(
