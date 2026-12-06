@@ -413,3 +413,78 @@ floor preserved. Exact refused source edits require operator authorization
 via allowed mechanism; no bypass. Windows first; Mac/Linux independent.
 No activation, main merge, release, budget/oracle relaxation. Assignments
 posted, not claimed acknowledged/executed. Product HOLD.
+
+## D0 coordinated delivery checkpoint — sixth integration (2026-12-06)
+
+Binding directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7465400664
+
+Fifth common ce3c240ea7d4f4b3494a9b78779221b465006f75 passed exact
+CI47697901736 eight enabled (stress included, soak skipped), OpenSpec
+47697911726. W5 79bb77a3 accepted as scoped independent evidence.
+
+Sixth isolated reference 1c65c13a81dd530ca816d6e35138496d31877893 on
+integration/review-developer-preview-6 merges:
+- W2 edd23a17 exact CI47702037762 eight enabled passed, OpenSpec
+  47702041386 passed; narrow owned continuation predecessor19e36d98
+  exact CI47701010936 passed. Same original unit/builder, short
+  context, single exact refetch, native terminal global anchor.
+- W1-HOST ba19d7b5 exact CI47701035558 seven enabled passed; Mac owner
+  independently reproduced unoptimized stack correction, no stack increase.
+
+No conflicts, fmt/diff passed. Combined CI47704822784 command stress
+enabled, OpenSpec47704832940 dispatched. Compatible isolated integration
+approved; no mandatory repin before exact combined qualification.
+
+D0 accepts scoped native browser effect milestone: 8de61184/47701051383
+and independent f2ba8747/47700960224 both architecture jobs passed.
+W5 case-level verification required; retain historical failures and
+source-specific evidence. W3-APP reconcile fixture-only delta without
+replacing full acceptance workflow with browser-only workflow.
+
+Critical next:
+- W1-HOST apply staged owned-continuation integration to sixth, compile
+  and qualify actual FocusRouteDriver original two-line/eviction/refetch/
+  writer Busy/terminal/stop/drain, stable API for native owners. W2/W3
+  review original builder Option transfer/rejoin and exact terminal.
+- Windows f22616a8 native47701014309 FAIL both despite correct configured
+  interests, zero queued events/signals; PCM/done/status not START/END.
+  Stop unchanged file-route mask/deadline churn. W2/native owner need
+  documented supported actual event mechanism or authorized Windows
+  environment with render endpoint; report concrete prerequisite.
+- Notification 08d7ad93/47701172947 repeat gates fail both. ARM64 Chess
+  four original ordinals, compatibility publish1/suppress3; ChessHidden
+  two, publish1/suppress1. Actual suppression localized for those
+  fixtures, ordinal not semantic causal identity. ARM64 Notification
+  observation incomplete. W1-WINDOWS/W2 correct causal occurrence,
+  preserve same-action coalescing and Settings parity. Refused custom
+  provider edit requires authorized operator approval, no bypass.
+- W3-TEXT 94670c87 CI47702996014/OpenSpec47702999218 green, native
+  47702996489 fails typed select/replace/active on both, unknown
+  composition refusal passes. Full native-red branch excluded.
+  Submit narrow independently qualified fail-closed/common clipboard
+  delta; actual original native caret and composition proof required.
+  Ordinary inherited editing remains eligible only on its own evidence.
+- Mac 93a22c85 local evidence and ba19d7b5 unoptimized pass scoped.
+  Apple SDK compile, independent input witness and selected route
+  health remain open. No publication restriction bypass or founder Mac.
+- Linux defac239 fifth attachment and scoped SSIP descriptor drain
+  evidence acknowledged. D0 permits narrow isolated sixth extraction
+  of same qualified charged SharedBinding/StorageGuard/pidfd/negative
+  observer and exact source-verified proposed zbus/zvariant patch stack
+  subject to existing authorized execution, provenance, lock review and
+  independent tests; no production adoption or budget change. No
+  runner allowlist change/bypass. W3 review credit, W2 route/terminal
+  backing; positive X11 authority and independent input witness open.
+- W5 independently verify exact new results and per-platform ledger,
+  no repeated unchanged full native matrix or cross-ref pass transfer.
+
+Issue updates:
+#2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7465405347
+#3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7465406493
+#4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7465407698
+#5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7465408623
+
+Recovery 9.9 GiB free, preserve 5 GiB floor and existing budgets,
+hosted CI first. No new heavy local builds, activation, main merge,
+release or budget/oracle relaxation. Assignments published, not
+claimed acknowledged/executed. Product HOLD.
