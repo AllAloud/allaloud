@@ -19,7 +19,50 @@ const RICH_PARAGRAPHS: [&str; 3] = [
     "Beta native 😀 text",
     "Gamma final paragraph",
 ];
-const ORACLE_NODES: usize = 2048;
+const LARGE_PARAGRAPHS: usize = 5000;
+const LARGE_FIELD_BYTES: usize = 960;
+const ORACLE_NODES: usize = 2 * LARGE_PARAGRAPHS + 1;
+
+// An independent deterministic DOM/source oracle, computed one field at a
+// time. Each field is below the approved closed-block field limit, while
+// the entire document exceeds the unchanged 4 MiB ingress budget.
+fn expected_rich<'a>(
+    index: usize,
+    count: usize,
+    storage: &'a mut [u8; LARGE_FIELD_BYTES],
+) -> Result<&'a str, String> {
+    if index >= count {
+        return Err("extra rich paragraph".into());
+    }
+    if count == RICH_PARAGRAPHS.len() {
+        return RICH_PARAGRAPHS
+            .get(index)
+            .copied()
+            .ok_or("missing rich paragraph".into());
+    }
+    if count != LARGE_PARAGRAPHS {
+        return Err("unsupported synthetic rich extent".into());
+    }
+    // Fixed-size ASCII fields permit an exact native UTF-16/UTF-8 oracle.
+    // Unique numeric prefix distinguishes same-length neighboring fields.
+    for (i, byte) in storage.iter_mut().enumerate() {
+        *byte = if i % 12 == 11 {
+            b' '
+        } else {
+            b'a' + (i % 11) as u8
+        };
+    }
+    let mut ordinal = index;
+    for digit in storage.iter_mut().take(4).rev() {
+        *digit = b'0' + (ordinal % 10) as u8;
+        ordinal /= 10;
+    }
+    if ordinal != 0 {
+        return Err("synthetic paragraph ordinal overflow".into());
+    }
+    *storage.last_mut().ok_or("field storage absent")? = b'z';
+    std::str::from_utf8(storage).map_err(failure)
+}
 type Ancestor = (i32, u64, ObjectRef);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -94,7 +137,7 @@ impl ChargedWalk<'_> {
         destination: &mut [u8],
         current: &dyn Fn() -> bool,
         cancel: &okur_core::semantic_contract::CancellationToken,
-        rich_title: Option<&str>,
+        rich_title: Option<(&str, usize)>,
     ) -> Result<Projection, String> {
         if self.pending.is_some() || !current() {
             return Err("pending or retired original native traversal".into());
@@ -146,24 +189,25 @@ impl ChargedWalk<'_> {
                     ..request.key.root.object
                 };
                 let mut field_kind = DocumentTextField::Text;
-                if let Some(title) = rich_title {
+                if let Some((title, count)) = rich_title {
+                    let mut oracle = [0u8; LARGE_FIELD_BYTES];
                     use okur_core::{AomNode, Role};
                     use xa11y_windows::ia2::roles::IA2_ROLE_PARAGRAPH;
                     let node = walker.pending_node().ok_or("original rich node missing")?;
                     let native_role = node.semantic_role(current).map_err(failure)?;
                     let (role, expected) = match (entry.role, native_role, entry.depth) {
-                        (0x0f, 0x0f, 1) if entry.child_count == RICH_PARAGRAPHS.len() as i32 => {
+                        (0x0f, 0x0f, 1) if entry.child_count == count as i32 => {
                             field_kind = DocumentTextField::Name;
                             (Role::Document, Some(title))
                         }
                         (_, IA2_ROLE_PARAGRAPH, 2) if entry.child_count <= 1 => {
                             let expected = if entry.child_count == 0 {
-                                Some(*RICH_PARAGRAPHS.get(progress.fields.checked_sub(1).ok_or("paragraph before document title")?).ok_or("extra paragraph")?)
+                                Some(expected_rich(progress.fields.checked_sub(1).ok_or("paragraph before document title")?, count, &mut oracle)?)
                             } else { None };
                             (Role::Paragraph, expected)
                         }
                         (0x29, _, 3) if entry.child_count == 0 => {
-                            (Role::Text, Some(*RICH_PARAGRAPHS.get(progress.fields.checked_sub(1).ok_or("text before document title")?).ok_or("extra text")?))
+                            (Role::Text, Some(expected_rich(progress.fields.checked_sub(1).ok_or("text before document title")?, count, &mut oracle)?))
                         }
                         _ => return Err(format!("unsupported owned rich role: msaa={} ia2={native_role} depth={} children={}", entry.role, entry.depth, entry.child_count)),
                     };
@@ -417,8 +461,10 @@ fn acknowledged_walk(
     sink: &EventSink,
     case: OwnedStructureOrigin<'_>,
     cancel_staged: bool,
-    rich: bool,
+    rich_count: usize,
 ) -> Result<(), String> {
+    let rich = rich_count != 0;
+    let large = rich_count == LARGE_PARAGRAPHS;
     let (context, key) = fixture_context();
     let generation = sink.publish_live_contexts(0, &[context]).map_err(failure)?;
     sink.register_live_source(generation, key.source)
@@ -489,7 +535,7 @@ fn acknowledged_walk(
     let page_scratch = (MAX_PROBE_UTF16 * 2)
         .checked_add(std::mem::size_of::<FixtureIa2Frame>())
         .and_then(|n| n.checked_add(std::mem::size_of::<FixtureIa2Node>()))
-        .and_then(|n| n.checked_add(std::mem::size_of::<Projection>() + 512))
+        .and_then(|n| n.checked_add(std::mem::size_of::<Projection>() + 512 + LARGE_FIELD_BYTES))
         .ok_or("page scratch overflow")?;
     renew()?;
     let credit = consumer
@@ -524,7 +570,10 @@ fn acknowledged_walk(
     let mut final_structural = None;
     let mut rich_position = okur_core::linearize::ClosedBlockPosition::default();
     let mut next_resident = 0u64;
-    let mut observed_text = String::new(); // Independent small fixture oracle, never provider staging.
+    let mut observed_text = String::new(); // Only the small independent oracle.
+    let mut first_evicted = None;
+    let mut installed_windows = 0usize;
+    let mut max_cache = peak;
     loop {
         let before = progress.get();
         // Allocate the actual reserved destination first. No second
@@ -544,7 +593,7 @@ fn acknowledged_walk(
                 destination,
                 &current,
                 case.cancel,
-                rich.then_some(case.expected_title),
+                rich.then_some((case.expected_title, rich_count)),
             )?
         };
         acquired.set_reply_len(projection.bytes).map_err(failure)?;
@@ -668,10 +717,58 @@ fn acknowledged_walk(
                         next_resident = pin.range().logical_end;
                         let position = rich_position.append(pin.buffer()).map_err(failure)?;
                         assert_eq!(pin.closed_position(), Some(position));
-                        if !observed_text.is_empty() && !pin.buffer().text.is_empty() {
-                            observed_text.push('\n');
+                        if large {
+                            // Exact ordered words independently derived from the
+                            // synthetic source. Whitespace/line placement remains
+                            // the shared linearizer's responsibility, checked via
+                            // the original segment positions and final receipt.
+                            let mut oracle = [0u8; LARGE_FIELD_BYTES];
+                            let expected =
+                                expected_rich(installed_windows, rich_count, &mut oracle)?;
+                            let title = if installed_windows == 0 {
+                                case.expected_title
+                            } else {
+                                ""
+                            };
+                            assert!(pin
+                                .buffer()
+                                .text
+                                .split_whitespace()
+                                .eq(title.split_whitespace().chain(expected.split_whitespace())));
+                            let range = pin.range();
+                            max_cache = max_cache.max(cache()?);
+                            let retired = directory
+                                .evict(range)
+                                .ok_or("resident window eviction failed")?;
+                            assert!(
+                                matches!(directory.lookup(consumer.transaction(), range.logical_start).map_err(failure)?,
+                                DocumentWindowLookup::Refetch(anchor) if anchor.range == range)
+                            );
+                            // The original pin and returned retired Arc are
+                            // still live. Eviction must not drop their charge.
+                            let held = cache()?;
+                            drop(retired);
+                            assert_eq!(cache()?, held);
+                            drop(pin);
+                            assert!(cache()? < held);
+                            if first_evicted.is_none() {
+                                first_evicted = Some(range);
+                            } else {
+                                assert!(directory.forget(range));
+                                assert!(matches!(
+                                    directory
+                                        .lookup(consumer.transaction(), range.logical_start)
+                                        .map_err(failure)?,
+                                    DocumentWindowLookup::Unknown
+                                ));
+                            }
+                        } else {
+                            if !observed_text.is_empty() && !pin.buffer().text.is_empty() {
+                                observed_text.push('\n');
+                            }
+                            observed_text.push_str(&pin.buffer().text);
                         }
-                        observed_text.push_str(&pin.buffer().text);
+                        installed_windows += 1;
                         if !assembly.needs_same_page() {
                             break;
                         }
@@ -692,11 +789,13 @@ fn acknowledged_walk(
             assert!(final_state.end);
             assert_eq!(final_state.frames, 0);
             let expected_fields = if rich {
-                RICH_PARAGRAPHS.len() + 1
+                rich_count + 1
             } else {
                 STRUCTURAL_FIELDS
             };
-            let expected_bytes = if rich {
+            let expected_bytes = if large {
+                case.expected_title.len() + rich_count * LARGE_FIELD_BYTES
+            } else if rich {
                 case.expected_title.len()
                     + RICH_PARAGRAPHS.iter().map(|text| text.len()).sum::<usize>()
             } else {
@@ -729,7 +828,7 @@ fn acknowledged_walk(
     drop(consumer);
     // The original native end is checked independently of the shared
     // structural and semantic receipts, while the owner still exists.
-    if let Some((directory, assembly)) = rich_pipeline.take() {
+    if let Some((mut directory, assembly)) = rich_pipeline.take() {
         use okur_core::{AomNode, Role, VirtualBuffer};
         let structural = final_structural.ok_or("rich structural proof absent")?;
         let end = progress.get();
@@ -755,23 +854,42 @@ fn acknowledged_walk(
         let receipt = assembly
             .confirm_provider_end(&transaction, structural, native_end)
             .map_err(failure)?;
-        assert!(matches!(
-            directory.closed_coverage_status(&transaction, &receipt),
-            Ok(ClosedCoverageStatus::AllResident)
-        ));
-        // Independent bounded DOM oracle, not reconstructed from provider
-        // fragments; same existing linearizer, no alternate cursor model.
-        let expected = AomNode::new(0, Role::Document)
-            .with_name(case.expected_title)
-            .with_children(
-                RICH_PARAGRAPHS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, text)| AomNode::new(i + 1, Role::Paragraph).with_text(*text))
-                    .collect(),
+        if large {
+            assert_eq!(installed_windows, rich_count);
+            assert!(receipt.coverage().source_utf8_bytes() > 4 * 1024 * 1024);
+            let first = first_evicted.ok_or("first evicted window absent")?;
+            assert!(
+                matches!(directory.closed_coverage_status(&transaction, &receipt),
+                Ok(ClosedCoverageStatus::Demand(descriptor)) if descriptor.anchor.range == first)
             );
-        let expected_buffer = VirtualBuffer::from_aom(&expected);
-        assert_eq!(observed_text, expected_buffer.text);
+            assert!(directory.forget(first));
+            assert!(matches!(
+                directory.closed_coverage_status(&transaction, &receipt),
+                Ok(ClosedCoverageStatus::Unknown { occurrence: 0 })
+            ));
+            println!("DOC-P01 5000 native paragraphs: nodes={} source_bytes={} windows={} pages={} peak_observed_cache={} elapsed_us={}",
+                end.nodes, end.bytes, installed_windows, end.pages, max_cache.max(peak), start.elapsed().as_micros());
+            // No native refetch has been qualified. End coverage cannot
+            // imply that evicted/forgotten content is currently readable.
+        } else {
+            assert!(matches!(
+                directory.closed_coverage_status(&transaction, &receipt),
+                Ok(ClosedCoverageStatus::AllResident)
+            ));
+            // Independent bounded DOM oracle, not reconstructed from provider
+            // fragments; same existing linearizer, no alternate cursor model.
+            let expected = AomNode::new(0, Role::Document)
+                .with_name(case.expected_title)
+                .with_children(
+                    RICH_PARAGRAPHS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, text)| AomNode::new(i + 1, Role::Paragraph).with_text(*text))
+                        .collect(),
+                );
+            let expected_buffer = VirtualBuffer::from_aom(&expected);
+            assert_eq!(observed_text, expected_buffer.text);
+        }
         assert_eq!(receipt.coverage().position(), rich_position);
         drop(receipt);
         drop(assembly);
@@ -804,15 +922,26 @@ fn acknowledged_walk(
 struct AcknowledgedSource {
     complete: Arc<AtomicBool>,
     cancel_staged: bool,
-    rich: bool,
+    rich_count: usize,
 }
 impl EventSource for AcknowledgedSource {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
-        if self.rich {
+        if self.rich_count == LARGE_PARAGRAPHS {
+            use std::io::Write;
+            crate::document_ia2_fixture::with_owned_document_writer(|file| {
+                let mut oracle = [0u8; LARGE_FIELD_BYTES];
+                for index in 0..LARGE_PARAGRAPHS {
+                    let text = expected_rich(index, LARGE_PARAGRAPHS, &mut oracle)
+                        .map_err(std::io::Error::other)?;
+                    write!(file, "<p>{text}</p>")?;
+                }
+                Ok(())
+            }, |case| acknowledged_walk(&sink, case, false, LARGE_PARAGRAPHS))
+        } else if self.rich_count != 0 {
             let body = "<p>Alpha e&#x301; document</p><p>Beta native &#x1f600; text</p><p>Gamma final paragraph</p>";
-            crate::document_ia2_fixture::with_owned_document_origin(body, |case| acknowledged_walk(&sink, case, false, true))
+            crate::document_ia2_fixture::with_owned_document_origin(body, |case| acknowledged_walk(&sink, case, false, RICH_PARAGRAPHS.len()))
         } else {
-            with_owned_structure_origin(|case| acknowledged_walk(&sink, case, self.cancel_staged, false))
+            with_owned_structure_origin(|case| acknowledged_walk(&sink, case, self.cancel_staged, 0))
         }.map_err(RuntimeError::EventSource)?;
         self.complete.store(true, Ordering::Release);
         Ok(())
@@ -824,7 +953,7 @@ impl EventSource for AcknowledgedSource {
         false
     }
 }
-async fn run_acknowledged(cancel_staged: bool, rich: bool) -> Result<(), String> {
+async fn run_acknowledged(cancel_staged: bool, rich_count: usize) -> Result<(), String> {
     use okur_core::settings::{Settings, Synthesizer};
     use okur_core::settings_layers::SettingsLayers;
     use okur_core::{AomNode, Role, VirtualBuffer};
@@ -837,7 +966,7 @@ async fn run_acknowledged(cancel_staged: bool, rich: bool) -> Result<(), String>
         event_source: Box::new(AcknowledgedSource {
             complete: complete.clone(),
             cancel_staged,
-            rich,
+            rich_count,
         }),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
@@ -873,14 +1002,19 @@ async fn run_acknowledged(cancel_staged: bool, rich: bool) -> Result<(), String>
 }
 #[tokio::test(flavor = "current_thread")]
 async fn chromium_ia2_charged_final_acknowledgement() -> Result<(), String> {
-    run_acknowledged(false, false).await
+    run_acknowledged(false, 0).await
 }
 #[tokio::test(flavor = "current_thread")]
 async fn chromium_ia2_charged_staged_child_cancellation() -> Result<(), String> {
-    run_acknowledged(true, false).await
+    run_acknowledged(true, 0).await
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn chromium_ia2_closed_rich_semantic_publication() -> Result<(), String> {
-    run_acknowledged(false, true).await
+    run_acknowledged(false, RICH_PARAGRAPHS.len()).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn chromium_ia2_large_forward_semantic_coverage() -> Result<(), String> {
+    run_acknowledged(false, LARGE_PARAGRAPHS).await
 }
