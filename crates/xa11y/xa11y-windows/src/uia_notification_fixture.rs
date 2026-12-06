@@ -32,16 +32,26 @@ impl ScopedNotification<'_> {
         let sender = self.sender.ok_or("native sender absent")?;
         // SAFETY: read-only properties of the actual scoped callback.
         let pid = unsafe { sender.CurrentProcessId() }.map_err(failure)?;
-        if u32::try_from(pid).map_err(failure)? != self.pid
-            || crate::uia_element::runtime_id(sender).as_deref() != Some(self.runtime_id)
-            || unsafe { sender.CurrentIsPassword() }
-                .map_err(failure)?
-                .as_bool()
-            || unsafe { sender.CurrentControlType() }.map_err(failure)? != UIA_ButtonControlTypeId
-            || self.kind != NotificationKind_ActionCompleted
-            || self.processing != NotificationProcessing_ImportantMostRecent
-        {
-            return Err("unexpected native source or kind".into());
+        let same_pid = u32::try_from(pid).map_err(failure)? == self.pid;
+        if !same_pid {
+            return Err("native notification source process mismatch".into());
+        }
+        let id = crate::uia_element::runtime_id(sender);
+        let same_id = id.as_deref() == Some(self.runtime_id);
+        let password = unsafe { sender.CurrentIsPassword() }
+            .map_err(failure)?
+            .as_bool();
+        let role = unsafe { sender.CurrentControlType() }.map_err(failure)?;
+        let button = role == UIA_ButtonControlTypeId;
+        let same_kind = self.kind == NotificationKind_ActionCompleted;
+        let same_processing = self.processing == NotificationProcessing_ImportantMostRecent;
+        if !same_id || password || !button || !same_kind || !same_processing {
+            // Only content-free diagnostics from this private synthetic
+            // source. In particular, do not log IDs, HWNDs or text.
+            return Err(format!(
+                "native notification source mismatch: runtime_id={same_id} id_present={} password={password} button={button} role={} kind={} processing={} expected_kind={same_kind} expected_processing={same_processing}",
+                id.is_some(), role.0, self.kind.0, self.processing.0
+            ));
         }
         Ok(())
     }
