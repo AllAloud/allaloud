@@ -1340,3 +1340,232 @@ OpenSpec29/29 green. Core source unchanged from accepted b13f9cf2
 435 MiB reclaimed after verifying no active processes or shared
 links; current runtime executable rebuilt. Root free ~6.6 GiB.
 Exact successor hosted verification requested; no approval implied.
+
+## Practical navigation and stable semantic coordinates
+
+D0-approved b3f44ca4 exact hosted47655721393 all seven standard
+jobs passed. W2's independent controlled nonresident reading
+581a91ba now demonstrates genuine controlled terminal checkpoints,
+not global cursor commitment. This successor provides the requested
+read-only coordinate mapping for common reconciliation.
+
+PlainUnitReader.global_unit and DocumentReadingBinding.plain_global_unit
+derive the exact normalized global byte interval and logical line from
+the retained original closed-unit pin and original transaction. Only
+the existing admitted unnamed Document with one unadorned plain
+Paragraph is supported: each prior nonempty original line contributes
+one actual newline in the legacy VirtualBuffer. The field-local offset
+plus observed line ordinal is therefore the exact legacy byte offset
+in this restricted shape. No arbitrary paragraph base, native offset,
+or new authority is inferred. Wrapped Unicode line/word regression
+compares all units and both passes against the full reference and
+rejects retired original authority. Coordinates do not depend on
+input progress; W2's genuine terminal/reducer fence remains mandatory.
+
+Closed-window assembly records actual admitted Enter identities
+(node ID, ObjectRef and original preorder occurrence) for all
+bounded nodes, including retained real ancestor context. The fixed
+32-slot original-node map shares existing staging/build/retained and
+directory capacity reservations; no new cache, worker or budget.
+It is retained in the exact directory entry across eviction and
+digest-bound refetch. Repeated semantic IDs are ambiguous, not
+converted into native tokens. Stored object identity is original
+evidence, not a fresh native identity witness. Host owners must
+independently validate current provider identity and authority.
+
+ClosedCursorAnchor/ClosedCursorLookup provide exact global UTF-8
+and line coordinates, original object/occurrence, local offset and
+original transfer/range. closed_cursor_anchor maps the existing
+buffer selection, closed_focus_anchor accepts an independently
+observed object and occurrence, restore_closed_cursor preserves
+the original selected identity even if an enclosing object and
+child share the same text start. Invalid identity/coordinates
+reject, evicted windows return Demand and forgotten windows
+Unknown; unsupported shapes remain explicit errors. Reading binding
+wrappers check original registered lane/transaction before and
+after lookup. No independent cursor, focus action, command route
+or new host runtime. Actual native focus synchronization and
+reducer adoption remain W1-HOST/W2/D0 integration gates.
+
+Existing structural search adds original list-item, block-quote
+opening, form-control, button, edit, checkbox, radio, combo, slider
+and tab-stop indexes. Quote opening is recorded by the same
+original container renderer (including streamed openings, never
+closing announcements); new vector is included in retained buffer
+accounting. Ordinary closed form groups and controls inside bounded
+blocks use the existing renderer; standalone cross-window leading
+control labels are refused because legacy label suppression can
+depend on earlier text. Existing attribute and sensitivity guards
+remain; no arbitrary form fields or independent action authority.
+New admitted form fixture checks full-reference text, speech,
+words, paragraphs, sentences and spans, exact structural offsets
+and original focus object identity for six control types. Exact
+anchor recovery survives eviction, actual held live writer during
+installation, and original epoch retirement with old result pinned;
+final ledger drain zero. Existing shared-source fixture verifies
+table anchor and quote/list/landmark navigation, wrong object and
+coordinates, Demand, recovery and forgotten Unknown. No claimed
+real-browser or native provider result.
+
+All 49 previously accepted DOC-P01 regressions passed with the
+new navigation mapping; new ordinary-form regression passed;
+strict scoped core/runtime Clippy passed. A test-only borrow
+drop-order error was fixed, no production gate weakened.
+Final complete local verification in progress. Native owners'
+actual provider acquisition, revision retirement, host installation,
+contended reducer/terminal integration and resource optimization
+remain outstanding. Metadata density and acquisition amplification
+not yet improved by this change; original 40MiB replay not
+requalified as a separate milestone. No activation, Complete,
+production pin or main merge.
+
+Final exact local verification: 804 core / 218 runtime passed,
+3 / 2 existing ignored, zero failures. DOC-P01 50/50 including
+new form fixture; catalog 7/7, strict scoped core/runtime Clippy,
+fmt/diff, OpenSpec 29/29. Remaining ~6.3 GiB root free.
+The new "group" ARIA protocol literal is explicitly classified
+nonspoken. Hosted successor CI requested. Native end-to-end
+acceptance, dynamic browser behavior, common cursor integration
+and compact fragment metadata/query optimization remain open.
+
+## Recovery efficiency and corrected practical navigation reference
+
+D0's source-policy finding in d955bad7 was a test-only expect in
+the original word-line oracle. ed9b0b0b replaces it with fallible
+error propagation without skipping missing words. Exact hosted
+47678597807 succeeded. D0 common f5276bf2 remains separate and
+unchanged; W3 does not repin platform or W2 lanes.
+
+CompactPieceDescriptor removes the redundant transfer keys in
+every retained source page header and its requested/next
+continuations. The original common transaction key is checked
+when admitting the descriptor into history. Preserve original
+sequence, continuation identity and optional native range, source
+record, object/occurrence, all normalized/raw coordinates and
+closure flags; reconstruct the exact public descriptor only at
+lookup/comparison boundaries. This is metadata, not a forward
+admission token. Original public API and checkpoint slot limits
+remain unchanged. Same charged allocation for fixed history;
+measured x64 entry size 464 B rather than 944 B. Actual original
+1,920-slot lease 890,912 B rather than 1,812,512 B (50.84% less).
+Not allocator telemetry. Further deduplicating per-fragment
+scanner/extent metadata is possible but not required for this
+preview improvement.
+
+Opt-in PlainRefetchCredit.finish_retaining_fragment keeps the
+actual already-reserved frozen acquisition alive after preparing
+a pending piece. It still cannot reopen its native destination.
+DocumentPlainFieldBuilder.reuse_plain_fragment retargets only to
+the next adjacent known evicted original piece of the exact same
+page/record/fragment extent and original digest, after the previous
+exact demand actually installed. Original transfer instance,
+serial, retained bytes, native observation and C1 validation
+remain mandatory; abandoned, forgotten, stale or unrelated work
+cannot claim the reuse path. New demand serial, same underlying
+acquisition. Different source fragments or nonadjacent pieces
+require normal fresh acquisition after dropping the retained
+credit. No independent cache, worker, provider call or budget.
+The original full raw digest is verified once on the frozen
+acquisition; each piece retains its own original normalization
+checkpoint, output extent, flags and digest validation. No
+normalization is repeated after late Busy. Retargeting performs
+no native/render work under the commit lock. Rendering still
+reserves its own charged piece output. Old finish API drops raw
+as before. The opt-in caller must retain native backing leases
+where applicable and release the original credit at fragment
+boundary or retirement; reuse does not independently establish
+fresh native revision/permission. W2 FencedPlainRefetch can adopt
+this only after D0 reconciliation, with exact original session
+binding and actual provider retirement, not a second cache.
+
+Affected two-pass 40 MiB regression now exercises the optimization:
+3,836 distinct demand recoveries still produce exactly the original
+bytes/words and unchanged progress. 1,280 controlled source-fragment
+queries versus 3,836 previously, 83,886,080 acquisition bytes versus
+251,396,096 (=3836*65536), 66.63% reduction. Original distinct
+alternating source contents, exact independent numeric range checks,
+four resident slots and two resident directory entries between
+demands. Same original worker held while reusing; fresh worker only
+after actual drop. Full-slot/late-install Busy and original recovery
+negative cases retained. Retargeting under actual live writer Busy
+keeps original request and charge. Explicit cancellation of a
+reused raw acquisition plus prepared adjacent piece under live
+writer leaves charge intact until actual discard; late finish stale,
+no reopened destination or publication, abandon and ingress/cache
+drain exact. Retarget before prior installation returns Busy.
+Controlled measured first recovered content 786.616 us, total
+two traversals 1.766520314 s, all-runtime test elapsed 3.80 s.
+This includes local fixture copy/hash/normalization; not actual
+native query, provider RSS, GUI first-content or acoustic evidence.
+Peak charged 32MiB includes deliberate pressure reservation.
+
+Final local runtime 218 passed / 2 ignored, DOC-P01 50 cases,
+strict scoped runtime Clippy, formatting/diff and OpenSpec 29/29
+passed. Core unchanged from navigation qualification (804 passing,
+7 catalog). Exact hosted successor requested. Remaining preview
+integration is actual native host composition and dynamic browser
+updates, original provider revision/focus retirement, W2 terminal
+cursor commitment and W1-HOST real native contention. Do not
+substitute fixture measurements for those gates. No new budget,
+production activation, automatic pin, Complete or main merge.
+
+## Retained resident cursor mapping and common integration preparation
+
+Exact f59452f1 hosted47679541590 all seven standard jobs passed.
+D0's isolated common f5276bf2 hosted47678222935 all eight enabled
+jobs passed (soak skipped); native product qualification remains
+red at previous integrated reference. D0 issue 6 assigns executable
+composition to W1-HOST and terminal/cursor mutation to W2.
+
+A real retained W2 resident cursor must not need a second native
+acquisition merely because the directory evicted its original entry.
+PublishedDocumentSegment.pinned_cursor_anchor and the registered
+DocumentReadingBinding wrapper now resolve the exact original
+object/occurrence, line and global UTF-8 coordinate from that already
+installed immutable pin, using the same original span lookup and
+shared coordinate validation as directory navigation. No new cursor,
+publication, action authority or native read. The original exact
+transfer instance is compared using a Weak identity reference, so
+an identically keyed new runtime/transfer is not sufficient. A weak
+reference keeps the original Arc allocation from being recycled but
+does not retain its value or transfer lease. The retained estimate
+conservatively includes the size of that allocation plus Arc margin
+within the existing charged window reservation (no additional byte
+budget; provisional compaction accounting still applies). The initial
+strong-identity experiment failed six existing exact post-transaction
+drain assertions by retaining 2312 bytes of transaction reservations;
+the correction does not weaken those assertions.
+
+The moved practical_navigation regression preserves the original
+form navigation/identity/refetch assertions and adds original registered
+binding lookup from a retained pin through actual writer Busy, eviction
+and explicit directory forgetting. Directory-only lookup still
+reports Unknown; the old caller's actual content pin remains readable
+while original authority is current. No forgotten directory metadata
+is republished. Independently published same-root changed revision
+through existing C1 publish_live_contexts advances original generation
+and epoch; both old directory and old pinned anchor reject as stale.
+New transaction at the changed revision rejects the old pin; actual
+pin drain remains charged until release. This is shared lifecycle
+qualification, not evidence of an actual browser callback or native
+focus action.
+
+Practical-navigation test moved to a distinct submodule to eliminate
+the mechanical append conflict with W1-HOST's committed_reading test
+module on f5276bf2. No D0 or platform branch edited. W2 may use the
+bound pinned-coordinate query before its original terminal fence,
+not transport input or cache admission, and still needs its own final
+current-session/reducer check. Native supported bounded acquisition
+and exact executable attachment remain W1-HOST/platform-owner
+dependencies. For the supported route the existing host must own
+the original transaction/directory, drive actual admitted records
+and semantic window install, and select resident/demand/unknown via
+the original bound reader; never fall back to an oversized legacy
+DocumentLoaded when bounded publication is selected. No main merge,
+production activation, alternate owner or budget increase.
+
+Final exact local verification: runtime 218 passed, 2 existing
+ignored, all 50 DOC-P01 cases, original exact release checks green,
+strict scoped runtime Clippy, fmt/diff and OpenSpec 29/29 passed.
+Core unchanged from accepted 804 core / 7 catalog baseline.
+Server ~7.1 GiB free; no other worktree edits or cleanup.

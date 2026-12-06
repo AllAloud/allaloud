@@ -3,6 +3,8 @@ use okur_core::buffer::{BufferLine, BufferParagraph, BufferSpan, BufferWord, Tab
 use okur_core::linearize::ClosedBlockPosition;
 use std::collections::VecDeque;
 
+mod practical_navigation;
+
 fn node(id: &mut usize, role: Role) -> AomNode {
     let node = AomNode::new(*id, role);
     *id += 1;
@@ -1233,6 +1235,24 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         matches!(directory.previous_closed_structure(consumer.transaction(), b.anchor.range, 0, ClosedStructure::Heading(None)),
         Ok(Some(ClosedStructureLookup::Found { global_offset, .. })) if global_offset == heading)
     );
+    for (kind, offset) in [
+        (
+            ClosedStructure::BlockQuote,
+            *full.block_quotes.first().ok_or(ErrorCode::Fault)?,
+        ),
+        (
+            ClosedStructure::ListItem,
+            *full.list_items.first().ok_or(ErrorCode::Fault)?,
+        ),
+        (
+            ClosedStructure::Landmark,
+            *full.landmarks.first().ok_or(ErrorCode::Fault)?,
+        ),
+    ] {
+        assert!(
+            matches!(directory.next_closed_structure(consumer.transaction(),a.anchor.range,0,kind),Ok(ClosedStructureLookup::Found{global_offset,..}) if global_offset==offset as u64)
+        );
+    }
     let first_pin = directory.evict(a.anchor.range).ok_or(ErrorCode::Fault)?;
     assert!(
         matches!(directory.closed_text_unit(consumer.transaction(), ClosedTextUnit::Sentence, a.start.sentences),
@@ -1308,7 +1328,49 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         }
         _ => return Err(ErrorCode::Fault),
     }
+    let anchor = match directory
+        .closed_cursor_anchor(consumer.transaction(), b.anchor.range, 0)
+        .map_err(|_| ErrorCode::Fault)?
+    {
+        ClosedCursorLookup::Resident { anchor, .. } => anchor,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(
+        (anchor.global_utf8, anchor.global_line),
+        (table_offset, b.start.lines)
+    );
+    assert_eq!(anchor.original.occurrence, b.anchor.range.logical_start);
+    assert_eq!(anchor.original.object, b.anchor.range.first);
+    let focus = match directory
+        .closed_focus_anchor(
+            consumer.transaction(),
+            anchor.original.object,
+            anchor.original.occurrence,
+        )
+        .map_err(|_| ErrorCode::Fault)?
+    {
+        ClosedCursorLookup::Resident { anchor, .. } => anchor,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(focus, anchor);
+    assert!(matches!(
+        directory.closed_focus_anchor(consumer.transaction(), root, anchor.original.occurrence),
+        Err(Rejection::Stale)
+    ));
+    let mut wrong_anchor = anchor;
+    wrong_anchor.global_utf8 += 1;
+    assert!(matches!(
+        directory.restore_closed_cursor(consumer.transaction(), wrong_anchor),
+        Err(Rejection::Stale)
+    ));
     drop(directory.evict(b.anchor.range));
+    assert!(
+        matches!(directory.restore_closed_cursor(consumer.transaction(),anchor),Ok(ClosedCursorLookup::Demand(known)) if known==b)
+    );
+    assert!(
+        matches!(directory.closed_focus_anchor(consumer.transaction(),anchor.original.object,anchor.original.occurrence),Ok(ClosedCursorLookup::Demand(known)) if known==b)
+    );
+
     assert_eq!(
         directory.closed_descriptor(consumer.transaction(), b.anchor.range.logical_start),
         Ok(Some(b))
@@ -1471,6 +1533,9 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
     assert_eq!(refetched.buffer().tables, pin.buffer().tables);
     assert_eq!(refetched.closed_extent(), pin.closed_extent());
     assert_eq!(refetched.closed_position(), pin.closed_position());
+    assert!(
+        matches!(directory.restore_closed_cursor(consumer.transaction(),anchor),Ok(ClosedCursorLookup::Resident{anchor:restored,..}) if restored==anchor)
+    );
     drop(refetched);
     drop(directory.evict(b.anchor.range));
     let request = directory
@@ -1488,6 +1553,10 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .finish(observation(), refetch_root)
         .map_err(|_| ErrorCode::Fault)?;
     assert!(directory.forget(b.anchor.range));
+    assert!(
+        matches!(directory.restore_closed_cursor(consumer.transaction(),anchor),Ok(ClosedCursorLookup::Unknown{occurrence}) if occurrence==b.anchor.range.logical_start)
+    );
+
     assert!(matches!(
         directory.closed_text_unit_to_end(
             consumer.transaction(),

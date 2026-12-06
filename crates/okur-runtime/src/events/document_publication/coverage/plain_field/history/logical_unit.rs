@@ -20,6 +20,20 @@ pub struct PlainUnitExtent {
     pub end: u64,
 }
 
+/// Exact semantic coordinates of a closed logical unit in the restricted
+/// unnamed-document/sole-plain-paragraph publication. These are original
+/// VirtualBuffer coordinates, not native offsets or cursor authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlainGlobalUnit {
+    pub key: DocumentTransferKey,
+    pub object: ObjectRef,
+    pub occurrence: u64,
+    pub unit: PlainLogicalUnit,
+    pub line: u64,
+    pub start: u64,
+    pub end: u64,
+}
+
 /// Only an actually observed closure mints a reader. This owns metadata
 /// and one closure pin plus at most one charged input pin, never whole text.
 #[allow(clippy::large_enum_variant)]
@@ -136,6 +150,34 @@ impl PlainUnitReader {
     pub fn extent(&self) -> PlainUnitExtent {
         self.extent
     }
+    /// The original sole plain paragraph has no title/role prefix and
+    /// every previous observed logical line is nonempty. The original
+    /// Builder inserts exactly one UTF-8 newline between such lines.
+    /// No inferred raw/native position and no input-progress commitment.
+    /// For richer future field publications this mapping must be replaced
+    /// by an independently established document placement, not reused.
+    pub fn global_unit(
+        &self,
+        transaction: &DocumentTransaction,
+    ) -> Result<PlainGlobalUnit, Rejection> {
+        self.validate(transaction)?;
+        let e = self.extent;
+        if e.occurrence != 1 || e.start >= e.end {
+            return Err(Rejection::Unsupported);
+        }
+        let result = PlainGlobalUnit {
+            key: self.state.key,
+            object: e.object,
+            occurrence: e.occurrence,
+            unit: e.unit,
+            line: e.line,
+            start: e.start.checked_add(e.line).ok_or(Rejection::InvalidChunk)?,
+            end: e.end.checked_add(e.line).ok_or(Rejection::InvalidChunk)?,
+        };
+        self.validate(transaction)?;
+        Ok(result)
+    }
+
     pub fn next_offset(&self) -> u64 {
         self.next
     }

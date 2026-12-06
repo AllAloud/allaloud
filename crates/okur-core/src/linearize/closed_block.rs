@@ -69,6 +69,18 @@ fn allowed_attribute(root: bool, name: &str) -> bool {
     }
 }
 
+pub(super) fn ordinary_control(role: &Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Edit
+            | Role::ComboBox
+            | Role::Slider
+    )
+}
+
 fn allowed_child(parent: &Role, child: &Role) -> bool {
     match parent {
         Role::Document => matches!(
@@ -79,16 +91,32 @@ fn allowed_child(parent: &Role, child: &Role) -> bool {
                 | Role::Table
                 | Role::BlockQuote
                 | Role::Landmark { .. }
+                | Role::Group
         ),
         Role::List => *child == Role::ListItem,
         Role::Table => *child == Role::TableRow,
         Role::TableRow => *child == Role::TableCell,
         Role::Heading { .. } | Role::Link { .. } => matches!(child, Role::Text | Role::Generic),
+        Role::Paragraph if ordinary_control(child) => true,
+        Role::BlockQuote
+        | Role::Landmark { .. }
+        | Role::ListItem
+        | Role::TableCell
+        | Role::Group
+            if ordinary_control(child) || *child == Role::Group =>
+        {
+            true
+        }
+
         Role::Paragraph | Role::Text | Role::Generic => {
             matches!(child, Role::Text | Role::Generic | Role::Link { .. })
         }
         Role::BlockQuote | Role::Landmark { .. } if *child == Role::Table => true,
-        Role::ListItem | Role::TableCell | Role::BlockQuote | Role::Landmark { .. } => matches!(
+        Role::ListItem
+        | Role::TableCell
+        | Role::BlockQuote
+        | Role::Landmark { .. }
+        | Role::Group => matches!(
             child,
             Role::Paragraph
                 | Role::Heading { .. }
@@ -183,7 +211,7 @@ pub fn inspect_closed_document_block(root: &AomNode) -> Result<ClosedBlockShape,
             if name == "aria_role"
                 && !matches!(
                     value.as_str(),
-                    "grid" | "table" | "list" | "listitem" | "link"
+                    "grid" | "table" | "list" | "listitem" | "link" | "group"
                 )
             {
                 return Err(ErrorCode::Unsupported);
@@ -234,6 +262,17 @@ pub fn build_closed_document_block(
         .lines
         .first()
         .is_some_and(|line| line.text.is_empty())
+    {
+        return Err(ErrorCode::Unsupported);
+    }
+    // A leading control can depend on the preceding window's last
+    // text label. Only accept controls after an actual local boundary
+    // or local preceding label. Do not silently omit contextual speech.
+    if !include_title
+        && buffer
+            .lines
+            .first()
+            .is_some_and(|line| ordinary_control(&line.role))
     {
         return Err(ErrorCode::Unsupported);
     }
