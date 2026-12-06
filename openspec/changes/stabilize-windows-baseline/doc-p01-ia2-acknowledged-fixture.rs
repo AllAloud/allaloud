@@ -140,7 +140,18 @@ impl ChargedWalk<'_> {
                     let node = walker.pending_node().ok_or("original field missing")?;
                     // Exact independent ASCII field oracle; native calls
                     // still require the current original page credit.
-                    let expected = format!("field-{:04}", progress.fields);
+                    // Independently derive the exact fixture bytes without
+                    // allocating an extra String on each acquired page.
+                    let mut expected = *b"field-0000";
+                    let mut ordinal = progress.fields;
+                    for digit in expected.iter_mut().skip(6).rev() {
+                        *digit = b'0' + u8::try_from(ordinal % 10).map_err(failure)?;
+                        ordinal /= 10;
+                    }
+                    if ordinal != 0 {
+                        return Err("fixture ordinal overflow".into());
+                    }
+                    let expected = std::str::from_utf8(&expected).map_err(failure)?;
                     let extent = node.text_extent(current).map_err(failure)?;
                     assert_eq!(
                         usize::try_from(extent).map_err(failure)?,
@@ -536,11 +547,15 @@ fn acknowledged_walk(
                 final_state.bytes,
                 (STRUCTURAL_FIELDS * "field-0000".len()) as u64
             );
-            let proof = consumer.accepted_coverage().map_err(failure)?;
-            assert_eq!(proof.final_sequence(), projection.header.sequence);
-            assert_eq!(proof.proof().key(), key);
-            assert_eq!(proof.proof().nodes(), final_state.nodes);
-            assert_eq!(proof.proof().utf8_bytes(), final_state.bytes);
+            let accepted_coverage = consumer.accepted_coverage().map_err(failure)?;
+            assert_eq!(
+                accepted_coverage.final_sequence(),
+                projection.header.sequence
+            );
+            let proof = accepted_coverage.proof();
+            assert_eq!(proof.key(), key);
+            assert_eq!(proof.nodes(), final_state.nodes);
+            assert_eq!(proof.utf8_bytes(), final_state.bytes);
             println!("DOC-P01 acknowledged native projection nodes={} fields={} bytes={} pages={} native_reserved={} peak_cache={} elapsed_us={}",
                 final_state.nodes, final_state.fields, final_state.bytes, final_state.pages, native_bytes, peak, start.elapsed().as_micros());
             break;

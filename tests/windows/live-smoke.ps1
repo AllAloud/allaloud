@@ -361,7 +361,7 @@ try {
           'user_pref("browser.startup.homepage_override.mstone", "ignore");') |
             Set-Content -Encoding ascii (Join-Path $profile 'user.js')
         $html=Join-Path $diag 'firefox-fixture.html'
-        '<!doctype html><html lang="en"><title>AllAloud Firefox CI</title><h1>Firefox synthetic heading</h1><label>Firefox synthetic edit<input id="fixtureEdit" autofocus oninput="document.title=&quot;AllAloud Firefox CI typed &quot;+this.value"></label><button>Firefox synthetic button</button><script>const edit=document.getElementById("fixtureEdit");function report(){if(edit.value)return;document.title=(document.hasFocus()&&document.activeElement===edit)?"AllAloud Firefox CI ready":"AllAloud Firefox CI";}function changed(){setTimeout(report,0);}for(const type of ["focus","blur","pageshow"])window.addEventListener(type,changed);for(const type of ["focusin","focusout","visibilitychange"])document.addEventListener(type,changed);report();const timer=setInterval(()=>{if(edit.value){clearInterval(timer);return;}report();},100);setTimeout(()=>clearInterval(timer),30000);</script></html>' | Set-Content -Encoding utf8 $html
+        '<!doctype html><html lang="en"><title>AllAloud Firefox CI</title><h1>Firefox synthetic heading</h1><label>Firefox synthetic edit<input id="fixtureEdit" autofocus oninput="document.title=&quot;AllAloud Firefox CI typed &quot;+this.value"></label><button>Firefox synthetic button</button><script>const edit=document.getElementById("fixtureEdit");let setupPending=true;function report(){if(edit.value)return;const ready=document.hasFocus()&&document.activeElement===edit;if(ready)setupPending=false;document.title=ready?"AllAloud Firefox CI ready":"AllAloud Firefox CI";}function changed(){setTimeout(()=>{if(setupPending&&document.hasFocus()&&document.activeElement!==edit){setupPending=false;edit.focus({preventScroll:true});}report();},0);}for(const type of ["focus","blur","pageshow"])window.addEventListener(type,changed);for(const type of ["focusin","focusout","visibilitychange"])document.addEventListener(type,changed);changed();const timer=setInterval(()=>{if(edit.value){clearInterval(timer);return;}report();},100);setTimeout(()=>clearInterval(timer),30000);</script></html>' | Set-Content -Encoding utf8 $html
         $firefoxLaunch=[DateTime]::UtcNow
         $fixtureUri=([uri]$html).AbsoluteUri
         $browserProcess=Start-Process $firefox -ArgumentList @('-no-remote','-new-instance','-profile',('"' + $profile + '"'),('"' + $fixtureUri + '"')) -PassThru
@@ -444,7 +444,12 @@ try {
             if (!$ownedFirefox) {throw 'Ready DOM did not establish exact owned Firefox process'}
             $browserProcess=$ownedFirefox
         } catch {
-            Record $phase 'blocked' 'Firefox local page did not independently confirm document focus; onboarding or foreground prerequisite not established'
+            $observed=Get-LabForeground
+            Record $phase 'blocked' 'Firefox local page did not independently confirm document focus; onboarding or foreground prerequisite not established' @{
+                exact_fixture_title=($observed.title -match '^AllAloud Firefox CI(?: ready)?(?:\s+[-—].*)?$')
+                foreground_is_firefox=($observed.process -eq 'firefox')
+                foreground_class_matches=($observed.class -eq 'MozillaWindowClass')
+            }
             throw
         }
         $firefoxTarget=Get-LabForeground
