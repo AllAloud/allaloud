@@ -1871,3 +1871,71 @@ Physical native interruption/completion remains platform-owner
 qualification. No retry of previously blocked Mac publication.
 No new worktree, heavy workspace build, field/queue/budget increase,
 main merge or production activation. Root ~6.6GiB.
+
+## Phrase dictionaries and silent fragment checkpoints
+
+Exact 67f0d81d CI47651990514 all eight enabled jobs PASS; optional
+ingress soak skipped. Local successor remains on approved corrected
+86d57c5e ancestry, no common/platform pin change.
+
+b4cda9e1661b2762a9d023b4be7aaf65f6989770 extends the existing
+WholeUnitPlan with a fixed-size conservative phrase-barrier proof.
+Active ASCII dictionary patterns containing literal interior spaces
+are supported. When such a rule exists, a cut must be one actual
+ASCII space between unchanged ASCII alphanumeric neighbors. The
+left neighbor cannot precede a literal space in any active phrase
+pattern, case-insensitively (a conservative superset of actual
+matching). The existing direction/role/repeated-symbol/built-in
+respelling stages preserve those immediate ASCII neighbors.
+Actual dictionary selection, first-match order and replacement still
+belong to the existing pronunciation pipeline. No source-sized
+separator inventory, no extra grammar, no invented spaces at
+borrowed slice boundaries. Missing safe separator within original
+allowance refuses; no arbitrary phrase split. Leading/trailing
+whitespace-bearing patterns and non-ASCII patterns containing literal
+spaces remain unsupported; arbitrary no-space token and ByJaws
+numeric mode also remain open. Existing single-word Unicode rules
+retain their earlier qualification. Core exact whole-source oracle
+uses >16KiB repeated phrase source, mixed case, overlapping rules,
+built-in spacebar -> space Bar followed by a phrase, double-space
+phrase and deletion rule; four punctuation levels x three stage
+allowances, borrowed slice crossing a word. A phrase with no eligible
+separator inside its original allowance refuses. This is normalized
+text equivalence, not native prosody/acoustic parity.
+
+3660f4cd4f992a1683dccc39c349337d50034e4c handles silent pieces of
+a fragmented resident logical unit inside the original detached
+render reservation. First preparation still preflights EVERY
+candidate before first publication. Subsequent preparations inspect
+only the original next audible candidate and following silent
+pieces up to the next audible candidate. Each temporary is released
+before the next render; the selected audible piece is rendered once
+for publication after validation. Fixed range metadata only, no
+persistent rendered copies or extra queue. Leading silent source is
+included in the first genuine terminal checkpoint, interior/trailing
+silent source in the preceding genuine terminal checkpoint; no
+fabricated native tag or start/completion for silent ranges. Only
+the final actual audible completion may advance the entire unit's
+existing cursor; Busy and original retirement semantics unchanged.
+Entirely silent fragmented units return Partial with no speech,
+cursor advance or residual ledger charge (ordinary silent behavior
+unchanged). Actual W3 combined regression adds >512-byte resident
+paragraph with phrase dictionary and deletion rule; verifies
+leading, interior and trailing empty renderer results, exact
+legacy concatenation, no empty native call, old pin after eviction,
+cursor unchanged at intermediate marks and committed only at
+last genuine completion including silent suffix. All-silent case
+refuses, zero charge and no native call. Existing multilingual,
+sentence, late expansion, final-race and replacement cases retained.
+
+Exact local core809/runtime286 PASS, zero failures, three optional
+ignored in each; targeted combined fixture at 1MiB stack PASS.
+Strict core/runtime all-target/all-feature Clippy (including
+indexing/string slicing), fmt/diff pass. W3 b13f9cf2 supplies requested
+repeatable traversal/rewind on separate unapproved branch; review
+with D0 before adoption. W1-MAC reports staged actual main-thread
+tagged adapter and requests existing-ledger backing allowance;
+actual selected TTS manager/physical native qualification pending.
+No claim of completed nonresident grammar or native delivery.
+Root ~6.3GiB; existing cached scoped tests only. No W3 field/queue/
+memory limit increase, no new worktree, main merge or activation.

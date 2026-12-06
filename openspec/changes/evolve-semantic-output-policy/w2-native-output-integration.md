@@ -411,3 +411,20 @@ until D0 review. Nonresident closure/rewind seam requires W3
 coordination; no per-piece transport speech. Cross-space dictionary,
 long indivisible/no-separator/empty pieces, general nonresident
 grammar and native acoustic continuity remain unsupported.
+
+## Phrase dictionaries and silent source within one logical unit
+
+b4cda9e1 admits a conservative subset of ASCII multiword dictionary
+patterns using certified literal separators; no cuts that could
+consume a phrase, no new matching rules. 3660f4cd includes silent
+source within neighboring genuine fragment terminal checkpoints.
+Actual native owner receives only audible utterances, still one
+exact operation/mark/release at a time. All bound terminals continue
+through acknowledge_window_completion; no synthetic terminal for
+deleted/silent text. The final actual audible completion includes
+the silent suffix before whole-unit cursor commitment. Entirely
+silent unit refuses Partial (no fabricated progress). Original
+preflight, retained Busy and cancellation fences preserved.
+Cross-space Unicode or edge-whitespace patterns, nonresident
+closure/rewind integration, unbounded indivisible lexical runs and
+actual native backing/physical qualification remain separate gates.
