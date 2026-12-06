@@ -340,11 +340,51 @@ pub fn refresh_changed_page(now: bool) -> bool {
 struct ForegroundWindow(isize);
 
 impl ForegroundWindow {
+    fn hwnd(self) -> windows::Win32::Foundation::HWND {
+        windows::Win32::Foundation::HWND(self.0 as *mut core::ffi::c_void)
+    }
+
     fn now() -> Self {
         use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
         // SAFETY: plain Win32 call with no preconditions.
         Self(unsafe { GetForegroundWindow() }.0 as isize)
     }
+}
+
+/// Legacy page cache key. A native runtime ID distinguishes a new document
+/// at the same address/title; missing IDs retain the old compatibility
+/// behavior, but never replace a previously observed ID. This is not C1
+/// revision authority: runtime IDs alone cannot attest content mutations.
+#[derive(Debug, PartialEq, Eq)]
+struct PageIdentity {
+    window: ForegroundWindow,
+    address_or_title: String,
+    runtime_id: Option<Vec<i32>>,
+}
+
+impl PageIdentity {
+    fn same_page(&self, other: &Self) -> bool {
+        self.window == other.window
+            && self.address_or_title == other.address_or_title
+            && match (&self.runtime_id, &other.runtime_id) {
+                (Some(previous), Some(current)) => previous == current,
+                _ => true,
+            }
+    }
+
+    fn learn_identity(&mut self, observation: Self) {
+        if self.runtime_id.is_none() {
+            self.runtime_id = observation.runtime_id;
+        }
+    }
+}
+
+fn event_root(event: &TraceEvent) -> Option<ForegroundWindow> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+    // SAFETY: read-only Win32 query; invalid/stale HWNDs do not establish a root.
+    let root = unsafe { GetAncestor(HWND(event.hwnd as *mut core::ffi::c_void), GA_ROOT) };
+    (!root.is_invalid()).then_some(ForegroundWindow(root.0 as isize))
 }
 
 pub struct WindowsAccessibilityEventListener {
@@ -403,7 +443,7 @@ impl EventSource for WindowsAccessibilityEventListener {
         let thread = std::thread::Builder::new()
             .name("okur-winevents".to_owned())
             .spawn(move || {
-                let mut page: Option<(ForegroundWindow, String)> = None;
+                let mut page: Option<PageIdentity> = None;
                 let mut converter = EventConverter::default();
                 let changes = sender.clone();
                 let health = sender.clone();
@@ -531,7 +571,7 @@ impl Drop for WindowsAccessibilityEventListener {
 fn deliver(
     event: &TraceEvent,
     converter: &mut EventConverter,
-    page: &mut Option<(ForegroundWindow, String)>,
+    page: &mut Option<PageIdentity>,
     sender: &EventSink,
     pages: &PageRequests,
 ) {
@@ -539,9 +579,22 @@ fn deliver(
     pages.observe_window(window);
     if page
         .as_ref()
-        .is_some_and(|(previous, _)| *previous != window)
+        .is_some_and(|previous| previous.window != window)
     {
         *page = None;
+    }
+    // A queued web focus whose source window left the foreground cannot
+    // establish a new document in the replacement window. Reject before
+    // updating the stateful compatibility converter.
+    if okur_windows_model::event_trace::is_focus(event)
+        && event
+            .focus_chain
+            .iter()
+            .any(|node| node.control_type == UIA_DOCUMENT)
+        && event_root(event) != Some(window)
+    {
+        tracing::debug!("stale document focus dropped before conversion");
+        return;
     }
     let events = converter.convert(event);
     if events.is_empty() && okur_windows_model::event_trace::is_focus(event) {
@@ -555,7 +608,7 @@ fn deliver(
         {
             let _ = pages.send(PageRequest::Refresh(window));
         }
-        deliver_one(event, converted, page, sender, pages);
+        deliver_one(event, converted, page, sender, pages, window);
     }
 }
 
@@ -717,7 +770,7 @@ fn start_page_worker(
                     if matches!(request, PageRequest::Focus(_)) {
                         // A new request may be for a different foreground window.
                         // Do not discard it on the assumption this capture serves it.
-                        match crate::actions::capture_foreground_page_quick() {
+                        match crate::actions::capture_window_page_quick(window.hwnd()) {
                             Ok(root) => {
                                 if !current() {
                                     tracing::debug!(
@@ -746,7 +799,7 @@ fn start_page_worker(
                     if !current() {
                         return;
                     }
-                    match crate::actions::capture_foreground_page() {
+                    match crate::actions::capture_window_page(window.hwnd(), current) {
                         Ok(mut root) => {
                             if !current() {
                                 tracing::debug!(
@@ -794,21 +847,18 @@ fn start_page_worker(
 fn deliver_one(
     event: &TraceEvent,
     mut converted: AccessibilityEvent,
-    page: &mut Option<(ForegroundWindow, String)>,
+    page: &mut Option<PageIdentity>,
     sender: &EventSink,
     pages: &PageRequests,
+    window: ForegroundWindow,
 ) {
     if let AccessibilityEvent::Focus(focus) | AccessibilityEvent::Change { control: focus, .. } =
         &mut converted
     {
         // Bind the focus or change to its actual top-level window, not a later
         // foreground read. Only stamp a window confirmed in front.
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
-        // SAFETY: read-only Win32 queries on a potentially stale handle.
-        let root = unsafe { GetAncestor(HWND(event.hwnd as *mut core::ffi::c_void), GA_ROOT) };
-        if !root.is_invalid() && root.0 as isize == ForegroundWindow::now().0 {
-            focus.platform.window_id = Some((root.0 as isize).to_string());
+        if event_root(event) == Some(window) && ForegroundWindow::now() == window {
+            focus.platform.window_id = Some(window.0.to_string());
         }
     }
     match &converted {
@@ -823,7 +873,17 @@ fn deliver_one(
                 "focus event"
             );
             if focus.in_document {
-                load_page_if_new(event, page, sender, pages);
+                if event_root(event) != Some(window) || ForegroundWindow::now() != window {
+                    tracing::debug!("stale document focus dropped before page capture");
+                    return;
+                }
+                load_page_if_new(event, page, sender, pages, window);
+                // Capture may have blocked while another application gained
+                // focus. Do not publish the old document focus as current.
+                if sender.is_closed() || ForegroundWindow::now() != window {
+                    tracing::debug!("stale document focus dropped after page capture");
+                    return;
+                }
             }
         }
         // The mouse moves many times a second: its moves stay out of the debug log.
@@ -846,27 +906,36 @@ fn deliver_one(
 /// capture as the same page again, keeping the virtual cursor's place.
 fn load_page_if_new(
     event: &TraceEvent,
-    page: &mut Option<(ForegroundWindow, String)>,
+    page: &mut Option<PageIdentity>,
     sender: &EventSink,
     pages: &PageRequests,
+    window: ForegroundWindow,
 ) {
     let document = event
         .focus_chain
         .iter()
         .find(|n| n.control_type == UIA_DOCUMENT);
-    // A page is known by its address (its title can change on it: WhatsApp's counts unread
-    // chats), by its title when it has none.
-    let window = ForegroundWindow::now();
-    let key = document.map(|d| {
-        (
-            window,
-            match d.value.as_deref().filter(|url| !url.is_empty()) {
-                Some(url) => url.to_owned(),
-                None => d.name.clone().unwrap_or_default(),
-            },
-        )
+    // Keep the event's original window and native document identity. The
+    // legacy address/title fallback cannot detect same-root revisions.
+    if ForegroundWindow::now() != window || event_root(event) != Some(window) {
+        return;
+    }
+    let key = document.map(|d| PageIdentity {
+        window,
+        address_or_title: match d.value.as_deref().filter(|url| !url.is_empty()) {
+            Some(url) => url.to_owned(),
+            None => d.name.clone().unwrap_or_default(),
+        },
+        runtime_id: d.runtime_id.clone(),
     });
-    if key == *page {
+    if let (Some(previous), Some(observation)) = (page.as_mut(), key.as_ref()) {
+        if previous.same_page(observation) {
+            if let Some(observation) = key {
+                previous.learn_identity(observation);
+            }
+            return;
+        }
+    } else if page.is_none() && key.is_none() {
         return;
     }
     *page = key;
@@ -880,6 +949,12 @@ fn load_page_if_new(
     // page: 6 lines read of its 596, "Page has 1 Region, 1 heading and 2 links", old-pc,
     // 2026-11-02); the page worker reads it once it has.
     let loading = page_loading(window);
+    if ForegroundWindow::now() != window
+        || pages.current_scope(window) != Some(scope)
+        || sender.is_closed()
+    {
+        return;
+    }
     tracing::debug!(%title, loading, "new page focused");
     if loading {
         tracing::debug!(%title, "page still loading: the page worker reads it once loaded");
@@ -887,7 +962,7 @@ fn load_page_if_new(
         return;
     }
     let started = std::time::Instant::now();
-    match crate::actions::capture_foreground_page_quick() {
+    match crate::actions::capture_window_page_quick(window.hwnd()) {
         Ok(root) => {
             if ForegroundWindow::now() != window
                 || !pages.is_current(QueuedPage {
@@ -919,6 +994,36 @@ fn load_page_if_new(
 mod tests {
     use super::*;
     const WINDOW: ForegroundWindow = ForegroundWindow(1);
+
+    fn identity(window: ForegroundWindow, runtime_id: Option<Vec<i32>>) -> PageIdentity {
+        PageIdentity {
+            window,
+            address_or_title: "same synthetic document".to_owned(),
+            runtime_id,
+        }
+    }
+
+    #[test]
+    fn same_address_different_native_document_is_not_the_same_page() {
+        let first = identity(WINDOW, Some(vec![42, 1]));
+        let replacement = identity(WINDOW, Some(vec![42, 2]));
+        assert!(!first.same_page(&replacement));
+        assert!(first.same_page(&identity(WINDOW, Some(vec![42, 1]))));
+        assert!(!first.same_page(&identity(ForegroundWindow(2), Some(vec![42, 1]))));
+    }
+
+    #[test]
+    fn missing_runtime_id_does_not_erase_observed_identity() {
+        let mut page = identity(WINDOW, None);
+        let observed = identity(WINDOW, Some(vec![42, 1]));
+        assert!(page.same_page(&observed));
+        page.learn_identity(observed);
+        let missing = identity(WINDOW, None);
+        assert!(page.same_page(&missing));
+        page.learn_identity(missing);
+        assert_eq!(page.runtime_id, Some(vec![42, 1]));
+        assert!(!page.same_page(&identity(WINDOW, Some(vec![42, 2]))));
+    }
 
     #[test]
     fn retired_page_owner_cannot_advance_document_epoch() {

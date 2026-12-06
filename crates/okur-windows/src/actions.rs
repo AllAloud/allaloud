@@ -2046,7 +2046,24 @@ fn sheet_list_now(kind: okur_core::SheetListKind) -> Option<(String, Vec<okur_co
 /// capture and [`okur_windows_model::uia_snapshot::to_aom`] are used instead. Page actions need IA2
 /// uniqueIDs, so a UIA page can be read but not acted on.
 pub fn capture_foreground_page() -> Result<okur_core::AomNode, crate::PlatformError> {
-    let ia2 = crate::ia2_capture::capture_foreground_document(None, None);
+    // SAFETY: plain Win32 foreground query.
+    let window = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    capture_window_page(window, || true)
+}
+
+/// The original window survives both provider paths; cancellation/epoch
+/// validation occurs before the fallback, never a new foreground lookup.
+pub(crate) fn capture_window_page(
+    window: windows::Win32::Foundation::HWND,
+    current: impl Fn() -> bool,
+) -> Result<okur_core::AomNode, crate::PlatformError> {
+    if !current() {
+        return Err(crate::PlatformError::NoDocumentFound);
+    }
+    let ia2 = crate::ia2_capture::capture_window_document(window, None, None);
+    if !current() {
+        return Err(crate::PlatformError::NoDocumentFound);
+    }
     match ia2 {
         Ok(snapshot) if snapshot.root.node_count() > 1 => {
             Ok(okur_windows_model::ia2_snapshot::ia2_to_aom(&snapshot.root))
@@ -2056,7 +2073,10 @@ pub fn capture_foreground_page() -> Result<okur_core::AomNode, crate::PlatformEr
                 "IA2 page capture unusable ({} node(s)); falling back to UIA",
                 other.as_ref().map(|s| s.root.node_count()).unwrap_or(0)
             );
-            let snapshot = crate::uia_capture::capture_foreground_document(None, None)?;
+            let snapshot = crate::uia_capture::capture_window_document(window, None, None)?;
+            if !current() {
+                return Err(crate::PlatformError::NoDocumentFound);
+            }
             Ok(okur_windows_model::uia_snapshot::to_aom(&snapshot.root))
         }
     }
@@ -2402,7 +2422,15 @@ pub fn set_clipboard_text(text: &str) -> Result<(), String> {
 /// The live screen reader reads this first and replaces it with
 /// [`capture_foreground_page`]'s when that is done.
 pub fn capture_foreground_page_quick() -> Result<okur_core::AomNode, crate::PlatformError> {
-    let snapshot = crate::uia_capture::capture_foreground_document_quick()?;
+    // SAFETY: plain Win32 foreground query.
+    let window = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    capture_window_page_quick(window)
+}
+
+pub(crate) fn capture_window_page_quick(
+    window: windows::Win32::Foundation::HWND,
+) -> Result<okur_core::AomNode, crate::PlatformError> {
+    let snapshot = crate::uia_capture::capture_window_document_quick(window)?;
     Ok(okur_windows_model::uia_snapshot::to_aom(&snapshot.root))
 }
 
