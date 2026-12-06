@@ -33,13 +33,13 @@ pub(crate) struct AttachedReading {
 
 impl AttachedReading {
     /// Queue only the exact original evicted line. The native document owner
-    /// receives the same request on retry; it must reserve/acquire only once.
+    /// receives the request only once; later service cannot re-acquire it.
     pub fn request_initial(
         &mut self,
         port: &OutputPort,
         transaction: &DocumentTransaction,
         directory: &mut DocumentDirectory,
-    ) -> Result<ClosedRefetchRequest, ErrorCode> {
+    ) -> Result<Option<ClosedRefetchRequest>, ErrorCode> {
         let ReadingStart::Demand(descriptor) = &self.start else {
             return Err(ErrorCode::Unsupported);
         };
@@ -49,14 +49,18 @@ impl AttachedReading {
         ) {
             return Err(ErrorCode::Stale);
         }
-        if let Some(request) = self.initial_request {
-            return Ok(request);
+        if self.initial_request.is_some() {
+            return Ok(None);
         }
         let request = self.reader.request_refetch(
-            port, &self.session, transaction, directory, *descriptor,
+            port,
+            &self.session,
+            transaction,
+            directory,
+            *descriptor,
         )?;
         self.initial_request = Some(request);
-        Ok(request)
+        Ok(Some(request))
     }
 
     /// Service the original installed line using the originally selected
@@ -70,13 +74,21 @@ impl AttachedReading {
         if !matches!(self.start, ReadingStart::Demand(_)) || self.initial_request.is_none() {
             return Err(ErrorCode::Unsupported);
         }
-        match self.reader.line(port, &self.session, transaction, directory, 0)? {
+        match self
+            .reader
+            .line(port, &self.session, transaction, directory, 0)?
+        {
             ClosedLineLookup::Resident { .. } => {}
             ClosedLineLookup::Demand(_) => return Err(ErrorCode::Busy),
             ClosedLineLookup::Unknown { .. } => return Err(ErrorCode::Stale),
         }
         let cursor = self.reader.initial_cursor_for_unit(
-            port, &self.session, transaction, directory, 0, self.unit,
+            port,
+            &self.session,
+            transaction,
+            directory,
+            0,
+            self.unit,
         )?;
         self.start = ReadingStart::Resident(cursor);
         self.initial_request = None;
@@ -203,7 +215,7 @@ impl<'a> CommittedReading<'a> {
             }
             Ok(ClosedLineLookup::Demand(descriptor)) => ReadingStart::Demand(descriptor),
             Ok(ClosedLineLookup::Unknown { .. }) => {
-                return self.refuse(TerminalOutcome::Unsupported)
+                return self.refuse(TerminalOutcome::Unsupported);
             }
             Err(ErrorCode::Busy) => return Ok(AttachProgress::Busy),
             Err(error) => return self.reject_error(error),

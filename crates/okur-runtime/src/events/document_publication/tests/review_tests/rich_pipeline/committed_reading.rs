@@ -177,7 +177,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             assert_eq!(ingress(&f.sink).map_err(map)?.1, 0);
             continue;
         }
-        let attached = match attachment.step().map_err(map)? {
+        let mut attached = match attachment.step().map_err(map)? {
             AttachProgress::Accepted(attached) => attached,
             _ => return Err("original attachment not accepted".into()),
         };
@@ -191,9 +191,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         assert_eq!(terminal.outcome, TerminalOutcome::Completed);
         assert!(admission.take_terminal().is_none());
 
-        let session = attached.session;
-        let mut reader = attached.reader;
-        match attached.start {
+        match &attached.start {
             ReadingStart::Resident(cursor) if mode == "resident" => {
                 assert_eq!(
                     cursor.offset,
@@ -206,8 +204,8 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 );
                 assert!(directory.next_request().is_none());
                 assert_eq!(port.accounting().map_err(map)?.attempted, 0);
-                session.cancel();
-                drop((cursor, reader, session, port, original, other_pin));
+                attached.session.cancel();
+                drop((attached, port, original, other_pin));
                 drop(consumer);
                 drop((assembly, directory, storage));
                 drop(transaction);
@@ -215,18 +213,36 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 assert_eq!(ingress(&f.sink).map_err(map)?.1, 0);
                 continue;
             }
-            ReadingStart::Demand(d) if mode != "resident" && d == descriptor => {}
+            ReadingStart::Demand(d) if mode != "resident" && *d == descriptor => {}
             _ => return Err("wrong original reading start".into()),
         }
-        let request = reader
-            .request_refetch(&port, &session, tx, &mut directory, descriptor)
-            .map_err(map)?;
+        let request = attached
+            .request_initial(&port, tx, &mut directory)
+            .map_err(map)?
+            .ok_or("first exact demand")?;
+        assert_eq!(
+            with_live_writer(&f.sink, || attached.request_initial(
+                &port,
+                tx,
+                &mut directory
+            ))?,
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(
+            attached.request_initial(&port, tx, &mut directory),
+            Ok(None)
+        );
+        assert_eq!(
+            attached.finish_initial(&port, tx, &directory),
+            Err(ErrorCode::Busy)
+        );
         let queued = directory.next_request();
         assert!(queued.is_some());
         // A distinct resident descriptor must not be adopted or overwrite
         // the exact queued demand. Busy is also an acceptable refusal.
-        assert!(reader
-            .request_refetch(&port, &session, tx, &mut directory, other)
+        assert!(attached
+            .reader
+            .request_refetch(&port, &attached.session, tx, &mut directory, other)
             .is_err());
         assert_eq!(directory.next_request(), queued);
         let credit = directory
@@ -251,7 +267,9 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         let ingress_before = ingress(&f.sink).map_err(map)?;
         with_live_writer(&f.sink, || {
             assert!(matches!(
-                reader.line(&port, &session, tx, &directory, 0),
+                attached
+                    .reader
+                    .line(&port, &attached.session, tx, &directory, 0),
                 Err(ErrorCode::Busy)
             ));
             assert_eq!(retained.prepare(), Err(Rejection::WouldBlock));
@@ -278,14 +296,16 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             // Real original W2 session cancellation while the actual
             // writer is held wins independently of shared contention.
             with_live_writer(&f.sink, || {
-                session.cancel();
+                assert!(attached.cancel_initial(&mut directory));
                 assert!(matches!(
-                    reader.line(&port, &session, tx, &directory, 0),
+                    attached
+                        .reader
+                        .line(&port, &attached.session, tx, &directory, 0),
                     Err(ErrorCode::Stale)
                 ));
             })?;
             drop(pending);
-            assert!(directory.abandon_closed_refetch(request));
+            assert!(!attached.cancel_initial(&mut directory));
             assert!(tx.terminal().is_none());
             let pin = match directory
                 .lookup(tx, other.anchor.range.logical_start)
@@ -307,7 +327,9 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                     .retire_if_current(epoch)
                     .map_err(map)?;
                 assert!(matches!(
-                    reader.line(&port, &session, tx, &directory, 0),
+                    attached
+                        .reader
+                        .line(&port, &attached.session, tx, &directory, 0),
                     Err(ErrorCode::Stale)
                 ));
                 Ok::<(), String>(())
@@ -317,7 +339,9 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 ClosedRefetchInstallation::Rejected(Rejection::Stale)
             ));
             assert!(matches!(
-                reader.line(&port, &session, tx, &directory, 0),
+                attached
+                    .reader
+                    .line(&port, &attached.session, tx, &directory, 0),
                 Err(ErrorCode::Stale)
             ));
         } else {
@@ -325,8 +349,9 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 directory.install_closed_refetch(tx, pending),
                 ClosedRefetchInstallation::Installed
             ));
-            let restored = match reader
-                .line(&port, &session, tx, &directory, 0)
+            let restored = match attached
+                .reader
+                .line(&port, &attached.session, tx, &directory, 0)
                 .map_err(map)?
             {
                 ClosedLineLookup::Resident { segment, .. } => segment,
@@ -336,9 +361,16 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             assert_eq!(restored.closed_position(), original.closed_position());
             // Same original binding initializes the existing shared
             // cursor only after demand installation, not on Busy.
-            let cursor = reader
-                .initial_cursor(&port, &session, tx, &directory, 0)
+            assert_eq!(
+                with_live_writer(&f.sink, || attached.finish_initial(&port, tx, &directory))?,
+                Err(ErrorCode::Busy)
+            );
+            attached
+                .finish_initial(&port, tx, &directory)
                 .map_err(map)?;
+            let ReadingStart::Resident(cursor) = &attached.start else {
+                return Err("original host cursor not installed".into());
+            };
             assert_eq!(
                 cursor.offset,
                 restored.buffer().lines.first().ok_or("line")?.start_offset
@@ -346,8 +378,8 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         }
         assert!(directory.next_request().is_none());
         assert_eq!(port.accounting().map_err(map)?.attempted, 0);
-        session.cancel();
-        drop((reader, session, port, original, other_pin));
+        attached.cancel_initial(&mut directory);
+        drop((attached, port, original, other_pin));
         drop(consumer);
         drop((assembly, directory, storage));
         // The exact transaction remains owned by the original caller.
