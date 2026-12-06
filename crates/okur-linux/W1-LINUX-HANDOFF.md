@@ -237,3 +237,19 @@ Message, and existing error broadcast can wait on held consumers. Proposed
 shared-credit-backed aggregate receive accounting and terminal review
 requirements in README; D0 review required before adoption. Original
 C1 provider/revision and production acquisition still gated.
+
+## Aggregate native receive ownership proposal
+
+Isolated successor to 98059484: exact zbus/zvariant source deltas and
+reproducible aggregate runner under tests/doc-p01/zbus-proposal. The
+serialized backing allocation now holds the caller-provided noncloneable
+reservation through final Data slice/clone destruction, not just Message
+lifetime. Native fixture holds 7119 B under 8192 B test allowance, rejects
+fourth reply, retains accounting across client close and releases exactly
+once on last drop. Four concurrent calls and held one-slot consumer tests
+passed three consecutive runs. Bounded-mode terminal status is signalled
+independently of non-draining broadcast subscribers. Source and tests
+remain isolated; no production dependency, shared transport or budget
+change. Header/scratch/metadata/decoded/allocator/opaque remote accounting,
+D0 shared-credit sublease ownership and real-provider qualification remain
+open. No C1 publication or physical interception.

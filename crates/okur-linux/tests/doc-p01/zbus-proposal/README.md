@@ -119,3 +119,93 @@ sender/lifetime/revision registration, shared credit/terminal fixture
 integration, supported actual providers. Existing GTK large mutation
 failure, inotify exhaustion, Qt/browser matrix remain open. No active
 input, document activation, budget increases or truncation.
+
+## Aggregate serialized backing-store proposal (successor)
+
+`aggregate-zbus.patch` is applied after `preallocation-limit.patch`;
+`aggregate-zvariant.patch` is a narrow additive extension to the exact
+existing zvariant 5.15.0 dependency. Both deltas are source-hash verified,
+apply with zero fuzz, and are isolated from the production workspace.
+Run the complete dependency proposal with:
+
+    bash crates/okur-linux/tests/doc-p01/zbus-proposal/build-proposal.sh aggregate
+
+The zbus builder takes an opt-in caller-provided nonblocking
+`ReceiveStorageReservation`. The receive path computes the whole frame
+length (including headers/padding), obtains the reservation before
+reserving or resizing the complete frame Vec, and moves a noncloneable
+storage guard into zvariant's actual Arc-owned backing `Data::Inner`.
+Its guard field drops after serialized bytes. A cloned or sliced Data
+retains the original backing charge after Message and Body disappear.
+Error paths retain the local guard until after the frame Vec is dropped.
+Reported Vec capacity is checked against the reserved frame length.
+The initial fixed-size header and handshake buffers are still separate
+scratch requirements. The fixture's atomic 8192-byte allowance is a
+synthetic stand-in for shared scratch, not a second production budget.
+
+The bounded SocketReader path uses nonblocking existing broadcast
+operations: full queue or overflow triggers explicit retirement, not an
+await on a held subscriber. On error it marks socket closed, wakes the
+independent closed-event listeners, fails pending calls, attempts error
+broadcast without waiting, then closes subscriber channels. A full
+subscriber may see closure rather than the error item; terminal status
+must be observed independently. Explicit owner socket close remains
+required; local closed status is not remote provider completion.
+No change to default non-bounded connections' delivery behavior.
+
+### Native evidence
+
+- Ordinary 2373-byte reply and original sender verification, oversized
+  response and signal rejection, explicit bus identity retirement: PASS.
+- Retain a Body Data slice and clone, drop Message/Body/first slice,
+  retain two further replies. Exactly 7119 serialized bytes stay charged;
+  fourth reply rejected at 8192-byte allowance. Client close does not
+  release retained bytes. Drop two replies, then final Data clone:
+  zero live bytes, acquired and released counts equal. PASS.
+- Four concurrent outstanding native fixture calls, one shared allowance,
+  exactly three retained replies and one rejection, 7119-byte peak,
+  zero final serialized charges. PASS on three consecutive runs.
+- Hold a one-slot signal subscriber without draining; send two ordinary
+  fixture signals, independently observe terminal notification, close
+  connection, release held subscriber, verify all guards drain. PASS
+  on three consecutive runs. The enclosing fixture enforces 15 s total
+  deadline; not a measured p95 or a general queue-fairness guarantee.
+
+Offline compile and live tests passed. Both aggregate patches were
+reapplied to pristine source copies and compared with compiled patched
+files. No workspace dependency/lockfile changes. A separate source
+proposal is needed for production adoption only after D0 reviews the
+ownership API, error semantics and full accounting. The initial
+isolated compile emitted a deprecated atomic-method warning in the
+fixture, corrected to try_update and recompiled. The final native
+fixture run used the corrected drop-order/capacity checks.
+
+### Precise limits of the current proposal
+
+Serialized wire backing bytes now have actual lifetime accounting in the
+isolated dependency candidate. This is not yet aggregate native memory
+qualification: allocator rounding, backing Arc/Box metadata, initial
+header, handshake copies, ancillary receive buffers, decoded signature
+and header objects, error conversion, queues, stream registrations and
+pending call metadata remain to be reserved and measured. Borrowed
+serialized storage is not equivalent to bounded decoded values. Full
+consumer closure does not forcibly remove every outstanding OS/provider
+object; remote work remains separately quarantined. The existing reply
+routing precedes broadcast delivery, so a consumer must also enforce
+original transaction cancellation/terminal authority after return;
+production publication is disabled. No claim of preallocation bound for
+all unsupported/malformed protocol shapes or all actual providers.
+
+For shared integration, the fixture reservation hook is not itself a
+DocumentCredit. An eventual reviewed adapter must derive its suballowance
+from the original consumer-owned scratch lease and keep that exact lease
+alive until final backing/decoded storage release. The approved 0321f2cc
+credit is noncloneable and allocate_bytes consumes it. One possible
+owner protocol is to hold it in the native owner while the borrowed
+serialized reply is copied into its reserved destination, retire/drain
+all receive guards before moving the credit into AcquiredDocumentBytes,
+then set_reply_len and validate. This must not release the shared scratch
+lease while a clone, queued reply or owner connection still retains it;
+if overlapping retained storage is required, D0/W3 must approve a
+mechanically charged subordinate lease. No native credit integration or
+new shared ABI is claimed. Complete DOC-P01 remains gated.
