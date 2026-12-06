@@ -150,3 +150,41 @@ Existing isolated page binding now supports Line, Paragraph and Sentence
 via bind_page_reading_unit. The borrowed cursor is an isolated fixture,
 not actual W3 document-window coverage. D0 must combine the next common
 baseline before live integration. No independent merge or interception.
+
+## Follow-up: existing TTS owner and independent discovery
+
+df62bc11 + e13cb344 expose compile-checked queue_native_reading,
+invoke_native and native_start patterns. Each platform keeps its one
+existing TTS manager and native owner. After D0 publishes the common
+pin, use queue_fenced_speech or queue_fenced_page_unit, retain the
+original PreparedDispatch on Busy, then begin_native_call and invoke
+the same NativeDispatch exactly once. Use actual selected route and
+manager revision, retire/drain before reconfiguration, and preserve the
+original operation across native callbacks and resource release.
+Never call the legacy renderer again on the already-pronounced
+payload. A successful invoke does not imply Accepted or Started.
+logical_start_mark maps only an exact operation identity supplied by
+the native owner; the native callback's handle/stream and port must
+also be independently established. W3 validates real document anchors,
+revision, coverage and continuation. Do not infer a start from terminal
+completion. Preserve exact terminal receipt on Busy. Unknown effect
+does not permit retry. Native-ready path currently rejects ByJaws,
+multipart capitals, internal transformed mark mappings and missing
+actual marked capability. The scratch reservation is a provisional
+logical bound within the existing ledger, not native memory proof.
+Test actual providers and measure preparation contention and acoustic
+latency independently; preserve historical parity and protected canaries.
+
+Cue/Tactile discovery has independent fixed selection and expiring
+probe state. PresentUnqualified is not usability, delivery, release
+or W1 eligibility. Existing legacy SoundOutput cannot certify exact
+scoped stop/release from play_file's boolean. No live cue or tactile
+transport is supplied. Coordinate actual lifecycle and C6 separate
+approved owner with D0; optional cues cannot replace essential
+feedback, and mute must not be bypassed. No new platform driver or
+global audio changes.
+
+LAB-P02: W2 comment https://github.com/AllAloud/allaloud/issues/2#issuecomment-7450395146
+records the exact correlation rule and next common-native test.
+W1-WINDOWS, W1-LINUX and W1-MAC should consume these seams only after
+D0's reconciled common pin. No active interception.

@@ -1146,3 +1146,93 @@ remaining common W3 anchor/coverage and producer integration, all
 three actual native owners, native devices and acoustics require
 D0 common source and platform qualification. Do not merge D0 into
 this lane independently or activate interception. No budget increases.
+
+## Native-ready renderer and independent discovery checkpoint
+
+Code: df62bc110f93dadf6a06a1d043cc50730153bd67 (native-ready TTS),
+e13cb344817ca876fee432cf45754d1a2b02f52b (optional discovery and
+compile-checked owner example). Prior exact revision 848b6724:
+CI 47598863482 passed all eight enabled jobs, including Windows
+source gate/workspace/replay and command admission stress; controlled
+ingress soak not requested in this run. OpenSpec 47598865828 passed.
+D0 combined portable 3a2cfd11 separately passed its nine jobs including
+the controlled ingress soak. None of these older runs qualifies the
+new descendant or actual native/acoustic output.
+
+The existing renderer now supports checked bounded stage accumulation;
+the ordinary renderer retains the same rules and legacy behavior.
+Dictionary expansion checks before appending. The native-ready path
+borrows the existing selected TTS manager's pronunciation settings and
+dictionary, reserves temporary rendering scratch in the same output
+ledger and retains only the actual rendered payload. The provisional
+scratch estimate is 64 times stage limit plus 8192 bytes, in addition
+to exact payload/header accounting. This is conservative logical
+accounting, not allocator/RSS proof; it may reject large or contended
+units before allocation. Essential retained utterance reserves remain
+unchanged; scratch is not an independent guaranteed essential reserve.
+No partial/truncated output, new queue or enlarged budget. The native
+path rejects ByJaws number conversion, multipart capitals, transformed
+internal marks and missing actual start-mark capability where relevant;
+the shared bounded renderer itself exercises all five number modes.
+NoSpeak/preview paths are not promoted to qualified speech.
+
+A route binds the first committed native-ready manager configuration
+revision. Mutation of the existing manager settings invalidates old
+preparations. The current owner must still retire/drain its route
+before actual native reconfiguration; mixed legacy and fenced owner
+activation is not authorized. Native invocation is single-use and
+runs outside the ledger, with exact original origin, stage, route,
+manager and ownership checks. The existing engine receives its exact
+pronounced text once. Successful call return is not a native event.
+An uncertain effect claims that exact operation's failure, retires its
+authority and does not replay it; native release remains necessary.
+The existing cursor reducer can consume the exact logical start mark
+only after the actual native owner identifies its callback operation.
+Native-ready history remains excluded rather than storing transformed
+text as original history. Original history and locale/language-span
+integration require separate qualification.
+
+Two fixed discovery records on the existing ledger distinguish Cue
+and Tactile selection, unknown, unavailable and PresentUnqualified.
+Each selection has its own revision, ordered probe ticket and 250 ms
+observation lifetime; disabled/reselected and stale results cannot
+revive it. Discovery changes do not modify speech epoch, mode,
+inventory or W1 eligibility. MutedWithoutAlternative remains binding
+even with tactile discovery. No native cue invocation or Braille
+delivery, no alternative output admission, no new scheduler, no fake
+release/physical result. Current SoundOutput's boolean asynchronous
+launch cannot establish exact native ownership, release or scoped stop.
+
+Exact local code tests on aiserver: 789 core passed / 3 existing ignored;
+228 runtime passed / 2 existing ignored; zero failures. Core bounded
+pronunciation test covers four punctuation levels, five number modes,
+Unicode and expansion rejection. Runtime actual_tts_owner_fixture_uses_
+bounded_renderer_exact_call_and_cursor_fence exercises the existing
+TtsEngine API through a controlled recording backend, all three reading
+units, wrong route/manager, mutation, contention, one call, uncertain
+effect and exact cursor/terminal handling. pronounced_preparation_
+respects_protection_and_existing_shared_budget covers protected input,
+over-limit requests, unsupported marks and pressure. optional_modality_
+discovery_is_independent_and_never_arms_speech covers independent
+selection, mute, stale/out-of-order probes and expiry. These are
+portable fixtures, not actual device measurements. Initial test issues
+(line fixture construction and oversized duplicated plan metadata)
+were corrected; original essential reserve assertions pass without a
+budget increase. Both core/runtime all-target/all-feature strict Clippy,
+workspace format, reference separation, diff and OpenSpec 29/29 pass.
+Local target 842 MiB, root free 6.2 GiB. Full exact descendant hosted
+CI/replay still required.
+
+Windows LAB-P02 coordination: issue #2 comment 7450395146 records
+original independent receipt identity, positive same-action correlation
+only, no text/time suppression and the D0-reviewed common pin requirement.
+W1 previously observed both independent native receipts but legacy
+converter still suppresses the second equal-text event. Not accepted.
+Native integration handoff updated for all three W1 owners. D0 must
+reconcile overlapping common source; W3 actual revision-scoped window
+producer, genuine tagged callbacks, device/voice and acoustic tests,
+C6 licensed actual tactile owner and safe cue lifecycle remain open.
+Rollback: retain original legacy path and previously qualified
+848b6724 for W2 review; D0 controls common baseline. Do not activate,
+merge independently, archive acceptance, or mark blocked/manual cases
+as passed.
