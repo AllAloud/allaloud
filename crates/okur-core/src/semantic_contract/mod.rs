@@ -1,8 +1,10 @@
 //! Additive live semantic contracts. No native dependencies or replay wire changes.
 //! Provider owners issue opaque tokens and perform actual native operations.
+mod document_publication;
 mod identity;
 mod request;
 mod text;
+pub use document_publication::*;
 pub use identity::*;
 pub use request::*;
 pub use text::*;

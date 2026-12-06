@@ -1567,3 +1567,158 @@ fn action_effect_cannot_omit_supplied_revisions_but_may_advance_them() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn document_fragment_lossless_numeric_coverage() -> Result<(), ErrorCode> {
+    let (scope, object, root, _, state) = fixture();
+    let key = DocumentTransferKey {
+        source: SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        },
+        scope,
+        root,
+        transfer: RequestId::FIRST,
+        source_sequence: SourceSequence::FIRST,
+    };
+    key.validate(&state, Sensitivity::Ordinary)?;
+    assert_eq!(
+        key.validate(&state, Sensitivity::Sensitive),
+        Err(ErrorCode::Protected)
+    );
+    let changed = ScopeState {
+        scope: Scope {
+            document: DocumentGeneration::FIRST.checked_next(),
+            ..scope
+        },
+        ..state
+    };
+    assert_eq!(
+        key.validate(&changed, Sensitivity::Ordinary),
+        Err(ErrorCode::Stale)
+    );
+    // More than a page: split a combining sequence and preserve an astral scalar.
+    let input = "e\u{301}😀 ".repeat(160_000);
+    assert!(input.len() > DOCUMENT_PAGE_BYTES);
+    for unit in [
+        OffsetUnit::Utf8Byte,
+        OffsetUnit::Utf16,
+        OffsetUnit::UnicodeScalar,
+    ] {
+        let mut coverage = DocumentFragmentCoverage::new(
+            key,
+            object,
+            DocumentTextField::Text,
+            FragmentCoordinate::Numeric {
+                unit,
+                start: 0,
+                end: 0,
+            },
+        )?;
+        let mut rest = input.as_str();
+        let mut native = 0;
+        let mut actual = String::new(); // test reference only; not a production accumulator
+        while !rest.is_empty() {
+            let text = document_fragment_prefix(rest, 4093)?;
+            let end = native + document_fragment_units(text, unit)?;
+            let fragment = DocumentTextFragment {
+                key,
+                object,
+                field: DocumentTextField::Text,
+                utf8_start: coverage.utf8_end(),
+                coordinate: FragmentCoordinate::Numeric {
+                    unit,
+                    start: native,
+                    end,
+                },
+                text,
+                last: text.len() == rest.len(),
+            };
+            coverage.accept(&fragment, false)?;
+            assert_eq!(
+                coverage.accept(&fragment, false),
+                Err(ErrorCode::InvalidBoundary)
+            );
+            actual.push_str(text);
+            rest = rest.get(text.len()..).ok_or(ErrorCode::InvalidBoundary)?;
+            native = end;
+        }
+        assert!(coverage.is_complete());
+        assert_eq!(actual, input);
+    }
+    assert_eq!(
+        document_fragment_prefix("😀", 3),
+        Err(ErrorCode::InvalidBudget)
+    );
+    assert_eq!(document_fragment_prefix("e\u{301}", 1)?, "e");
+    Ok(())
+}
+
+#[test]
+fn document_page_credit_and_sequence_are_independent_of_completion() -> Result<(), ErrorCode> {
+    let (scope, _, root, _, _) = fixture();
+    let key = DocumentTransferKey {
+        source: SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        },
+        scope,
+        root,
+        transfer: RequestId::FIRST,
+        source_sequence: SourceSequence::FIRST,
+    };
+    assert!(DocumentPageAllowance::new(1001, 1).is_err());
+    assert!(DocumentPageAllowance::new(1, DOCUMENT_PAGE_BYTES + 1).is_err());
+    let allowance = DocumentPageAllowance::new(0, 1024)?;
+    assert!(allowance.accepts(0, 1024));
+    assert!(!allowance.accepts(0, 1025));
+    assert!(!allowance.accepts(1, 0));
+    let token = DocumentContinuation {
+        key,
+        id: ContinuationId::FIRST,
+        native_range: Some(ProviderRangeToken::FIRST),
+    };
+    let first = DocumentPageHeader {
+        key,
+        sequence: Sequence::FIRST,
+        requested: None,
+        next: Some(token),
+    };
+    let second = DocumentPageHeader {
+        key,
+        sequence: Sequence::FIRST.checked_next().ok_or(ErrorCode::Fault)?,
+        requested: Some(token),
+        next: None,
+    };
+    let mut order = DocumentPageOrder::new(key);
+    assert_eq!(
+        order.validate(&second),
+        Err(DocumentAdmissionError::InvalidChunk)
+    );
+    // Validation without acceptance models exhausted credit: retry is safe.
+    assert_eq!(order.validate(&first), Ok(()));
+    assert_eq!(order.validate(&first), Ok(()));
+    assert_eq!(order.accepted(&first), Ok(()));
+    assert!(!order.declared_end());
+    assert_eq!(
+        order.accepted(&first),
+        Err(DocumentAdmissionError::InvalidChunk)
+    );
+    let wrong = DocumentPageHeader {
+        key: DocumentTransferKey {
+            transfer: RequestId::FIRST.checked_next().ok_or(ErrorCode::Fault)?,
+            ..key
+        },
+        ..second
+    };
+    assert_eq!(order.accepted(&wrong), Err(DocumentAdmissionError::Stale));
+    assert_eq!(order.accepted(&second), Ok(()));
+    assert!(order.declared_end());
+    assert_eq!(
+        order.accepted(&second),
+        Err(DocumentAdmissionError::InvalidChunk)
+    );
+    Ok(())
+}
