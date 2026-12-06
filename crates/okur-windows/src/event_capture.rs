@@ -1536,12 +1536,13 @@ pub struct PageChange {
     pub notify: bool,
 }
 
-/// Chromium chrome may advertise a native Edit as a custom ARIA landmark
-/// ("textbox"). ControlType is the primary native control classification;
-/// a landmark in the document is a different case. Never use localized
-/// names, window titles or a browser brand to infer editability.
+/// Chromium chrome can attach custom landmark metadata to a native edit
+/// or combo box. It is a presentation classification, never C1 edit or
+/// interception authority. Preserve actual document landmarks and do not
+/// infer an edit from a localized name, an application title or ARIA alone.
 fn normalize_native_browser_edit(chain: &mut [UiaNode], class: &str) {
     const UIA_EDIT: i32 = 50004;
+    const UIA_COMBOBOX: i32 = 50003;
     if !class.starts_with("Chrome_")
         || chain
             .iter()
@@ -1549,11 +1550,24 @@ fn normalize_native_browser_edit(chain: &mut [UiaNode], class: &str) {
     {
         return;
     }
-    if let Some(leaf) = chain.last_mut().filter(|node| {
-        node.control_type == UIA_EDIT
-            && node.aria_role.as_deref() == Some("textbox")
+    let Some(leaf) = chain.last_mut().filter(|node| {
+        matches!(node.aria_role.as_deref(), Some("textbox" | "combobox"))
             && node.landmark_type.is_some()
-    }) {
+    }) else {
+        return;
+    };
+    let native_edit = matches!(leaf.control_type, UIA_EDIT | UIA_COMBOBOX);
+    // Content-free evidence of transient provider classification: no name,
+    // text, value, window handle, native ID, or keystroke in this diagnostic.
+    tracing::debug!(
+        control_type = leaf.control_type,
+        native_edit,
+        focused = leaf.has_keyboard_focus,
+        readonly = ?leaf.value_is_read_only,
+        password = leaf.is_password,
+        "browser native field classification"
+    );
+    if native_edit {
         leaf.landmark_type = None;
         leaf.localized_landmark_type = None;
     }
@@ -2952,9 +2966,6 @@ fn record_at(
                 );
             }
         }
-        if state.live && focused {
-            normalize_native_browser_edit(&mut focus, &class);
-        }
         stages.push(("chain", clock.elapsed().as_millis()));
         let list_position = if focused || changes_focus_context {
             win32_list_position(hwnd, &class).or_else(|| {
@@ -3220,6 +3231,18 @@ fn record_at(
         let focus_window_class = focus_window
             .map(|w| window_text(w).1)
             .filter(|c| !c.is_empty());
+        // Use the same effective native class as the compatibility converter.
+        // Change/selection observations can carry a fresh focus chain too;
+        // leaving their edit metadata unnormalized can reclassify a live
+        // omnibox between the settled and rapid focus transitions.
+        if state.live && reads_focus {
+            let effective_class = if class.is_empty() {
+                focus_window_class.as_deref().unwrap_or_default()
+            } else {
+                class.as_str()
+            };
+            normalize_native_browser_edit(&mut focus, effective_class);
+        }
         let spin_box = focus_window.is_some_and(|w| {
             focus_window_class
                 .as_deref()
@@ -3962,6 +3985,28 @@ mod live_browser_focus_tests {
         assert!(
             mapped.is_some_and(|focus| focus.role == okur_core::Role::Edit && !focus.in_document)
         );
+
+        let combo = UiaNode {
+            control_type: 50003,
+            aria_role: Some("combobox".to_owned()),
+            ..edit.clone()
+        };
+        let mut chain = vec![combo];
+        normalize_native_browser_edit(&mut chain, "Chrome_WidgetWin_1");
+        assert!(
+            okur_windows_model::event_trace::focus_event_from_chain(&chain, None, None)
+                .is_some_and(|focus| focus.role == okur_core::Role::ComboBox)
+        );
+
+        // A provider reporting a custom pane without confirmed native
+        // edit type is not upgraded to edit authority or presentation.
+        let unknown = UiaNode {
+            control_type: 50033,
+            ..edit.clone()
+        };
+        let mut chain = vec![unknown.clone()];
+        normalize_native_browser_edit(&mut chain, "Chrome_WidgetWin_1");
+        assert_eq!(chain.last(), Some(&unknown));
 
         let mut page = vec![
             UiaNode {
