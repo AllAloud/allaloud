@@ -173,6 +173,8 @@ impl DocumentBuildCredit {
                 retained,
                 closed_position: None,
                 closed_sequence: None,
+                closed_extent: None,
+                closed_end: None,
                 _lease: lease,
             }),
         })
@@ -187,6 +189,8 @@ pub struct PublishedDocumentSegment {
     retained: usize,
     closed_position: Option<okur_core::linearize::ClosedBlockPosition>,
     closed_sequence: Option<Sequence>,
+    closed_extent: Option<ClosedWindowExtent>,
+    closed_end: Option<okur_core::linearize::ClosedBlockPosition>,
     _lease: CacheLease,
 }
 impl PublishedDocumentSegment {
@@ -203,6 +207,9 @@ impl PublishedDocumentSegment {
     }
     pub fn closed_sequence(&self) -> Option<Sequence> {
         self.closed_sequence
+    }
+    pub fn closed_extent(&self) -> Option<ClosedWindowExtent> {
+        self.closed_extent
     }
     pub fn buffer(&self) -> &VirtualBuffer {
         &self.buffer

@@ -539,6 +539,13 @@ impl DocumentTransaction {
         if self.terminal().is_some() || !Arc::ptr_eq(&self.state, &acquired.credit.worker.0) {
             return PageAcceptance::Rejected(Rejection::Stale);
         }
+        let request = acquired.credit.request();
+        if page.key != request.key
+            || page.sequence != request.sequence
+            || page.requested != request.continuation
+        {
+            return PageAcceptance::Rejected(Rejection::Stale);
+        }
         let Ok(state) = self.sink.live.try_read() else {
             return PageAcceptance::Retry(acquired);
         };
@@ -554,9 +561,7 @@ impl DocumentTransaction {
         let Some(retained_bytes) = acquired.bytes.capacity().checked_add(CREDIT_OVERHEAD) else {
             return PageAcceptance::Rejected(Rejection::InvalidChunk);
         };
-        if self.state.terminal.get().is_some()
-            || !acquired.credit.allowance().accepts(nodes, retained_bytes)
-        {
+        if !acquired.credit.allowance().accepts(nodes, retained_bytes) {
             return PageAcceptance::Rejected(Rejection::InvalidChunk);
         }
         let Ok(_commit) = self.state.commit.try_lock() else {

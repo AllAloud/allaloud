@@ -326,3 +326,43 @@ modulo check; corrected to is_multiple_of and reran the exact rich fixture
 estimate). Workspace formatting, diff checks, strict OpenSpec 29/29 pass.
 Full workspace all-target/all-feature and native acceptance still require
 hosted qualification of the exact published candidate.
+
+## Transport-independent closed units and partial navigation — 2026-12-06
+
+Previous exact hosted CI 47594401415 failed the localization catalog gate
+on Windows and both platform-neutral jobs. New closed_block.rs compares
+existing provider attribute identifiers; the precise per-file non-spoken
+literal declarations were missing. Added only the reported identifiers
+to tests/literals.txt, no wildcard or gate weakening. Local catalog
+7/7 passes. Prior native workspace and format/security jobs passed.
+
+ClosedDocumentAssembly now retains a cache-charged open AOM unit across
+original admitted pages, with a separate 1 MiB provisional staging
+reservation inside the existing cache. It also consumes multiple
+bounded top-level units from one page via an exact record cursor.
+Release a page only when needs_same_page() is false. No synthetic
+semantic boundary at a transport cut. Build pressure retains the same
+staged unit; compatibility prepare rejects incomplete/multiple units
+without consuming them. Retirement explicitly drains unpublished staged
+and pending work without releasing unrelated source pages or old pins.
+Exact record extents, global logical line/word/paragraph/byte bases and
+original page headers survive eviction in the bounded directory.
+
+Four rich pipeline tests passed: 12,001 nodes/1,000 windows legacy
+reference equivalence (23,147,792 B charged peak, 32,186 B max retained
+estimate), every structural record and Unicode fragment split, open
+unit cancellation with a held source page, and multiple units in one
+page with forward structural navigation and logical-line lookup.
+Navigation returns an exact Demand descriptor for evicted intervals
+and explicit Unknown for forgotten/uncovered intervals; never skip a
+gap or report end. It is read-only and still requires W2 authority
+before output. Source extents are admitted coordinates, not permission
+to reuse consumed native continuation tokens. No actual native
+refetch or full host integration yet.
+
+Exact local core 796 + runtime 190 passed, five ignored, zero failures;
+catalog 7/7; scoped strict Clippy, formatting/diff and strict OpenSpec
+29/29 pass. Raw accept_bytes now additionally matches the original
+consumer-issued request key/sequence/continuation before admission.
+Arbitrary oversized rich units, allocator proof, complete native
+provider-end and refetch/scheduler gates remain open. Complete disabled.

@@ -1,8 +1,9 @@
 //! Isolated, end-to-end closed rich unit consumer. Actual admitted metadata,
 //! structural order and text bytes build the existing AOM/VirtualBuffer.
 //! The admitted page is borrowed under its original lease throughout build.
-//! One small complete top-level block per page is supported; arbitrary open
-//! rich containers, native refetch and production allocation proof are not.
+//! One bounded closed top-level block may span consecutive transport pages.
+//! Multiple bounded units may share one original page. Arbitrarily oversized
+//! rich containers, native refetch and production allocation proof remain open.
 use super::*;
 use okur_core::linearize::{
     ClosedBlockPosition, CLOSED_BLOCK_MAX_FIELD, CLOSED_BLOCK_MAX_NODES, CLOSED_BLOCK_MAX_STRINGS,
@@ -12,6 +13,9 @@ use okur_core::semantic_contract::DocumentTextField;
 use okur_core::AomNode;
 
 const ROOT_CONTEXT_BYTES: usize = 64 * 1024;
+// Conservative finite staging reservation, separate from source page and
+// final build copies, held for the entire lifetime of an open rich unit.
+const OPEN_UNIT_BYTES: usize = 1024 * 1024;
 
 /// All derived ranges in this isolated directory use preorder occurrences,
 /// not normalized UTF-8 offsets or native text coordinates.
@@ -26,6 +30,8 @@ pub struct ClosedDocumentAssembly {
     source_bytes: u64,
     final_sequence: Option<Sequence>,
     pending: Option<Prepared>,
+    staged: Option<StagedUnit>,
+    page_cursor: Option<PageCursor>,
     _lease: CacheLease,
 }
 struct Prepared {
@@ -35,6 +41,7 @@ struct Prepared {
     end_occurrence: u64,
     source_bytes: u64,
     header: DocumentPageHeader,
+    root_left: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,123 +104,344 @@ impl DocumentDirectory {
             source_bytes: 0,
             final_sequence: None,
             pending: None,
+            staged: None,
+            page_cursor: None,
             _lease: lease,
         })
     }
 }
 
-struct PageShape {
-    first: bool,
-    end: u64,
-    anchor: DocumentWindowAnchor,
+/// Transport page progress is not semantic publication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClosedPageProgress {
+    NeedPage,
+    UnitReady,
+    End,
 }
 
-impl ClosedDocumentAssembly {
-    fn page_shape(&self, page: &AdmittedDocumentPage) -> Result<PageShape, Rejection> {
-        let header = page.header();
-        if !Arc::ptr_eq(&self.state, page.state())
-            || header.key != self.state.key
-            || self.next_sequence != Some(header.sequence)
-            || self.next_continuation != header.requested
-        {
-            return Err(Rejection::Stale);
-        }
-        if page.aom_headers().is_empty()
-            || page.aom_headers().len() > CLOSED_BLOCK_MAX_NODES
-            || page.bytes().len() > CLOSED_BLOCK_MAX_STRINGS
-        {
-            return Err(Rejection::Unsupported);
-        }
-        let first = self.next_occurrence == 0;
-        let mut end = self.next_occurrence;
-        let mut block = None;
-        let mut root_enter = false;
-        let mut root_leave = false;
-        let mut depth = 0usize;
-        for record in page.records() {
-            match *record {
-                DocumentPageRecord::Enter(node) => {
-                    if node.occurrence != end || root_leave {
-                        return Err(Rejection::InvalidChunk);
-                    }
-                    end = end.checked_add(1).ok_or(Rejection::InvalidChunk)?;
-                    if node.occurrence == 0 {
-                        if !first
-                            || root_enter
-                            || node.position.object != self.state.key.root.object
-                        {
-                            return Err(Rejection::InvalidChunk);
-                        }
-                        root_enter = true;
-                        continue;
-                    }
-                    if depth == 0 {
-                        if block.is_some()
-                            || node.parent_occurrence != Some(0)
-                            || node.position.parent != Some(self.state.key.root.object)
-                            || node.position.ordinal != self.next_child
-                        {
-                            return Err(Rejection::Unsupported);
-                        }
-                        block = Some(node.position.object);
-                    }
-                    depth = depth.checked_add(1).ok_or(Rejection::InvalidChunk)?;
-                    if depth >= CLOSED_BLOCK_MAX_NODES {
-                        return Err(Rejection::Unsupported);
-                    }
-                }
-                DocumentPageRecord::Leave { occurrence: 0, .. } => {
-                    if root_leave || depth != 0 || block.is_none() {
-                        return Err(Rejection::InvalidChunk);
-                    }
-                    root_leave = true;
-                }
-                DocumentPageRecord::Leave { .. } => {
-                    depth = depth.checked_sub(1).ok_or(Rejection::Unsupported)?;
-                }
-                DocumentPageRecord::Fragment { occurrence, .. } => {
-                    if root_leave
-                        || (occurrence == 0 && (!first || !root_enter || block.is_some()))
-                        || (occurrence != 0 && depth == 0)
-                    {
-                        return Err(Rejection::Unsupported);
-                    }
-                }
-            }
-        }
-        if depth != 0
-            || first != root_enter
-            || root_leave != header.next.is_none()
-            || end - self.next_occurrence > CLOSED_BLOCK_MAX_NODES as u64
-        {
-            return Err(Rejection::Unsupported);
-        }
-        let block = block.ok_or(Rejection::Unsupported)?;
-        Ok(PageShape {
-            first,
-            end,
-            anchor: DocumentWindowAnchor {
-                range: DocumentSegmentRange {
-                    first: if first {
-                        self.state.key.root.object
-                    } else {
-                        block
-                    },
-                    logical_start: self.next_occurrence,
-                    logical_end: end,
-                },
-                continuation: header.requested,
-            },
+/// Exact source extent of an installed closed window. Record offsets are
+/// indices in the originally admitted page, not native coordinates. The
+/// owner must separately prove refetch of this exact revision/range; a
+/// consumed continuation does not become reusable merely by storing it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClosedWindowExtent {
+    pub first: DocumentPageHeader,
+    pub first_record: usize,
+    pub last: DocumentPageHeader,
+    pub last_record_exclusive: usize,
+}
+
+#[derive(Clone, Copy)]
+struct PageCursor {
+    header: DocumentPageHeader,
+    next_record: usize,
+}
+
+struct StagedUnit {
+    first_header: DocumentPageHeader,
+    first_record: usize,
+    last_record: usize,
+    last_header: Option<DocumentPageHeader>,
+    start: u64,
+    end: u64,
+    source_bytes: u64,
+    string_bytes: usize,
+    root: Option<AomNode>,
+    first_object: Option<ObjectRef>,
+    block: Option<AomNode>,
+    stack: Vec<(u64, AomNode)>,
+    root_left: bool,
+    _lease: CacheLease,
+}
+
+impl StagedUnit {
+    fn new(
+        transaction: &DocumentTransaction,
+        first_header: DocumentPageHeader,
+        first_record: usize,
+        start: u64,
+    ) -> Result<Self, Rejection> {
+        let lease = CacheBudget::reserve(&transaction.state._lease.0, OPEN_UNIT_BYTES)?;
+        let mut stack = Vec::new();
+        stack
+            .try_reserve_exact(CLOSED_BLOCK_MAX_NODES)
+            .map_err(|_| Rejection::WouldBlock)?;
+        Ok(Self {
+            first_header,
+            first_record,
+            last_record: first_record,
+            last_header: None,
+            start,
+            end: start,
+            source_bytes: 0,
+            string_bytes: 0,
+            root: None,
+            first_object: None,
+            block: None,
+            stack,
+            root_left: false,
+            _lease: lease,
         })
     }
 
-    /// Reserve build ownership before copying any admitted field or metadata.
-    /// On WouldBlock, the original admitted page is still owned by the caller.
-    pub fn prepare(
+    fn ingest_record(
+        &mut self,
+        page: &AdmittedDocumentPage,
+        index: usize,
+        next_child: u64,
+    ) -> Result<(), Rejection> {
+        let record = page.records().get(index).ok_or(Rejection::InvalidChunk)?;
+        match *record {
+            DocumentPageRecord::Enter(enter) => {
+                if self.block.is_some() || self.root_left || enter.occurrence != self.end {
+                    return Err(Rejection::Unsupported);
+                }
+                let end = self.end.checked_add(1).ok_or(Rejection::InvalidChunk)?;
+                // Reserve room for the existing document root in later units.
+                let count = end.checked_sub(self.start).ok_or(Rejection::InvalidChunk)?
+                    + u64::from(self.start != 0);
+                if count > CLOSED_BLOCK_MAX_NODES as u64 {
+                    return Err(Rejection::Unsupported);
+                }
+                let header = page
+                    .aom_headers()
+                    .iter()
+                    .find(|header| {
+                        header.occurrence == enter.occurrence
+                            && header.object == enter.position.object
+                    })
+                    .ok_or(Rejection::Unsupported)?;
+                let strings = okur_core::linearize::inspect_closed_node_header(
+                    &header.node,
+                    enter.occurrence == 0,
+                )
+                .map_err(|_| Rejection::Unsupported)?;
+                self.string_bytes = self
+                    .string_bytes
+                    .checked_add(strings)
+                    .filter(|bytes| *bytes <= CLOSED_BLOCK_MAX_STRINGS)
+                    .ok_or(Rejection::Unsupported)?;
+                let node = header.node.clone();
+                if enter.occurrence == 0 {
+                    if self.start != 0 || self.root.is_some() {
+                        return Err(Rejection::InvalidChunk);
+                    }
+                    self.root = Some(node);
+                } else {
+                    if self.stack.is_empty() {
+                        if self.first_object.is_some()
+                            || enter.parent_occurrence != Some(0)
+                            || enter.position.parent != Some(page.header().key.root.object)
+                            || enter.position.ordinal != next_child
+                        {
+                            return Err(Rejection::Unsupported);
+                        }
+                        self.first_object = Some(enter.position.object);
+                    }
+                    // The root is one additional level in the core
+                    // closed-unit builder. Reject before growing a deep tree.
+                    if self.stack.len() >= 7 {
+                        return Err(Rejection::Unsupported);
+                    }
+                    self.stack.push((enter.occurrence, node));
+                }
+                self.end = end;
+            }
+            DocumentPageRecord::Fragment {
+                occurrence, field, ..
+            } => {
+                if self.block.is_some() || self.root_left {
+                    return Err(Rejection::Unsupported);
+                }
+                let (_, fragment) = page.fragment_at(index)?;
+                self.string_bytes = self
+                    .string_bytes
+                    .checked_add(fragment.text.len())
+                    .filter(|bytes| *bytes <= CLOSED_BLOCK_MAX_STRINGS)
+                    .ok_or(Rejection::Unsupported)?;
+                let node = if occurrence == 0 {
+                    if self.first_object.is_some() {
+                        return Err(Rejection::Unsupported);
+                    }
+                    self.root.as_mut().ok_or(Rejection::InvalidChunk)?
+                } else {
+                    let (active, node) = self.stack.last_mut().ok_or(Rejection::InvalidChunk)?;
+                    if *active != occurrence {
+                        return Err(Rejection::InvalidChunk);
+                    }
+                    node
+                };
+                append_field(node, field, fragment.text)?;
+                self.source_bytes = self
+                    .source_bytes
+                    .checked_add(fragment.text.len() as u64)
+                    .ok_or(Rejection::InvalidChunk)?;
+            }
+            DocumentPageRecord::Leave { occurrence: 0, .. } => {
+                if self.root_left || !self.stack.is_empty() {
+                    return Err(Rejection::InvalidChunk);
+                }
+                self.root_left = true;
+            }
+            DocumentPageRecord::Leave { occurrence, .. } => {
+                let (active, node) = self.stack.pop().ok_or(Rejection::InvalidChunk)?;
+                if active != occurrence {
+                    return Err(Rejection::InvalidChunk);
+                }
+                if let Some((_, parent)) = self.stack.last_mut() {
+                    parent
+                        .children
+                        .try_reserve_exact(1)
+                        .map_err(|_| Rejection::WouldBlock)?;
+                    parent.children.push(node);
+                } else if self.block.replace(node).is_some() {
+                    return Err(Rejection::Unsupported);
+                }
+            }
+        }
+        self.last_header = Some(page.header());
+        self.last_record = index.checked_add(1).ok_or(Rejection::InvalidChunk)?;
+        Ok(())
+    }
+}
+
+impl ClosedDocumentAssembly {
+    /// Copy only bounded admitted records into a charged open AOM unit.
+    /// Release the page only when needs_same_page() is false.
+    /// No transport boundary is treated as a semantic line/block boundary.
+    pub fn ingest_page(
+        &mut self,
+        transaction: &DocumentTransaction,
+        page: &AdmittedDocumentPage,
+    ) -> Result<ClosedPageProgress, Rejection> {
+        if !Arc::ptr_eq(&self.state, &transaction.state) || !Arc::ptr_eq(&self.state, page.state())
+        {
+            return Err(Rejection::Stale);
+        }
+        self.state.validate(&transaction.sink)?;
+        if self.pending.is_some()
+            || self
+                .staged
+                .as_ref()
+                .is_some_and(|stage| stage.block.is_some())
+        {
+            return Err(Rejection::WouldBlock);
+        }
+        let header = page.header();
+        if header.key != self.state.key {
+            return Err(Rejection::Stale);
+        }
+        let start = match self.page_cursor {
+            Some(cursor) if cursor.header == header => cursor.next_record,
+            Some(_) => return Err(Rejection::Stale),
+            None if (self.next_sequence, self.next_continuation)
+                == (Some(header.sequence), header.requested) =>
+            {
+                0
+            }
+            None => return Err(Rejection::Stale),
+        };
+        if self.staged.is_none() {
+            self.staged = Some(StagedUnit::new(
+                transaction,
+                header,
+                start,
+                self.next_occurrence,
+            )?);
+        }
+        let stage = self.staged.as_mut().ok_or(Rejection::InvalidChunk)?;
+        let result = (|| {
+            let mut next = start;
+            for index in start..page.records().len() {
+                // A real closed block may end in the middle of the page.
+                // Consume its immediately following root close, if any;
+                // otherwise preserve the exact source cursor for next unit.
+                if stage.block.is_some()
+                    && !matches!(
+                        page.records().get(index),
+                        Some(DocumentPageRecord::Leave { occurrence: 0, .. })
+                    )
+                {
+                    break;
+                }
+                stage.ingest_record(page, index, self.next_child)?;
+                next = index.checked_add(1).ok_or(Rejection::InvalidChunk)?;
+            }
+            if next == start {
+                return Err(Rejection::InvalidChunk);
+            }
+            let drained = next == page.records().len();
+            if stage.root_left && (!drained || header.next.is_some()) {
+                return Err(Rejection::InvalidChunk);
+            }
+            if drained && header.next.is_none() && !stage.root_left {
+                return Err(Rejection::InvalidChunk);
+            }
+            let progress = if stage.block.is_some() {
+                ClosedPageProgress::UnitReady
+            } else if stage.root_left {
+                if stage.start == 0 || stage.end != stage.start || stage.source_bytes != 0 {
+                    return Err(Rejection::Unsupported);
+                }
+                ClosedPageProgress::End
+            } else {
+                ClosedPageProgress::NeedPage
+            };
+            Ok((next, drained, progress))
+        })();
+        match result {
+            Ok((next, drained, progress)) => {
+                if drained {
+                    self.page_cursor = None;
+                    self.next_continuation = header.next;
+                    self.next_sequence = if header.next.is_some() {
+                        header.sequence.checked_next()
+                    } else {
+                        None
+                    };
+                } else {
+                    self.page_cursor = Some(PageCursor {
+                        header,
+                        next_record: next,
+                    });
+                }
+                if progress == ClosedPageProgress::End {
+                    self.final_sequence = Some(header.sequence);
+                    self.staged = None;
+                }
+                Ok(progress)
+            }
+            Err(reason) => {
+                // A failed partial mutation cannot be resumed or replayed.
+                self.staged = None;
+                self.page_cursor = None;
+                self.state.terminate(DocumentTerminal::Failed(match reason {
+                    Rejection::Unsupported => ErrorCode::Unsupported,
+                    Rejection::WouldBlock => ErrorCode::InvalidBudget,
+                    _ => ErrorCode::InvalidBoundary,
+                }));
+                Err(if reason == Rejection::WouldBlock {
+                    Rejection::InvalidChunk
+                } else {
+                    reason
+                })
+            }
+        }
+    }
+
+    /// If true, retain the same admitted source page through installation and
+    /// call ingest_page with it again. Do not advance the provider or drop
+    /// the page's credit until all its records have been consumed.
+    pub fn needs_same_page(&self) -> bool {
+        self.page_cursor.is_some()
+    }
+
+    /// Complete a staged unit under independent build credit. On pressure the
+    /// same staged unit remains owned and may be retried without acquisition.
+    pub fn prepare_staged(
         &mut self,
         transaction: &DocumentTransaction,
         directory: &mut DocumentDirectory,
-        page: &AdmittedDocumentPage,
     ) -> Result<(), Rejection> {
         if !Arc::ptr_eq(&self.state, &transaction.state)
             || !Arc::ptr_eq(&self.state, &directory.state)
@@ -224,13 +452,24 @@ impl ClosedDocumentAssembly {
         if self.pending.is_some() {
             return Err(Rejection::WouldBlock);
         }
-        let shape = self.page_shape(page)?;
-        let request = directory.request_inner(
-            transaction,
-            shape.anchor,
-            DocumentWindowPriority::Demand,
-            true,
-        )?;
+        let stage = self.staged.as_ref().ok_or(Rejection::InvalidChunk)?;
+        let block = stage.block.as_ref().ok_or(Rejection::WouldBlock)?;
+        let header = stage.last_header.ok_or(Rejection::InvalidChunk)?;
+        let first = stage.start == 0;
+        let anchor = DocumentWindowAnchor {
+            range: DocumentSegmentRange {
+                first: if first {
+                    self.state.key.root.object
+                } else {
+                    stage.first_object.ok_or(Rejection::InvalidChunk)?
+                },
+                logical_start: stage.start,
+                logical_end: stage.end,
+            },
+            continuation: stage.first_header.requested,
+        };
+        let request =
+            directory.request_inner(transaction, anchor, DocumentWindowPriority::Demand, true)?;
         let build = match directory.reserve_build_inner(
             transaction,
             request,
@@ -245,21 +484,21 @@ impl ClosedDocumentAssembly {
             }
         };
         let result = (|| {
-            let (new_root, block) = assemble(page, shape.first)?;
-            let context = new_root
+            let context = stage
+                .root
                 .as_ref()
                 .or(self.root.as_ref())
                 .ok_or(Rejection::InvalidChunk)?;
             if crate::event_budget::retained_aom_bytes(context, ROOT_CONTEXT_BYTES).is_none() {
                 return Err(Rejection::InvalidChunk);
             }
-            // Bounded original root metadata, copied under build reservation.
+            // The original staged AOM and construction copy are separately charged.
             let mut root = context.clone();
             root.children
                 .try_reserve_exact(1)
                 .map_err(|_| Rejection::WouldBlock)?;
-            root.children.push(block);
-            let mut segment = build.build_closed_block(root, shape.first)?;
+            root.children.push(block.clone());
+            let mut segment = build.build_closed_block(root, first)?;
             let mut position = self.position;
             let start = position
                 .append(segment.pending.segment.buffer())
@@ -267,30 +506,123 @@ impl ClosedDocumentAssembly {
             let sealed =
                 Arc::get_mut(&mut segment.pending.segment).ok_or(Rejection::InvalidChunk)?;
             sealed.closed_position = Some(start);
-            sealed.closed_sequence = Some(page.header().sequence);
+            sealed.closed_end = Some(position);
+            sealed.closed_sequence = Some(header.sequence);
+            sealed.closed_extent = Some(ClosedWindowExtent {
+                first: stage.first_header,
+                first_record: stage.first_record,
+                last: header,
+                last_record_exclusive: stage.last_record,
+            });
             let source_bytes = self
                 .source_bytes
-                .checked_add(page.bytes().len() as u64)
+                .checked_add(stage.source_bytes)
                 .ok_or(Rejection::InvalidChunk)?;
-            Ok(Prepared {
-                segment,
-                root: new_root,
-                position,
-                end_occurrence: shape.end,
-                source_bytes,
-                header: page.header(),
-            })
+            Ok((segment, position, source_bytes, stage.end))
         })();
         match result {
-            Ok(prepared) => {
-                self.pending = Some(prepared);
+            Ok((segment, position, source_bytes, end_occurrence)) => {
+                let stage = self.staged.take().ok_or(Rejection::InvalidChunk)?;
+                self.pending = Some(Prepared {
+                    segment,
+                    root: stage.root,
+                    position,
+                    source_bytes,
+                    end_occurrence,
+                    header,
+                    root_left: stage.root_left,
+                });
                 Ok(())
             }
             Err(reason) => {
                 directory.abandon(request);
+                if matches!(reason, Rejection::InvalidChunk | Rejection::Unsupported) {
+                    self.staged = None;
+                    self.state
+                        .terminate(DocumentTerminal::Failed(ErrorCode::Unsupported));
+                }
                 Err(reason)
             }
         }
+    }
+
+    /// Compatibility convenience for a complete unit in one page. For
+    /// fragmented units use ingest_page followed by prepare_staged.
+    pub fn prepare(
+        &mut self,
+        transaction: &DocumentTransaction,
+        directory: &mut DocumentDirectory,
+        page: &AdmittedDocumentPage,
+    ) -> Result<(), Rejection> {
+        if !Arc::ptr_eq(&self.state, page.state()) {
+            return Err(Rejection::Stale);
+        }
+        if !self
+            .staged
+            .as_ref()
+            .is_some_and(|stage| stage.block.is_some() && stage.last_header == Some(page.header()))
+        {
+            // Do not partially consume a page through the compatibility API.
+            // Split units must use the explicit progress result instead.
+            if self.staged.is_some() {
+                return Err(Rejection::WouldBlock);
+            }
+            let complete = page.records().iter().find_map(|record| match record {
+                DocumentPageRecord::Enter(enter) if enter.parent_occurrence == Some(0) =>
+                    Some(enter.occurrence),
+                _ => None,
+            }).is_some_and(|block| page.records().iter().any(|record|
+                matches!(record, DocumentPageRecord::Leave { occurrence, .. } if *occurrence == block)));
+            let units = page
+                .records()
+                .iter()
+                .filter(|record| {
+                    matches!(record,
+                DocumentPageRecord::Enter(enter) if enter.parent_occurrence == Some(0))
+                })
+                .count();
+            if !complete || units != 1 {
+                return Err(Rejection::Unsupported);
+            }
+            if self.ingest_page(transaction, page)? != ClosedPageProgress::UnitReady {
+                return Err(Rejection::InvalidChunk);
+            }
+        }
+        self.prepare_staged(transaction, directory)
+    }
+
+    /// Drop unpublished work after retirement, without dropping visible
+    /// windows/pins or waiting for unrelated native backing allocations.
+    /// Called on the consumer side, never from a native or keyboard callback.
+    pub fn drain_retired(
+        &mut self,
+        transaction: &DocumentTransaction,
+        directory: &mut DocumentDirectory,
+    ) -> Result<(), Rejection> {
+        if !Arc::ptr_eq(&self.state, &transaction.state)
+            || !Arc::ptr_eq(&self.state, &directory.state)
+        {
+            return Err(Rejection::Stale);
+        }
+        match self.state.validate(&transaction.sink) {
+            Err(Rejection::Stale) => {
+                self.state.terminate(DocumentTerminal::Superseded);
+            }
+            Err(Rejection::Protected) => {
+                self.state
+                    .terminate(DocumentTerminal::Failed(ErrorCode::Protected));
+            }
+            Err(reason) => return Err(reason),
+            Ok(()) => return Err(Rejection::InvalidChunk),
+        }
+        if let Some(prepared) = self.pending.take() {
+            directory.abandon(prepared.segment.request);
+            drop(prepared);
+        }
+        self.staged = None;
+        self.page_cursor = None;
+        self.root = None;
+        Ok(())
     }
 
     /// Install and advance semantic coverage together on the exclusive
@@ -315,6 +647,7 @@ impl ClosedDocumentAssembly {
             end_occurrence,
             source_bytes,
             header,
+            root_left,
         } = prepared;
         let request = segment.request;
         match directory.install_inner(transaction, segment, true) {
@@ -326,13 +659,7 @@ impl ClosedDocumentAssembly {
                 self.next_occurrence = end_occurrence;
                 self.next_child += 1; // <= next_occurrence, already checked
                 self.source_bytes = source_bytes;
-                self.next_continuation = header.next;
-                self.next_sequence = if header.next.is_some() {
-                    header.sequence.checked_next()
-                } else {
-                    None
-                };
-                if header.next.is_none() {
+                if root_left {
                     self.final_sequence = Some(header.sequence);
                 }
                 ClosedBlockInstallation::Installed { retired }
@@ -345,6 +672,7 @@ impl ClosedDocumentAssembly {
                     end_occurrence,
                     source_bytes,
                     header,
+                    root_left,
                 });
                 ClosedBlockInstallation::Retry
             }
@@ -370,6 +698,8 @@ impl ClosedDocumentAssembly {
         let final_sequence = self.final_sequence.ok_or(Rejection::InvalidChunk)?;
         let proof = structural.proof();
         if self.pending.is_some()
+            || self.staged.is_some()
+            || self.page_cursor.is_some()
             || self.next_sequence.is_some()
             || structural.final_sequence() != final_sequence
             || proof.key() != self.state.key
@@ -410,82 +740,4 @@ fn append_field(node: &mut AomNode, field: DocumentTextField, text: &str) -> Res
     }
     value.push_str(text);
     Ok(())
-}
-
-/// Existing AOM assembly only, not a role interpreter. All dynamic work is
-/// under build credit; no full document allocation and no giant field copy.
-fn assemble(
-    page: &AdmittedDocumentPage,
-    first: bool,
-) -> Result<(Option<AomNode>, AomNode), Rejection> {
-    let mut root = None;
-    let mut block = None;
-    let mut stack: Vec<(u64, AomNode)> = Vec::new();
-    stack
-        .try_reserve_exact(CLOSED_BLOCK_MAX_NODES)
-        .map_err(|_| Rejection::WouldBlock)?;
-    for (index, record) in page.records().iter().enumerate() {
-        match *record {
-            DocumentPageRecord::Enter(enter) => {
-                let header = page
-                    .aom_headers()
-                    .iter()
-                    .find(|header| {
-                        header.occurrence == enter.occurrence
-                            && header.object == enter.position.object
-                    })
-                    .ok_or(Rejection::InvalidChunk)?;
-                let node = header.node.clone();
-                if enter.occurrence == 0 {
-                    if !first || root.is_some() {
-                        return Err(Rejection::InvalidChunk);
-                    }
-                    root = Some(node);
-                } else {
-                    if stack.len() >= CLOSED_BLOCK_MAX_NODES {
-                        return Err(Rejection::Unsupported);
-                    }
-                    stack.push((enter.occurrence, node));
-                }
-            }
-            DocumentPageRecord::Fragment {
-                occurrence, field, ..
-            } => {
-                let (_, fragment) = page.fragment_at(index)?;
-                let node = if occurrence == 0 {
-                    root.as_mut().ok_or(Rejection::InvalidChunk)?
-                } else {
-                    let (active, node) = stack.last_mut().ok_or(Rejection::InvalidChunk)?;
-                    if *active != occurrence {
-                        return Err(Rejection::InvalidChunk);
-                    }
-                    node
-                };
-                append_field(node, field, fragment.text)?;
-            }
-            DocumentPageRecord::Leave { occurrence: 0, .. } => {}
-            DocumentPageRecord::Leave { occurrence, .. } => {
-                let (active, node) = stack.pop().ok_or(Rejection::InvalidChunk)?;
-                if active != occurrence {
-                    return Err(Rejection::InvalidChunk);
-                }
-                if let Some((_, parent)) = stack.last_mut() {
-                    if parent.children.len() >= CLOSED_BLOCK_MAX_NODES {
-                        return Err(Rejection::Unsupported);
-                    }
-                    parent
-                        .children
-                        .try_reserve_exact(1)
-                        .map_err(|_| Rejection::WouldBlock)?;
-                    parent.children.push(node);
-                } else if block.replace(node).is_some() {
-                    return Err(Rejection::Unsupported);
-                }
-            }
-        }
-    }
-    if !stack.is_empty() || first != root.is_some() {
-        return Err(Rejection::InvalidChunk);
-    }
-    Ok((root, block.ok_or(Rejection::Unsupported)?))
 }

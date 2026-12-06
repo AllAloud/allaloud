@@ -451,3 +451,554 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
         receipt.nodes(), BLOCKS, receipt.source_utf8_bytes(), receipt.position().utf8, high, max_retained, started.elapsed());
     Ok(())
 }
+
+// This fixture deliberately cuts between every structure event and within
+// every nonempty text field. The full oracle is built independently.
+enum SourcePiece {
+    Enter(DocumentNodeEnter, Box<AomNode>),
+    Fragment(DocumentPageRecord, String),
+    Leave { object: ObjectRef, occurrence: u64 },
+}
+
+// Test-only source oracle with explicit native identity arguments.
+#[allow(clippy::too_many_arguments)]
+fn split_node(
+    pieces: &mut Vec<SourcePiece>,
+    node: AomNode,
+    position: DocumentNodePosition,
+    occurrence: u64,
+    parent_occurrence: Option<u64>,
+    child_count: u64,
+    next: &mut u64,
+    token: &mut ObjectToken,
+) -> Result<(), ErrorCode> {
+    let mut header = node;
+    let children = std::mem::take(&mut header.children);
+    let fields = DocumentFieldDeclarations {
+        name: declaration(&header.name),
+        text: declaration(&header.text),
+        value: declaration(&header.value),
+    };
+    let values = [
+        (DocumentTextField::Name, header.name.take()),
+        (DocumentTextField::Text, header.text.take()),
+        (DocumentTextField::Value, header.value.take()),
+    ];
+    pieces.push(SourcePiece::Enter(
+        DocumentNodeEnter {
+            position,
+            occurrence,
+            parent_occurrence,
+            known_children: Some(child_count),
+            fields,
+        },
+        Box::new(header),
+    ));
+    for (field, value) in values {
+        if let Some(value) = value {
+            let mut rest = value.as_str();
+            let mut offset = 0u64;
+            let mut native = 0u64;
+            loop {
+                let piece = document_fragment_prefix(rest, 4)?;
+                let end = native + document_fragment_units(piece, OffsetUnit::Utf16)?;
+                let last = piece.len() == rest.len();
+                pieces.push(SourcePiece::Fragment(
+                    DocumentPageRecord::Fragment {
+                        object: position.object,
+                        occurrence,
+                        field,
+                        utf8_start: offset,
+                        coordinate: FragmentCoordinate::Numeric {
+                            unit: OffsetUnit::Utf16,
+                            start: native,
+                            end,
+                        },
+                        page_start: 0,
+                        page_end: piece.len(),
+                        last,
+                        native_continuity_attested: false,
+                    },
+                    piece.to_owned(),
+                ));
+                offset += piece.len() as u64;
+                native = end;
+                if last {
+                    break;
+                }
+                rest = rest.get(piece.len()..).ok_or(ErrorCode::Fault)?;
+            }
+        }
+    }
+    for (ordinal, child) in children.into_iter().enumerate() {
+        *token = token.checked_next().ok_or(ErrorCode::Fault)?;
+        let child_occurrence = *next;
+        *next += 1;
+        let object = ObjectRef {
+            token: *token,
+            ..position.object
+        };
+        let count = child.children.len() as u64;
+        split_node(
+            pieces,
+            child,
+            DocumentNodePosition {
+                object,
+                parent: Some(position.object),
+                ordinal: ordinal as u64,
+            },
+            child_occurrence,
+            Some(occurrence),
+            count,
+            next,
+            token,
+        )?;
+    }
+    pieces.push(SourcePiece::Leave {
+        object: position.object,
+        occurrence,
+    });
+    Ok(())
+}
+
+fn admit_piece(
+    consumer: &mut LinkedDocumentConsumer<'_>,
+    piece: SourcePiece,
+    continuation: Option<DocumentContinuation>,
+) -> Result<AdmittedDocumentPage, ErrorCode> {
+    let credit = consumer
+        .reserve_page(page_allowance()?, 64 * 1024)
+        .map_err(|_| ErrorCode::Fault)?;
+    let request = credit.request();
+    let data = match &piece {
+        SourcePiece::Fragment(_, text) => text.as_bytes(),
+        _ => &[],
+    };
+    let mut acquired = credit
+        .allocate_bytes(data.len())
+        .map_err(|_| ErrorCode::Fault)?;
+    acquired.bytes_mut().copy_from_slice(data);
+    let mut page = acquired.allocate_records(1).map_err(|_| ErrorCode::Fault)?;
+    match piece {
+        SourcePiece::Enter(enter, node) => {
+            page.push(DocumentPageRecord::Enter(enter))
+                .map_err(|_| ErrorCode::Fault)?;
+            page.reserve_aom_headers(1).map_err(|_| ErrorCode::Fault)?;
+            page.push_aom_header(DocumentAomHeader {
+                occurrence: enter.occurrence,
+                object: enter.position.object,
+                node: *node,
+            })
+            .map_err(|_| ErrorCode::Fault)?;
+        }
+        SourcePiece::Fragment(record, _) => page.push(record).map_err(|_| ErrorCode::Fault)?,
+        SourcePiece::Leave { object, occurrence } => page
+            .push(DocumentPageRecord::Leave { object, occurrence })
+            .map_err(|_| ErrorCode::Fault)?,
+    }
+    let header = DocumentPageHeader {
+        key: request.key,
+        sequence: request.sequence,
+        requested: request.continuation,
+        next: continuation,
+    };
+    assert!(matches!(
+        consumer.stage(header, page),
+        StructuredStage::Ready
+    ));
+    match consumer.accept_pending() {
+        StructuredAdmission::Accepted(page) => Ok(page),
+        _ => Err(ErrorCode::Fault),
+    }
+}
+
+#[test]
+fn closed_units_resume_across_every_record_and_unicode_fragment() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut directory = t.reserve_directory(2).map_err(|_| ErrorCode::Fault)?;
+    let mut assembly = directory
+        .reserve_closed_assembly(&t)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut storage = t
+        .reserve_coverage_storage(16)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    let mut id = 1;
+    let mut reference = root_header();
+    reference.children = vec![block(&mut id, 0), block(&mut id, 1)];
+    let mut pieces = Vec::new();
+    let mut next = 1;
+    let mut token = root.token;
+    split_node(
+        &mut pieces,
+        reference.clone(),
+        DocumentNodePosition {
+            object: root,
+            parent: None,
+            ordinal: 0,
+        },
+        0,
+        None,
+        2,
+        &mut next,
+        &mut token,
+    )?;
+    let count = pieces.len();
+    let mut continuation = ContinuationId::FIRST;
+    let mut oracle = Oracle::default();
+    let mut installed = 0;
+    let mut start = 0u64;
+    for (index, piece) in pieces.into_iter().enumerate() {
+        assert_eq!(
+            sink.publish_live_contexts(generation, &[context])?,
+            generation
+        );
+        let end = index + 1 == count;
+        let page = admit_piece(
+            &mut consumer,
+            piece,
+            (!end).then_some(DocumentContinuation {
+                key,
+                id: continuation,
+                native_range: None,
+            }),
+        )?;
+        if index == 0 {
+            assert_eq!(
+                assembly.prepare(consumer.transaction(), &mut directory, &page),
+                Err(Rejection::Unsupported)
+            );
+        }
+        let progress = assembly
+            .ingest_page(consumer.transaction(), &page)
+            .map_err(|_| ErrorCode::Fault)?;
+        drop(page);
+        match progress {
+            ClosedPageProgress::NeedPage => {
+                assert!(matches!(
+                    directory.lookup(consumer.transaction(), start),
+                    Ok(DocumentWindowLookup::Unknown)
+                ));
+            }
+            ClosedPageProgress::UnitReady => {
+                // Block all remaining cache with an ordinary build lease.
+                // A staged unit must survive this temporary pressure.
+                let available =
+                    DOCUMENT_CACHE_BYTES - sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+                let pressure = consumer
+                    .transaction()
+                    .reserve_segment_build(available, 0)
+                    .map_err(|_| ErrorCode::Fault)?;
+                assert_eq!(
+                    assembly.prepare_staged(consumer.transaction(), &mut directory),
+                    Err(Rejection::WouldBlock)
+                );
+                drop(pressure);
+                assembly
+                    .prepare_staged(consumer.transaction(), &mut directory)
+                    .map_err(|_| ErrorCode::Fault)?;
+                assert!(matches!(
+                    assembly.install(consumer.transaction(), &mut directory),
+                    ClosedBlockInstallation::Installed { .. }
+                ));
+                let pin = match directory
+                    .lookup(consumer.transaction(), start)
+                    .map_err(|_| ErrorCode::Fault)?
+                {
+                    DocumentWindowLookup::Resident(pin) => pin,
+                    _ => return Err(ErrorCode::Fault),
+                };
+                oracle.push(pin.buffer(), pin.closed_position().ok_or(ErrorCode::Fault)?)?;
+                start = pin.range().logical_end;
+                installed += 1;
+            }
+            ClosedPageProgress::End => assert!(end),
+        }
+        continuation = continuation.checked_next().ok_or(ErrorCode::Fault)?;
+    }
+    assert_eq!(installed, 2);
+    let proof = consumer.accepted_coverage().map_err(|_| ErrorCode::Fault)?;
+    let receipt = assembly
+        .coverage(consumer.transaction(), proof)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(receipt.nodes(), next);
+    assert_eq!(receipt.position(), oracle.position);
+    oracle.compare(&VirtualBuffer::from_aom_owned(reference));
+    drop(consumer);
+    assert!(t.cancellation().cancel());
+    assembly
+        .drain_retired(&t, &mut directory)
+        .map_err(|_| ErrorCode::Fault)?;
+    drop((assembly, directory, storage, t));
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[test]
+fn retirement_drains_open_unit_without_releasing_held_page() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut directory = t.reserve_directory(2).map_err(|_| ErrorCode::Fault)?;
+    let mut assembly = directory
+        .reserve_closed_assembly(&t)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut storage = t
+        .reserve_coverage_storage(16)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    let mut reference = root_header();
+    let mut id = 1;
+    reference.children.push(block(&mut id, 0));
+    let mut pieces = Vec::new();
+    let mut next = 1;
+    let mut token = root.token;
+    split_node(
+        &mut pieces,
+        reference,
+        DocumentNodePosition {
+            object: root,
+            parent: None,
+            ordinal: 0,
+        },
+        0,
+        None,
+        1,
+        &mut next,
+        &mut token,
+    )?;
+    let first = pieces.into_iter().next().ok_or(ErrorCode::Fault)?;
+    let page = admit_piece(
+        &mut consumer,
+        first,
+        Some(DocumentContinuation {
+            key,
+            id: ContinuationId::FIRST,
+            native_range: None,
+        }),
+    )?;
+    let before = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    assert_eq!(
+        assembly.ingest_page(consumer.transaction(), &page),
+        Ok(ClosedPageProgress::NeedPage)
+    );
+    assert!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 > before);
+    assert!(consumer.transaction().cancellation().cancel());
+    assembly
+        .drain_retired(consumer.transaction(), &mut directory)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        before
+    );
+    assert_eq!(
+        assembly.ingest_page(consumer.transaction(), &page),
+        Err(Rejection::Stale)
+    );
+    drop(consumer);
+    drop((assembly, directory, storage, t));
+    assert!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 >= DOCUMENT_PAGE_BYTES);
+    drop(page);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[test]
+fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut directory = t.reserve_directory(2).map_err(|_| ErrorCode::Fault)?;
+    let mut assembly = directory
+        .reserve_closed_assembly(&t)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut storage = t
+        .reserve_coverage_storage(16)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    let mut id = 1;
+    let mut reference = root_header();
+    reference.children = vec![block(&mut id, 0), block(&mut id, 1)];
+    let mut payload = Vec::new();
+    payload_tree(&reference, &mut payload);
+    let credit = consumer
+        .reserve_page(page_allowance()?, 256 * 1024)
+        .map_err(|_| ErrorCode::Fault)?;
+    let request = credit.request();
+    let mut acquired = credit
+        .allocate_bytes(payload.len())
+        .map_err(|_| ErrorCode::Fault)?;
+    acquired.bytes_mut().copy_from_slice(&payload);
+    let mut page = acquired
+        .allocate_records(96)
+        .map_err(|_| ErrorCode::Fault)?;
+    page.reserve_aom_headers(32).map_err(|_| ErrorCode::Fault)?;
+    let mut producer = FixtureProducer {
+        root,
+        next_occurrence: 1,
+        token: root.token,
+        byte_offset: 0,
+    };
+    let children = producer.enter(
+        &mut page,
+        reference.clone(),
+        DocumentNodePosition {
+            object: root,
+            parent: None,
+            ordinal: 0,
+        },
+        0,
+        None,
+        2,
+    )?;
+    for (ordinal, child) in children.into_iter().enumerate() {
+        producer.subtree(&mut page, child, root, 0, ordinal as u64)?;
+    }
+    page.push(DocumentPageRecord::Leave {
+        object: root,
+        occurrence: 0,
+    })
+    .map_err(|_| ErrorCode::Fault)?;
+    let header = DocumentPageHeader {
+        key,
+        sequence: request.sequence,
+        requested: request.continuation,
+        next: None,
+    };
+    assert!(matches!(
+        consumer.stage(header, page),
+        StructuredStage::Ready
+    ));
+    let page = match consumer.accept_pending() {
+        StructuredAdmission::Accepted(page) => page,
+        _ => return Err(ErrorCode::Fault),
+    };
+    let proof = consumer.accepted_coverage().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(
+        assembly.prepare(consumer.transaction(), &mut directory, &page),
+        Err(Rejection::Unsupported)
+    );
+    assert_eq!(
+        assembly.ingest_page(consumer.transaction(), &page),
+        Ok(ClosedPageProgress::UnitReady)
+    );
+    assert!(assembly.needs_same_page());
+    assembly
+        .prepare_staged(consumer.transaction(), &mut directory)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        assembly.install(consumer.transaction(), &mut directory),
+        ClosedBlockInstallation::Installed { .. }
+    ));
+    assert!(assembly.coverage(consumer.transaction(), proof).is_err());
+    let a = directory
+        .closed_descriptor(consumer.transaction(), 0)
+        .map_err(|_| ErrorCode::Fault)?
+        .ok_or(ErrorCode::Fault)?;
+    assert_eq!(a.extent.first_record, 0);
+    assert_eq!(a.extent.first, header);
+    assert_eq!(a.extent.last, header);
+    assert!(
+        matches!(directory.next_closed_structure(consumer.transaction(), a.anchor.range, 0, ClosedStructure::Table),
+        Ok(ClosedStructureLookup::Unknown { occurrence }) if occurrence == a.anchor.range.logical_end)
+    );
+    assert_eq!(
+        assembly.ingest_page(consumer.transaction(), &page),
+        Ok(ClosedPageProgress::UnitReady)
+    );
+    assert!(!assembly.needs_same_page());
+    assembly
+        .prepare_staged(consumer.transaction(), &mut directory)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        assembly.install(consumer.transaction(), &mut directory),
+        ClosedBlockInstallation::Installed { .. }
+    ));
+    drop(page);
+    let b = directory
+        .closed_descriptor(consumer.transaction(), a.anchor.range.logical_end)
+        .map_err(|_| ErrorCode::Fault)?
+        .ok_or(ErrorCode::Fault)?;
+    assert_eq!(b.extent.first, header);
+    assert_eq!(b.extent.first_record, a.extent.last_record_exclusive);
+    let receipt = assembly
+        .coverage(consumer.transaction(), proof)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(receipt.nodes(), 25);
+    assert_eq!(receipt.position(), b.end);
+    let full = VirtualBuffer::from_aom_owned(reference);
+    let table_offset = full
+        .table_offsets
+        .first()
+        .copied()
+        .ok_or(ErrorCode::Fault)? as u64;
+    let pin = match directory.next_closed_structure(
+        consumer.transaction(),
+        a.anchor.range,
+        0,
+        ClosedStructure::Table,
+    ) {
+        Ok(ClosedStructureLookup::Found {
+            segment,
+            local_offset,
+            global_offset,
+        }) => {
+            assert_eq!(global_offset, table_offset);
+            assert_eq!(
+                segment.buffer().table_offsets.first().copied(),
+                Some(local_offset)
+            );
+            segment
+        }
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(pin.range(), b.anchor.range);
+    match directory.closed_line(consumer.transaction(), b.start.lines) {
+        Ok(ClosedLineLookup::Resident {
+            segment,
+            local_line,
+        }) => {
+            assert_eq!(local_line, 0);
+            assert_eq!(segment.range(), b.anchor.range);
+        }
+        _ => return Err(ErrorCode::Fault),
+    }
+    drop(directory.evict(b.anchor.range));
+    assert_eq!(
+        directory.closed_descriptor(consumer.transaction(), b.anchor.range.logical_start),
+        Ok(Some(b))
+    );
+    assert!(
+        matches!(directory.next_closed_structure(consumer.transaction(), a.anchor.range, 0, ClosedStructure::Table),
+        Ok(ClosedStructureLookup::Demand(known)) if known == b)
+    );
+    assert!(
+        matches!(directory.closed_line(consumer.transaction(), b.start.lines),
+        Ok(ClosedLineLookup::Demand(known)) if known == b)
+    );
+    assert!(directory.forget(b.anchor.range));
+    assert!(
+        matches!(directory.next_closed_structure(consumer.transaction(), a.anchor.range, 0, ClosedStructure::Table),
+        Ok(ClosedStructureLookup::Unknown { occurrence }) if occurrence == b.anchor.range.logical_start)
+    );
+    assert!(matches!(
+        directory.closed_line(consumer.transaction(), b.start.lines),
+        Ok(ClosedLineLookup::Unknown { .. })
+    ));
+    assert!(consumer.transaction().cancellation().cancel());
+    assert!(matches!(
+        directory.closed_line(consumer.transaction(), a.start.lines),
+        Err(Rejection::Stale)
+    ));
+    drop(consumer);
+    drop((directory, assembly, storage, t));
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        okur_core::linearize::CLOSED_BLOCK_RETAINED_RESERVATION
+    );
+    drop(pin);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
