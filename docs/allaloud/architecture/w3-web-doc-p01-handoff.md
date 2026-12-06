@@ -680,3 +680,62 @@ invalid-boundary checks and a split-page runtime regression with actual
 eviction and refetch. Production cargo check, formatting/diff and OpenSpec
 29/29 passed. Local test compilation previously timed out and disk
 preflight subsequently blocked retry. Test results remain pending.
+
+## Consolidated region, word boundary and reading-binding qualification — 2026-12-06
+
+Exact region commit 0ebb50dd hosted run 47604362734 passed all seven
+standard jobs; optional stress/soak not selected. Both 2,000-child core
+reference comparisons and invalid inline/empty boundary check pass.
+Actual admitted-record split landmark with before/after paragraphs,
+capacity-two eviction, final enclosing span and exact fixture refetch
+passes. Region support remains the explicit bounded announced subset.
+
+The original segment_words now shares WordBoundaryStream: one delayed
+Unicode scalar, two predecessor scalars, original word start and checked
+logical offset; no whole-line character vector. It preserves the former
+whitespace, decimal/hyphen and colon rules exactly. The admitted plain
+field builder emits complete line-relative word ranges through the
+optional next_piece_with_words/take_piece_with_words callback, using
+the same charged staging owner. Busy does not advance the word scanner
+or emit duplicates. The original line-end flag alone resets the scanner.
+Independent previous-algorithm comparison across UTF-8 cuts and a
+1,228,800-byte logical word over 300 pages pass; the latter also uses
+actual admitted records and 127-byte normalized output storage. This
+is bounded staging and word-boundary metadata, NOT full publication
+of an arbitrarily long logical line or its speech/session authority.
+
+At W2's request on issue 3, proposed the isolated DocumentReadingBinding
+seam. DocumentTransaction::bind_reading accepts an original
+DocumentReadingOrigin (root revision, scope, C1 generation and document
+epoch) and the actual registered CommandAdmission. Exact Arc identity
+comparison uses one narrow command_admission.rs method; no command
+route or policy change. The binding is non-cloneable, cache-charged,
+holds the exact transfer instance, and does not own CommandAdmission
+strongly. validate checks the same registered lane and original live
+authority; validate_transaction rejects even equal keys from another
+instance. line uses the existing directory under original transfer
+checks before and after lookup; resident/demand/unknown remain distinct.
+terminal/revoked expose independent original transfer retirement.
+Tests prove cross-runtime identical-key rejection, wrong root/revision/
+generation/epoch, lock contention, unknown lookup, independent cancel/
+epoch wake, replacement isolation and final metadata drain. W2 must
+still establish original command/session authority and repeat validation
+at its final commit/dispatch/cursor fences. The binding does not itself
+provide speech or native authority or atomicity with external effects.
+D0 owns merging this narrow shared command change into the common
+W2/W3 candidate; do not repin native owners or activate live routing.
+
+Consolidated local core 804 passed/3 ignored; final runtime 203 passed/
+2 ignored, including all 35 DOC-P01 tests. Exact core localization 7/7,
+strict scoped core/runtime Clippy and final runtime lint pass; formatting,
+diff, strict OpenSpec 29/29 pass. Server free space ~6 GiB. Removed only
+superseded generated executables in this lane after recording results
+and checking no open use; no unrelated worktree or source touched.
+
+Remaining acceptance gates: arbitrary oversized rich units/nested
+containers and complete huge-line publication, native positive
+authority and bounded allocations, actual native revision-pinned
+refetch/end, complete host demand/recovery integration and contention
+qualification, W2 final reading dispatch/session linkage, native
+cross-platform readiness and release gates. No Complete terminal,
+production activation, budget increase or main merge.

@@ -580,6 +580,12 @@ impl CommandOrigin {
 }
 
 impl CommandAdmission {
+    /// Exact registered lane identity for the proposed document reading
+    /// binding. Scope equality is not runtime-instance equality.
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Unattached runtime is deliberately passive. Only the host may
     /// install a qualified execution policy; an adapter cannot grant it.
     pub fn new(sink: EventSink, profile: CommandProfile) -> Result<Self, LaneError> {
