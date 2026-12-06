@@ -534,6 +534,9 @@ pub struct Accounting {
     pub interrupted: u64,
     pub failed: u64,
     pub unknown: u64,
+    /// Exact bound-line sessions retired because continuity was lost.
+    /// Does not alter the independently reported native terminal outcome.
+    pub reading_discontinuities: u64,
     pub entries: usize,
     pub charged_bytes: usize,
 }
@@ -1455,6 +1458,22 @@ impl OutputPort {
         self.authority(ledger, origin)
     }
 
+    /// An abandoned or incompletely delivered bound logical line cannot
+    /// be skipped just because its queue inventory is released. Retire
+    /// only the corresponding producer, never the entire output epoch.
+    fn retire_page_session(&self, entry: &Entry) -> bool {
+        if entry.page_line.is_none() {
+            return false;
+        }
+        let Authority::Reading { session, .. } = &entry.origin.authority else {
+            return false;
+        };
+        self.0
+            .active_reading
+            .compare_exchange(*session, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
     fn reap_pending(&self, ledger: &mut Ledger) -> Result<(), ErrorCode> {
         let mut index = 0;
         while let Some(entry) = ledger.entries.get(index) {
@@ -1471,7 +1490,16 @@ impl OutputPort {
                 false
             };
             if abandoned || retired {
+                let discontinuity = self.retire_page_session(entry);
                 ledger.retire(index, NativeEvent::Cancelled);
+                if discontinuity {
+                    ledger.counts.reading_discontinuities =
+                        ledger.counts.reading_discontinuities.saturating_add(1);
+                    // A prior pending line might precede the abandoned
+                    // preparation in the priority-ordered ledger. Reap
+                    // the entire retired session in this bounded pass.
+                    index = 0;
+                }
             } else {
                 index += 1;
             }
@@ -1971,6 +1999,9 @@ impl OutputPort {
             _ => return Ok(CallbackDisposition::InvalidOrder),
         };
         if event.terminal() {
+            let discontinuity = entry.page_line.is_some_and(|line| {
+                event != NativeEvent::Completed || entry.last_mark != Some(line.mark)
+            }) && self.retire_page_session(entry);
             if entry.stage == Stage::Prepared {
                 // An explicitly cancelled token may still be held by the
                 // adapter. Its later Drop must not cancel a newer token.
@@ -1986,6 +2017,10 @@ impl OutputPort {
             }
             ledger.history.update(tag, event, current);
             ledger.retire(index, event);
+            if discontinuity {
+                ledger.counts.reading_discontinuities =
+                    ledger.counts.reading_discontinuities.saturating_add(1);
+            }
             if current && matches!(event, NativeEvent::Failed | NativeEvent::Unknown) {
                 let state = self.0.admission.output_state();
                 if state.epoch == tag.epoch {
@@ -1997,6 +2032,9 @@ impl OutputPort {
                 }
             }
             drop(ledger);
+            if discontinuity {
+                self.0.selective_cancel.wake();
+            }
             self.0.work.wake();
             return Ok(if current {
                 CallbackDisposition::Current

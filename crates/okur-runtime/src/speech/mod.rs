@@ -316,6 +316,13 @@ impl TtsManager {
         if self.kind == Synthesizer::NoSpeech || self.engine.name() == "No Speech" {
             return Err(ErrorCode::Unsupported);
         }
+        // The native call may have changed the backend even on error.
+        // Invalidate the legacy applied-settings/catalog cache rather
+        // than claiming that its earlier selection is still installed.
+        // Keep the requested persistent settings untouched.
+        self.applied = None;
+        self.voice_list = None;
+        self.voice = None;
         self.engine
             .set_voice(id)
             .map_err(|_| ErrorCode::OutcomeUnknown)?;
@@ -775,6 +782,130 @@ mod tests {
             TtsManager::silent().configure_recovery_voice(&catalog, "local-two", None),
             Err(ErrorCode::Unsupported)
         );
+    }
+
+    #[test]
+    fn exact_recovery_executes_once_and_preserves_saved_settings_on_unknown_effect() {
+        use crate::synthesizer::VoiceRecoverySelection;
+        use okur_core::semantic_contract::ErrorCode;
+        use okur_core::settings::VoiceSettings;
+
+        struct VoiceProbe {
+            calls: Arc<Mutex<Vec<String>>>,
+            fail: bool,
+        }
+        impl TtsEngine for VoiceProbe {
+            fn name(&self) -> &str {
+                "Synthetic installed voice fixture"
+            }
+            fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
+                panic!("recovery must not speak directly")
+            }
+            fn stop(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn resume(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_rate(&self) -> i32 {
+                0
+            }
+            fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_volume(&self) -> u16 {
+                100
+            }
+            fn is_speaking(&self) -> bool {
+                false
+            }
+            fn get_voices(&self) -> Vec<VoiceInfo> {
+                panic!("recovery must not enumerate again")
+            }
+            fn set_voice(&mut self, id: &str) -> Result<(), TtsError> {
+                self.calls
+                    .lock()
+                    .map_err(|_| TtsError::InitFailed("fixture".into()))?
+                    .push(id.to_owned());
+                if self.fail {
+                    Err(TtsError::SynthesisFailed("synthetic unknown effect".into()))
+                } else {
+                    Ok(())
+                }
+            }
+            fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+                Ok(())
+            }
+        }
+        let catalog = [
+            VoiceInfo {
+                id: "local-a".into(),
+                name: "Same".into(),
+                language: None,
+            },
+            VoiceInfo {
+                id: "local-b".into(),
+                name: "Same".into(),
+                language: None,
+            },
+        ];
+        for fail in [false, true] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let factory = Arc::new(Trying {
+                failing: Synthesizer::Auto,
+                tries: Mutex::default(),
+            });
+            let mut tts = TtsManager::with_engine(
+                factory.clone(),
+                Box::new(VoiceProbe {
+                    calls: calls.clone(),
+                    fail,
+                }),
+                Synthesizer::Auto,
+            );
+            let saved = VoiceSettings {
+                voice: Some("removed".into()),
+                ..Default::default()
+            };
+            tts.settings = Some(saved.clone());
+            tts.applied = Some(saved.clone());
+            tts.voice = Some("old".into());
+            tts.voice_list = Some(catalog.to_vec());
+            assert_eq!(
+                tts.configure_recovery_voice(&catalog, "removed", None),
+                Err(ErrorCode::ProviderLost)
+            );
+            assert!(calls.lock().map(|c| c.is_empty()).unwrap_or(false));
+            assert_eq!(tts.voice.as_deref(), Some("old"));
+            let result = tts.configure_recovery_voice(&catalog, "removed", Some("local-b"));
+            if fail {
+                assert_eq!(result, Err(ErrorCode::OutcomeUnknown));
+                assert_eq!(tts.voice, None);
+            } else {
+                assert_eq!(
+                    result,
+                    Ok(VoiceRecoverySelection::ExplicitFallback("local-b"))
+                );
+                assert_eq!(tts.voice.as_deref(), Some("local-b"));
+            }
+            assert_eq!(
+                calls.lock().map(|c| c.clone()).ok(),
+                Some(vec!["local-b".into()])
+            );
+            assert!(factory.tries.lock().map(|c| c.is_empty()).unwrap_or(false));
+            assert!(tts.applied.is_none());
+            assert!(tts.voice_list.is_none());
+            assert_eq!(
+                tts.settings.as_ref().and_then(|s| s.voice.as_deref()),
+                Some("removed")
+            );
+        }
     }
 
     #[test]

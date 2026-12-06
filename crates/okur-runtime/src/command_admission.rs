@@ -4065,6 +4065,122 @@ mod tests {
     }
 
     #[test]
+    fn page_reading_missing_mark_or_cancel_retires_only_original_producer() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent, Priority};
+        for (event, marked) in [
+            (NativeEvent::Completed, false),
+            (NativeEvent::Cancelled, true),
+        ] {
+            let (mut f, port) = reading_fixture()?;
+            let work = commit_reading(&mut f)?;
+            let command = work.output_origin();
+            let feedback = port.command_origin(&command).checked()?;
+            let root = f.context.resolved.revision.checked()?;
+            let session = port.start_reading(&command, root, root.object).checked()?;
+            work.finish(TerminalOutcome::Completed).checked()?;
+            let mut cursor = semantic_reading_cursor();
+            let start = cursor
+                .buffer
+                .lines
+                .iter()
+                .position(|line| line.text.contains("Logical line 1"))
+                .checked()?;
+            cursor.move_to_line(start);
+            let initial = cursor.offset;
+            let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+            let tag = port.submit_next_page_line(&mut reading).checked()?;
+            let next = port.submit_next_page_line(&mut reading).checked()?;
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            let native = port.begin_native_call(&prepared).checked()?;
+            let mark = native.marks().first().checked()?.id;
+            assert_eq!(
+                port.callback(tag, NativeEvent::Started).checked()?,
+                CallbackDisposition::Current
+            );
+            if marked {
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::Current
+                );
+            }
+            let alert = port
+                .submit(&feedback, Priority::Interactive, "independent feedback")
+                .checked()?;
+            let epoch = port.control().epoch();
+            drop(native);
+            assert_eq!(
+                port.callback(tag, event).checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(port.control().epoch(), epoch);
+            assert_eq!(reading.cursor_offset(), initial);
+            assert_eq!(
+                port.submit_next_page_line(&mut reading),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(
+                port.commit_page_line_progress(&mut reading, tag, mark)
+                    .checked()?,
+                CallbackDisposition::Stale
+            );
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            assert_eq!(prepared.tag(), alert);
+            let native = port.begin_native_call(&prepared).checked()?;
+            assert_eq!(
+                port.callback(next, NativeEvent::Completed).checked()?,
+                CallbackDisposition::Stale
+            );
+            drop(native);
+            assert_eq!(
+                port.callback(alert, NativeEvent::Completed).checked()?,
+                CallbackDisposition::Current
+            );
+            let end = port.accounting().checked()?;
+            assert_eq!(end.reading_discontinuities, 1);
+            assert_eq!(end.committed, end.retired);
+            assert_eq!(end.charged_bytes, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn page_reading_abandoned_preparation_cannot_skip_to_following_line() -> Result<(), String> {
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let mut cursor = semantic_reading_cursor();
+        let start = cursor
+            .buffer
+            .lines
+            .iter()
+            .position(|line| line.text.contains("Logical line 1"))
+            .checked()?;
+        cursor.move_to_line(start);
+        let initial = cursor.offset;
+        let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+        let first = port.submit_next_page_line(&mut reading).checked()?;
+        port.submit_next_page_line(&mut reading).checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        assert_eq!(prepared.tag(), first);
+        drop(prepared);
+        assert!(port.take_dispatch().checked()?.is_none());
+        assert_eq!(
+            port.submit_next_page_line(&mut reading),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(reading.cursor_offset(), initial);
+        let end = port.accounting().checked()?;
+        assert_eq!(end.reading_discontinuities, 1);
+        assert_eq!(end.cancelled_before_dispatch, 2);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
     fn page_reading_final_cursor_fence_rejects_cancelled_or_retired_revision() -> Result<(), String>
     {
         use crate::speech::output_port::{CallbackDisposition, NativeEvent};
