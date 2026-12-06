@@ -2,7 +2,7 @@
 //! command, reading-session, dispatch, cursor mutation or speech authority.
 use super::*;
 use crate::command_admission::CommandAdmission;
-use okur_core::semantic_contract::RevisionRef;
+use okur_core::semantic_contract::{ObjectRef, RevisionRef};
 
 /// Identity supplied from the original W2/C1 reading commitment, not a
 /// refreshed snapshot. This value alone cannot authorize reading.
@@ -194,5 +194,72 @@ impl DocumentReadingBinding {
     ) -> Result<(), Rejection> {
         self.validate_transaction(admission, transaction)?;
         reader.consume(transaction, start, end)
+    }
+    /// Exact original semantic coordinate, not a completion or cursor
+    /// mutation. W2 may commit this only at its independent terminal fence.
+    pub fn plain_global_unit(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        reader: &PlainUnitReader,
+    ) -> Result<PlainGlobalUnit, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = reader.global_unit(transaction)?;
+        self.validate(admission)?;
+        Ok(result)
+    }
+    pub fn cursor_anchor(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        range: DocumentSegmentRange,
+        offset: usize,
+    ) -> Result<ClosedCursorLookup, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = directory.closed_cursor_anchor(transaction, range, offset)?;
+        self.validate(admission)?;
+        Ok(result)
+    }
+    pub fn focus_anchor(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        object: ObjectRef,
+        occurrence: u64,
+    ) -> Result<ClosedCursorLookup, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = directory.closed_focus_anchor(transaction, object, occurrence)?;
+        self.validate(admission)?;
+        Ok(result)
+    }
+    pub fn restore_cursor_anchor(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        anchor: ClosedCursorAnchor,
+    ) -> Result<ClosedCursorLookup, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = directory.restore_closed_cursor(transaction, anchor)?;
+        self.validate(admission)?;
+        Ok(result)
+    }
+    /// W2's existing resident cursor can retain a pin through eviction.
+    /// Derive the original coordinate from that pin, not a new query.
+    /// The caller must still establish its exact original session and
+    /// genuine native terminal/progress at its independent mutation fence.
+    pub fn pinned_cursor_anchor(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        segment: &PublishedDocumentSegment,
+        offset: usize,
+    ) -> Result<ClosedCursorAnchor, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = segment.pinned_cursor_anchor(transaction, offset)?;
+        self.validate(admission)?;
+        Ok(result)
     }
 }

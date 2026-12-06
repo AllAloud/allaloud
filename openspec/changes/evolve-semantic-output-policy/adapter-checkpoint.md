@@ -2038,3 +2038,41 @@ nonresident rich/sentence/paragraph closure, actual native acquisition/
 acoustic qualification and global semantic cursor mapping open.
 Root~6.9GiB. No new worktree, heavy workspace build, field/queue/
 cache/budget increase, production activation or common/main merge.
+
+## 2026-12-06 W2 continuation
+
+322e7140 and 581a91ba published on the existing isolated branch.
+581a91ba hosted CI 47672094360 eight enabled jobs PASS, OpenSpec
+47672097277 PASS. Dedicated original nonresident regression was added
+through permitted new W2 test-module work; earlier blocked edit was
+not retried or bypassed. Full runtime 296 PASS at that checkpoint,
+1 MiB stack targeted regression PASS. D0/W3 coordination issue 3
+comment 7460673646 and native-owner issue 2 comment 7460442328.
+Shared common input reference remains 42c7ca92; approved W3 b3f44ca4
+awaits a D0-reconciled combined successor, not independently merged.
+
+Practical bounded numeric and explicit presentation work uses the
+same legacy renderer and existing manager/ledger, no new renderer or
+budget. Core 811 PASS in initial numeric qualification, runtime 297
+PASS including explicit presentation text/pitch/generation test.
+The combined plain-line regression passed both ordinary and number-word
+modes, two retained recoveries each, five audible fragments each,
+with delayed controlled adapter-owned backing gating terminal progress
+and cancellation. Initial test identity shadow warning corrected by
+asserting exact reserved/invoked identity. Exact final strict checks
+and hosted workflow are separate evidence.
+
+Controlled timing fixture, 128 samples per case, preparation p50/p95/p99
+in microseconds: short 8.187/8.381/11.740; Unicode
+99.310/103.396/112.373; dictionary 198.624/221.773/249.754;
+numeric 114.585/119.956/130.271; number words
+130.944/151.995/162.064. Number-word input 272 bytes, output 1175 bytes,
+logical peak 144304 bytes, dispatch p50/p95/p99 1.379/1.542/2.076 us.
+Original nonresident fixture 137 source bytes, five fragments, two
+controlled recovery queries, observed first logical publication
+278 us ordinary / 426 us number words and total 455/637 us in one run
+with delayed controlled backing. These are portable CPU/ledger
+observations, NOT physical first-audible, OS acquisition, acoustic stop
+or native teardown timings. Native platform capacity and physical
+qualification, global cursor mapping, original language-span evidence
+and marked capital runs remain open. No production activation.

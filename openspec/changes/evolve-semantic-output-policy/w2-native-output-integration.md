@@ -458,3 +458,61 @@ global semantic cursor or document end; no automatic host
 navigation or production route. End-to-end fixture not executed,
 do not pin as qualified. Actual cursor mapping, W3 complete
 recovery successor reconciliation and native acceptance required.
+
+## Native-ready distinction and qualified plain-line continuation
+
+322e7140 distinguishes a withdrawn native-ready payload from a
+committed manager invocation whose effect may be uncertain. Only the
+latter increments attempted and allows Unknown terminal evidence.
+A committed manager invocation does not assert that the underlying OS
+call was made. Controlled partial construction, delayed explicit
+backing ownership, route retirement, wrong manager, repeated release,
+replacement and late original terminal tests passed. The real platform
+adapter still owns the acquisition, evidence and drain obligation.
+
+581a91ba qualifies the original W3 plain-line reader, not a synthetic
+replacement document: admitted transfer and original C1 commitment,
+certified complete bounded preflight, one rewind, recovery in both
+passes, native-ready fragments, genuine controlled tagged progress
+and terminal receipts. FencedPlainRefetch exclusively borrows the
+original reader/port/transaction/builder. Exact Demand only; frozen
+observation and reply length; one acquisition; retain on Busy;
+install once; abandon exact unfinished request on Drop. Writer
+contention and retirement are exercised. Unknown is never repaired
+by fabricated text. Final extent remains field-local; W3 global
+semantic mapping and common successor reconciliation remain required.
+
+## Practical presentation and preview scope
+
+The existing number-word grammar now writes directly into the bounded
+text stage. Fixed u64 cardinal/ordinal grammar is retained; repeated
+digits and dashed groups no longer create a source-sized expanded
+word vector. Bounded and ordinary legacy renderer comparisons cover
+all five numeric modes. SpeechForm::Running, Symbols, Character and
+Phonetic explicitly select existing pronunciation behavior; character
+and phonetic pitch use the existing capitals rule. The detached
+preparation retains original authority and manager generation.
+Non-running forms are unmarked and do not implicitly opt into history.
+Voice replacement invalidates original detached preparation.
+Marked multi-run capitals and automatic language selection from
+original document spans still require further integration.
+
+The dedicated plain-line qualification additionally uses number words
+and controlled charged adapter-owned backing. Both completed and
+cancelled terminal receipts remain Busy until the delayed backing is
+actually dropped and the exact native identity is released. No physical
+synthesis, acoustic silence, or opaque OS allocation guarantee follows
+from this fixture. Actual Mac and Windows supported string/stream/
+handle capacity and terminal/drain evidence remain owner obligations.
+W1-MAC must distinguish partial construction after manager invocation
+from withdrawal before it. W1-WINDOWS must retain exact existing
+native stream/notification causal identity; no unapproved LAB repin.
+
+D0 807b319a prioritizes ordinary paragraphs and browser reading for the
+developer preview; arbitrary oversized indivisible runs, unsupported
+rich nesting and unqualified providers stay bounded/deferred.
+Representative competitor documentation (NVDA user guide, JAWS reading
+and dictionary help, Apple VoiceOver pronunciation and speech settings)
+establishes expected punctuation, dictionary, capital and reading-unit
+controls, not an empirical native parity result. No preview activation
+or common/main merge is authorized by these portable qualifications.
