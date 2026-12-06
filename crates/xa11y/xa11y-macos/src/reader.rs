@@ -137,9 +137,15 @@ pub struct ReaderNoticeFence<'a> {
     reader: &'a ReaderSession,
     anchor: ReaderAnchor,
     serial: u64,
+    title_notification_registered: bool,
 }
 
 impl ReaderNoticeFence<'_> {
+    /// Registration receipt only. It is not evidence of delivery.
+    pub fn title_notification_registered(&self) -> bool {
+        self.title_notification_registered
+    }
+
     pub fn is_unrevoked_for(&self, reader: &ReaderSession, anchor: ReaderAnchor) -> bool {
         std::ptr::eq(self.reader, reader)
             && self.anchor == anchor
@@ -428,6 +434,7 @@ impl ReaderSession {
             reader: self,
             anchor,
             serial,
+            title_notification_registered: self.focus_notifications & (1 << 2) != 0,
         };
         if !fence.is_unrevoked_for(self, anchor)
             || self.verified_anchor(anchor.focus_generation, anchor.window_generation)
