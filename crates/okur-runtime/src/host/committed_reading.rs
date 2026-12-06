@@ -14,6 +14,9 @@ use crate::speech::TtsManager;
 use okur_core::{command::Command, semantic_contract::ErrorCode, settings::SayAllUnit};
 use std::sync::Arc;
 
+mod plain;
+pub use plain::{PlainReadingService, PlainReadingState};
+
 /// Transfer to the existing host reading owner. The cursor is the original
 /// W2 resident-pin VirtualCursor, not a second semantic cursor or copy.
 /// An evicted initial line requires original bound demand before the
@@ -24,6 +27,8 @@ use std::sync::Arc;
 pub enum ReadingStart {
     Resident(DocumentWindowCursor),
     Demand(ClosedWindowDescriptor),
+    /// Original W2 whole-line producer; never a resident cursor.
+    Plain(Box<PlainReadingState>),
 }
 
 pub struct AttachedReading {
@@ -125,6 +130,9 @@ impl AttachedReading {
         if self.retired {
             return Err(ErrorCode::Stale);
         }
+        if matches!(self.start, ReadingStart::Plain(_)) {
+            return Err(ErrorCode::Unsupported);
+        }
         if !port.reading_session_current(&self.session)? {
             self.cancel_initial(directory);
             return Err(ErrorCode::Stale);
@@ -204,10 +212,19 @@ impl AttachedReading {
         if self.pending_tag != Some(receipt.tag()) {
             return Err(ErrorCode::Stale);
         }
-        let ReadingStart::Resident(cursor) = &mut self.start else {
-            return Err(ErrorCode::Fault);
-        };
-        receipt.acknowledge_window_line(port, &mut self.reader, &self.session, transaction, cursor)
+        match &mut self.start {
+            ReadingStart::Resident(cursor) => receipt.acknowledge_window_line(
+                port,
+                &mut self.reader,
+                &self.session,
+                transaction,
+                cursor,
+            ),
+            // Native marks acknowledge the existing output ledger only.
+            // The plain logical coordinate advances at the actual terminal.
+            ReadingStart::Plain(_) => receipt.acknowledge(port),
+            ReadingStart::Demand(_) => Err(ErrorCode::Fault),
+        }
     }
 
     /// Do not discard the original cursor or tag on cancellation; the
@@ -221,16 +238,23 @@ impl AttachedReading {
         if self.pending_tag != Some(receipt.tag()) {
             return Err(ErrorCode::Stale);
         }
-        let ReadingStart::Resident(cursor) = &mut self.start else {
-            return Err(ErrorCode::Fault);
+        let result = match &mut self.start {
+            ReadingStart::Resident(cursor) => receipt.acknowledge_window_completion(
+                port,
+                &mut self.reader,
+                &self.session,
+                transaction,
+                cursor,
+            )?,
+            ReadingStart::Plain(state) => state.acknowledge_terminal(
+                &mut self.reader,
+                &self.session,
+                port,
+                transaction,
+                receipt,
+            )?,
+            ReadingStart::Demand(_) => return Err(ErrorCode::Fault),
         };
-        let result = receipt.acknowledge_window_completion(
-            port,
-            &mut self.reader,
-            &self.session,
-            transaction,
-            cursor,
-        )?;
         if matches!(
             result,
             CallbackDisposition::Current | CallbackDisposition::StaleRetired
@@ -378,11 +402,18 @@ impl<'a> CommittedReading<'a> {
 
 /// The actual committed command can span event-loop iterations without a
 /// self-reference. The live host separately pins the exact W3 transfer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttachmentKind {
+    Window,
+    Plain,
+}
+
 struct AttachmentState {
     work: Option<CommandWork>,
     session: Option<ReadingSession>,
     reader: Option<BoundDocumentReading>,
     unit: SayAllUnit,
+    kind: Option<AttachmentKind>,
 }
 impl AttachmentState {
     fn begin(work: CommandWork, unit: SayAllUnit) -> Result<Self, ErrorCode> {
@@ -401,7 +432,59 @@ impl AttachmentState {
             session: None,
             reader: None,
             unit,
+            kind: None,
         })
+    }
+
+    fn select_kind(&mut self, kind: AttachmentKind) -> Result<(), ErrorCode> {
+        if self.kind.is_some_and(|original| original != kind) {
+            return Err(ErrorCode::Unsupported);
+        }
+        self.kind = Some(kind);
+        Ok(())
+    }
+
+    fn prepare_original(
+        &mut self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+    ) -> Result<Option<AttachProgress>, ErrorCode> {
+        let work = self.work.as_ref().ok_or(ErrorCode::Stale)?;
+        // This is the existing C1 atomic original command check, not
+        // a new lock-dependent native lease sample. No deadline renewal.
+        if let Some(outcome) = work.stale_outcome() {
+            return self.refuse(outcome).map(Some);
+        }
+        if transaction.terminal().is_some() {
+            return self.refuse(TerminalOutcome::CancelledStale).map(Some);
+        }
+        if self.session.is_none() {
+            let origin = work.output_origin();
+            let scope = origin.scope_state();
+            let (Some(root), Some(anchor)) = (scope.revision, scope.object) else {
+                return self.refuse(TerminalOutcome::Unsupported).map(Some);
+            };
+            match port.start_reading(&origin, root, anchor) {
+                Ok(session) => {
+                    self.session = Some(session);
+                    return Ok(Some(AttachProgress::Pending));
+                }
+                Err(ErrorCode::Busy) => return Ok(Some(AttachProgress::Busy)),
+                Err(error) => return self.reject_error(error).map(Some),
+            }
+        }
+        let session = self.session.as_ref().ok_or(ErrorCode::Fault)?;
+        if self.reader.is_none() {
+            match port.bind_document_reading(session, transaction) {
+                Ok(reader) => {
+                    self.reader = Some(reader);
+                    return Ok(Some(AttachProgress::Pending));
+                }
+                Err(ErrorCode::Busy) => return Ok(Some(AttachProgress::Busy)),
+                Err(error) => return self.reject_error(error).map(Some),
+            }
+        }
+        Ok(None)
     }
 
     fn step(
@@ -410,41 +493,11 @@ impl AttachmentState {
         transaction: &DocumentTransaction,
         directory: &DocumentDirectory,
     ) -> Result<AttachProgress, ErrorCode> {
-        let work = self.work.as_ref().ok_or(ErrorCode::Stale)?;
-        // This is the existing C1 atomic original command check, not
-        // a new lock-dependent native lease sample. No deadline renewal.
-        if let Some(outcome) = work.stale_outcome() {
-            return self.refuse(outcome);
-        }
-        if transaction.terminal().is_some() {
-            return self.refuse(TerminalOutcome::CancelledStale);
-        }
-        if self.session.is_none() {
-            let origin = work.output_origin();
-            let scope = origin.scope_state();
-            let (Some(root), Some(anchor)) = (scope.revision, scope.object) else {
-                return self.refuse(TerminalOutcome::Unsupported);
-            };
-            match port.start_reading(&origin, root, anchor) {
-                Ok(session) => {
-                    self.session = Some(session);
-                    return Ok(AttachProgress::Pending);
-                }
-                Err(ErrorCode::Busy) => return Ok(AttachProgress::Busy),
-                Err(error) => return self.reject_error(error),
-            }
+        self.select_kind(AttachmentKind::Window)?;
+        if let Some(progress) = self.prepare_original(port, transaction)? {
+            return Ok(progress);
         }
         let session = self.session.as_ref().ok_or(ErrorCode::Fault)?;
-        if self.reader.is_none() {
-            match port.bind_document_reading(session, transaction) {
-                Ok(reader) => {
-                    self.reader = Some(reader);
-                    return Ok(AttachProgress::Pending);
-                }
-                Err(ErrorCode::Busy) => return Ok(AttachProgress::Busy),
-                Err(error) => return self.reject_error(error),
-            }
-        }
         // Current common anchor contract is root-only, so original line
         // zero is selected. Do not guess an arbitrary native caret offset.
         let reader = self.reader.as_mut().ok_or(ErrorCode::Fault)?;
@@ -470,8 +523,13 @@ impl AttachmentState {
             Err(ErrorCode::Busy) => return Ok(AttachProgress::Busy),
             Err(error) => return self.reject_error(error),
         };
+        self.accept_original(start)
+    }
+
+    fn accept_original(&mut self, start: ReadingStart) -> Result<AttachProgress, ErrorCode> {
         // Recheck the original command before accepting logical attachment.
         // The W2 session still independently fences every subsequent unit.
+        let work = self.work.as_ref().ok_or(ErrorCode::Stale)?;
         if let Some(outcome) = work.stale_outcome() {
             return self.refuse(outcome);
         }
@@ -616,8 +674,12 @@ impl HostReading {
                 return Err(ErrorCode::Stale);
             }
         }
-        if self.attached.is_some() {
-            return Ok(true);
+        if let Some(attached) = &self.attached {
+            return if matches!(attached.start, ReadingStart::Plain(_)) {
+                Err(ErrorCode::Unsupported)
+            } else {
+                Ok(true)
+            };
         }
         let state = self.attachment.as_mut().ok_or(ErrorCode::Stale)?;
         match state.step(&self.port, transaction, directory)? {
@@ -709,6 +771,9 @@ impl HostReading {
         transaction: &DocumentTransaction,
         receipt: &mut NativeProgressReceipt,
     ) -> Result<CallbackDisposition, ErrorCode> {
+        if !self.binding.same_transfer(transaction) {
+            return Err(ErrorCode::Stale);
+        }
         self.attached
             .as_mut()
             .ok_or(ErrorCode::Stale)?
@@ -720,6 +785,9 @@ impl HostReading {
         transaction: &DocumentTransaction,
         receipt: &mut ReleasedNativeDispatch,
     ) -> Result<CallbackDisposition, ErrorCode> {
+        if !self.binding.same_transfer(transaction) {
+            return Err(ErrorCode::Stale);
+        }
         self.attached
             .as_mut()
             .ok_or(ErrorCode::Stale)?
@@ -823,9 +891,13 @@ impl HostReading {
     pub fn drained(&self) -> bool {
         self.retired
             && self.attachment.is_none()
-            && self
-                .attached
-                .as_ref()
-                .is_none_or(|a| a.pending_tag.is_none() && a.initial_request.is_none())
+            && self.attached.as_ref().is_none_or(|a| {
+                a.pending_tag.is_none()
+                    && a.initial_request.is_none()
+                    && match &a.start {
+                        ReadingStart::Plain(state) => state.drained(),
+                        _ => true,
+                    }
+            })
     }
 }
