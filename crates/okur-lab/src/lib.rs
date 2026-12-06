@@ -15,6 +15,8 @@ pub mod probes;
 #[cfg(windows)]
 pub mod trace;
 #[cfg(windows)]
+pub mod typed_text_fixture;
+#[cfg(windows)]
 pub mod uia_probe;
 
 #[cfg(windows)]

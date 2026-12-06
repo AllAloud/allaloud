@@ -7,6 +7,7 @@ on:
       - 'crates/**'
       - 'Cargo.lock'
       - 'tests/windows/text-review-fixture.ps1'
+      - 'tests/windows/typed-text-native.ps1'
       - 'tests/windows/live-smoke.ps1'
       - '.github/workflows/w3-text-native.yml'
   workflow_dispatch:
@@ -49,7 +50,7 @@ jobs:
       - name: Parse fixture and harness
         shell: pwsh
         run: |
-          foreach ($file in @('tests/windows/text-review-fixture.ps1','tests/windows/live-smoke.ps1')) {
+          foreach ($file in @('tests/windows/text-review-fixture.ps1','tests/windows/live-smoke.ps1','tests/windows/typed-text-native.ps1')) {
             $tokens=$null
             $errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)
@@ -71,6 +72,9 @@ jobs:
         run: |
           ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Create
           ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - name: Actual registered C0/C1 UIA text actions and composition
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/typed-text-native.ps1
       - name: Independent Unicode text and review effects
         if: steps.verify.outcome == 'success' && !cancelled()
         run: ./tests/windows/live-smoke.ps1 -Suite TextReview

@@ -100,6 +100,14 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         unit: i32,
     },
+    /// Controlled CI-only native C0/C1 text effect receipt, on the original private fixture.
+    #[cfg(windows)]
+    TypedTextFixture {
+        #[arg(long)]
+        pid: u32,
+        #[arg(long)]
+        case: String,
+    },
     /// Read the focused edit's text at its caret, as caret keys do in an edit (Windows)
     Caret {
         /// char, word or line
@@ -1942,6 +1950,13 @@ async fn main() {
         Some(Commands::TextAttributes { unit }) => {
             for line in okur_lab::probes::text_attributes_now(unit) {
                 println!("{line}");
+            }
+        }
+        #[cfg(windows)]
+        Some(Commands::TypedTextFixture { pid, case }) => {
+            if let Err(error) = okur_lab::typed_text_fixture::run(pid, &case).await {
+                eprintln!("typed text fixture: {error}");
+                std::process::exit(1);
             }
         }
         #[cfg(windows)]

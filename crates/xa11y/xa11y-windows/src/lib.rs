@@ -16,6 +16,8 @@ mod input;
 mod uia;
 #[cfg(target_os = "windows")]
 pub mod uia_element;
+#[cfg(target_os = "windows")]
+pub mod uia_text;
 
 mod screenshot;
 
