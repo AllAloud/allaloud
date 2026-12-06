@@ -275,3 +275,31 @@ whitespace passed. No build on aiserver or physical Mac.
 Await D0-pinned actual credit/terminal interface. No competing queue,
 budget change or active interception. Typed request dispatch and
 production original revision proof remain open.
+
+## Checkpoint 7 — native full-field and structural evidence; scalar broker probe
+
+Hosted ARM64 47588203362 at 67af09f4618515def28b0e13e7a49d73a4521814
+passed all 15 synthetic capabilities; inspected artifact 15961577638.
+Full independent single-field traversal: 1,100,000 UTF-16 units,
+1,100,005 UTF-8 bytes, 270 pages, 548 ms elapsed, maximum 54,933 us
+fragment, returned string capacity <=8192 B. Surrogate reslice and
+same-length mutation oracle passed. No general native revision proof.
+Wide groups each independently verified 192 sampled children:
+10k 116558 us, 25k 127418 us, 100001 401757 us. Identity, order, parent
+relations and 160-edge depth path passed. Wide coverage is sampled,
+not a complete logical traversal. Package artifact 15960589660.
+Physical acceptance NOT RUN.
+
+39cd789c0cc4a7fb151d111bf83a74aa390e53b1 adds fixture-only independently
+reacquired native role/title scalar queries, bounded strict decoding,
+original native foreground anchor checks, existing C1 request
+reservations, dispatch fence, terminal and cancellation. NativeOwner
+generic query probe runs on both actual fixture scopes; requires four
+correct role/name queries, terminal once, two predispatch cancellations
+with zero native closure invocations, and drained reservations. Uses
+the existing shared broker, not an additional request queue. No active
+command-origin query servicing or activation, no W2 output, no generic
+app sensitivity authority. New native qualification pending; classifier
+11/11, formatting, shell syntax and OpenSpec 29/29 passed. Shared
+document credit implementation 41e6c6f1 is a review candidate; no
+D0-pinned integrated port yet. Await pin before native document transport.
