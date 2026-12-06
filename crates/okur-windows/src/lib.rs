@@ -8,6 +8,7 @@ pub mod actions;
 pub mod clock;
 pub mod com;
 pub mod desktop;
+pub mod document_probe;
 pub mod ease_of_access;
 pub mod elevation;
 pub mod error;
