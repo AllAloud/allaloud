@@ -16,7 +16,7 @@ use crate::host::committed_reading::{
 use crate::host::{FocusRouteDriver, SharedReadingOwner};
 use crate::speech::output_port::{
     CallbackDisposition, NativeDispatch, NativeProgress, NativeProgressReceipt, NativeTerminal,
-    OutputPort, PreparedDispatch, ReleasedNativeDispatch, Route,
+    OutputPort, OutputTag, PreparedDispatch, ReleasedNativeDispatch, Route,
 };
 use crate::speech::{SilentSynthesizers, TtsManager};
 use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
