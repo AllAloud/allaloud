@@ -715,3 +715,70 @@ Local formatting (including standalone overlays), shell syntax,
 classifier13/13, strict OpenSpec29/29, diff check PASS. No heavy local
 build, new worktree, physical Mac work, production activation or main
 merge. W1 source published via review refs, W1 local branch ahead.
+
+## Checkpoint 16 — command retirement qualified; equal-size layout control passes
+
+Inspected exact 03ddc268 / CI47600014524 artifacts15966916554
+(command) and15967385138 (credit). Both command-origin native tests
+PASS: normal role3201us, role/name19269us, exactly one reducer delivery
+and terminal, all reservations drained; independently revised command
+zero reducer deliveries, retirement3294us, terminal once, drained.
+Title notification registered=true but NOT_OBSERVED. Both actual
+provider self-exit receipts pass. No claim of general revision witness,
+physical interception, native effect or speech. Packaged structural
+c392deb7 CI47600019439 artifact15967146402 PASS: two scopes, four
+native queries, two predispatch cancellations, content-free capture,
+duplicate rejection, owner join, independent switch and exit. All seven
+standard jobs green. 03ddc268 full transfer still FAIL after 7 pages,
+native focused pair -25204; demand fixture also failed root availability
+before accepting a page; both cleanup/worker join passed.
+
+61b8ec6c adds an independent synthetic provider measurement (in-memory
+50ms main-runloop timer and one bounded exit JSON, getrusage CPU/RSS),
+and separate equal-size line-broken control with 80-unit logical lines,
+original exact markers/extent, independent distinct revision witness.
+Same native AX API, guards, deadlines and shared credits. Original
+long-line fixture untouched. No production instrumentation, provider
+modification or change to native timing budgets. Exact isolated
+2d6a3401099148fc4157806ff6f39da25801d7b3 / CI47600679358
+artifact15966672133 independently inspected. Original long-line FAIL
+46 accepted pages, focus/window pair -25204; unique failure terminal,
+cache/ingress drain, original retirement, worker join and cooperative
+exit PASS. Provider: elapsed3224.629ms, CPU2769.319ms, peak RSS464207872
+bytes, max main-loop gap2071.697ms, 3 observed intertick gaps >150ms.
+Equal-size short-line control PASS all 270 pages, 1,100,000 UTF16,
+1,100,005 UTF8, 4089ms traversal, max accepted page14851us,
+cache high water26537 bytes; retained terminal credit26537 cache /
+16384 ingress, fixed scratch8513, original revocation/terminal and
+drain PASS, Complete intentionally disabled at pin. Provider:
+elapsed4490.927ms, CPU376.870ms, peak RSS101269504 bytes, max loop
+gap51.839ms, no observed intertick gaps >150ms. Actual worker join,
+cooperative exit PASS. This is the first full shared-credit native
+coverage PASS for the equal-size line-broken control, NOT the original
+long-line workload or production rich installation. Strong layout
+association, not proven underlying AppKit operation/causal order.
+Provider peak RSS is independent provider process, not reader/cache or
+opaque memory bound. Demand/revision whole PASS again: ranges
+10612/9430/10363us, first including setup462012us, retirement50us;
+original rejection/drain/worker join/provider exit pass. Exit-only PASS.
+Coverage oracle unit test PASS. Standard job remains failed because
+original long-line failure is preserved; no false promotion.
+
+eda65eda additive owner-local original observation receipt, weak
+owner stamp (one owner allocation), non-Send, required application
+focus/window observer registration, negative notification serial,
+fresh observation supersession, permanent revocation on failed
+revalidation, policy/observer/owner retirement and checked overflow.
+No content or positive revision/sensitivity/input authority; silence
+cannot prove unobserved transitions. 8d1d2aee targeted independent
+provider focus trigger and real receipt lifecycle fixture, no OS input:
+original superseded, successor unaffected by old rejection, actual
+focus switch rejects old receipt, fresh scope, denied policy and owner
+replacement reject. New owner review39b8bcd6b52627feab4632d03d6969c36c03f16b
+CI47601241166 pending; targeted lint/unit/receipt only, not repeating
+accepted standalone exhaustive or packaged passive scenario. D0
+0353942d approves transfer-lifetime ownership proposal for W3/Windows,
+not new Mac pin. Mac shared review still exact0321f2cc. Continue
+coordination for directory/scratch/transfer lease, do not invent new
+transport, retry failed native page, or extend C1 lease. No activation,
+main merge, local heavy build, additional checkout or physical Mac.
