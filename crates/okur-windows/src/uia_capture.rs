@@ -5,6 +5,7 @@ use crate::PlatformError;
 use okur_model::snapshot::{SnapshotProvenance, SNAPSHOT_FORMAT_VERSION};
 use okur_windows_model::uia_snapshot::{UiaNode, UiaSnapshot};
 use windows::core::BSTR;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
