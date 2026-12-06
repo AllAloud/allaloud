@@ -44,11 +44,30 @@ jobs:
             grep -F '"original_observation_retired":true' diagnostics/doc-p01-macos-demand.txt
             grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/doc-p01-macos-demand.txt
           fi
+      - name: Equal-size independently revisioned line-broken demand control
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          if test -f diagnostics/doc-p01-fixture-cleanup-blocked; then
+            echo 'BLOCKED: previous fixture cleanup unconfirmed; no overlapping provider launch'
+            exit 1
+          fi
+          bash tests/macos/run-doc-p01-shared-credit-scenario.sh demand-lines 2>&1 | tee diagnostics/doc-p01-macos-demand-lines.txt
+          if grep -Fq '"event":"doc_p01_ax_shared_credit","status":"BLOCKED"' diagnostics/doc-p01-macos-demand-lines.txt; then
+            echo 'BLOCKED: native Accessibility permission unavailable; not a pass'
+          else
+            grep -F '"event":"doc_p01_ax_demand_revision","status":"PASS","layout":"short-lines"' diagnostics/doc-p01-macos-demand-lines.txt
+            grep -F '"original_observation_retired":true' diagnostics/doc-p01-macos-demand-lines.txt
+            grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/doc-p01-macos-demand-lines.txt
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: doc-p01-macos-receipt-credit-fixture
           path: |
             diagnostics/doc-p01-macos-demand.txt
+            diagnostics/doc-p01-macos-demand-lines.txt
             diagnostics/doc-p01-fixture-cleanup-blocked
           if-no-files-found: warn

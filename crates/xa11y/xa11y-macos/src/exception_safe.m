@@ -558,6 +558,32 @@ void safe_cf_run_loop_add_source(CFRunLoopSourceRef source) {
     }
 }
 
+// Reader-specific checked attachment. A retained pointer or successful
+// AXObserver registration is not evidence that its native wake source
+// is actually attached to the original owner run loop.
+bool safe_reader_source_attached(CFRunLoopSourceRef source) {
+    @try {
+        return source && CFRunLoopSourceIsValid(source) &&
+            CFRunLoopContainsSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+    } @catch (NSException *e) { (void)e; return false; }
+}
+
+bool safe_reader_attach_source(CFRunLoopSourceRef source) {
+    @try {
+        if (!source || !CFRunLoopSourceIsValid(source)) return false;
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+        if (safe_reader_source_attached(source)) return true;
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+        return false;
+    } @catch (NSException *e) {
+        (void)e;
+        @try {
+            if (source) CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+        } @catch (NSException *cleanup) { (void)cleanup; }
+        return false;
+    }
+}
+
 // Remove a source on its owning run loop before releasing its observer.
 void safe_cf_run_loop_remove_source(CFRunLoopSourceRef source) {
     @try {
