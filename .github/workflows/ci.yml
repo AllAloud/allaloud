@@ -41,5 +41,6 @@ jobs:
           path: |
             diagnostics/doc-p01-scalar-command.txt
             diagnostics/doc-p01-scalar-revision.txt
+            diagnostics/doc-p01-scalar-stop.txt
             diagnostics/doc-p01-fixture-cleanup-blocked
           if-no-files-found: warn

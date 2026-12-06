@@ -88,7 +88,7 @@ PY
 export ALLALOUD_ISOLATED_MACOS_COMMAND=1
 mkdir -p diagnostics
 status=0
-for mode in scalar-command scalar-revision; do
+for mode in scalar-command scalar-revision scalar-stop; do
   if test -f diagnostics/doc-p01-fixture-cleanup-blocked; then
     echo "BLOCKED: previous original provider did not exit"
     exit 1
@@ -103,6 +103,9 @@ for mode in scalar-command scalar-revision; do
   else
     grep -F '"event":"native_macos_command","status":"PASS"' "diagnostics/doc-p01-$mode.txt" || status=1
     grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' "diagnostics/doc-p01-$mode.txt" || status=1
+    if [[ "$mode" == scalar-stop ]]; then
+      grep -F '"event":"native_macos_owner_stop","status":"PASS"' "diagnostics/doc-p01-$mode.txt" || status=1
+    fi
   fi
 done
 exit "$status"

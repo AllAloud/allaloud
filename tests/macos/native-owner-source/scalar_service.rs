@@ -30,6 +30,9 @@ pub struct FixtureScalarService<'a> {
     pub context: LiveContext,
     pub source: SourceRef,
     pub ticket: u64,
+    /// Owner-local stop/cancellation predicate. This is a negative gate,
+    /// never an independent grant of provider or command authority.
+    pub owner_allowed: &'a dyn Fn() -> bool,
     /// Independently established original native object/revision witness.
     /// Required for object-scoped command queries; never inferred from
     /// matching role/name, focus, or request metadata.
@@ -80,7 +83,8 @@ fn original_scalar_meta_matches(
 
 impl FixtureScalarService<'_> {
     fn policy_current(&self) -> bool {
-        let valid = allowed(self.pid)
+        let valid = (self.owner_allowed)()
+            && allowed(self.pid)
             && self
                 .source
                 .provider
@@ -108,7 +112,8 @@ impl FixtureScalarService<'_> {
                         && self.session.observation_unrevoked(observation)
                 }
                 _ => false,
-            };
+            }
+            && (self.owner_allowed)();
         if let Some(observation) = self.observation.filter(|_| !valid) {
             self.session.retire_observation(observation);
         }
