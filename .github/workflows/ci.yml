@@ -203,7 +203,7 @@ jobs:
   # Isolated review-ref job only; not a common or production CI change.
   doc-p01-linux-native-credit-review:
     name: DOC-P01 Linux native shared-credit fixture
-    if: github.ref == 'refs/heads/review/doc-p01-linux-connection-control'
+    if: github.ref == 'refs/heads/review/doc-p01-linux-control-signal'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -225,5 +225,5 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/doc-p01-credit-target
           ALLALOUD_ATOMIC_SCRATCH_ONLY: "1"
-          ALLALOUD_CONTROL_REVIEW: "1"
+          ALLALOUD_SIGNAL_REVIEW: "1"
         run: bash crates/okur-linux/tests/doc-p01/build-native-credit-review.sh

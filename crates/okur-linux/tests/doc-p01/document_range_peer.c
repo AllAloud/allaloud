@@ -71,6 +71,7 @@ static const char xml[] =
     "<property name='Pending' type='u' access='read'/>"
     "<method name='Advance'/>"
     "<method name='EmitBoundaries'/>"
+    "<method name='EmitOneBoundary'/>"
     "<method name='Retire'/>"
     "<method name='Release'/>"
     "<method name='SetMode'><arg type='u' direction='in'/></method>"
@@ -109,9 +110,10 @@ static void method(GDBusConnection *connection, const gchar *sender,
             g_dbus_method_invocation_return_value(invocation, NULL);
             return;
         }
-        if (!strcmp(name, "EmitBoundaries")) {
+        if (!strcmp(name, "EmitBoundaries") || !strcmp(name, "EmitOneBoundary")) {
             /* Bounded ordinary fixture workload; actual AT-SPI signals. */
-            for (guint i = 0; i < 128; ++i) {
+            guint count = !strcmp(name, "EmitOneBoundary") ? 1 : 128;
+            for (guint i = 0; i < count; ++i) {
                 const gchar *member = i % 2 ? "PropertyChange" : "StateChanged";
                 const gchar *detail = i % 4 == 0 ? "defunct" :
                     i % 4 == 1 ? "accessible-role" :

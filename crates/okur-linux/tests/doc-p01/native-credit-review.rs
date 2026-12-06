@@ -51,6 +51,25 @@ impl std::fmt::Debug for Reservation {
     }
 }
 impl ReceiveStorageReservation for Reservation {
+    fn reserve_typed(
+        &self,
+        bytes: usize,
+        kind: zbus::message::Type,
+    ) -> zbus::Result<Box<dyn std::fmt::Debug + Send + Sync>> {
+        if kind == zbus::message::Type::Signal {
+            if let ControlOwner::Connection { _lease: control } = &self.control {
+                let charge = bytes
+                    .checked_add(frame_metadata_bytes())
+                    .ok_or(zbus::Error::ExcessData)?;
+                let lease = control
+                    .reserve_signal(charge)
+                    .map_err(|_| zbus::Error::ExcessData)?;
+                return Ok(Box::new(lease));
+            }
+        }
+        self.reserve(bytes)
+    }
+
     fn reserve(&self, bytes: usize) -> zbus::Result<Box<dyn std::fmt::Debug + Send + Sync>> {
         let charge = bytes
             .checked_add(frame_metadata_bytes())
@@ -1205,6 +1224,104 @@ fn native_shared_connection_control_multiple() -> Result<(), ErrorCode> {
     }
     eprintln!(
         "PASS: three repeated two-connection rounds on one cache ledger, exact independently owned providers, independent cancellation and retained release"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "private provider, actual signal reception while page scratch is full"]
+fn native_shared_control_signal_pressure() -> Result<(), ErrorCode> {
+    let source = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let control = reserve_control(&t).map_err(|_| ErrorCode::Fault)?;
+    let charge = control.bytes();
+    let mut credit = reserve(&t)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let mut scope = Scope::new_controlled(pool.clone(), control.clone(), &credit, None)
+        .map_err(|_| ErrorCode::Fault)?;
+    let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(source.owner.as_str())
+        .map_err(|_| ErrorCode::Fault)?
+        .interface("org.a11y.atspi.Event.Object")
+        .map_err(|_| ErrorCode::Fault)?
+        .member("StateChanged")
+        .map_err(|_| ErrorCode::Fault)?
+        .build();
+    let mut signals = zbus::blocking::MessageIterator::for_match_rule(rule, conn, Some(1))
+        .map_err(|_| ErrorCode::Fault)?;
+    wait_until(|| pool.usage().0 == 0 && control.signal_usage() == 0)?;
+    // Hold an actual original document backing and reserve the rest of
+    // its allowance. No page bytes are available for a new native reply.
+    let reply = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
+    let held = reply.data().slice(..);
+    drop(reply);
+    let mut pressure = Vec::new();
+    while let Ok(lease) = pool.try_reserve(1024) {
+        pressure.push(lease);
+    }
+    assert!(pool.try_reserve(1024).is_err());
+    // Exhaust even the smallest legal subordinate allocation; the
+    // remaining capacity cannot accommodate any new native backing.
+    while let Ok(lease) = pool.try_reserve(1) {
+        pressure.push(lease);
+    }
+    assert!(pool.try_reserve(1).is_err());
+    let before = pool.usage().0;
+    let controller = Builder::session()
+        .and_then(|b| b.method_timeout(Duration::from_secs(2)).build())
+        .map_err(|_| ErrorCode::Fault)?;
+    controller
+        .call_method(
+            Some(source.owner.as_str()),
+            PATH,
+            Some(CONTROL),
+            "EmitOneBoundary",
+            &(),
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    // Supervisor's independent test deadline also bounds the blocking
+    // iterator. This is the same socket and no second event queue.
+    let signal = signals
+        .next()
+        .ok_or(ErrorCode::Fault)?
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(
+        signal.header().sender().map(|s| s.as_str()),
+        Some(source.owner.as_str())
+    );
+    assert_eq!(signal.header().path().map(|p| p.as_str()), Some(PATH));
+    assert_eq!(
+        signal.header().member().map(|m| m.as_str()),
+        Some("StateChanged")
+    );
+    assert_eq!(pool.usage().0, before);
+    assert!(control.signal_usage() > 0);
+    let signal_slice = signal.data().slice(..);
+    drop(signal);
+    // The exact received boundary terminates the original transfer.
+    assert!(t.terminate(DocumentTerminal::Superseded));
+    assert!(credit.validate().is_err());
+    drop(pressure);
+    scope.close();
+    drop(scope);
+    drop(signals);
+    drop(credit);
+    drop(pool);
+    drop(control);
+    assert_eq!(cache(&sink)?, baseline + charge + SCRATCH);
+    drop(held);
+    wait_until(|| cache(&sink).ok() == Some(baseline + charge))?;
+    drop(signal_slice);
+    wait_until(|| cache(&sink).ok() == Some(baseline))?;
+    drop(t);
+    final_drain(&sink)?;
+    controller.close().map_err(|_| ErrorCode::Fault)?;
+    eprintln!(
+        "PASS: actual exact-source raw signal arrived during page scratch pressure on original connection; independent signal backing survives page drain and final release"
     );
     Ok(())
 }

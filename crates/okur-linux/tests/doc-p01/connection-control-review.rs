@@ -10,6 +10,9 @@ const DRAINED: usize = 2;
 // A provisional experimental capacity, NOT an established heap bound.
 // No change to document cache or per-page scratch ceilings.
 pub(super) const CONTROL_BYTES: usize = 128 * 1024;
+// Carved OUT OF the provisional existing control reservation. No
+// additional ledger charge or borrow from the page allowance.
+const SIGNAL_BYTES: usize = 16 * 1024;
 
 struct Registration {
     source: Arc<SourceOrder>,
@@ -31,6 +34,7 @@ pub(super) struct ControlLease {
     registration: Registration,
     sink: EventSink,
     construction_claimed: AtomicBool,
+    signal_used: AtomicUsize,
 }
 impl std::fmt::Debug for ControlLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -57,6 +61,49 @@ impl ControlLease {
     }
     pub(super) fn bytes(&self) -> usize {
         self._cache.bytes
+    }
+}
+
+// Charge remains attached to the actual native Data backing. This
+// reserve covers signal storage even during terminal draining; it is not
+// an authority check and cannot authorize a document reply.
+pub(super) struct SignalLease {
+    control: Arc<ControlLease>,
+    charged: usize,
+}
+impl std::fmt::Debug for SignalLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FixtureSignalBacking")
+    }
+}
+impl Drop for SignalLease {
+    fn drop(&mut self) {
+        self.control
+            .signal_used
+            .fetch_sub(self.charged, Ordering::AcqRel);
+    }
+}
+impl ControlLease {
+    pub(super) fn reserve_signal(
+        self: &Arc<Self>,
+        charge: usize,
+    ) -> Result<SignalLease, Rejection> {
+        let charged = charge
+            .checked_add(std::mem::size_of::<SignalLease>() + 32)
+            .ok_or(Rejection::InvalidChunk)?;
+        self.signal_used
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.checked_add(charged)
+                    .filter(|next| *next <= SIGNAL_BYTES)
+            })
+            .map_err(|_| Rejection::WouldBlock)?;
+        Ok(SignalLease {
+            control: self.clone(),
+            charged,
+        })
+    }
+    pub(super) fn signal_usage(&self) -> usize {
+        self.signal_used.load(Ordering::Acquire)
     }
 }
 
@@ -101,5 +148,6 @@ pub(super) fn reserve_control(t: &DocumentTransaction) -> Result<Arc<ControlLeas
         },
         sink: t.sink.clone(),
         construction_claimed: AtomicBool::new(false),
+        signal_used: AtomicUsize::new(0),
     }))
 }
