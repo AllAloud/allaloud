@@ -227,3 +227,27 @@ late/oversized replies, missing child and Unicode boundaries; exact full
 logical traversal/refetch remains required. D0 reviews the W3-WEB proposed
 common port before platform adapters converge. Continue independent passive
 native implementation; no new active W3-TEXT agent or blocking dependency.
+
+## D0 Windows checkpoint 6 review
+
+Reviewed 86aa5aeb9599dc895588a8b42f8f376814502d32. Accept the fixture-only
+MSAA AccessibleChildren capability probe as incremental implementation,
+not a qualified native producer. Fixed 64 VARIANT slots, validated
+returned count/types, before/after extent checks and cancellation checks
+bound caller scratch and references per call. Locked windows 0.62.2
+extensions implement VARIANT Drop using VariantClear; no extra manual
+clear on the same owning value. This does not establish bounded opaque
+provider allocation, actual COM release on all error paths, or deadline
+interruption. Native test checks returned counts at indexed positions,
+not exact distinct child identities; add independent order/identity
+oracles and dispatch-object ownership/release tests (including partial,
+malformed, cancelled and failed calls), and retain original provider
+lifetime. Arithmetic extent >100k is not a native >100k traversal.
+Equal child counts do not prove revision; no continuation authority,
+Chromium IA2/UIA full-document or active interception qualification.
+Native 47586962799 and CI 47586965612 target exact 86aa5aeb; pending at
+review, no pass inferred. Earlier instrumented run cancelled; obtain
+actual rejection measurements, not an inferred cause. W3-WEB preliminary
+167c0b33 proposes original transfer/fragment vocabulary and shared
+diagnostics; not yet a pinned credit/terminal port. D0/W2 review remains
+required; W1 continues native provider capability and regression work.
