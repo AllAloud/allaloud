@@ -1236,3 +1236,76 @@ Rollback: retain original legacy path and previously qualified
 848b6724 for W2 review; D0 controls common baseline. Do not activate,
 merge independently, archive acceptance, or mark blocked/manual cases
 as passed.
+
+## Charged detached rendering and exact native stop
+
+D0 e97c6eb5 accepted b6657e3b and published cc052a64 for combined
+review. Prior b6657e3b CI 47602540500 all eight enabled jobs passed.
+W2 commits 248daa53, b978935f, bdf2d7cf, b036761c, 1738a5c3 implement
+the following. No merge of cc052a64 into W2.
+
+Expensive bounded pronunciation runs outside the short ledger lock.
+Three fixed class slots (ordinary/interactive/critical) reserve the
+whole peak from the same existing 64-entry/256KiB ledger before
+allocation. Count scratch against its actual class and preserve unused
+essential reserve of other classes. Same-class preparation returns
+Busy; no extra capacity. The single-use token keeps its charge across
+stop, mode/route retirement and worker contention until actual release.
+Final commitment validates the original origin, route, manager revision,
+generation and exact token. The entry is invisible until then, and
+scratch releases only as the actual payload commits or the worker
+drops its resources. Busy at final publication discards the uncommitted
+result and leaves the original producer position for explicit retry.
+No implicit native retry or retained secondary output queue. Logical
+scratch estimate remains provisional, not allocator/RSS measurement.
+
+FencedSpeechPreparation/FencedPagePreparation let the actual selected
+TTS manager reserve a job briefly and release the engine borrow. The
+job borrows original source data, shares the bounded existing dictionary
+Arc only after reserve (capacity and metadata validated), and has a weak
+reference to the actual manager configuration generation. Dictionary
+ownership drops before charge; changing/dropping the manager invalidates
+old jobs. No unbounded snapshot copies. The page job reselects the
+original logical Line/Paragraph/Sentence piece under the exclusive
+fixture cursor borrow; drop/Busy/failure cannot advance the producer,
+and cursor movement still requires exact native start mark. The fixture
+exclusive borrow prevents simultaneous mutation of that cursor during
+a worker job. W3 real immutable pin/reducer integration must remove this
+fixture limitation and retain actual pending callback identities.
+
+Native manager's actual invocation identity survives logical route
+retirement. cancel_fenced_speech uses the original invoked dispatch,
+actual manager revision and exact independent cancellation request,
+without acquiring the ledger. Once attempted, no automatic repeat even
+on unknown native stop effect. No release or physical silence inferred;
+actual scoped native engine/client and callback/handle lifetime are
+platform owner obligations. Route reconfiguration waits actual drain.
+
+Exact local runtime suite 232 passed, 0 failures, 2 optional ignored;
+strict Clippy all targets/features, fmt, reference separation, diff,
+OpenSpec 29/29 pass. Core unchanged from previously verified 789.
+New deterministic tests cover stalled actual rendering with concurrent
+native-ready urgent and interactive feedback, charge retention across
+stop, renderer error/Busy/success, detached dictionary/generation/drop,
+and exact single-use native stop under held ledger. Extended recording
+TtsEngine fixture exercises all three detached reading modes, essential
+feedback with an outstanding reading job on the same actual manager,
+worker execution, unchanged producer on drop, wrong manager and stale
+job rejection, and exact scoped stop on uncertain invocation. No
+physical timing or allocator proof; real latency/long logical unit
+fragmentation and native provider acceptance remain open.
+
+W3 integration needs exact original transfer->command binding and
+transfer-terminal revocation independent of document epoch. See issue
+https://github.com/AllAloud/allaloud/issues/3#issuecomment-7450890759
+(posted with authorized aiserver itshak account). cc052a64 closed_line
+lookup is gap-aware but does not itself grant output. D0/W3 must
+approve common seam and pin. Resident borrow, Demand original refetch,
+Unknown never end, ClosedEndReceipt only for end. Do not independently
+merge or substitute another semantic cursor. At inspection 47603125973
+has three failing jobs (Windows, Linux/macOS platform-neutral) and
+ingress soak unfinished; Windows owner identified inherited grid/true
+catalog failure in its isolated 3cb47061 pin and W3 fix 259aaee0.
+Do not qualify combined source from partial CI or assume every failure
+has that cause until logs complete. LAB-P02 native case remains open.
+No production activation or native/tactile delivery claim.

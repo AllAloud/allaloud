@@ -188,3 +188,28 @@ LAB-P02: W2 comment https://github.com/AllAloud/allaloud/issues/2#issuecomment-7
 records the exact correlation rule and next common-native test.
 W1-WINDOWS, W1-LINUX and W1-MAC should consume these seams only after
 D0's reconciled common pin. No active interception.
+
+## Follow-up: detached preparation and original scoped stop
+
+1738a5c3 and preceding W2 descendants: prefer
+TtsManager::prepare_fenced_speech/prepare_fenced_page_unit followed
+by single-use job.run() on the existing CPU worker. No manager borrow
+during conversion; no second queue. A class permit occupies existing
+entry and byte accounting until actual worker release. Critical and
+interactive preparation can run while ordinary rendering is stalled,
+subject to the same global and class reserves. Drop on obsolete job;
+Busy never authorizes a new native effect or refreshed origin. Use
+actual route/manager identity, original source lifetime, no text copies
+or queued detached jobs outside the ledger. Keep reducer progress
+receipt on contention; page fixture borrow is not W3 pin integration.
+
+For cancellation, after establishing the exact owned native handle,
+call TtsManager::cancel_fenced_speech with the original route and
+NativeDispatch. It checks exact invoked manager/tag and independent
+request without ledger acquisition; one stop attempt only. Do not
+reconfigure old engine until actual terminal release; no generic
+global sound cancellation, no repeated unknown effect, no inferred
+release/silence. All three W1 owners must independently qualify scoped
+stop, callbacks and selected device health. Continue LAB-P02 original
+receipt vs positive same-action pair (issue #2). Coordinate actual
+W3 window transfer binding via issue #3. No production activation.

@@ -313,6 +313,31 @@ pub fn queue_native_reading(
     manager.queue_fenced_page_unit(port, route, reading, stage_limit)
 }
 
+/// Reserve the exact logical unit while briefly borrowing the manager.
+/// The CPU worker can run this without borrowing the native engine.
+/// The exclusive fixture cursor borrow still requires reducer coordination.
+pub fn prepare_native_reading<'a, 'cursor>(
+    manager: &okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    route: Route,
+    reading: &'a mut FencedPageReading<'cursor>,
+    stage_limit: usize,
+) -> Result<okur_runtime::speech::output_port::FencedPagePreparation<'a, 'cursor>, ErrorCode> {
+    manager.prepare_fenced_page_unit(port, route, reading, stage_limit)
+}
+
+/// Only the platform's exact native owner may call this, after proving
+/// that its backend stop affects its own client/operation. No ledger
+/// lock or implicit release; retain the original payload/terminal receipt.
+pub fn cancel_native(
+    manager: &mut okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    original_route: Route,
+    payload: &mut NativeDispatch,
+) -> Result<(), ErrorCode> {
+    manager.cancel_fenced_speech(port, original_route, payload)
+}
+
 pub fn invoke_native(
     manager: &mut okur_runtime::speech::TtsManager,
     port: &OutputPort,
