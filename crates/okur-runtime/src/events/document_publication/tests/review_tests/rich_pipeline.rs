@@ -928,6 +928,10 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .map_err(|_| ErrorCode::Fault)?;
     assert_eq!(receipt.nodes(), 25);
     assert_eq!(receipt.position(), b.end);
+    let mut refetch_root = root_header();
+    refetch_root
+        .children
+        .push(reference.children.get(1).ok_or(ErrorCode::Fault)?.clone());
     let full = VirtualBuffer::from_aom_owned(reference);
     let table_offset = full
         .table_offsets
@@ -978,7 +982,149 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         matches!(directory.closed_line(consumer.transaction(), b.start.lines),
         Ok(ClosedLineLookup::Demand(known)) if known == b)
     );
+    // Fresh fixture owner query, not a reused forward continuation.
+    let observation = || ClosedRefetchObservation {
+        source: key.source,
+        before: context.resolved,
+        after: context.resolved,
+        range: b.anchor.range,
+        sensitivity: Sensitivity::Ordinary,
+    };
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), b)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(request.revision(), key.root);
+    assert_eq!(request.source(), key.source);
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(credit.allowance(), page_allowance()?);
+    assert_eq!(credit.scratch_bytes(), 64 * 1024);
+    assert_eq!(ingress(&sink)?.1, DOCUMENT_PAGE_BYTES);
+    // A refetch uses the shared native worker registration, not an extra
+    // producer path that bypasses forward acquisition ownership.
+    assert_eq!(
+        directory
+            .reserve_closed_refetch(
+                consumer.transaction(),
+                request,
+                page_allowance()?,
+                64 * 1024
+            )
+            .err(),
+        Some(Rejection::WouldBlock)
+    );
+    let mut changed = refetch_root.clone();
+    let table = changed.children.first_mut().ok_or(ErrorCode::Fault)?;
+    // Same length, same revision claim, different content must fail.
+    table.name = Some("Data 2".into());
+    assert!(matches!(
+        credit.finish(observation(), changed),
+        Err(Rejection::Stale)
+    ));
+    assert!(directory.abandon_closed_refetch(request));
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), b)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut protected = observation();
+    protected.sensitivity = Sensitivity::Sensitive;
+    assert!(matches!(
+        credit.finish(protected, refetch_root.clone()),
+        Err(Rejection::Protected)
+    ));
+    assert!(directory.abandon_closed_refetch(request));
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), b)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut wrong = observation();
+    wrong.after.revision = Some(RevisionRef {
+        object: key.root.object,
+        revision: key.root.revision.checked_next().ok_or(ErrorCode::Fault)?,
+    });
+    assert!(matches!(
+        credit.finish(wrong, refetch_root.clone()),
+        Err(Rejection::Stale)
+    ));
+    assert!(directory.abandon_closed_refetch(request));
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), b)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let pending = credit
+        .finish(observation(), refetch_root.clone())
+        .map_err(|_| ErrorCode::Fault)?;
+    let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    let pending = match directory.install_closed_refetch(consumer.transaction(), pending) {
+        ClosedRefetchInstallation::Retry(pending) => pending,
+        _ => return Err(ErrorCode::Fault),
+    };
+    drop(held);
+    assert!(matches!(
+        directory.install_closed_refetch(consumer.transaction(), pending),
+        ClosedRefetchInstallation::Installed
+    ));
+    let refetched = match directory
+        .lookup(consumer.transaction(), b.anchor.range.logical_start)
+        .map_err(|_| ErrorCode::Fault)?
+    {
+        DocumentWindowLookup::Resident(refetched) => refetched,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(refetched.buffer().text, pin.buffer().text);
+    assert_eq!(refetched.buffer().lines, pin.buffer().lines);
+    assert_eq!(refetched.buffer().tables, pin.buffer().tables);
+    assert_eq!(refetched.closed_extent(), pin.closed_extent());
+    assert_eq!(refetched.closed_position(), pin.closed_position());
+    drop(refetched);
+    drop(directory.evict(b.anchor.range));
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), b)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let pending = credit
+        .finish(observation(), refetch_root)
+        .map_err(|_| ErrorCode::Fault)?;
     assert!(directory.forget(b.anchor.range));
+    assert!(matches!(
+        directory.install_closed_refetch(consumer.transaction(), pending),
+        ClosedRefetchInstallation::Rejected(Rejection::Stale)
+    ));
+
     assert!(
         matches!(directory.next_closed_structure(consumer.transaction(), a.anchor.range, 0, ClosedStructure::Table),
         Ok(ClosedStructureLookup::Unknown { occurrence }) if occurrence == b.anchor.range.logical_start)
@@ -987,7 +1133,44 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         directory.closed_line(consumer.transaction(), b.start.lines),
         Ok(ClosedLineLookup::Unknown { .. })
     ));
+    // Independent cancellation rejects a still-in-flight native reply;
+    // it may not release that worker's storage before actual return.
+    let mut first_root = root_header();
+    let mut first_id = 1;
+    first_root.children.push(block(&mut first_id, 0));
+    drop(directory.evict(a.anchor.range));
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), a)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let held_bytes = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
     assert!(consumer.transaction().cancellation().cancel());
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        held_bytes
+    );
+    assert_eq!(credit.validate(), Err(Rejection::Stale));
+    let first_observation = ClosedRefetchObservation {
+        source: key.source,
+        before: context.resolved,
+        after: context.resolved,
+        range: a.anchor.range,
+        sensitivity: Sensitivity::Ordinary,
+    };
+    assert!(matches!(
+        credit.finish(first_observation, first_root),
+        Err(Rejection::Stale)
+    ));
+    assert!(directory.abandon_closed_refetch(request));
+    assert_eq!(ingress(&sink)?.1, 0);
+
     assert!(matches!(
         directory.closed_line(consumer.transaction(), a.start.lines),
         Err(Rejection::Stale)

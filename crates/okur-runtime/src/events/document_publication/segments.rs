@@ -175,6 +175,7 @@ impl DocumentBuildCredit {
                 closed_sequence: None,
                 closed_extent: None,
                 closed_end: None,
+                closed_digest: None,
                 _lease: lease,
             }),
         })
@@ -191,6 +192,7 @@ pub struct PublishedDocumentSegment {
     closed_sequence: Option<Sequence>,
     closed_extent: Option<ClosedWindowExtent>,
     closed_end: Option<okur_core::linearize::ClosedBlockPosition>,
+    closed_digest: Option<[u8; 32]>,
     _lease: CacheLease,
 }
 impl PublishedDocumentSegment {

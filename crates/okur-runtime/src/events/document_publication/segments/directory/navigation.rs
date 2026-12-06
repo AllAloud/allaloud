@@ -15,7 +15,7 @@ pub struct ClosedWindowDescriptor {
 }
 
 impl Entry {
-    fn descriptor(&self) -> Option<ClosedWindowDescriptor> {
+    pub(super) fn descriptor(&self) -> Option<ClosedWindowDescriptor> {
         Some(ClosedWindowDescriptor {
             anchor: self.anchor,
             extent: self.closed_extent?,

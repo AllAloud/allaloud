@@ -498,6 +498,7 @@ impl ClosedDocumentAssembly {
                 .try_reserve_exact(1)
                 .map_err(|_| Rejection::WouldBlock)?;
             root.children.push(block.clone());
+            let digest = super::refetch::closed_digest(&root)?;
             let mut segment = build.build_closed_block(root, first)?;
             let mut position = self.position;
             let start = position
@@ -507,6 +508,7 @@ impl ClosedDocumentAssembly {
                 Arc::get_mut(&mut segment.pending.segment).ok_or(Rejection::InvalidChunk)?;
             sealed.closed_position = Some(start);
             sealed.closed_end = Some(position);
+            sealed.closed_digest = Some(digest);
             sealed.closed_sequence = Some(header.sequence);
             sealed.closed_extent = Some(ClosedWindowExtent {
                 first: stage.first_header,

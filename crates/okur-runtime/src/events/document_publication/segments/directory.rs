@@ -2,8 +2,10 @@
 //! No task, queue, independent credit ledger, or implicit provider refetch.
 mod closed;
 mod navigation;
+mod refetch;
 pub use closed::*;
 pub use navigation::*;
+pub use refetch::*;
 
 use super::*;
 
@@ -42,6 +44,7 @@ struct Entry {
     closed_extent: Option<ClosedWindowExtent>,
     closed_position: Option<okur_core::linearize::ClosedBlockPosition>,
     closed_end: Option<okur_core::linearize::ClosedBlockPosition>,
+    closed_digest: Option<[u8; 32]>,
     resident: Option<Arc<PublishedDocumentSegment>>,
 }
 
@@ -331,6 +334,7 @@ impl DocumentDirectory {
                     || entry.closed_extent != pending.pending.segment.closed_extent
                     || entry.closed_position != pending.pending.segment.closed_position
                     || entry.closed_end != pending.pending.segment.closed_end
+                    || entry.closed_digest != pending.pending.segment.closed_digest
             })
         {
             return DirectoryInstallation::Rejected(Rejection::Stale);
@@ -378,6 +382,7 @@ impl DocumentDirectory {
                     closed_extent: segment.closed_extent,
                     closed_position: segment.closed_position,
                     closed_end: segment.closed_end,
+                    closed_digest: segment.closed_digest,
                     resident: Some(segment),
                 });
                 None

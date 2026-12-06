@@ -469,6 +469,19 @@ impl DocumentTransaction {
             return Err(Rejection::Stale);
         }
         let (sequence, continuation) = self.order.next_page().ok_or(Rejection::Stale)?;
+        self.reserve_acquisition(allowance, scratch_bytes, sequence, continuation)
+    }
+
+    // Shared resource reservation. Refetch wraps this credit privately and
+    // never feeds it into the sequential page consumer or reuses a token.
+    fn reserve_acquisition(
+        &self,
+        allowance: DocumentPageAllowance,
+        scratch_bytes: usize,
+        sequence: Sequence,
+        continuation: Option<DocumentContinuation>,
+    ) -> Result<DocumentCredit, Rejection> {
+        self.state.validate(&self.sink)?;
         if scratch_bytes > DOCUMENT_CACHE_BYTES {
             return Err(Rejection::InvalidChunk);
         }

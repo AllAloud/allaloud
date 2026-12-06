@@ -366,3 +366,60 @@ catalog 7/7; scoped strict Clippy, formatting/diff and strict OpenSpec
 consumer-issued request key/sequence/continuation before admission.
 Arbitrary oversized rich units, allocator proof, complete native
 provider-end and refetch/scheduler gates remain open. Complete disabled.
+
+## Revision-pinned closed-window refetch consumer — 2026-12-06
+
+The portable closed-window consumer now supports restoration after eviction.
+DocumentDirectory::request_closed_refetch accepts only an existing evicted
+descriptor and schedules through the existing directory demand slot.
+The opaque request carries a fresh checked serial, original transfer
+revision/source and exact admitted extent. The original forward continuation
+is descriptive only; never send it as a fresh provider token.
+reserve_closed_refetch reserves the existing ingress slot/byte allowance,
+cache/scratch and single native worker registration, plus existing build
+credit, before a bounded fresh query. Its internal acquisition carrier is
+private and cannot advance the sequential page order.
+
+The native adapter must independently observe the original resolved root
+revision/source and exact range before/after acquisition. The new
+ClosedRefetchObservation API is an isolated owner-fixture seam, not proof
+of actual native acquisition or independently registered native ownership.
+A fresh complete bounded AOM unit with original root context is checked
+against the original closed unit's canonical SHA-256 digest. Canonical
+serialization sorts all object keys, rejects nonfinite numeric values,
+and runs only after bounded shape preflight and under the existing build
+scratch reservation; no whole document, digest logging or persistent
+spill. The digest is a content equality guard, not a substitute for
+provider authority, object mapping or range proof. Existing pinned
+workspace SHA-256 dependency reused (one runtime lockfile edge).
+Stable AOM ids/metadata must be preserved; adapters unable to establish
+that exact extent and revision must return unsupported/resnapshot.
+The finite shape and provisional allocation reservation remain subject
+to allocator-level qualification.
+
+Refetch reconstructs via the existing VirtualBuffer builder, compares
+the global logical bases/end, and installs only into the exact still-
+evicted entry with original digest/extent. The common C1/transaction
+commit fence rejects stale/protected authority; Busy returns the same
+pending result. Forgotten entries cannot be recreated by a late reply.
+No new scheduler, transport, budget or forward continuation semantics.
+A failed/abandoned owner query must abandon its directory request.
+The current candidate yields WouldBlock when another directory request
+already exists; existing scheduler arbitration remains to be integrated.
+
+Extended rich-pipeline fixture passed with actual eviction, fresh synthetic
+AOM acquisition under original credits, successful restore, equal text/
+line/table semantics and exact coordinates, wrong revision and same-length
+content mutation rejection, protected response rejection, competing-worker
+backpressure, Busy install retry, forgotten late result rejection and
+in-flight cancellation with exact resource drain. 12,001-node/1,000-page
+reference regression still passes (23,147,872 B charged peak, 32,226 B
+largest retained estimate). Full latest runtime test executable: 190 passed,
+2 ignored, zero failed; formatting, diff and OpenSpec 29/29 pass. Core
+sources unchanged from 62065fc8 (796 passed, 3 ignored); strict lint,
+cross-platform and complete exact-source hosted verification dispatched.
+Server disk preflight now prohibits further disk-intensive work at
+approximately 6 GiB available; no other lane artifacts removed.
+Actual native pinned refetch/authority, general oversized rich containers,
+provider-end/Complete, host integration and production acceptance remain
+open. This does not enable production document acquisition or interception.
