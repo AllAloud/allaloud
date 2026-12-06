@@ -727,3 +727,21 @@ new credit or accepted late reply; final ledger drain. Targeted
 hosted run, source checks only locally. Opaque provider memory and
 arbitrary event continuity, complete allocation enforcement, shared
 provider registration and production dependency adoption remain open.
+
+Exact persistent 73a55581 now all eight applicable CI jobs green.
+W3 0c4a876f reviewed directly: actual existing provider-wide
+one-shot claim and ceiling, original runtime/source/generation/
+epoch credit validation, separate original cache partitions.
+Source-only w3-connection-binding-review.rs implements narrow
+actual W3 owner/pool/lease adapter with existing cursor/Busy,
+one connection, exact transfer key, attached original page pool,
+preallocation storage/control leases and native Data guard. New
+targeted two-page test drafted; NOT included or compiled on
+unapproved pin. No tracked common-source changes. See
+W3-CONNECTION-INTEGRATION.md for binding/approval and remaining
+review: live-state read-lock contention can refuse control frame
+despite empty partition; fail closed, no authority bypass.
+Retirement closes both partitions, reserve actual teardown storage
+before construction; revocation not drain. Need D0 exact shared
+pin, W3/C1 review and native qualification, not duplicate local
+provider registry. Previous Busy/in-flight CI still running.
