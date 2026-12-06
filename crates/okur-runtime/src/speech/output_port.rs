@@ -225,6 +225,7 @@ pub struct FencedPageReading<'a> {
     session: ReadingSession,
     cursor: &'a mut okur_core::VirtualCursor,
     next_line: usize,
+    unit: okur_core::settings::SayAllUnit,
 }
 
 impl FencedPageReading<'_> {
@@ -253,6 +254,67 @@ struct PageLineBinding {
     offset: usize,
     node: usize,
     mark: u64,
+    paragraph: Option<usize>,
+}
+
+/// Borrow the exact stored speech selected by the legacy paragraph
+/// iterator. Advance by indexed ranges, not by copying all page units.
+/// The existing VirtualBuffer guarantees sorted line/paragraph offsets.
+fn page_reading_piece(
+    cursor: &okur_core::VirtualCursor,
+    unit: okur_core::settings::SayAllUnit,
+    index: usize,
+) -> Result<(PageLineBinding, usize, &str), ErrorCode> {
+    use okur_core::settings::SayAllUnit;
+    let lines = &cursor.buffer.lines;
+    let line = lines.get(index).ok_or(ErrorCode::Partial)?;
+    if line.line_index != index {
+        return Err(ErrorCode::InvalidBoundary);
+    }
+    let next = index.checked_add(1).ok_or(ErrorCode::Fault)?;
+    let mark = u64::try_from(next).map_err(|_| ErrorCode::Fault)?;
+    let mut binding = PageLineBinding {
+        index,
+        offset: line.start_offset,
+        node: line.node_id,
+        mark,
+        paragraph: None,
+    };
+    let (next, text) = match unit {
+        SayAllUnit::Line => (next, line.speech.as_str()),
+        SayAllUnit::Sentence => return Err(ErrorCode::Unsupported),
+        SayAllUnit::Paragraph => {
+            let paragraphs = &cursor.buffer.paragraphs;
+            let after = paragraphs.partition_point(|p| p.start_offset <= line.start_offset);
+            let paragraph = after
+                .checked_sub(1)
+                .and_then(|i| paragraphs.get(i).map(|p| (i, p)))
+                .filter(|(_, p)| line.start_offset < p.end_offset);
+            if let Some((i, p)) = paragraph {
+                binding.offset = p.start_offset;
+                binding.node = p.node_id;
+                binding.paragraph = Some(i);
+                let boundary = paragraphs.get(after).map_or(p.end_offset, |following| {
+                    p.end_offset.min(following.start_offset)
+                });
+                // Legacy emits this paragraph only once across its lines.
+                // A following paragraph start may supersede this range.
+                let next = lines
+                    .partition_point(|l| l.start_offset < boundary)
+                    .max(next);
+                (next, p.speech.as_str())
+            } else {
+                (next, line.speech.as_str())
+            }
+        }
+    };
+    if text.is_empty() {
+        return Err(ErrorCode::Partial);
+    }
+    if !cursor.buffer.text.is_char_boundary(binding.offset) {
+        return Err(ErrorCode::InvalidBoundary);
+    }
+    Ok((binding, next, text))
 }
 
 /// Obtained BEFORE independently reading native facts. The original
@@ -1249,24 +1311,48 @@ impl OutputPort {
         session: ReadingSession,
         cursor: &'a mut okur_core::VirtualCursor,
     ) -> Result<FencedPageReading<'a>, ErrorCode> {
+        self.bind_page_reading_unit(session, cursor, okur_core::settings::SayAllUnit::Line)
+    }
+
+    /// Paragraph mode borrows the existing prelinearized paragraph
+    /// speech, never materializing a second list of the page's units.
+    /// Sentence mode is not yet a bounded implementation.
+    pub fn bind_page_reading_unit<'a>(
+        &self,
+        session: ReadingSession,
+        cursor: &'a mut okur_core::VirtualCursor,
+        unit: okur_core::settings::SayAllUnit,
+    ) -> Result<FencedPageReading<'a>, ErrorCode> {
+        use okur_core::settings::SayAllUnit;
         if !self.reading_session_current(&session)? {
             return Err(ErrorCode::Stale);
         }
-        if cursor.forms_mode_active || cursor.virtual_off || cursor.buffer.lines.is_empty() {
+        if cursor.forms_mode_active
+            || cursor.virtual_off
+            || cursor.buffer.lines.is_empty()
+            || unit == SayAllUnit::Sentence
+        {
             return Err(ErrorCode::Unsupported);
         }
-        let next_line = cursor.current_line_index();
+        let next_line = match unit {
+            SayAllUnit::Paragraph => cursor
+                .buffer
+                .lines
+                .partition_point(|line| line.start_offset <= cursor.offset)
+                .saturating_sub(1),
+            _ => cursor.current_line_index(),
+        };
         Ok(FencedPageReading {
             session,
             cursor,
             next_line,
+            unit,
         })
     }
 
-    /// Use the existing VirtualBuffer's logical line, not a transport
-    /// fragment. Advance producer position only on committed admission.
-    /// Missing or unrendered line means Partial, never a claim of end.
-    /// The caller may retry Busy with the same reading session and line.
+    /// Advance the source line index only after the logical unit commits.
+    /// Partial is not proof of document end. The name is retained for
+    /// the existing adapter; paragraph mode uses its selected logical unit.
     pub fn submit_next_page_line(
         &self,
         reading: &mut FencedPageReading<'_>,
@@ -1274,42 +1360,14 @@ impl OutputPort {
         if !self.reading_session_current(&reading.session)? {
             return Err(ErrorCode::Stale);
         }
-        let index = reading.next_line;
-        let line = reading
-            .cursor
-            .buffer
-            .lines
-            .get(index)
-            .ok_or(ErrorCode::Partial)?;
-        // Legacy line_text uses the stored speech verbatim when present.
-        // Fallback formatting, margin annotations, and empty-line policy
-        // require a separate bounded semantic presentation in production.
-        if line.speech.is_empty() {
-            return Err(ErrorCode::Partial);
-        }
-        if line.line_index != index
-            || !reading
-                .cursor
-                .buffer
-                .text
-                .is_char_boundary(line.start_offset)
-        {
-            return Err(ErrorCode::InvalidBoundary);
-        }
-        let next = index.checked_add(1).ok_or(ErrorCode::Fault)?;
-        let mark = u64::try_from(next).map_err(|_| ErrorCode::Fault)?;
-        let binding = PageLineBinding {
-            index,
-            offset: line.start_offset,
-            node: line.node_id,
-            mark,
-        };
+        let (binding, next, text) =
+            page_reading_piece(reading.cursor, reading.unit, reading.next_line)?;
         let tag = self.submit_marked_at_boundary(
             &reading.session.origin,
             Priority::Reading,
-            &line.speech,
+            text,
             &[SpeechMark {
-                id: mark,
+                id: binding.mark,
                 byte_offset: 0,
             }],
             AdmissionPolicy {
@@ -1361,17 +1419,8 @@ impl OutputPort {
         if entry.stage != Stage::Started || target.mark != mark || entry.last_mark.is_some() {
             return Ok(CallbackDisposition::InvalidOrder);
         }
-        let line = reading
-            .cursor
-            .buffer
-            .lines
-            .get(target.index)
-            .ok_or(ErrorCode::Stale)?;
-        if line.line_index != target.index
-            || line.start_offset != target.offset
-            || line.node_id != target.node
-            || !reading.cursor.buffer.text.is_char_boundary(target.offset)
-        {
+        let (original, _, _) = page_reading_piece(reading.cursor, reading.unit, target.index)?;
+        if original != target {
             return Ok(CallbackDisposition::Stale);
         }
         before_commit();
@@ -1387,7 +1436,10 @@ impl OutputPort {
         // A subsequent retirement cannot retarget this exclusive borrow.
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
         entry.last_mark = Some(mark);
-        reading.cursor.move_to_line(target.index);
+        match reading.unit {
+            okur_core::settings::SayAllUnit::Paragraph => reading.cursor.move_to(target.offset),
+            _ => reading.cursor.move_to_line(target.index),
+        }
         Ok(CallbackDisposition::Current)
     }
 

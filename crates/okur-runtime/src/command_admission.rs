@@ -4065,6 +4065,89 @@ mod tests {
     }
 
     #[test]
+    fn paragraph_reading_borrows_legacy_units_and_fences_exact_progress() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent};
+        use okur_core::settings::SayAllUnit;
+        use okur_core::{AomNode, Role, VirtualBuffer, VirtualCursor};
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let page = AomNode::new(1, Role::Document).with_children(vec![
+            AomNode::new(2, Role::Paragraph).with_children(vec![
+                AomNode::new(3, Role::Text).with_text("First paragraph. שלום😀 ".repeat(12))
+            ]),
+            AomNode::new(4, Role::Paragraph).with_children(vec![
+                AomNode::new(5, Role::Text).with_text("Second paragraph. Unicode café.")
+            ]),
+            AomNode::new(6, Role::Paragraph).with_children(vec![
+                AomNode::new(7, Role::Text).with_text("Third paragraph. Final sentence.")
+            ]),
+        ]);
+        let mut cursor = VirtualCursor::new(VirtualBuffer::from_aom_owned(page));
+        let expected = cursor.say_all_units(SayAllUnit::Paragraph).checked()?;
+        let start = expected
+            .iter()
+            .position(|(_, text)| text.contains("First paragraph"))
+            .checked()?;
+        let (offset, _) = expected.get(start).checked()?;
+        let para = cursor
+            .buffer
+            .paragraphs
+            .iter()
+            .find(|p| p.start_offset == *offset)
+            .checked()?;
+        let within = cursor
+            .buffer
+            .lines
+            .iter()
+            .rfind(|line| {
+                line.start_offset >= para.start_offset && line.start_offset < para.end_offset
+            })
+            .checked()?;
+        let initial = within.start_offset;
+        assert!(
+            initial > *offset,
+            "fixture must contain a wrapped paragraph"
+        );
+        cursor.move_to(initial);
+        let mut reading = port
+            .bind_page_reading_unit(session, &mut cursor, SayAllUnit::Paragraph)
+            .checked()?;
+        assert_eq!(reading.cursor_offset(), initial);
+        for (offset, text) in expected.iter().skip(start) {
+            let tag = port.submit_next_page_line(&mut reading).checked()?;
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            let native = port.begin_native_call(&prepared).checked()?;
+            assert_eq!(native.text(), text);
+            let mark = native.marks().first().checked()?.id;
+            assert_eq!(
+                port.callback(tag, NativeEvent::Started).checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(
+                port.commit_page_line_progress(&mut reading, tag, mark)
+                    .checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(reading.cursor_offset(), *offset);
+            drop(native);
+            assert_eq!(
+                port.callback(tag, NativeEvent::Completed).checked()?,
+                CallbackDisposition::Current
+            );
+        }
+        assert_eq!(
+            port.submit_next_page_line(&mut reading),
+            Err(ErrorCode::Partial)
+        );
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
     fn page_reading_missing_mark_or_cancel_retires_only_original_producer() -> Result<(), String> {
         use crate::speech::output_port::{CallbackDisposition, NativeEvent, Priority};
         for (event, marked) in [
