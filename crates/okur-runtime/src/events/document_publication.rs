@@ -99,17 +99,78 @@ struct TransferState {
     generation: u64,
     epoch: u64,
     terminal: std::sync::OnceLock<DocumentTerminal>,
+    commit: Mutex<()>,
+    revoked: tokio::sync::Notify,
     worker_active: AtomicBool,
+    directory_created: AtomicBool,
     _lease: TransferLease,
     _metadata: CacheLease,
 }
 
 impl TransferState {
+    fn terminate(&self, outcome: DocumentTerminal) -> bool {
+        if outcome == DocumentTerminal::Complete {
+            return false;
+        }
+        // Never used on the keyboard callback. Commit guards only cover
+        // bounded metadata/pointer operations, never acquisition or build.
+        let commit = match self.commit.lock() {
+            Ok(guard) => guard,
+            Err(poison) => poison.into_inner(),
+        };
+        if self.terminal.set(outcome).is_err() {
+            return false;
+        }
+        drop(commit);
+        self.revoked.notify_waiters();
+        self._lease.0.document_wake.notify_waiters();
+        tracing::debug!(
+            source = ?self.key.source, source_sequence = ?self.key.source_sequence,
+            transfer = ?self.key.transfer, generation = self.generation, ?outcome,
+            "document transaction terminated"
+        );
+        true
+    }
+
+    async fn wait_revoked(&self, sink: &EventSink) -> DocumentTerminal {
+        loop {
+            // Register both notifications BEFORE checking current authority;
+            // Notify::notify_waiters wakes every existing Notified future.
+            let terminal = self.revoked.notified();
+            let epoch = sink.document.1.notified();
+            if let Some(outcome) = self.terminal.get() {
+                return *outcome;
+            }
+            match self.validate(sink) {
+                Err(Rejection::Stale) => {
+                    self.terminate(DocumentTerminal::Superseded);
+                }
+                Err(Rejection::Protected) => {
+                    self.terminate(DocumentTerminal::Failed(ErrorCode::Protected));
+                }
+                _ => {}
+            }
+            if let Some(outcome) = self.terminal.get() {
+                return *outcome;
+            }
+            // Health lease expiry without an epoch transition is also a
+            // revocation. This is not a retry scheduler or a native wait.
+            tokio::select! {
+                _ = terminal => {},
+                _ = epoch => {},
+                _ = tokio::time::sleep(HEALTH_LEASE) => {},
+            }
+        }
+    }
+
     fn validate(&self, sink: &EventSink) -> Result<(), Rejection> {
         if self.terminal.get().is_some() {
             return Err(Rejection::Stale);
         }
-        let state = sink.live.try_read().map_err(|_| Rejection::WouldBlock)?;
+        let state = sink.live.try_read().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => Rejection::WouldBlock,
+            std::sync::TryLockError::Poisoned(_) => Rejection::Stale,
+        })?;
         validate_locked(sink, &state, self.key, self.generation, self.epoch)
     }
 }
@@ -140,6 +201,22 @@ fn validate_locked(
 /// Candidate single-consumer transaction. Does not authorize actions/output.
 /// Only one provider call per transaction may remain active; retired workers
 /// retain their lease until they really return.
+/// Independent revocation handle. Owning it keeps transaction metadata
+/// charged, not native content or provider handles.
+#[derive(Clone)]
+pub struct DocumentCancellation {
+    state: Arc<TransferState>,
+    sink: EventSink,
+}
+impl DocumentCancellation {
+    pub fn cancel(&self) -> bool {
+        self.state.terminate(DocumentTerminal::Cancelled)
+    }
+    pub async fn revoked(&self) -> DocumentTerminal {
+        self.state.wait_revoked(&self.sink).await
+    }
+}
+
 pub struct DocumentTransaction {
     sink: EventSink,
     state: Arc<TransferState>,
@@ -186,7 +263,10 @@ impl EventSink {
             generation,
             epoch,
             terminal: std::sync::OnceLock::new(),
+            commit: Mutex::new(()),
+            revoked: tokio::sync::Notify::new(),
             worker_active: AtomicBool::new(false),
+            directory_created: AtomicBool::new(false),
             _lease: lease,
             _metadata: metadata,
         });
@@ -357,6 +437,13 @@ pub enum PageAcceptance {
 }
 
 impl DocumentTransaction {
+    pub fn cancellation(&self) -> DocumentCancellation {
+        DocumentCancellation {
+            state: self.state.clone(),
+            sink: self.sink.clone(),
+        }
+    }
+
     pub fn reserve_page(
         &self,
         allowance: DocumentPageAllowance,
@@ -428,7 +515,11 @@ impl DocumentTransaction {
     /// Coalesced release wake. Always retry reservation/authority after wake;
     /// cancellation/lease expiry must also be observed by the caller.
     pub async fn credit_released(&self) {
-        self.state._lease.0.document_wake.notified().await;
+        let credit = self.state._lease.0.document_wake.notified();
+        tokio::select! {
+            _ = credit => {},
+            _ = self.state.wait_revoked(&self.sink) => {},
+        }
     }
 
     /// Admission is separate from publication. On lifecycle-lock contention,
@@ -463,6 +554,12 @@ impl DocumentTransaction {
         {
             return PageAcceptance::Rejected(Rejection::InvalidChunk);
         }
+        let Ok(_commit) = self.state.commit.try_lock() else {
+            return PageAcceptance::Retry(acquired);
+        };
+        if self.state.terminal.get().is_some() {
+            return PageAcceptance::Rejected(Rejection::Stale);
+        }
         if let Err(reason) = self.order.accepted(page) {
             return PageAcceptance::Rejected(reason);
         }
@@ -484,22 +581,7 @@ impl DocumentTransaction {
     /// Complete is deliberately not available until verified structural
     /// coverage and the atomic VirtualBuffer installation are implemented.
     pub fn terminate(&mut self, outcome: DocumentTerminal) -> bool {
-        if self.terminal().is_some() || outcome == DocumentTerminal::Complete {
-            return false;
-        }
-        if self.state.terminal.set(outcome).is_err() {
-            return false;
-        }
-        tracing::debug!(
-            source = ?self.state.key.source,
-            source_sequence = ?self.state.key.source_sequence,
-            transfer = ?self.state.key.transfer,
-            generation = self.state.generation,
-            ?outcome,
-            "document transaction terminated"
-        );
-        self.state._lease.0.document_wake.notify_one();
-        true
+        self.state.terminate(outcome)
     }
 }
 impl Drop for DocumentTransaction {
@@ -510,6 +592,7 @@ impl Drop for DocumentTransaction {
 
 #[cfg(test)]
 mod tests {
+    mod review_tests;
     use super::*;
     use okur_core::semantic_contract::*;
 

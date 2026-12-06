@@ -1,5 +1,8 @@
 //! Reserve logical coverage scratch in the same document cache ledger before
 //! allocating the caller-owned iterative verifier stack.
+mod linked;
+pub use linked::*;
+
 use super::*;
 use okur_core::semantic_contract::{
     DocumentCoverageFrame, DocumentCoverageVerifier, MAX_LIVE_NATIVE_TOKENS,
@@ -31,6 +34,7 @@ impl DocumentTransaction {
         let bytes = depth
             .checked_mul(std::mem::size_of::<DocumentCoverageFrame>())
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<DocumentCoverageStorage>()))
+            .and_then(|bytes| bytes.checked_add(std::mem::size_of::<LinkedDocumentConsumer<'_>>()))
             .and_then(|bytes| bytes.checked_add(32))
             .ok_or(Rejection::InvalidChunk)?;
         let lease = CacheBudget::reserve(&self.state._lease.0, bytes)?;

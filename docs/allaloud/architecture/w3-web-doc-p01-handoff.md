@@ -151,3 +151,68 @@ Earlier single failed stress expectation incorrectly assumed a full
 bulk page could be issued while a critical event still occupied the
 shared byte ledger; corrected test preserves conservative headroom
 and demonstrates progress after draining the critical event.
+
+## Implementation after D0 interface review be6d9c9c — 2026-12-06
+
+The binding review approves the fixture interface at 0321f2cc, not production
+activation. Its hosted run 47589602185 passed every standard job (optional
+stress/soak omitted). Preserve the pinned producer/consumer API for W1.
+This branch proposes a narrow events.rs epoch wake change for D0 to serialize
+with W2; no other lane worktree or common integration revision changed.
+
+New code and fixture results:
+
+- Per-transfer independent cancellation handle and broadcast wake for each
+  terminal observer, plus a shared DocumentEpoch broadcast on retirement.
+  Explicit cancellation and epoch revocation wake all fixture waiters without
+  a credit return. The short per-transfer commit fence serializes cancellation
+  with admission and window installation. No provider call, build or speech
+  under the fence; not for use on a keyboard callback. Health lease expiry
+  is separately observed at the existing lease interval. Release Notify
+  remains only a wake hint. Fairness and measured interruption latency under
+  concurrent native load are still unqualified.
+- One cache-charged bounded sparse directory per transaction, with at most
+  256 caller-selected entries (provisional metadata limit, not logical
+  document length). Demand and prefetch requests carry original revision,
+  range, continuation and monotonically checked serial. Existing scheduler
+  may pull demand first; there is no new task/queue/scheduler. Older
+  overlapping prefetch cannot install after newer demand. Retired buffers
+  remain charged while pinned; eviction keeps the original anchor; forgetting
+  an evicted entry means Unknown, not logical end. Directory saturation
+  returns original pending ownership for retry. Native refetch itself and
+  scheduler integration are not yet qualified.
+- PlainParagraphStream is a genuinely constant-space primitive in the
+  existing linearizer: raw UTF-8 normalization and legacy wrapping over
+  bounded input/output slices, preserving Unicode scalar boundaries and
+  leading/trailing whitespace. Legacy wrap_lines now uses a borrowed
+  iterator, squash no longer collects a temporary word vector. Tests
+  compare streamed lines against existing VirtualBuffer for multiple input
+  and output sizes, Unicode, whitespace, wrapping and a long unbroken word.
+  A separate 1,228,800-byte single logical line is streamed in 127-byte
+  output storage with exactly one logical boundary. No arbitrary rich
+  AOM window support, no semantic truncation, no transport-fragment speech.
+  Rich flow marks fail explicitly; tables, list/container context,
+  cross-window indexes and complete logical line/word/paragraph integration
+  remain to be implemented. Existing arbitrary whole-tree builder remains
+  unqualified for production bounded construction.
+- StructuredDocumentPage charges decoded structural records against
+  original acquisition credit as well as text storage. Exclusive
+  LinkedDocumentConsumer validates actual bytes, ordered Enter/Fragment/Leave
+  records, native-coordinate obligations, real Enter count and final
+  structural closure before admission. Busy retains original page and
+  verifier state without replaying acquisition. Invalid mutated coverage
+  terminates the transfer. The admitted structural receipt is bound to
+  exact final accepted sequence, not a declaration of final provider
+  authority. Fixture streams 100001 nodes / 40000000 UTF-8 bytes through
+  actual credit, validates independent rolling hash, and rejects missing
+  fields and unconsumed bytes. Native end attestation, full role/state
+  payload coverage, semantic segment equivalence and final publication
+  still need linkage. Complete remains deliberately disabled.
+
+Local candidate: core 794 passed / 3 ignored, runtime 180 passed / 2 ignored,
+zero failures. Includes twelve runtime DOC-P01 regressions and two new
+bounded plain-paragraph regressions. Workspace formatting, diff checks,
+strict OpenSpec 29/29 passed. Initial Rust borrow conflict in directory
+commit was corrected; no test gate was weakened. Hosted CI required for
+this exact revision. No active interception, main merge, budget increases,
+alternative transport, new scheduler or native product claim.

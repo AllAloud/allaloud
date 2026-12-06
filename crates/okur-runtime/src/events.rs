@@ -152,7 +152,7 @@ fn validates_scope(
 /// Shared, monotonically advancing source-side document identity. This is
 /// separate from replay event types and from the engine's build generation.
 #[derive(Clone, Debug, Default)]
-pub struct DocumentEpoch(Arc<AtomicU64>);
+pub struct DocumentEpoch(Arc<AtomicU64>, Arc<tokio::sync::Notify>);
 
 impl DocumentEpoch {
     pub fn current(&self) -> u64 {
@@ -169,6 +169,7 @@ impl DocumentEpoch {
             })
             .ok()?;
         let next = old + 1;
+        self.1.notify_waiters();
         (next != u64::MAX).then_some(next)
     }
 
@@ -2664,7 +2665,7 @@ mod tests {
 
     #[test]
     fn document_epoch_exhaustion_never_wraps() {
-        let epoch = DocumentEpoch(Arc::new(AtomicU64::new(u64::MAX - 2)));
+        let epoch = DocumentEpoch(Arc::new(AtomicU64::new(u64::MAX - 2)), Arc::default());
         assert_eq!(epoch.try_advance(), Some(u64::MAX - 1));
         assert_eq!(epoch.try_advance(), None);
         assert_eq!(epoch.advance(), u64::MAX);

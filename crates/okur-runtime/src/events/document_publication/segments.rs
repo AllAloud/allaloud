@@ -1,6 +1,9 @@
 //! Immutable existing-VirtualBuffer segment ownership. No alternate semantic
 //! engine. A bounded linearizer still has to produce valid context-complete
 //! windows; do not call the current whole-tree builder in production here.
+mod directory;
+pub use directory::*;
+
 use super::*;
 use okur_core::semantic_contract::ObjectRef;
 use okur_core::VirtualBuffer;
@@ -214,10 +217,17 @@ impl DocumentTransaction {
         ) {
             return SegmentInstallation::Rejected(reason);
         }
+        let Ok(commit) = self.state.commit.try_lock() else {
+            return SegmentInstallation::Retry(pending);
+        };
+        if self.terminal().is_some() {
+            return SegmentInstallation::Rejected(Rejection::Stale);
+        }
         slot.key = Some(self.state.key);
         let old = slot.current.replace(pending.segment);
         // Destruction of the previous window may free substantial storage;
         // do not run it while holding the C1 lifecycle read lock.
+        drop(commit);
         drop(state);
         SegmentInstallation::Installed { retired: old }
     }
