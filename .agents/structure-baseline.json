@@ -22,7 +22,7 @@
       "why": "the engine reaches application modules through the AppModule contract only"
     },
     "uia_outside_xa11y": {
-      "count": 250,
+      "count": 248,
       "mode": "block",
       "why": "UI Automation is read through crates/xa11y (VENDORED.md, phase 4)"
     },

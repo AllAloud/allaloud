@@ -5,6 +5,10 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+# Explicit disposable hosted/native qualification; never default.
+native-preview-qualification = ["okur-runtime/native-refetch-qualification"]
+
 [dependencies]
 okur-core = { workspace = true }
 okur-runtime = { workspace = true }
@@ -18,6 +22,9 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 xa11y = { workspace = true }
 xa11y-windows = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+okur-runtime = { workspace = true, features = ["native-refetch-qualification"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
