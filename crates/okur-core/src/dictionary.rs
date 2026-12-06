@@ -88,17 +88,30 @@ fn word_char(c: char) -> bool {
 /// that matches a word wins. Words are runs of letters and digits; a rule whose word holds
 /// other characters ("w/") is matched where it stands between words.
 pub fn apply(entries: &[DictionaryEntry], text: &str) -> String {
-    if entries.is_empty() {
-        return text.to_owned();
+    apply_with_limit(entries, text, usize::MAX).unwrap_or_default()
+}
+
+pub(crate) fn apply_with_limit(
+    entries: &[DictionaryEntry],
+    text: &str,
+    limit: usize,
+) -> Result<String, crate::semantic_contract::ErrorCode> {
+    use crate::pronounce::RenderText;
+    use crate::semantic_contract::ErrorCode;
+    if text.len() > limit {
+        return Err(ErrorCode::InvalidBudget);
     }
-    let mut out = String::with_capacity(text.len());
+    if entries.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let mut out = RenderText::new(text.len(), limit);
     let mut rest = text;
     while !rest.is_empty() {
         // A rule written with other characters than a word's, at a word's start.
-        let at_start = out.chars().last().is_none_or(|c| !word_char(c));
+        let at_start = out.as_str().chars().last().is_none_or(|c| !word_char(c));
         if at_start {
             if let Some(entry) = entries.iter().find(|e| symbol_rule_at(e, rest)) {
-                out.push_str(&entry.replacement);
+                out.push_str(&entry.replacement)?;
                 rest = rest.get(entry.actual.len()..).unwrap_or("");
                 continue;
             }
@@ -111,7 +124,7 @@ pub fn apply(entries: &[DictionaryEntry], text: &str) -> String {
         if word_len == 0 {
             let mut chars = rest.chars();
             if let Some(c) = chars.next() {
-                out.push(c);
+                out.push(c)?;
             }
             rest = chars.as_str();
             continue;
@@ -121,17 +134,19 @@ pub fn apply(entries: &[DictionaryEntry], text: &str) -> String {
             // A root gives its own letters' replacement and leaves the rest of the word:
             // "tot*" as "sum" says "total" "sumal" [obs, 1155/s15].
             Some(entry) => {
-                out.push_str(&entry.replacement);
+                out.push_str(&entry.replacement)?;
                 let (pattern, root) = entry.pattern();
                 if root {
-                    out.extend(word.chars().skip(pattern.chars().count()));
+                    for ch in word.chars().skip(pattern.chars().count()) {
+                        out.push(ch)?;
+                    }
                 }
             }
-            None => out.push_str(word),
+            None => out.push_str(word)?,
         }
         rest = rest.get(word_len..).unwrap_or("");
     }
-    out
+    Ok(out.finish())
 }
 
 /// Whether `entry` is a rule written with other characters than a word's ("w/") and `text`

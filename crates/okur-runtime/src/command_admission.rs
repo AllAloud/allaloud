@@ -4015,6 +4015,300 @@ mod tests {
     }
 
     #[test]
+    fn actual_tts_owner_fixture_uses_bounded_renderer_exact_call_and_cursor_fence(
+    ) -> Result<(), String> {
+        use crate::speech::output_port::{
+            CallbackDisposition, NativeEvent, NativeTerminal, Priority, Route,
+        };
+        use crate::speech::{SilentSynthesizers, TtsManager};
+        use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
+        use okur_core::settings::{Punctuation, SayAllUnit, Synthesizer, VoiceSettings};
+        use okur_core::speech::SpeechOutput;
+        use std::sync::Mutex;
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct Call {
+            text: String,
+            marker: Option<u64>,
+            pitch: i32,
+            interrupt: bool,
+        }
+        struct FixtureEngine {
+            calls: Arc<Mutex<Vec<Call>>>,
+            fail: bool,
+        }
+        impl FixtureEngine {
+            fn record(
+                &self,
+                text: &str,
+                marker: Option<u64>,
+                pitch: i32,
+                interrupt: bool,
+            ) -> Result<(), TtsError> {
+                self.calls
+                    .lock()
+                    .map_err(|_| TtsError::InitFailed("fixture".into()))?
+                    .push(Call {
+                        text: text.to_owned(),
+                        marker,
+                        pitch,
+                        interrupt,
+                    });
+                if self.fail {
+                    Err(TtsError::SynthesisFailed("synthetic uncertain call".into()))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        impl TtsEngine for FixtureEngine {
+            fn name(&self) -> &str {
+                "Synthetic native owner"
+            }
+            fn speak(&mut self, text: &str, interrupt: bool) -> Result<(), TtsError> {
+                self.record(text, None, 0, interrupt)
+            }
+            fn speak_pitched(
+                &mut self,
+                text: &str,
+                pitch: i32,
+                interrupt: bool,
+            ) -> Result<(), TtsError> {
+                self.record(text, None, pitch, interrupt)
+            }
+            fn speak_marked(
+                &mut self,
+                text: &str,
+                mark: u64,
+                pitch: i32,
+                interrupt: bool,
+            ) -> Result<(), TtsError> {
+                self.record(text, Some(mark), pitch, interrupt)
+            }
+            fn follows_marks(&self) -> bool {
+                true
+            }
+            fn stop(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn resume(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_rate(&self) -> i32 {
+                0
+            }
+            fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_volume(&self) -> u16 {
+                100
+            }
+            fn is_speaking(&self) -> bool {
+                false
+            }
+            fn get_voices(&self) -> Vec<VoiceInfo> {
+                Vec::new()
+            }
+            fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+                Ok(())
+            }
+        }
+        let make = |calls: Arc<Mutex<Vec<Call>>>, fail| {
+            TtsManager::with_engine(
+                Arc::new(SilentSynthesizers),
+                Box::new(FixtureEngine { calls, fail }),
+                Synthesizer::Auto,
+            )
+        };
+
+        for (unit, fail) in [
+            (SayAllUnit::Line, false),
+            (SayAllUnit::Paragraph, false),
+            (SayAllUnit::Sentence, false),
+            (SayAllUnit::Line, true),
+        ] {
+            let (mut f, port) = reading_fixture()?;
+            let work = commit_reading(&mut f)?;
+            let command = work.output_origin();
+            let feedback = port.command_origin(&command).checked()?;
+            let root = f.context.resolved.revision.checked()?;
+            let session = port.start_reading(&command, root, root.object).checked()?;
+            work.finish(TerminalOutcome::Completed).checked()?;
+            let route = Route {
+                backend_revision: 1,
+                settings_revision: 1,
+            };
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let mut owner = make(calls.clone(), fail);
+            let mut wrong_owner = make(calls.clone(), false);
+            let dictionary = [okur_core::dictionary::DictionaryEntry::new(
+                "Logical", "Semantic",
+            )];
+            let profile = VoiceSettings {
+                punctuation: Punctuation::All,
+                pitch: 3,
+                ..VoiceSettings::default()
+            };
+            SpeechOutput::configure(&mut owner, &profile);
+            SpeechOutput::set_dictionary(&mut owner, &dictionary);
+            let mut cursor = semantic_reading_cursor();
+            let expected = match unit {
+                SayAllUnit::Line => cursor
+                    .buffer
+                    .lines
+                    .iter()
+                    .map(|line| (line.start_offset, line.speech.clone()))
+                    .collect(),
+                _ => cursor.say_all_units(unit).checked()?,
+            };
+            let start = expected
+                .iter()
+                .position(|(_, text)| text.contains("Logical line 1"))
+                .checked()?;
+            let (initial, first) = expected.get(start).checked()?;
+            cursor.move_to(*initial);
+            let mut reading = port
+                .bind_page_reading_unit(session, &mut cursor, unit)
+                .checked()?;
+            let next_line = reading.next_line();
+            assert_eq!(
+                owner.queue_fenced_page_unit(&port, route, &mut reading, 1),
+                Err(ErrorCode::InvalidBudget)
+            );
+            assert_eq!(reading.next_line(), next_line);
+            assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+            let tag = owner
+                .queue_fenced_page_unit(&port, route, &mut reading, 512)
+                .checked()?;
+            assert_eq!(reading.cursor_offset(), *initial);
+            assert_eq!(
+                wrong_owner.queue_fenced_speech(
+                    &port,
+                    route,
+                    &feedback,
+                    Priority::Interactive,
+                    "wrong owner",
+                    &[],
+                    512
+                ),
+                Err(ErrorCode::Stale)
+            );
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            let mut native = port.begin_native_call(&prepared).checked()?;
+            let spoken = okur_core::pronounce::spoken_in(
+                first,
+                profile.punctuation,
+                profile.text,
+                &dictionary,
+            );
+            assert_eq!(native.text(), spoken);
+            assert!(native.logical_start_mark(tag.id()).is_none());
+            assert_eq!(
+                wrong_owner.invoke_fenced_speech(&port, route, &mut native),
+                Err(ErrorCode::Stale)
+            );
+            let other_route = Route {
+                settings_revision: 2,
+                ..route
+            };
+            assert_eq!(
+                owner.invoke_fenced_speech(&port, other_route, &mut native),
+                Err(ErrorCode::Stale)
+            );
+            f.sink
+                .with_live_write_held(|| {
+                    assert_eq!(
+                        owner.invoke_fenced_speech(&port, route, &mut native),
+                        Err(ErrorCode::Busy)
+                    );
+                })
+                .checked()?;
+            assert!(calls.lock().checked()?.is_empty());
+            let result = owner.invoke_fenced_speech(&port, route, &mut native);
+            assert_eq!(
+                result,
+                if fail {
+                    Err(ErrorCode::OutcomeUnknown)
+                } else {
+                    Ok(())
+                }
+            );
+            assert_eq!(
+                owner.invoke_fenced_speech(&port, route, &mut native),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(
+                &*calls.lock().checked()?,
+                &[Call {
+                    text: spoken,
+                    marker: Some(tag.id()),
+                    pitch: 3,
+                    interrupt: false
+                }]
+            );
+            assert_eq!(port.accounting().checked()?.accepted, 0);
+            assert_eq!(port.accounting().checked()?.started, 0);
+            assert!(native.logical_start_mark(tag.id() + 1).is_none());
+            let mark = native.logical_start_mark(tag.id()).checked()?;
+            if fail {
+                assert!(port.control().cancellation_requested(tag));
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::InvalidOrder
+                );
+                let mut release = native.release(NativeTerminal::Unknown);
+                assert_eq!(
+                    release.acknowledge(&port).checked()?,
+                    CallbackDisposition::StaleRetired
+                );
+                assert_eq!(
+                    owner.queue_fenced_page_unit(&port, route, &mut reading, 512),
+                    Err(ErrorCode::Stale)
+                );
+            } else {
+                // The controlled native owner independently supplies
+                // these fixture observations; method return alone did not.
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Started).checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::Current
+                );
+                let mut release = native.release(NativeTerminal::Completed);
+                assert_eq!(
+                    release.acknowledge(&port).checked()?,
+                    CallbackDisposition::Current
+                );
+                // A later profile mutation cannot silently reuse the
+                // original route binding or advance a reading unit.
+                owner.set_rate(4).checked()?;
+                let next = reading.next_line();
+                assert_eq!(
+                    owner.queue_fenced_page_unit(&port, route, &mut reading, 512),
+                    Err(ErrorCode::Stale)
+                );
+                assert_eq!(reading.next_line(), next);
+            }
+            assert_eq!(reading.cursor_offset(), *initial);
+            assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn page_reading_continues_existing_cursor_only_on_exact_committed_marks() -> Result<(), String>
     {
         use crate::speech::output_port::{CallbackDisposition, NativeEvent};

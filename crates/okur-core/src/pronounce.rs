@@ -8,7 +8,68 @@
 //! recorder voice's log, `observation.spoken`).
 
 use crate::messages::msg;
+use crate::semantic_contract::ErrorCode;
 use crate::settings::{DateProcessing, NumberProcessing, Punctuation, TextProcessing};
+
+/// Shared checked text builder for the existing pronunciation stages.
+/// The bounded path never appends beyond its stage allowance. The
+/// legacy renderer retains its ordinary unbounded growth policy.
+pub(crate) struct RenderText {
+    text: String,
+    limit: usize,
+}
+
+impl RenderText {
+    pub(crate) fn new(hint: usize, limit: usize) -> Self {
+        Self {
+            text: String::with_capacity(hint.min(limit)),
+            limit,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.text
+    }
+    pub(crate) fn finish(self) -> String {
+        self.text
+    }
+
+    fn reserve(&mut self, additional: usize) -> Result<(), ErrorCode> {
+        if self.limit == usize::MAX {
+            return Ok(());
+        }
+        let need = self
+            .text
+            .len()
+            .checked_add(additional)
+            .filter(|n| *n <= self.limit)
+            .ok_or(ErrorCode::InvalidBudget)?;
+        if need > self.text.capacity() {
+            let target = self
+                .text
+                .capacity()
+                .saturating_mul(2)
+                .max(need)
+                .min(self.limit);
+            self.text
+                .try_reserve_exact(target - self.text.len())
+                .map_err(|_| ErrorCode::InvalidBudget)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn push(&mut self, ch: char) -> Result<(), ErrorCode> {
+        self.reserve(ch.len_utf8())?;
+        self.text.push(ch);
+        Ok(())
+    }
+
+    pub(crate) fn push_str(&mut self, text: &str) -> Result<(), ErrorCode> {
+        self.reserve(text.len())?;
+        self.text.push_str(text);
+        Ok(())
+    }
+}
 
 /// The name JAWS speaks for a character read on its own, when it names it.
 pub fn character_name(c: char) -> Option<&'static str> {
@@ -205,6 +266,47 @@ pub fn spoken_in(
     )
 }
 
+/// Same pronunciation rules as spoken_in, with an explicit byte ceiling
+/// for every accumulated text stage and bounded dictionary inspection.
+/// The caller owns the source/settings and must reserve renderer scratch
+/// (including vectors, token temporaries and allocator overhead) before
+/// calling. This is not an RSS or external native-allocation guarantee.
+pub fn spoken_bounded(
+    text: &str,
+    level: Punctuation,
+    processing: TextProcessing,
+    dictionary: &[crate::dictionary::DictionaryEntry],
+    max_stage_bytes: usize,
+) -> Result<String, ErrorCode> {
+    if max_stage_bytes == 0 || text.len() > max_stage_bytes {
+        return Err(ErrorCode::InvalidBudget);
+    }
+    if processing.use_dictionary {
+        let mut metadata = dictionary
+            .len()
+            .checked_mul(std::mem::size_of::<crate::dictionary::DictionaryEntry>())
+            .ok_or(ErrorCode::InvalidBudget)?;
+        if metadata > max_stage_bytes {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        for rule in dictionary {
+            metadata = metadata
+                .checked_add(rule.actual.len())
+                .and_then(|n| n.checked_add(rule.replacement.len()))
+                .filter(|n| *n <= max_stage_bytes)
+                .ok_or(ErrorCode::InvalidBudget)?;
+        }
+    }
+    render_with_limit(
+        text,
+        level,
+        level == Punctuation::All || processing.numbers == NumberProcessing::SingleDigits,
+        processing,
+        dictionary,
+        max_stage_bytes,
+    )
+}
+
 /// Text for the synthesizer with every symbol named, whatever the level: a selection and a
 /// word read on its own ("Friday comma, January 2 comma," [obs, 323/s7]; "dog comma,"
 /// [obs, 213/s11]). Numbers stay as at the lower levels: "photo dot jpg 1.2 MB" after Ctrl+A
@@ -260,26 +362,50 @@ fn render(
     processing: TextProcessing,
     dictionary: &[crate::dictionary::DictionaryEntry],
 ) -> String {
+    render_with_limit(
+        text,
+        level,
+        point_digits,
+        processing,
+        dictionary,
+        usize::MAX,
+    )
+    .unwrap_or_default()
+}
+
+fn render_with_limit(
+    text: &str,
+    level: Punctuation,
+    point_digits: bool,
+    processing: TextProcessing,
+    dictionary: &[crate::dictionary::DictionaryEntry],
+    limit: usize,
+) -> Result<String, ErrorCode> {
     let digits = processing.numbers == NumberProcessing::SingleDigits;
     let text = repeats_filtered(&without_direction_marks(text).replace(['\u{1d}', '\u{1e}'], " "));
     // The dictionary, JAWS's respellings and the user's rules, before a word is split at its
     // capitals and digits; without Use Dictionary, neither: JAWS's own Dictionary Manager
     // says "spacebar" [obs, 1154/s7].
     let text = if processing.use_dictionary {
-        crate::dictionary::apply(dictionary, &respelled(&text))
+        crate::dictionary::apply_with_limit(dictionary, &respelled(&text, limit)?, limit)?
     } else {
         text
     };
     let text = numbers(
-        &dates(&split_words(&text, processing.mixed_case), processing.dates),
+        &dates(
+            &split_words(&text, processing.mixed_case, limit)?,
+            processing.dates,
+            limit,
+        )?,
         processing,
-    );
+        limit,
+    )?;
     let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() * 2);
-    let word = |out: &mut String, name: &str| {
-        out.push(' ');
-        out.push_str(name);
-        out.push(' ');
+    let mut out = RenderText::new(text.len().saturating_mul(2), limit);
+    let word = |out: &mut RenderText, name: &str| -> Result<(), ErrorCode> {
+        out.push(' ')?;
+        out.push_str(name)?;
+        out.push(' ')
     };
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
@@ -288,79 +414,89 @@ fn render(
         i += 1;
         // Dollars and euros left to the synthesizer [obs, 723/s23, s29].
         if processing.say_dollars && matches!(c, '$' | '\u{20ac}') {
-            out.push(c);
+            out.push(c)?;
             continue;
         }
         if let Some(name) = named_always(c) {
-            word(&mut out, &name);
+            word(&mut out, &name)?;
             continue;
         }
         let Some((name, from)) = punctuation(c) else {
-            out.push(c);
+            out.push(c)?;
             continue;
         };
         let named = level >= from;
-        let dot = |out: &mut String| {
+        let dot = |out: &mut RenderText| -> Result<(), ErrorCode> {
             if level >= Punctuation::Some {
-                word(out, "dot");
+                word(out, "dot")
             } else {
-                out.push_str(". ");
+                out.push_str(". ")
             }
         };
         match c {
             '.' if prev == Some('.') || next == Some('.') => {
                 if level >= Punctuation::Some {
-                    word(&mut out, "dot");
+                    word(&mut out, "dot")?;
                 } else {
-                    out.push(' ');
+                    out.push(' ')?;
                 }
             }
             '.' if is_digit(prev) && is_digit(next) => {
                 if point_digits {
-                    word(&mut out, "point");
+                    word(&mut out, "point")?;
                     while let Some(&d) = chars.get(i).filter(|d| d.is_ascii_digit()) {
-                        word(&mut out, &d.to_string());
+                        word(&mut out, &d.to_string())?;
                         i += 1;
                     }
                 } else {
-                    out.push('.');
+                    out.push('.')?;
                 }
             }
-            '.' if is_alphanumeric(prev) && is_alphanumeric(next) => dot(&mut out),
-            '.' if next.is_some_and(char::is_alphabetic) => dot(&mut out),
-            '%' if is_digit(prev) => out.push(c),
+            '.' if is_alphanumeric(prev) && is_alphanumeric(next) => dot(&mut out)?,
+            '.' if next.is_some_and(char::is_alphabetic) => dot(&mut out)?,
+            '%' if is_digit(prev) => out.push(c)?,
             // Numbers digit by digit name the colon and the comma between digits, capitalized
             // as JAWS gives them [obs, 722/s21, s22].
-            ':' if digits && is_digit(prev) && is_digit(next) => word(&mut out, "Colon"),
-            ',' if digits && is_digit(prev) && is_digit(next) => word(&mut out, "Comma"),
-            ':' if is_digit(prev) && is_digit(next) => out.push(c),
+            ':' if digits && is_digit(prev) && is_digit(next) => word(&mut out, "Colon")?,
+            ',' if digits && is_digit(prev) && is_digit(next) => word(&mut out, "Comma")?,
+            ':' if is_digit(prev) && is_digit(next) => out.push(c)?,
             // A thousands separator is part of the number, never named: "1,000,000", "dollar
             // 1,250.50" [obs, 405/s14, s15; 407/s21].
-            ',' if is_digit(prev) && is_digit(next) => out.push(c),
+            ',' if is_digit(prev) && is_digit(next) => out.push(c)?,
             // An apostrophe below its level is passed on as it is, inside a word or among
             // symbols ("and ' left paren" [obs, 316/s3, 312/s1]).
-            '\'' if !named => out.push(c),
+            '\'' if !named => out.push(c)?,
             '\u{2019}'
                 if !named
                     && prev.is_some_and(char::is_alphabetic)
                     && next.is_some_and(char::is_alphabetic) =>
             {
-                out.push(c)
+                out.push(c)?;
             }
-            _ if named => word(&mut out, name),
+            _ if named => word(&mut out, name)?,
             ',' | '.' | ';' | ':' | '?' | '!' => {
-                out.push(c);
-                out.push(' ');
+                out.push(c)?;
+                out.push(' ')?;
             }
-            '\u{2026}' => out.push(c),
-            _ => out.push(' '),
+            '\u{2026}' => out.push(c)?,
+            _ => out.push(' ')?,
         }
     }
-    out.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(SPOKEN_COMMA, ",")
-        .replace(SPOKEN_POINT, ".")
+    let text = out.finish();
+    let mut normalized = RenderText::new(text.len(), limit);
+    for (i, word) in text.split_whitespace().enumerate() {
+        if i != 0 {
+            normalized.push(' ')?;
+        }
+        for c in word.chars() {
+            normalized.push(match c {
+                SPOKEN_COMMA => ',',
+                SPOKEN_POINT => '.',
+                _ => c,
+            })?;
+        }
+    }
+    Ok(normalized.finish())
 }
 
 /// The comma and the point of words Okur writes itself, a translated date's ("March 2, 2002")
@@ -431,10 +567,10 @@ fn named_always(c: char) -> Option<String> {
 /// JAWS's own dictionary is not read [obs, 306/s1 "space Bar", 205/s2 "Space Bar"].
 const RESPELLINGS: &[(&str, &str)] = &[("spacebar", "space Bar"), ("Spacebar", "Space Bar")];
 
-fn respelled(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+fn respelled(text: &str, limit: usize) -> Result<String, ErrorCode> {
+    let mut out = RenderText::new(text.len(), limit);
     let mut letters = String::new();
-    let flush = |out: &mut String, letters: &mut String| {
+    let flush = |out: &mut RenderText, letters: &mut String| -> Result<(), ErrorCode> {
         let word = std::mem::take(letters);
         match RESPELLINGS.iter().find(|(from, _)| *from == word) {
             Some((_, to)) => out.push_str(to),
@@ -445,21 +581,21 @@ fn respelled(text: &str) -> String {
         if c.is_alphabetic() {
             letters.push(c);
         } else {
-            flush(&mut out, &mut letters);
-            out.push(c);
+            flush(&mut out, &mut letters)?;
+            out.push(c)?;
         }
     }
-    flush(&mut out, &mut letters);
-    out
+    flush(&mut out, &mut letters)?;
+    Ok(out.finish())
 }
 
 /// A word starts where a capital follows a small letter, at the last capital of a run of them
 /// followed by a small letter ("XMLHttpRequest" as "XML Http Request" [obs, 405/s1]), and where
 /// letters and digits meet, but for an ordinal's ending ("1st", "2nd", "3rd" [obs, 405/s7]).
 /// With `mixed_case` off, only letters and digits are split [obs, 721/s1, s7].
-fn split_words(text: &str, mixed_case: bool) -> String {
+fn split_words(text: &str, mixed_case: bool, limit: usize) -> Result<String, ErrorCode> {
     let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() + 8);
+    let mut out = RenderText::new(text.len() + 8, limit);
     for (i, &c) in chars.iter().enumerate() {
         let at = |k: usize| chars.get(k).copied();
         let prev = i.checked_sub(1).and_then(at);
@@ -473,12 +609,12 @@ fn split_words(text: &str, mixed_case: bool) -> String {
                 || (p.is_alphabetic() && c.is_ascii_digit())
                 || (p.is_ascii_digit() && c.is_alphabetic() && !ordinal)
             {
-                out.push(' ');
+                out.push(' ')?;
             }
         }
-        out.push(c);
+        out.push(c)?;
     }
-    out
+    Ok(out.finish())
 }
 
 /// Whether the letters from `start` are an ordinal's ending after a number: "st", "nd", "rd"
@@ -502,17 +638,17 @@ fn is_ordinal_ending(chars: &[char], start: usize) -> bool {
 ///   ("2.5", "$1,250.50") [obs, 1159];
 /// - Full Numbers: four digits with their thousands comma ("1,234", "2,002") [obs, 1160];
 /// - otherwise as written, for the synthesizer.
-fn numbers(text: &str, processing: TextProcessing) -> String {
+fn numbers(text: &str, processing: TextProcessing, limit: usize) -> Result<String, ErrorCode> {
     if processing.numbers == NumberProcessing::ByJaws {
-        return in_words(text);
+        return in_words(text, limit);
     }
     let all = processing.numbers == NumberProcessing::SingleDigits;
     let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() * 2);
+    let mut out = RenderText::new(text.len() * 2, limit);
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
         if !c.is_ascii_digit() {
-            out.push(c);
+            out.push(c)?;
             i += 1;
             continue;
         }
@@ -536,8 +672,12 @@ fn numbers(text: &str, processing: TextProcessing) -> String {
             .single_digit_threshold
             .is_some_and(|threshold| group >= usize::from(threshold));
         if (dashed && processing.dashes_as_digits) || long || (all && !ordinal) {
-            let spaced: Vec<String> = number.chars().map(|d| d.to_string()).collect();
-            out.push_str(&spaced.join(" "));
+            for (i, digit) in number.chars().enumerate() {
+                if i != 0 {
+                    out.push(' ')?;
+                }
+                out.push(digit)?;
+            }
             continue;
         }
         let whole = matches!(
@@ -555,7 +695,7 @@ fn numbers(text: &str, processing: TextProcessing) -> String {
                 .and_then(|p| chars.get(p))
                 .is_some_and(|s| matches!(s, ',' | ':' | '.'));
         if !whole || dashed || ordinal || continued {
-            out.push_str(&number);
+            out.push_str(&number)?;
             continue;
         }
         // The whole number: runs joined by a comma, a colon or a point between digits.
@@ -575,22 +715,22 @@ fn numbers(text: &str, processing: TextProcessing) -> String {
             .and_then(|p| chars.get(p))
             .is_some_and(|c| matches!(c, '$' | '\u{20ac}' | '\u{a3}'));
         if money || token.contains('.') || is_ordinal_ending(&chars, end) {
-            out.push_str(&token);
+            out.push_str(&token)?;
             continue;
         }
         let plain: String = token.chars().filter(char::is_ascii_digit).collect();
         match processing.numbers {
-            NumberProcessing::Pairs => out.push_str(&in_pairs(&plain)),
+            NumberProcessing::Pairs => out.push_str(&in_pairs(&plain))?,
             NumberProcessing::FullNumbers if token == plain && plain.len() == 4 => {
                 let (first, rest) = plain.split_at(1);
-                out.push_str(first);
-                out.push(',');
-                out.push_str(rest);
+                out.push_str(first)?;
+                out.push(',')?;
+                out.push_str(rest)?;
             }
-            _ => out.push_str(&token),
+            _ => out.push_str(&token)?,
         }
     }
-    out
+    Ok(out.finish())
 }
 
 /// Dates in digits as Numeric Date Processing gives them: with Some Translation, a month, day and
@@ -600,9 +740,9 @@ fn numbers(text: &str, processing: TextProcessing) -> String {
 /// The month comes first and its names are English, the reference machine's culture (en-US):
 /// the user's own locale is the platform clock's ([`crate::clock::LocaleFormats`]), not yet
 /// given to speech.
-fn dates(text: &str, processing: DateProcessing) -> String {
+fn dates(text: &str, processing: DateProcessing, limit: usize) -> Result<String, ErrorCode> {
     if processing == DateProcessing::NoTranslation {
-        return text.to_owned();
+        return Ok(text.to_owned());
     }
     let months = crate::clock::LocaleFormats::en_us().months;
     let chars: Vec<char> = text.chars().collect();
@@ -616,7 +756,7 @@ fn dates(text: &str, processing: DateProcessing) -> String {
         }
         (end > at).then_some((value, end - at, end))
     };
-    let mut out = String::with_capacity(text.len() + 16);
+    let mut out = RenderText::new(text.len() + 16, limit);
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
         let after_number = i
@@ -655,16 +795,16 @@ fn dates(text: &str, processing: DateProcessing) -> String {
             .flatten();
         match date {
             Some((words, end)) => {
-                out.push_str(&words);
+                out.push_str(&words)?;
                 i = end;
             }
             None => {
-                out.push(c);
+                out.push(c)?;
                 i += 1;
             }
         }
     }
-    out
+    Ok(out.finish())
 }
 
 /// The catalog's number words, each list split at its spaces.
@@ -815,15 +955,15 @@ impl NumberWords {
 /// with a zero digit by digit ("zero three"); a time as written ("10:30"); money as
 /// "one thousand two hundred fifty U.S. dollars and fifty cents". Speak Single Digits and the
 /// dashes rule do not apply, as JAWS's DEFAULT.JCF says of its own.
-fn in_words(text: &str) -> String {
+fn in_words(text: &str, limit: usize) -> Result<String, ErrorCode> {
     let words = NumberWords::load();
     let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() * 3);
+    let mut out = RenderText::new(text.len() * 3, limit);
     let mut i = 0;
     while let Some(&c) = chars.get(i) {
         let money = c == '$' && chars.get(i + 1).is_some_and(char::is_ascii_digit);
         if !(c.is_ascii_digit() || money) {
-            out.push(c);
+            out.push(c)?;
             i += 1;
             continue;
         }
@@ -841,7 +981,7 @@ fn in_words(text: &str) -> String {
         let token: String = chars.get(start..end).unwrap_or_default().iter().collect();
         i = end;
         if token.contains(':') || token.matches('.').count() > 1 {
-            out.push_str(&token);
+            out.push_str(&token)?;
             continue;
         }
         let spoken: Vec<String> = if money {
@@ -891,9 +1031,9 @@ fn in_words(text: &str) -> String {
                 words.number(&plain)
             }
         };
-        out.push_str(&spoken_words(&spoken));
+        out.push_str(&spoken_words(&spoken))?;
     }
-    out
+    Ok(out.finish())
 }
 
 /// Digits in twos from the right: "1 23", "12 34", "1 00 00 00".
@@ -1060,6 +1200,81 @@ const SYMBOL_NAMES: &[(char, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_pronunciation_preserves_existing_rules_and_rejects_expansion(
+    ) -> Result<(), ErrorCode> {
+        use crate::dictionary::DictionaryEntry;
+        let dictionary = [
+            DictionaryEntry::new("total", "sum"),
+            DictionaryEntry::new("tot*", "sum"),
+        ];
+        let original =
+            "שלום😀 total, totality. 3/2/2002, $1,250.50, getElementById! \u{1d} button \u{1e}";
+        for level in [
+            Punctuation::None,
+            Punctuation::Some,
+            Punctuation::Most,
+            Punctuation::All,
+        ] {
+            for numbers in [
+                NumberProcessing::Synthesizer,
+                NumberProcessing::SingleDigits,
+                NumberProcessing::Pairs,
+                NumberProcessing::FullNumbers,
+                NumberProcessing::ByJaws,
+            ] {
+                let processing = TextProcessing {
+                    numbers,
+                    dates: DateProcessing::ExtendedTranslation,
+                    ..TextProcessing::default()
+                };
+                assert_eq!(
+                    spoken_bounded(original, level, processing, &dictionary, 4096)?,
+                    spoken_in(original, level, processing, &dictionary)
+                );
+            }
+        }
+        // The replacement fits the rule metadata ceiling but repeated
+        // occurrences cannot allocate its unbounded expanded result.
+        let rule = DictionaryEntry::new("a", "word ".repeat(40));
+        let input = "a ".repeat(20);
+        assert_eq!(
+            spoken_bounded(
+                &input,
+                Punctuation::All,
+                TextProcessing::default(),
+                &[rule],
+                512
+            ),
+            Err(ErrorCode::InvalidBudget)
+        );
+        assert_eq!(
+            spoken_bounded(
+                "a!b!c!d!",
+                Punctuation::All,
+                TextProcessing::default(),
+                &[],
+                8
+            ),
+            Err(ErrorCode::InvalidBudget)
+        );
+        assert_eq!(
+            spoken_bounded("שלום", Punctuation::None, TextProcessing::default(), &[], 1),
+            Err(ErrorCode::InvalidBudget)
+        );
+        assert_eq!(
+            spoken_bounded(
+                "plain",
+                Punctuation::None,
+                TextProcessing::default(),
+                &[],
+                5
+            )?,
+            "plain"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_character_is_named_and_text_passes_through() {
