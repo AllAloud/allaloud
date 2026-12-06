@@ -5,12 +5,23 @@
 @property(nonatomic,strong) NSWindow *window;
 @property(nonatomic,copy) NSString *effectFile;
 @property(nonatomic,copy) NSString *lineFile;
+@property(nonatomic,copy) NSString *creditLifecycleDirectory;
 @end
 @implementation FixtureDelegate
 - (void)recordCheckboxAction:(NSButton *)sender {
     if (self.effectFile && sender.state == NSControlStateValueOn) {
         [@"checkbox-on" writeToFile:self.effectFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     }
+}
+- (void)creditLifecycle:(NSString *)phase {
+    if (!self.creditLifecycleDirectory) return;
+    NSString *path = [self.creditLifecycleDirectory stringByAppendingPathComponent:phase];
+    NSString *pid = [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier];
+    [pid writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    (void)notification;
+    [self creditLifecycle:@"terminating"];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
@@ -54,16 +65,24 @@
     if (lineIndex != NSNotFound && lineIndex + 1 < arguments.count) {
         self.lineFile = arguments[lineIndex + 1];
     }
+    NSUInteger lifecycleIndex = [arguments indexOfObject:@"--document-credit-fixture-directory"];
+    if (lifecycleIndex != NSNotFound && lifecycleIndex + 1 < arguments.count) {
+        self.creditLifecycleDirectory = arguments[lifecycleIndex + 1];
+    }
     NSUInteger recoveryIndex = [arguments indexOfObject:@"--recovery-exit-file"];
     if (recoveryIndex != NSNotFound && recoveryIndex + 1 < arguments.count) {
         NSString *signal = arguments[recoveryIndex + 1];
         // The fixture exits itself; the harness never terminates another app.
-        [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+        NSTimer *exitTimer = [NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
             if ([[NSFileManager defaultManager] fileExistsAtPath:signal]) {
                 [timer invalidate];
+                [self creditLifecycle:@"exit-observed"];
                 [NSApp terminate:nil];
             }
         }];
+        // Observe cooperative exit even during AppKit tracking/modal loops.
+        // Still execute termination on the provider's own main thread.
+        [[NSRunLoop mainRunLoop] addTimer:exitTimer forMode:NSRunLoopCommonModes];
     }
     if ([arguments containsObject:@"--document-range-fixture"]) {
         // 1,100,000 ASCII units plus a known multi-unit marker. Construct
@@ -105,8 +124,10 @@
                     // its synthetic document; never present changed content as r1.
                     if (![@"revoking" writeToFile:journal atomically:YES
                         encoding:NSUTF8StringEncoding error:NULL]) return;
+                    [self creditLifecycle:@"revision-started"];
                     [text.textStorage replaceCharactersInRange:NSMakeRange(0, 5)
                         withString:@"AFTER"];
+                    [self creditLifecycle:@"revision-returned"];
                     if (text.string.length != 1100000 || self.window.firstResponder != text) return;
                     NSString *next = [NSString stringWithFormat:@"%d:immutable-credit-root:2",
                         NSProcessInfo.processInfo.processIdentifier];
@@ -138,7 +159,7 @@
             }];
         }
         [NSTimer scheduledTimerWithTimeInterval:25.0 repeats:NO block:^(NSTimer *timer) {
-            (void)timer; [NSApp terminate:nil];
+            (void)timer; [self creditLifecycle:@"autonomous-exit"]; [NSApp terminate:nil];
         }];
     }
     if ([arguments containsObject:@"--document-structure-fixture"]) {
@@ -293,6 +314,7 @@ int main(void) {
         __attribute__((objc_precise_lifetime)) FixtureDelegate *delegate = [[FixtureDelegate alloc] init];
         app.delegate = delegate;
         [app run];
+        [delegate creditLifecycle:@"run-returned"];
     }
     return 0;
 }

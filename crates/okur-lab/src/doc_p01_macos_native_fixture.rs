@@ -657,14 +657,16 @@ pub struct FixtureSource {
     exit: ExitSender,
     active: Arc<AtomicBool>,
     status: Arc<AtomicU8>,
+    joined: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FixtureSource {
-    pub fn new(exit: ExitSender, status: Arc<AtomicU8>) -> Self {
+    pub fn new(exit: ExitSender, status: Arc<AtomicU8>, joined: Arc<AtomicBool>) -> Self {
         Self {
             exit,
             status,
+            joined,
             active: Arc::new(AtomicBool::new(false)),
             worker: None,
         }
@@ -674,6 +676,7 @@ impl FixtureSource {
 impl EventSource for FixtureSource {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
         self.stop()?;
+        self.joined.store(false, Ordering::Release);
         self.active.store(true, Ordering::Release);
         let active = self.active.clone();
         let status = self.status.clone();
@@ -714,6 +717,8 @@ impl EventSource for FixtureSource {
             worker
                 .join()
                 .map_err(|_| RuntimeError::EventSource("Fixture owner failed".into()))?;
+            self.joined.store(true, Ordering::Release);
+            println!(r#"{{"event":"doc_p01_ax_owner_join","joined":true}}"#);
         }
         Ok(())
     }

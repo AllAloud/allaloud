@@ -116,11 +116,21 @@ impl FixtureRange<'_> {
     }
 
     fn current(&self) -> bool {
+        if !self.policy_current() {
+            return false;
+        }
+        let started = Instant::now();
+        if let Err(stage) =
+            self.reader
+                .fixture_credit_root_check(self.pid, self.anchor, self.native_policy)
+        {
+            eprintln!(
+                "DOC-P01 native root stage={stage} elapsed_us={}",
+                started.elapsed().as_micros()
+            );
+            return false;
+        }
         self.policy_current()
-            && self
-                .reader
-                .fixture_credit_root_matches(self.pid, self.anchor, self.native_policy)
-            && self.policy_current()
     }
 }
 

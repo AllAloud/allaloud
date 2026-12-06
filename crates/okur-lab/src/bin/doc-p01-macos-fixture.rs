@@ -15,7 +15,7 @@ async fn main() -> std::process::ExitCode {
     use okur_runtime::host::{Config, ExitReason, Exits, Platform};
     use okur_runtime::ui_host::{UiProcess, UiSpawner};
     use std::sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc,
     };
     use std::time::Duration;
@@ -28,8 +28,10 @@ async fn main() -> std::process::ExitCode {
     }
 
     let status = Arc::new(AtomicU8::new(0));
+    let joined = Arc::new(AtomicBool::new(false));
     let exits = Exits::new();
-    let source = macos_native_fixture::FixtureSource::new(exits.sender(), status.clone());
+    let source =
+        macos_native_fixture::FixtureSource::new(exits.sender(), status.clone(), joined.clone());
     let platform = Platform {
         // No OS event hook and no input injection. The actual host creates
         // and owns its normal bounded ingress and document ledger.
@@ -60,12 +62,16 @@ async fn main() -> std::process::ExitCode {
     )
     .await;
     let completion = status.load(Ordering::Acquire);
-    if (matches!(outcome, Ok(Ok(ExitReason::Interrupted))) && completion == 1)
-        || (matches!(outcome, Ok(Ok(ExitReason::RuntimeFault))) && completion == 3)
+    if joined.load(Ordering::Acquire)
+        && ((matches!(outcome, Ok(Ok(ExitReason::Interrupted))) && completion == 1)
+            || (matches!(outcome, Ok(Ok(ExitReason::RuntimeFault))) && completion == 3))
     {
         std::process::ExitCode::SUCCESS
     } else {
-        eprintln!("DOC-P01 isolated host did not complete normally: {outcome:?}");
+        eprintln!(
+            "DOC-P01 isolated host did not complete normally: {outcome:?}; joined={}",
+            joined.load(Ordering::Acquire)
+        );
         std::process::ExitCode::FAILURE
     }
 }

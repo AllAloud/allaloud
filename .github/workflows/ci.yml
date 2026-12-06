@@ -145,6 +145,15 @@ jobs:
       # lab's neutral commands build everywhere. It shows a break the tests above cannot.
       - name: The whole workspace builds
         run: cargo check --workspace --all-targets
+      - name: Isolated native provider cooperative exit
+        if: runner.os == 'macOS'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          bash tests/macos/run-doc-p01-shared-credit-scenario.sh exit-only 2>&1 | tee diagnostics/doc-p01-macos-exit.txt
+          grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/doc-p01-macos-exit.txt
       - name: Isolated native AX shared-credit fixture
         if: runner.os == 'macOS'
         timeout-minutes: 12
@@ -165,6 +174,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p diagnostics
+          if test -f diagnostics/doc-p01-fixture-cleanup-blocked; then
+            echo 'BLOCKED: previous fixture cleanup failed; refusing overlapping provider launch'
+            exit 1
+          fi
           bash tests/macos/run-doc-p01-shared-credit-scenario.sh demand-revision 2>&1 | tee diagnostics/doc-p01-macos-demand.txt
           if grep -Fq '"event":"doc_p01_ax_shared_credit","status":"BLOCKED"' diagnostics/doc-p01-macos-demand.txt; then
             echo 'BLOCKED: native Accessibility permission not granted; no native pass claimed'
@@ -176,8 +189,10 @@ jobs:
         with:
           name: doc-p01-macos-credit-fixture
           path: |
+            diagnostics/doc-p01-macos-exit.txt
             diagnostics/doc-p01-macos-credit.txt
             diagnostics/doc-p01-macos-demand.txt
+            diagnostics/doc-p01-fixture-cleanup-blocked
           if-no-files-found: warn
 
   advisory:
