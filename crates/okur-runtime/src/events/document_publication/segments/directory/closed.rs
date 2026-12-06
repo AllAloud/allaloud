@@ -622,6 +622,12 @@ impl ClosedDocumentAssembly {
             },
             continuation: stage.first_header.requested,
         };
+        // Never supersede an already queued explicit refetch with a
+        // forward assembly build. The existing caller services that demand
+        // first; the exact staged unit and original lease remain owned.
+        if directory.next_request().is_some() {
+            return Err(Rejection::WouldBlock);
+        }
         let request =
             directory.request_inner(transaction, anchor, DocumentWindowPriority::Demand, true)?;
         let build = match directory.reserve_build_inner(

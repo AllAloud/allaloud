@@ -590,3 +590,76 @@ Clippy, format/diff and OpenSpec 29/29 pass. No production native pin
 adopted; W1-WINDOWS requires D0's exact revision approval before using
 this seam. No additional budget, native parallel-call permission,
 Complete terminal, activation or main merge.
+
+## Demand ordering, reverse/text navigation, accepted native page receipt — 2026-12-06
+
+Fixed a concrete closed-assembly scheduling conflict: a queued refetch
+demand could be overwritten by preparation of a later forward staged
+unit. The original staged unit now returns WouldBlock without replacing
+the existing request; the caller services/abandons that request before
+resuming. The regression uses actual eviction, accepted original page
+ownership, pending refetch, fresh fixture reconstruction/installation and
+then the unchanged staged forward unit. This is serialized selection in
+the existing directory, not host scheduler fairness, preemption of
+in-flight builds or new task/queue infrastructure.
+
+Added gap-aware global line/word/paragraph ordinal lookup and strict
+backward structural-index search over the existing committed VirtualBuffer
+indexes. Existing line API delegates to the same ordinal lookup. Reverse
+traversal checks adjacent original occurrence intervals; None proves
+reached document start, not a forgotten range. Evicted windows yield
+Demand and unknown windows remain Unknown. Strict index search is not
+the legacy keyboard command's higher-level current-container policy.
+Full two-window text/offset/speech oracle and reverse/eviction/refetch
+tests pass. No output authority or command routing added.
+
+W1-WINDOWS reported that requiring the next original credit for local
+cursor acknowledgement cannot handle the final page. The proposed
+AcceptedTraversalPage receipt is minted ONLY by actual accept_bytes
+for a transfer with a traversal owner, carried inline in the already
+charged retained payload and exposed by borrowed traversal_receipt()
+on retained bytes and admitted structured pages. It has private
+construction, exact TransferState, original page header and unique
+acquisition serial. The owner tracks the original forward order and
+pending acquisition serial. DocumentNativeTraversal<T>::acknowledge_accepted
+requires T: NativeTraversalCommit and validates the receipt against
+the actual pending original acquisition and authority before invoking
+the native adapter's local commit. A busy precheck preserves the receipt;
+duplicate, foreign, cancelled or reacquired same-sequence receipts
+cannot acknowledge old native work. No next credit is required.
+NativeTraversalCommit::commit_accepted is restricted to local cursor/
+frame retirement and synchronous charged release. Rust does not prove
+adapter compliance: no fresh native query/acquisition or actions in
+that callback, require exact native review. Callback failure retires
+the transfer instead of replaying mutated work. Subsequent native
+acquisition requires the next original credit, not a receipt. Final
+end evidence rejects an opted-in traversal drained before final
+acknowledgement, and still waits for actual owner drop. This does not
+constitute native end attestation or enable Complete.
+
+AcquiredDocumentBytes::native_destination returns a borrowed original
+credit alongside its already reserved mutable byte slice after
+validation. It avoids cloning the credit, extra destination storage
+or native access without the original worker. Native owners must
+revalidate after opaque work before marking initialized length. Tests
+cover final and intermediate acknowledgement, busy precheck retry,
+duplicate/reacquisition rejection, direct bounded destination,
+cancellation and exact resource release. No increase to global
+budgets; inline receipt size is included in carrier overhead.
+
+Previous f01de56a hosted 47601742615 failed the catalog gate because
+two existing non-spoken attribute literals ("grid", "true") needed
+precise per-file declarations. Corrected those declarations without
+relaxing the gate; local exact catalog 7/7 passes. D0 e97c6eb5 approved
+3cb47061 as the isolated Windows lifetime fixture pin, hosted pending,
+and combined candidate cc052a64 dispatched. This follow-up is a new
+proposal, not a repin or modification of the approved revision.
+General arbitrary oversized rich units, native positive authority/
+bounded memory/refetch, native provider end and host integration
+remain unqualified. Complete and production activation remain disabled.
+
+Final local verification: runtime 200 passed / 2 ignored (32 DOC-P01
+tests), unchanged core 800 passed / 3 ignored, exact catalog 7/7,
+strict scoped Clippy, fmt/diff and OpenSpec 29/29. Local compilation
+required removing one obsolete 137 MiB test executable in this
+worktree; no other lane artifacts were touched. Hosted CI requested.

@@ -9,6 +9,7 @@ use std::{marker::PhantomData, rc::Rc};
 pub(super) const UNCLAIMED: usize = 0;
 pub(super) const OWNED: usize = 1;
 pub(super) const DRAINED: usize = 2;
+pub(super) const DRAINED_COMPLETE: usize = 3;
 
 /// One bounded native-owner storage allocation. The adapter must account
 /// for all its frame/identity capacities and separately qualify opaque OS
@@ -40,15 +41,57 @@ impl DocumentTraversalAllowance {
     }
 }
 
-struct TraversalRegistration(Arc<TransferState>);
+struct TraversalRegistration {
+    state: Arc<TransferState>,
+    final_ack: bool,
+}
 
 impl Drop for TraversalRegistration {
     fn drop(&mut self) {
-        // A transfer cannot restart its traversal at the same continuation.
-        // A drained owner requires a fresh original transfer to replace it.
-        self.0.native_traversal.store(DRAINED, Ordering::Release);
-        self.0._lease.0.document_wake.notify_waiters();
+        // A drained owner cannot restart its original traversal.
+        self.state.native_traversal.store(
+            if self.final_ack {
+                DRAINED_COMPLETE
+            } else {
+                DRAINED
+            },
+            Ordering::Release,
+        );
+        self.state._lease.0.document_wake.notify_waiters();
     }
+}
+
+/// Private-construction, exact accepted page instance. Borrowed from the
+/// original retained page; no extra allocation, clone or refresh of authority.
+pub struct AcceptedTraversalPage {
+    state: Arc<TransferState>,
+    header: DocumentPageHeader,
+    serial: usize,
+}
+impl AcceptedTraversalPage {
+    pub(super) fn new(
+        state: Arc<TransferState>,
+        header: DocumentPageHeader,
+        serial: usize,
+    ) -> Self {
+        Self {
+            state,
+            header,
+            serial,
+        }
+    }
+    pub fn header(&self) -> DocumentPageHeader {
+        self.header
+    }
+}
+
+/// Native-owner implementation of local cursor/frame retirement ONLY.
+/// No provider query, new handle acquisition, output/action or retry of
+/// native work is authorized by this callback. Native release remains
+/// charged, synchronous and owner-thread local. Rust cannot prove an
+/// implementation obeys this boundary: native adapter review is required.
+pub trait NativeTraversalCommit {
+    fn commit_accepted(&mut self, header: &DocumentPageHeader) -> Result<(), Rejection>;
 }
 
 /// Non-cloneable, transferable reservation BEFORE native storage is created.
@@ -71,6 +114,8 @@ pub struct DocumentNativeTraversal<T> {
     // release of both the cache reservation and traversal registration.
     native: T,
     permit: DocumentNativeTraversalPermit,
+    order: DocumentPageOrder,
+    pending_serial: Option<usize>,
     _thread_local: PhantomData<Rc<()>>,
 }
 
@@ -84,7 +129,7 @@ impl DocumentTransaction {
         allowance: DocumentTraversalAllowance,
     ) -> Result<DocumentNativeTraversalPermit, Rejection> {
         self.state.validate(&self.sink)?;
-        if self.declared_end() {
+        if self.order.next_page() != Some((Sequence::FIRST, None)) {
             return Err(Rejection::Stale);
         }
         let bytes = allowance
@@ -116,7 +161,10 @@ impl DocumentTransaction {
             allowance,
             sink: self.sink.clone(),
             _cache: cache,
-            registration: TraversalRegistration(self.state.clone()),
+            registration: TraversalRegistration {
+                state: self.state.clone(),
+                final_ack: false,
+            },
         })
     }
 }
@@ -127,15 +175,15 @@ impl DocumentNativeTraversalPermit {
     }
 
     pub fn key(&self) -> DocumentTransferKey {
-        self.registration.0.key
+        self.registration.state.key
     }
 
     pub fn validate(&self) -> Result<(), Rejection> {
-        self.registration.0.validate(&self.sink)
+        self.registration.state.validate(&self.sink)
     }
 
     pub fn validate_page(&self, credit: &DocumentCredit) -> Result<(), Rejection> {
-        if !Arc::ptr_eq(&self.registration.0, &credit.worker.0) {
+        if !Arc::ptr_eq(&self.registration.state, &credit.worker.0) {
             return Err(Rejection::Stale);
         }
         self.validate()?;
@@ -143,11 +191,11 @@ impl DocumentNativeTraversalPermit {
     }
 
     pub fn terminal(&self) -> Option<DocumentTerminal> {
-        self.registration.0.terminal.get().copied()
+        self.registration.state.terminal.get().copied()
     }
 
     pub async fn revoked(&self) -> DocumentTerminal {
-        self.registration.0.wait_revoked(&self.sink).await
+        self.registration.state.wait_revoked(&self.sink).await
     }
 
     /// Create owned native state only after both original reservations exist.
@@ -163,10 +211,16 @@ impl DocumentNativeTraversalPermit {
             return Err(Rejection::InvalidChunk);
         }
         self.validate_page(credit)?;
+        if credit.request().sequence != Sequence::FIRST || credit.request().continuation.is_some() {
+            return Err(Rejection::Stale);
+        }
+        let order = DocumentPageOrder::new(self.key());
         let native = create(self.allowance)?;
         let owner = DocumentNativeTraversal {
             native,
             permit: self,
+            order,
+            pending_serial: Some(credit.serial),
             _thread_local: PhantomData,
         };
         // Invalidation during construction still drops native objects first.
@@ -185,7 +239,16 @@ impl<T> DocumentNativeTraversal<T> {
     }
 
     pub fn validate_page(&self, credit: &DocumentCredit) -> Result<(), Rejection> {
-        self.permit.validate_page(credit)
+        self.permit.validate_page(credit)?;
+        let request = credit.request();
+        if self.order.next_page() != Some((request.sequence, request.continuation))
+            || self
+                .pending_serial
+                .is_some_and(|serial| serial != credit.serial)
+        {
+            return Err(Rejection::Stale);
+        }
+        Ok(())
     }
 
     /// Borrow mutable native state only under the same transfer's active
@@ -196,6 +259,7 @@ impl<T> DocumentNativeTraversal<T> {
         credit: &'a DocumentCredit,
     ) -> Result<&'a mut T, Rejection> {
         self.validate_page(credit)?;
+        self.pending_serial = Some(credit.serial);
         Ok(&mut self.native)
     }
 
@@ -205,5 +269,39 @@ impl<T> DocumentNativeTraversal<T> {
 
     pub async fn revoked(&self) -> DocumentTerminal {
         self.permit.revoked().await
+    }
+}
+
+impl<T: NativeTraversalCommit> DocumentNativeTraversal<T> {
+    /// Advance the local cursor only for the exact acquired-and-admitted
+    /// page, including a final page with no following credit. Lifecycle
+    /// contention before retirement is retryable; once native retirement
+    /// starts, a failure poisons the transfer rather than replaying it.
+    pub fn acknowledge_accepted(
+        &mut self,
+        receipt: &AcceptedTraversalPage,
+    ) -> Result<(), Rejection> {
+        self.permit.validate()?;
+        if !Arc::ptr_eq(&receipt.state, &self.permit.registration.state)
+            || self.pending_serial != Some(receipt.serial)
+        {
+            return Err(Rejection::Stale);
+        }
+        self.order.validate(&receipt.header)?;
+        // No lifecycle/engine lock held across native Release.
+        if let Err(reason) = self.native.commit_accepted(&receipt.header) {
+            self.permit
+                .registration
+                .state
+                .terminate(DocumentTerminal::Failed(ErrorCode::Fault));
+            return Err(reason);
+        }
+        self.order.accepted(&receipt.header)?;
+        self.pending_serial = None;
+        self.permit.registration.final_ack = self.order.declared_end();
+        // Success is local retirement only. A subsequent acquisition must
+        // validate its original page credit again even if retirement raced
+        // cancellation. Native end observation remains independent.
+        Ok(())
     }
 }

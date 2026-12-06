@@ -311,6 +311,9 @@ pub struct AdmittedDocumentPage {
     state: Arc<TransferState>,
 }
 impl AdmittedDocumentPage {
+    pub fn traversal_receipt(&self) -> Option<&AcceptedTraversalPage> {
+        self.retained.traversal_receipt()
+    }
     pub fn header(&self) -> DocumentPageHeader {
         self.header
     }
