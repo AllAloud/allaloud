@@ -1,5 +1,8 @@
 //! Bounded resident-window directory for the existing document scheduler.
 //! No task, queue, independent credit ledger, or implicit provider refetch.
+mod closed;
+pub use closed::*;
+
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,6 +51,7 @@ pub struct DocumentDirectory {
     prefetch: Option<DocumentWindowRequest>,
     demand_claimed: bool,
     prefetch_claimed: bool,
+    closed_mode: bool,
     _lease: CacheLease,
 }
 
@@ -84,6 +88,7 @@ impl DocumentTransaction {
             prefetch: None,
             demand_claimed: false,
             prefetch_claimed: false,
+            closed_mode: false,
             _lease: lease,
         })
     }
@@ -103,7 +108,20 @@ impl DocumentDirectory {
         anchor: DocumentWindowAnchor,
         priority: DocumentWindowPriority,
     ) -> Result<DocumentWindowRequest, Rejection> {
+        self.request_inner(transaction, anchor, priority, false)
+    }
+
+    fn request_inner(
+        &mut self,
+        transaction: &DocumentTransaction,
+        anchor: DocumentWindowAnchor,
+        priority: DocumentWindowPriority,
+        closed: bool,
+    ) -> Result<DocumentWindowRequest, Rejection> {
         self.validate(transaction)?;
+        if self.closed_mode != closed {
+            return Err(Rejection::Unsupported);
+        }
         if anchor.range.logical_start >= anchor.range.logical_end
             || !anchor.range.first.belongs_to(self.state.key.scope)
             || anchor
@@ -156,7 +174,21 @@ impl DocumentDirectory {
         retained_bytes: usize,
         scratch_bytes: usize,
     ) -> Result<RequestedDocumentBuild, Rejection> {
+        self.reserve_build_inner(transaction, request, retained_bytes, scratch_bytes, false)
+    }
+
+    fn reserve_build_inner(
+        &mut self,
+        transaction: &DocumentTransaction,
+        request: DocumentWindowRequest,
+        retained_bytes: usize,
+        scratch_bytes: usize,
+        closed: bool,
+    ) -> Result<RequestedDocumentBuild, Rejection> {
         self.validate(transaction)?;
+        if self.closed_mode != closed {
+            return Err(Rejection::Unsupported);
+        }
         if self.next_request() != Some(request) {
             return Err(Rejection::Stale);
         }
@@ -233,6 +265,18 @@ impl DocumentDirectory {
         transaction: &DocumentTransaction,
         pending: RequestedDocumentSegment,
     ) -> DirectoryInstallation {
+        self.install_inner(transaction, pending, false)
+    }
+
+    fn install_inner(
+        &mut self,
+        transaction: &DocumentTransaction,
+        pending: RequestedDocumentSegment,
+        closed: bool,
+    ) -> DirectoryInstallation {
+        if self.closed_mode != closed {
+            return DirectoryInstallation::Rejected(Rejection::Unsupported);
+        }
         let request = pending.request;
         if !Arc::ptr_eq(&transaction.state, &self.state)
             || !Arc::ptr_eq(&pending.pending.state, &self.state)
@@ -323,6 +367,22 @@ impl RequestedDocumentBuild {
     pub fn validate(&self) -> Result<(), Rejection> {
         self.credit.validate()
     }
+    /// Same requested-window serial and revision fence, using the shared
+    /// restricted rich-block builder rather than an arbitrary full tree.
+    pub fn build_closed_block(
+        self,
+        root: okur_core::AomNode,
+        include_title: bool,
+    ) -> Result<RequestedDocumentSegment, Rejection> {
+        let pending =
+            self.credit
+                .build_closed_block(self.request.anchor.range, root, include_title)?;
+        Ok(RequestedDocumentSegment {
+            request: self.request,
+            pending,
+        })
+    }
+
     pub fn finish(self, buffer: VirtualBuffer) -> Result<RequestedDocumentSegment, Rejection> {
         let pending = self.credit.finish(self.request.anchor.range, buffer)?;
         Ok(RequestedDocumentSegment {

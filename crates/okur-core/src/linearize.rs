@@ -11,7 +11,9 @@
 //! the marker text leaf).
 
 mod bounded_lines;
+mod closed_block;
 pub use bounded_lines::{PlainLineProgress, PlainParagraphStream};
+pub use closed_block::*;
 
 use crate::aom::{AomNode, Role};
 use crate::buffer::{
@@ -2018,7 +2020,11 @@ pub fn build(root: &AomNode) -> VirtualBuffer {
 /// made. A page spliced after a change was copied twice per part (responsiveness review,
 /// 2026-10-19).
 pub fn build_owned(root: AomNode) -> VirtualBuffer {
-    let (mut buffer, annotations) = visit_page(&root);
+    build_owned_with_title(root, true)
+}
+
+fn build_owned_with_title(root: AomNode, include_title: bool) -> VirtualBuffer {
+    let (mut buffer, annotations) = visit_page(&root, include_title);
     buffer.set_page(root);
     for (id, name, value) in annotations {
         if let Some(node) = buffer.node_mut(id) {
@@ -2073,7 +2079,10 @@ fn resolve_flows(buffer: &mut VirtualBuffer) {
 }
 
 /// The buffer's lines and indexes for `root`, and the attributes to add to its nodes.
-fn visit_page(root: &AomNode) -> (VirtualBuffer, Vec<(usize, &'static str, String)>) {
+fn visit_page(
+    root: &AomNode,
+    include_title: bool,
+) -> (VirtualBuffer, Vec<(usize, &'static str, String)>) {
     let document_url = attr(root, "url");
     let mut builder = Builder::new(document_url);
     builder.same_page_links = attr(root, PLAIN_SAME_PAGE_LINKS).is_none();
@@ -2087,9 +2096,11 @@ fn visit_page(root: &AomNode) -> (VirtualBuffer, Vec<(usize, &'static str, Strin
 
     // §1: line 0 is the page title.
     if root.role == Role::Document {
-        let title = root.name.as_deref().map(squash).unwrap_or_default();
-        if !title.is_empty() {
-            builder.emit_boundary(root.id, Role::Document, &title);
+        if include_title {
+            let title = root.name.as_deref().map(squash).unwrap_or_default();
+            if !title.is_empty() {
+                builder.emit_boundary(root.id, Role::Document, &title);
+            }
         }
         builder.visit_children(root);
     } else {

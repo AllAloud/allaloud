@@ -216,3 +216,113 @@ strict OpenSpec 29/29 passed. Initial Rust borrow conflict in directory
 commit was corrected; no test gate was weakened. Hosted CI required for
 this exact revision. No active interception, main merge, budget increases,
 alternative transport, new scheduler or native product claim.
+
+## Admitted rich windows and subordinate scratch — 2026-12-06
+
+D0 binding review be6d9c9c remains authoritative; follow-up 66e60f1d
+authorizes the narrow shared subordinate scratch proposal. The approved
+native fixture API at 0321f2cc remains additive and compatible. Prior
+cbe8b4e3 hosted CI 47591510540 passed all standard jobs; optional
+stress/soak jobs were not selected.
+
+AdmittedDocumentPage retains structural records, original header and bytes
+under their original page lease. Fragment occurrence is explicit and must
+match the verifier's active occurrence. No native reacquisition on Busy;
+accepted metadata cannot be separated from its charged payload. The
+bounded plain-field worker consumes those exact records, using reserved
+output capacity, original occurrence/sequence/index and contiguous UTF-8
+progress. Prepare/take separates work from final staging delivery;
+contention retains the original prepared output; stale/denied authority
+rejects it. A 300-page, 1,228,800-byte logical line is verified by independent
+rolling hash, using 127-byte output capacity and one logical boundary.
+This is a plain-paragraph primitive, not an arbitrary role interpreter or
+a W2 speech authority.
+
+The closed rich-unit fixture path moves bounded original AOM metadata
+headers into the same charged structured page. Name/text/value are copied
+from admitted fragment ranges, not a separate provider read or new
+semantic schema. Root metadata is retained once under a separate cache
+lease; each bounded complete top-level unit is assembled into the
+existing AOM/VirtualBuffer with original settings and one document title.
+ClosedDocumentAssembly accepts consecutive admitted pages only, reserves
+build credit before assembly, installs the original requested window
+through the existing directory, and advances coverage only on successful
+installation. Busy retains the same pending window. Closed-mode directory
+ranges are preorder occurrences, with distinct global normalized byte,
+line, word and paragraph bases. Generic caller-supplied build/request
+paths cannot enter closed mode. The final semantic receipt requires the
+exact accepted structural receipt, sequence, nodes and source bytes.
+It is not native provider-end attestation or a Complete terminal.
+
+Portable exact oracle: 1,000 rich pages / 12,001 nodes / 70,397 source
+UTF-8 bytes / 139,397 normalized bytes. The assembled window output matches
+the legacy whole-document oracle for text, lines including speech, words,
+paragraphs, spans, headings, links, list and table indexes/headers. Nested
+lists are additionally covered by the separate core closed-unit reference
+test. Bounded directory capacity two; actual eviction and saturation
+retry; old pin retains its charge through retirement. Final proof is
+rejected before final semantic installation. The independent oracle and
+its whole-document allocation are test-only. Latest measured charged
+cache peak 22,094,560 B; largest retained window estimate 31,090 B;
+148.024 ms elapsed including the local oracle (one run, not native
+latency, not actual allocation high-water or RSS). Existing 32 MiB cap
+unchanged. 19 targeted DOC-P01 runtime tests passed, including actual
+eight-transfer concurrent bulk credit contention, critical event service,
+fixture-level fair revisiting and exact drain. No claim of actual host
+scheduler fairness or atomic critical headroom under all interleavings.
+
+The closed rich shape is deliberately restricted: at most 32 nodes
+(including root context), depth eight, 1,024-byte field capacities and
+4,096-byte combined string capacities, finite supported attributes and
+context-complete headings, paragraphs, links within blocks, lists,
+tables, landmarks and quotations. Open rich containers, oversized rich
+units, unsupported attributes/formatting and cross-window flows reject
+explicitly; they must not become false completion. Before entering the
+existing builder, allocation-free shape preflight rejects unbounded work.
+Provisional per-build reservations are 4 MiB retained + 4 MiB scratch
+within the existing shared cache, deliberately conservative, not final
+sizing or allocator/Fluent high-water proof. General resumable rich
+linearization, native acquisition/refetch, cross-window navigation/indexes,
+and actual allocation qualification remain outstanding. Plain oversized
+fields use the separate bounded stream, not this small-unit builder.
+
+D0/W1-LINUX proposed subordinate scratch API:
+
+- `DocumentCredit::scratch_pool(&mut self)` converts the original direct
+  scratch reservation once; `DocumentScratchPool::try_reserve(bytes)`
+  returns `Arc<DocumentScratchLease>`, charged from the original
+  allowance including lease metadata. The pool itself consumes its own
+  metadata within that allowance; repeated handle calls do not add capacity.
+- Attach the Arc to the final native allocation/backing Data owner,
+  including slices/clones. No independent cache/receive ledger; child
+  reservations never raise the parent charge. A child lease's final drop
+  returns only its suballocation capacity. The original scratch ledger and
+  worker registration remain held until every backing/pool owner drains,
+  including after parent admission/drop/cancellation. This is conservative
+  whole-pool retention, not remote-provider drain.
+- `validate`, `terminal`, `wait_closed`, `usage`, `payload_bytes`
+  expose original authority/lifecycle/diagnostics; independent parent
+  release/cancellation wake does not depend on storage release. No new
+  allocation after closed parent or revoked authority. Nonblocking
+  pressure is WouldBlock, not native retry or implicit recovery.
+- Direct header/decode scratch and a converted pool cannot both spend the
+  same capacity. Connection-level unsolicited/control frames, actual
+  native ancillary/handshake/decoded/queue allocations, remote opaque
+  work and actual D-Bus backing-lifetime integration are W1/D0 gates.
+  No production transport dependency change. Request D0 pin of this
+  additive seam before W1 changes its isolated adapter base.
+
+All work remains isolated on the W3 branch. Complete, active interception
+and production typed document navigation remain disabled; no budget
+increase, truncation, new scheduler, alternate engine/transport or main
+merge. D0 owns common runtime integration.
+
+Final local candidate verification: core 796 passed / 3 ignored, runtime
+187 passed / 2 ignored, zero failures. Strict scoped Clippy of core/runtime
+lib and tests passes with -D warnings -D clippy::indexing_slicing
+-D clippy::string_slice. Initial strict lint flagged the fixture's manual
+modulo check; corrected to is_multiple_of and reran the exact rich fixture
+(12,001 nodes, 22,094,560 B charged high-water, 31,090 B largest retained
+estimate). Workspace formatting, diff checks, strict OpenSpec 29/29 pass.
+Full workspace all-target/all-feature and native acceptance still require
+hosted qualification of the exact published candidate.

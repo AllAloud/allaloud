@@ -1,7 +1,9 @@
 //! Reserve logical coverage scratch in the same document cache ledger before
 //! allocating the caller-owned iterative verifier stack.
 mod linked;
+mod plain_field;
 pub use linked::*;
+pub use plain_field::*;
 
 use super::*;
 use okur_core::semantic_contract::{

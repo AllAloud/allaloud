@@ -6,12 +6,14 @@ use okur_core::semantic_contract::{
     DocumentNodeEnter, DocumentStructuralCoverage, DocumentTextField, DocumentTextFragment,
     FragmentCoordinate, ObjectRef,
 };
+use okur_core::AomNode;
 
 #[derive(Clone, Copy)]
 pub enum DocumentPageRecord {
     Enter(DocumentNodeEnter),
     Fragment {
         object: ObjectRef,
+        occurrence: u64,
         field: DocumentTextField,
         utf8_start: u64,
         coordinate: FragmentCoordinate,
@@ -29,7 +31,29 @@ pub enum DocumentPageRecord {
 pub struct StructuredDocumentPage {
     acquired: AcquiredDocumentBytes,
     records: Vec<DocumentPageRecord>,
+    headers: Vec<DocumentAomHeader>,
+    header_bytes: usize,
 }
+/// Native owner-supplied original AOM metadata, separate from logical text
+/// fragments and parent/child records. No substitute role or synthetic id.
+pub struct DocumentAomHeader {
+    pub occurrence: u64,
+    pub object: ObjectRef,
+    pub node: AomNode,
+}
+
+fn page_charge(bytes: usize, records: usize, headers: usize, header_bytes: usize) -> Option<usize> {
+    records
+        .checked_mul(std::mem::size_of::<DocumentPageRecord>())?
+        .checked_add(headers.checked_mul(std::mem::size_of::<DocumentAomHeader>())?)?
+        .checked_add(header_bytes)?
+        .checked_add(bytes)?
+        .checked_add(CREDIT_OVERHEAD)?
+        .checked_add(std::mem::size_of::<StructuredDocumentPage>())?
+        .checked_add(std::mem::size_of::<AdmittedDocumentPage>())?
+        .checked_add(64)
+}
+
 impl AcquiredDocumentBytes {
     /// Allocate decoded records within the original page allowance, not an
     /// extra scratch allowance. Charge real capacity and wrapper metadata.
@@ -38,14 +62,8 @@ impl AcquiredDocumentBytes {
         if capacity == 0 {
             return Err(Rejection::InvalidChunk);
         }
-        let charge = |capacity: usize| {
-            capacity
-                .checked_mul(std::mem::size_of::<DocumentPageRecord>())
-                .and_then(|bytes| bytes.checked_add(self.bytes.capacity()))
-                .and_then(|bytes| bytes.checked_add(CREDIT_OVERHEAD))
-                .and_then(|bytes| bytes.checked_add(std::mem::size_of::<StructuredDocumentPage>()))
-                .and_then(|bytes| bytes.checked_add(32))
-                .ok_or(Rejection::InvalidChunk)
+        let charge = |capacity| {
+            page_charge(self.bytes.capacity(), capacity, 0, 0).ok_or(Rejection::InvalidChunk)
         };
         if charge(capacity)? > self.credit.allowance().bytes() {
             return Err(Rejection::InvalidChunk);
@@ -60,10 +78,87 @@ impl AcquiredDocumentBytes {
         Ok(StructuredDocumentPage {
             acquired: self,
             records,
+            headers: Vec::new(),
+            header_bytes: 0,
         })
     }
 }
 impl StructuredDocumentPage {
+    /// Reserve bounded metadata slots before the owner supplies any headers.
+    /// Header allocations must have been acquired under the original scratch
+    /// credit, and are moved into the charged page without cloning.
+    pub fn reserve_aom_headers(&mut self, capacity: usize) -> Result<(), Rejection> {
+        self.acquired.validate()?;
+        if self.headers.capacity() != 0
+            || capacity == 0
+            || capacity > okur_core::linearize::CLOSED_BLOCK_MAX_NODES
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        if page_charge(
+            self.acquired.bytes.capacity(),
+            self.records.capacity(),
+            capacity,
+            0,
+        )
+        .is_none_or(|bytes| bytes > self.acquired.credit.allowance().bytes())
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.headers
+            .try_reserve_exact(capacity)
+            .map_err(|_| Rejection::WouldBlock)?;
+        if self.headers.capacity() != capacity {
+            self.headers = Vec::new();
+            return Err(Rejection::InvalidChunk);
+        }
+        Ok(())
+    }
+
+    pub fn push_aom_header(&mut self, header: DocumentAomHeader) -> Result<(), Rejection> {
+        // Moving an already acquired header into reserved slots performs no
+        // native work or allocation. Stage rechecks the original authority;
+        // do not lose this owned reply merely because C1 is momentarily busy.
+        if self.headers.len() == self.headers.capacity()
+            || self.headers.iter().any(|known| {
+                known.occurrence == header.occurrence || known.node.id == header.node.id
+            })
+            || !self.records.iter().any(|record| {
+                matches!(record, DocumentPageRecord::Enter(enter)
+                if enter.occurrence == header.occurrence && enter.position.object == header.object)
+            })
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        okur_core::linearize::inspect_closed_node_header(&header.node, header.occurrence == 0)
+            .map_err(|_| Rejection::Unsupported)?;
+        let retained = crate::event_budget::retained_aom_bytes(
+            &header.node,
+            self.acquired.credit._scratch.direct_bytes(),
+        )
+        .ok_or(Rejection::InvalidChunk)?;
+        let next = self
+            .header_bytes
+            .checked_add(retained)
+            .ok_or(Rejection::InvalidChunk)?;
+        // Conservative charge includes all moved headers; provider scratch
+        // stays reserved until the acquisition truly returns/admission occurs.
+        if next > self.acquired.credit._scratch.direct_bytes()
+            || page_charge(
+                self.acquired.bytes.capacity(),
+                self.records.capacity(),
+                self.headers.capacity(),
+                next,
+            )
+            .is_none_or(|bytes| bytes > self.acquired.credit.allowance().bytes())
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.header_bytes = next;
+        self.headers.push(header);
+        Ok(())
+    }
+
     pub fn push(&mut self, record: DocumentPageRecord) -> Result<(), Rejection> {
         if self.records.len() == self.records.capacity() {
             return Err(Rejection::InvalidChunk);
@@ -80,10 +175,75 @@ pub enum StructuredStage {
     Rejected(Rejection),
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum StructuredAdmission {
-    Accepted(RetainedDocumentBytes),
+    Accepted(AdmittedDocumentPage),
     Retry,
     Rejected(Rejection),
+}
+
+/// Both decoded records and bytes remain owned by the same original cache
+/// reservation after admission. Borrow-only access; no uncharged copies or
+/// restamped identities. The semantic worker must consume this exact page.
+pub struct AdmittedDocumentPage {
+    records: Vec<DocumentPageRecord>,
+    headers: Vec<DocumentAomHeader>,
+    retained: RetainedDocumentBytes,
+    header: DocumentPageHeader,
+    state: Arc<TransferState>,
+}
+impl AdmittedDocumentPage {
+    pub fn header(&self) -> DocumentPageHeader {
+        self.header
+    }
+    pub fn bytes(&self) -> &[u8] {
+        self.retained.bytes()
+    }
+    pub fn aom_headers(&self) -> &[DocumentAomHeader] {
+        &self.headers
+    }
+    pub fn records(&self) -> &[DocumentPageRecord] {
+        &self.records
+    }
+
+    pub(in crate::events::document_publication) fn state(&self) -> &Arc<TransferState> {
+        &self.state
+    }
+
+    pub fn fragment_at(&self, index: usize) -> Result<(u64, DocumentTextFragment<'_>), Rejection> {
+        let Some(DocumentPageRecord::Fragment {
+            object,
+            occurrence,
+            field,
+            utf8_start,
+            coordinate,
+            page_start,
+            page_end,
+            last,
+            ..
+        }) = self.records.get(index).copied()
+        else {
+            return Err(Rejection::InvalidChunk);
+        };
+        let text = std::str::from_utf8(
+            self.bytes()
+                .get(page_start..page_end)
+                .ok_or(Rejection::InvalidChunk)?,
+        )
+        .map_err(|_| Rejection::InvalidChunk)?;
+        Ok((
+            occurrence,
+            DocumentTextFragment {
+                key: self.header.key,
+                object,
+                field,
+                utf8_start,
+                coordinate,
+                text,
+                last,
+            },
+        ))
+    }
 }
 
 /// An admitted structural proof tied to the exact final accepted page.
@@ -107,8 +267,8 @@ impl AcceptedDocumentCoverage {
 /// linked acquisition. No raw accept_bytes interleaving is possible.
 pub struct LinkedDocumentConsumer<'a> {
     verifier: DocumentCoverageVerifier<'a>,
-    transaction: &'a mut DocumentTransaction,
-    pending: Option<(DocumentPageHeader, usize, AcquiredDocumentBytes)>,
+    pub(super) transaction: &'a mut DocumentTransaction,
+    pending: Option<(DocumentPageHeader, usize, StructuredDocumentPage)>,
     last_accepted: Option<Sequence>,
 }
 
@@ -133,6 +293,12 @@ impl DocumentCoverageStorage {
 }
 
 impl LinkedDocumentConsumer<'_> {
+    /// Read-only access for the existing build/directory consumer. Raw page
+    /// acceptance still requires the exclusive mutable linked consumer.
+    pub fn transaction(&self) -> &DocumentTransaction {
+        self.transaction
+    }
+
     pub fn reserve_page(
         &self,
         allowance: DocumentPageAllowance,
@@ -183,9 +349,7 @@ impl LinkedDocumentConsumer<'_> {
                         .terminate(DocumentTerminal::Failed(ErrorCode::Partial));
                     return StructuredStage::Rejected(Rejection::InvalidChunk);
                 }
-                let StructuredDocumentPage { acquired, records } = page;
-                drop(records);
-                self.pending = Some((header, nodes, acquired));
+                self.pending = Some((header, nodes, page));
                 StructuredStage::Ready
             }
             Err(error) => {
@@ -215,6 +379,7 @@ impl LinkedDocumentConsumer<'_> {
                 }
                 DocumentPageRecord::Fragment {
                     object,
+                    occurrence,
                     field,
                     utf8_start,
                     coordinate,
@@ -223,7 +388,10 @@ impl LinkedDocumentConsumer<'_> {
                     last,
                     native_continuity_attested,
                 } => {
-                    if page_start != byte_end || page_start > page_end {
+                    if self.verifier.active_occurrence() != Some(occurrence)
+                        || page_start != byte_end
+                        || page_start > page_end
+                    {
                         return Err(ErrorCode::InvalidBoundary);
                     }
                     let text = bytes
@@ -248,6 +416,9 @@ impl LinkedDocumentConsumer<'_> {
                 }
             }
         }
+        if !page.headers.is_empty() && page.headers.len() != nodes {
+            return Err(ErrorCode::InvalidBoundary);
+        }
         if byte_end != bytes.len() {
             return Err(ErrorCode::InvalidBoundary);
         }
@@ -255,16 +426,37 @@ impl LinkedDocumentConsumer<'_> {
     }
 
     pub fn accept_pending(&mut self) -> StructuredAdmission {
-        let Some((header, nodes, acquired)) = self.pending.take() else {
+        let Some((header, nodes, page)) = self.pending.take() else {
             return StructuredAdmission::Rejected(Rejection::InvalidChunk);
         };
+        let StructuredDocumentPage {
+            acquired,
+            records,
+            headers,
+            header_bytes,
+        } = page;
         match self.transaction.accept_bytes(&header, nodes, acquired) {
             PageAcceptance::Accepted(retained) => {
                 self.last_accepted = Some(header.sequence);
-                StructuredAdmission::Accepted(retained)
+                StructuredAdmission::Accepted(AdmittedDocumentPage {
+                    records,
+                    headers,
+                    retained,
+                    header,
+                    state: self.transaction.state.clone(),
+                })
             }
             PageAcceptance::Retry(acquired) => {
-                self.pending = Some((header, nodes, acquired));
+                self.pending = Some((
+                    header,
+                    nodes,
+                    StructuredDocumentPage {
+                        acquired,
+                        records,
+                        headers,
+                        header_bytes,
+                    },
+                ));
                 StructuredAdmission::Retry
             }
             PageAcceptance::Rejected(reason) => {

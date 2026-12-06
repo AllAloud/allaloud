@@ -3,8 +3,10 @@
 //! ledger; no independent channel. The document cache ledger covers retained
 //! pages, including active workers, across all transfers on the sink.
 mod coverage;
+mod scratch;
 mod segments;
 pub use coverage::*;
+pub use scratch::{DocumentScratchEnd, DocumentScratchLease, DocumentScratchPool};
 pub use segments::*;
 
 use super::*;
@@ -253,7 +255,10 @@ impl EventSink {
             budget,
             std::mem::size_of::<TransferState>()
                 + std::mem::size_of::<DocumentTransaction>()
-                + CREDIT_OVERHEAD,
+                + CREDIT_OVERHEAD
+                + std::mem::size_of::<WorkerLease>()
+                + 2 * std::mem::size_of::<usize>()
+                + 32,
         )?;
         if !source.offer(begin.key.source_sequence) {
             return Err(Rejection::Stale);
@@ -309,8 +314,8 @@ pub struct DocumentCredit {
     _slot: OwnedPermit<QueuedEvent>,
     _ingress: Reservation,
     cache: CacheLease,
-    _scratch: CacheLease,
-    worker: WorkerLease,
+    _scratch: scratch::ScratchOwner,
+    worker: Arc<WorkerLease>,
     request: DocumentAcquisitionRequest,
     sink: EventSink,
 }
@@ -499,8 +504,8 @@ impl DocumentTransaction {
             _slot: slot,
             _ingress: ingress,
             cache,
-            _scratch: scratch,
-            worker,
+            _scratch: scratch::ScratchOwner::new(scratch),
+            worker: Arc::new(worker),
             request: DocumentAcquisitionRequest {
                 key: self.state.key,
                 sequence,

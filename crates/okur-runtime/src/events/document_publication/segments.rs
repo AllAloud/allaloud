@@ -85,6 +85,35 @@ impl DocumentBuildCredit {
         self.state.validate(&self.sink)
     }
 
+    /// Fixture-only closed rich block path. The existing AOM input must have
+    /// been acquired under the original credit. This checks strict finite
+    /// shape before entering the existing builder and uses conservative
+    /// provisional retained/scratch reservations, not measured RSS proof.
+    pub fn build_closed_block(
+        self,
+        range: DocumentSegmentRange,
+        root: okur_core::AomNode,
+        include_title: bool,
+    ) -> Result<PendingDocumentSegment, Rejection> {
+        use okur_core::linearize::{
+            build_closed_document_block, inspect_closed_document_block,
+            CLOSED_BLOCK_RETAINED_RESERVATION, CLOSED_BLOCK_SCRATCH_RESERVATION,
+        };
+        self.validate()?;
+        if self.retained.bytes < CLOSED_BLOCK_RETAINED_RESERVATION
+            || self._scratch.bytes < CLOSED_BLOCK_SCRATCH_RESERVATION
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        inspect_closed_document_block(&root).map_err(|_| Rejection::Unsupported)?;
+        if crate::event_budget::retained_aom_bytes(&root, self._scratch.bytes).is_none() {
+            return Err(Rejection::InvalidChunk);
+        }
+        let buffer =
+            build_closed_document_block(root, include_title).map_err(|_| Rejection::Unsupported)?;
+        self.finish(range, buffer)
+    }
+
     /// Seal an already bounded, exclusively-owned window from the existing
     /// VirtualBuffer linearizer. The producer must reserve construction
     /// copies/scratch before doing the work and prove semantic boundaries.
@@ -142,6 +171,8 @@ impl DocumentBuildCredit {
                 range,
                 buffer,
                 retained,
+                closed_position: None,
+                closed_sequence: None,
                 _lease: lease,
             }),
         })
@@ -154,6 +185,8 @@ pub struct PublishedDocumentSegment {
     range: DocumentSegmentRange,
     buffer: VirtualBuffer,
     retained: usize,
+    closed_position: Option<okur_core::linearize::ClosedBlockPosition>,
+    closed_sequence: Option<Sequence>,
     _lease: CacheLease,
 }
 impl PublishedDocumentSegment {
@@ -162,6 +195,14 @@ impl PublishedDocumentSegment {
     }
     pub fn retained_estimate(&self) -> usize {
         self.retained
+    }
+    /// Only the admitted closed-block path establishes these logical bases.
+    /// Neither these nor a resident pin grant native action/speech authority.
+    pub fn closed_position(&self) -> Option<okur_core::linearize::ClosedBlockPosition> {
+        self.closed_position
+    }
+    pub fn closed_sequence(&self) -> Option<Sequence> {
+        self.closed_sequence
     }
     pub fn buffer(&self) -> &VirtualBuffer {
         &self.buffer
