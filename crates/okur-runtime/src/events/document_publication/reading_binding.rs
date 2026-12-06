@@ -1,0 +1,127 @@
+//! Proposed W3/W2 common seam. Original document authority only, never
+//! command, reading-session, dispatch, cursor mutation or speech authority.
+use super::*;
+use crate::command_admission::CommandAdmission;
+use okur_core::semantic_contract::RevisionRef;
+
+/// Identity supplied from the original W2/C1 reading commitment, not a
+/// refreshed snapshot. This value alone cannot authorize reading.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DocumentReadingOrigin {
+    pub root: RevisionRef,
+    pub scope: Scope,
+    pub generation: u64,
+    pub document_epoch: u64,
+}
+
+/// Exact original transfer and registered runtime lane. Non-cloneable and
+/// cache-charged; no independent command lane, cursor or native ownership.
+/// Does not keep a strong CommandAdmission reference (avoid a session cycle).
+pub struct DocumentReadingBinding {
+    state: Arc<TransferState>,
+    sink: EventSink,
+    origin: DocumentReadingOrigin,
+    _lease: CacheLease,
+}
+
+fn validate_lane(sink: &EventSink, admission: &CommandAdmission) -> Result<(), Rejection> {
+    if sink
+        .command_admission()
+        .is_some_and(|registered| registered.same_instance(admission))
+    {
+        Ok(())
+    } else {
+        Err(Rejection::Stale)
+    }
+}
+
+impl DocumentTransaction {
+    /// Called off the native keyboard callback at original reading session
+    /// preparation. The caller must separately establish its W2 session
+    /// authority; this cannot renew or derive a command origin.
+    pub fn bind_reading(
+        &self,
+        admission: &CommandAdmission,
+        origin: DocumentReadingOrigin,
+    ) -> Result<DocumentReadingBinding, Rejection> {
+        validate_lane(&self.sink, admission)?;
+        if self.state.key.root != origin.root
+            || !self
+                .state
+                .key
+                .scope
+                .matches(origin.scope, ScopeMatch::Document)
+            || self.state.generation != origin.generation
+            || self.state.epoch != origin.document_epoch
+        {
+            return Err(Rejection::Stale);
+        }
+        self.state.validate(&self.sink)?;
+        let lease = CacheBudget::reserve(
+            &self.state._lease.0,
+            std::mem::size_of::<DocumentReadingBinding>() + 32,
+        )?;
+        self.state.validate(&self.sink)?;
+        Ok(DocumentReadingBinding {
+            state: self.state.clone(),
+            sink: self.sink.clone(),
+            origin,
+            _lease: lease,
+        })
+    }
+}
+
+impl DocumentReadingBinding {
+    pub fn origin(&self) -> DocumentReadingOrigin {
+        self.origin
+    }
+    pub fn key(&self) -> DocumentTransferKey {
+        self.state.key
+    }
+
+    /// Nonblocking original authority check for W2's own final fences.
+    /// Does not claim atomicity with a later external speech/native effect.
+    pub fn validate(&self, admission: &CommandAdmission) -> Result<(), Rejection> {
+        validate_lane(&self.sink, admission)?;
+        self.state.validate(&self.sink)
+    }
+
+    pub fn terminal(&self) -> Option<DocumentTerminal> {
+        self.state.terminal.get().copied()
+    }
+
+    /// Independent wake for the exact original document transfer. The W2
+    /// reading session also needs its own independent revocation authority.
+    pub async fn revoked(&self) -> DocumentTerminal {
+        self.state.wait_revoked(&self.sink).await
+    }
+
+    /// Reject even an identically keyed transaction from another runtime,
+    /// or a different transfer of the same original document revision.
+    pub fn validate_transaction(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+    ) -> Result<(), Rejection> {
+        if !Arc::ptr_eq(&self.state, &transaction.state) {
+            return Err(Rejection::Stale);
+        }
+        self.validate(admission)
+    }
+
+    /// Obtain the existing directory's original logical line, with exact
+    /// transfer-instance checks before and after lookup. Demand/Unknown
+    /// remain explicit. This is not a speech or action authorization.
+    pub fn line(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        line: u64,
+    ) -> Result<ClosedLineLookup, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = directory.closed_line(transaction, line)?;
+        self.validate(admission)?;
+        Ok(result)
+    }
+}

@@ -2406,3 +2406,207 @@ fn tall_table_streams_with_late_header_and_exact_row_refetch() -> Result<(), Err
     );
     Ok(())
 }
+
+#[test]
+fn wide_region_split_closing_record_and_following_block() -> Result<(), ErrorCode> {
+    const ITEMS: u64 = 64;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut directory = t.reserve_directory(2).map_err(|_| ErrorCode::Fault)?;
+    let mut assembly = directory
+        .reserve_closed_assembly(&t)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut storage = t
+        .reserve_coverage_storage(8)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    let mut reference = root_header();
+    reference
+        .children
+        .push(AomNode::new(1, Role::Paragraph).with_text("Before"));
+    let list = AomNode::new(
+        2,
+        Role::Landmark {
+            landmark_type: "main".into(),
+        },
+    )
+    .with_children(
+        (0..ITEMS)
+            .map(|i| {
+                AomNode::new(3 + i as usize, Role::Paragraph).with_text(format!("e\u{301}😀 {i}"))
+            })
+            .collect(),
+    );
+    reference.children.push(list);
+    reference
+        .children
+        .push(AomNode::new(100, Role::Paragraph).with_text("After"));
+    let mut pieces = Vec::new();
+    let mut next = 1;
+    let mut token = root.token;
+    split_node(
+        &mut pieces,
+        reference.clone(),
+        DocumentNodePosition {
+            object: root,
+            parent: None,
+            ordinal: 0,
+        },
+        0,
+        None,
+        3,
+        &mut next,
+        &mut token,
+    )?;
+    let count = pieces.len();
+    let mut continuation = ContinuationId::FIRST;
+    let mut oracle = Oracle::default();
+    let mut resident = VecDeque::new();
+    let mut start = 0u64;
+    let mut installed = 0;
+    let mut closed_range = None;
+    let mut landmarks = Vec::new();
+    for (index, piece) in pieces.into_iter().enumerate() {
+        assert_eq!(
+            sink.publish_live_contexts(generation, &[context])?,
+            generation
+        );
+        let last = index + 1 == count;
+        let final_item_leave =
+            matches!(&piece, SourcePiece::Leave { occurrence, .. } if *occurrence == ITEMS + 2);
+        let list_leave = matches!(&piece, SourcePiece::Leave { occurrence: 2, .. });
+        let page = admit_piece(
+            &mut consumer,
+            piece,
+            (!last).then_some(DocumentContinuation {
+                key,
+                id: continuation,
+                native_range: None,
+            }),
+        )?;
+        let progress = assembly
+            .ingest_page(consumer.transaction(), &page)
+            .map_err(|_| ErrorCode::Fault)?;
+        if final_item_leave {
+            assert_eq!(progress, ClosedPageProgress::NeedPage);
+        }
+        if list_leave {
+            assert_eq!(progress, ClosedPageProgress::UnitReady);
+        }
+        drop(page);
+        if progress == ClosedPageProgress::UnitReady {
+            assembly
+                .prepare_staged(consumer.transaction(), &mut directory)
+                .map_err(|_| ErrorCode::Fault)?;
+            match assembly.install(consumer.transaction(), &mut directory) {
+                ClosedBlockInstallation::Installed { retired } => drop(retired),
+                ClosedBlockInstallation::Retry => {
+                    let old = resident.pop_front().ok_or(ErrorCode::Fault)?;
+                    drop(directory.evict(old));
+                    assert!(directory.forget(old));
+                    assert!(matches!(
+                        assembly.install(consumer.transaction(), &mut directory),
+                        ClosedBlockInstallation::Installed { .. }
+                    ));
+                }
+                _ => return Err(ErrorCode::Fault),
+            }
+            let pin = match directory
+                .lookup(consumer.transaction(), start)
+                .map_err(|_| ErrorCode::Fault)?
+            {
+                DocumentWindowLookup::Resident(pin) => pin,
+                _ => return Err(ErrorCode::Fault),
+            };
+            oracle.push(pin.buffer(), pin.closed_position().ok_or(ErrorCode::Fault)?)?;
+            let base = pin.closed_position().ok_or(ErrorCode::Fault)?;
+            landmarks.extend(
+                pin.buffer()
+                    .landmarks
+                    .iter()
+                    .map(|off| base.utf8 as usize + off),
+            );
+            if let Some(closed) = pin.closed_region() {
+                closed_range = Some(pin.range());
+                assert!(list_leave);
+                oracle.spans.push(BufferSpan {
+                    start_offset: closed.start as usize,
+                    end_offset: closed.end as usize,
+                    node_id: closed.region_id,
+                    role: Role::Landmark {
+                        landmark_type: "main".into(),
+                    },
+                });
+            }
+            start = pin.range().logical_end;
+            resident.push_back(pin.range());
+            installed += 1;
+        }
+        continuation = continuation.checked_next().ok_or(ErrorCode::Fault)?;
+    }
+    assert_eq!(installed, ITEMS + 2);
+    let proof = consumer.accepted_coverage().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(
+        assembly
+            .coverage(consumer.transaction(), proof)
+            .map_err(|_| ErrorCode::Fault)?
+            .nodes(),
+        next
+    );
+    let range = closed_range.ok_or(ErrorCode::Fault)?;
+    let desc = directory
+        .closed_descriptor(consumer.transaction(), range.logical_start)
+        .map_err(|_| ErrorCode::Fault)?
+        .ok_or(ErrorCode::Fault)?;
+    let original = directory.evict(range).ok_or(ErrorCode::Fault)?;
+    let mut fresh = root_header();
+    let mut region = reference.children.get(1).ok_or(ErrorCode::Fault)?.clone();
+    let final_child = region.children.pop().ok_or(ErrorCode::Fault)?;
+    region.children = vec![final_child];
+    fresh.children.push(region);
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), desc)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let pending = credit
+        .finish(
+            ClosedRefetchObservation {
+                source: key.source,
+                before: context.resolved,
+                after: context.resolved,
+                range,
+                sensitivity: Sensitivity::Ordinary,
+            },
+            fresh,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        directory.install_closed_refetch(consumer.transaction(), pending),
+        ClosedRefetchInstallation::Installed
+    ));
+    let restored = match directory
+        .lookup(consumer.transaction(), range.logical_start)
+        .map_err(|_| ErrorCode::Fault)?
+    {
+        DocumentWindowLookup::Resident(pin) => pin,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(restored.buffer().lines, original.buffer().lines);
+    assert_eq!(restored.closed_region(), original.closed_region());
+    drop((original, restored));
+    let full = VirtualBuffer::from_aom_owned(reference);
+    assert_eq!(landmarks, full.landmarks);
+    oracle.compare(&full);
+    drop(consumer);
+    drop((directory, assembly, storage, t));
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}

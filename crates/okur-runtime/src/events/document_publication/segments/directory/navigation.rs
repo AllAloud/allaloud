@@ -16,6 +16,8 @@ pub struct ClosedWindowDescriptor {
     pub list_closed: Option<okur_core::linearize::ClosedListExtent>,
     pub table_request: Option<okur_core::linearize::TableWindowRequest>,
     pub table_closed: Option<okur_core::linearize::ClosedTableExtent>,
+    pub region_request: Option<okur_core::linearize::RegionWindowRequest>,
+    pub region_closed: Option<okur_core::linearize::ClosedRegionExtent>,
 }
 
 impl Entry {
@@ -29,6 +31,8 @@ impl Entry {
             list_closed: self.list_closed,
             table_request: self.table_request,
             table_closed: self.table_closed,
+            region_request: self.region_request,
+            region_closed: self.region_closed,
         })
     }
 }
