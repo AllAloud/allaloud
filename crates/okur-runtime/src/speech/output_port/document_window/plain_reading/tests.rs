@@ -1,0 +1,492 @@
+//! Focused portable qualification of the W2 reader's actual original
+//! W3 input and manager invocation. No native-device timing claim.
+use super::*;
+use crate::command_admission::tests::{commit_reading, reading_fixture};
+use crate::events::document_publication::*;
+use crate::speech::SilentSynthesizers;
+use crate::synthesizer::{NativeOperationIdentity, TtsEngine, TtsError, VoiceInfo};
+use okur_core::semantic_contract::*;
+use okur_core::settings::{Punctuation, Synthesizer, TextProcessing};
+use okur_core::{AomNode, Role};
+
+#[derive(Default)]
+struct Captured {
+    call: Option<(NativeOperationIdentity, String)>,
+}
+
+struct Engine(Arc<Mutex<Captured>>);
+
+impl TtsEngine for Engine {
+    fn name(&self) -> &str {
+        "Plain unit qualification"
+    }
+    fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
+        Err(TtsError::Unsupported("only tagged test owner".into()))
+    }
+    fn speak_tagged(
+        &mut self,
+        identity: NativeOperationIdentity,
+        text: &str,
+        mark: Option<u64>,
+        _: i32,
+    ) -> Result<(), TtsError> {
+        assert_eq!(mark, Some(identity.tag().id()));
+        self.0
+            .lock()
+            .map_err(|_| TtsError::InitFailed("test owner".into()))?
+            .call = Some((identity, text.to_owned()));
+        Ok(())
+    }
+    fn follows_marks(&self) -> bool {
+        true
+    }
+    fn stop(&mut self) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn pause(&mut self) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn resume(&mut self) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn get_rate(&self) -> i32 {
+        0
+    }
+    fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn get_volume(&self) -> u16 {
+        100
+    }
+    fn is_speaking(&self) -> bool {
+        false
+    }
+    fn get_voices(&self) -> Vec<VoiceInfo> {
+        Vec::new()
+    }
+    fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+        Ok(())
+    }
+}
+
+fn error(e: impl std::fmt::Debug) -> String {
+    format!("{e:?}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Case {
+    Complete,
+    RetireRefetch,
+    RetireTerminal,
+    Forgotten,
+}
+
+#[test]
+fn closed_plain_line_commits_only_on_native_terminal() -> Result<(), String> {
+    run_case(Case::Complete)
+}
+
+#[test]
+fn closed_plain_line_retirement_and_unknown_do_not_commit() -> Result<(), String> {
+    for case in [Case::RetireRefetch, Case::RetireTerminal, Case::Forgotten] {
+        run_case(case)?;
+    }
+    Ok(())
+}
+
+fn run_case(case: Case) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(error)?;
+    let _entered = rt.enter();
+    let (mut f, port) = reading_fixture()?;
+    let generation = f.eligibility.lease.generation;
+    let scope = f.context.resolved.scope;
+    let root = f.context.resolved.revision.ok_or("root")?;
+    let key = DocumentTransferKey {
+        source: SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST.checked_next().ok_or("source")?,
+        },
+        scope,
+        root,
+        transfer: RequestId::FIRST,
+        source_sequence: SourceSequence::FIRST,
+    };
+    f.sink
+        .register_live_source(generation, key.source)
+        .map_err(error)?;
+    let mut transaction = f
+        .sink
+        .begin_document_transfer(
+            DocumentBegin {
+                key,
+                snapshot: DocumentSnapshot::Full,
+                known_nodes: Some(2),
+            },
+            None,
+            generation,
+            f.sink.document_epoch().current(),
+        )
+        .map_err(error)?;
+    let mut coverage = transaction.reserve_coverage_storage(4).map_err(error)?;
+    let mut linked = coverage.start_linked(&mut transaction).map_err(error)?;
+    let text = format!(
+        "{}{}{}",
+        "skip ".repeat(8),
+        "alpha café beta שלום gamma delta 12345 epsilon zeta ",
+        "skip ".repeat(8)
+    );
+    let allowance = DocumentPageAllowance::new(1000, DOCUMENT_PAGE_BYTES).map_err(error)?;
+    let credit = linked.reserve_page(allowance, 64 * 1024).map_err(error)?;
+    let request = credit.request();
+    let mut bytes = credit.allocate_bytes(text.len()).map_err(error)?;
+    bytes.bytes_mut().copy_from_slice(text.as_bytes());
+    let mut page = bytes.allocate_records(5).map_err(error)?;
+    let child = ObjectRef {
+        token: root.object.token.checked_next().ok_or("child")?,
+        ..root.object
+    };
+    let absent = DocumentFieldDeclarations {
+        name: DocumentFieldPresence::Absent,
+        value: DocumentFieldPresence::Absent,
+        text: DocumentFieldPresence::Absent,
+    };
+    for (object, parent, occurrence, known_children, fields) in [
+        (root.object, None, 0, 1, absent),
+        (
+            child,
+            Some(root.object),
+            1,
+            0,
+            DocumentFieldDeclarations {
+                text: DocumentFieldPresence::Present,
+                ..absent
+            },
+        ),
+    ] {
+        page.push(DocumentPageRecord::Enter(DocumentNodeEnter {
+            position: DocumentNodePosition {
+                object,
+                parent,
+                ordinal: 0,
+            },
+            occurrence,
+            parent_occurrence: parent.map(|_| 0),
+            known_children: Some(known_children),
+            fields,
+        }))
+        .map_err(error)?;
+    }
+    page.reserve_aom_headers(2).map_err(error)?;
+    for (occurrence, object, role) in [
+        (0, root.object, Role::Document),
+        (1, child, Role::Paragraph),
+    ] {
+        page.push_aom_header(DocumentAomHeader {
+            occurrence,
+            object,
+            node: AomNode::new(occurrence as usize, role),
+        })
+        .map_err(error)?;
+    }
+    page.push(DocumentPageRecord::Fragment {
+        object: child,
+        occurrence: 1,
+        field: DocumentTextField::Text,
+        utf8_start: 0,
+        coordinate: FragmentCoordinate::Numeric {
+            unit: OffsetUnit::Utf16,
+            start: 0,
+            end: document_fragment_units(&text, OffsetUnit::Utf16).map_err(error)?,
+        },
+        page_start: 0,
+        page_end: text.len(),
+        last: true,
+        native_continuity_attested: false,
+    })
+    .map_err(error)?;
+    for (object, occurrence) in [(child, 1), (root.object, 0)] {
+        page.push(DocumentPageRecord::Leave { object, occurrence })
+            .map_err(error)?;
+    }
+    assert!(matches!(
+        linked.stage(
+            DocumentPageHeader {
+                key,
+                sequence: request.sequence,
+                requested: request.continuation,
+                next: None,
+            },
+            page
+        ),
+        StructuredStage::Ready
+    ));
+    let page = match linked.accept_pending() {
+        StructuredAdmission::Accepted(page) => page,
+        _ => return Err("actual page not admitted".into()),
+    };
+    let mut builder = linked
+        .reserve_published_plain_field_with_history(&page, 1, 7, 64)
+        .map_err(error)?;
+    loop {
+        let piece = builder.publish_next_piece(&page, 2).map_err(error)?;
+        if piece.descriptor().field_done {
+            break;
+        }
+    }
+    drop(page);
+    let work = commit_reading(&mut f)?;
+    let session = port
+        .start_reading(&work.output_origin(), root, root.object)
+        .map_err(error)?;
+    let tx = linked.transaction();
+    let mut bound = port.bind_document_reading(&session, tx).map_err(error)?;
+    work.finish(crate::command_admission::TerminalOutcome::Completed)
+        .map_err(error)?;
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let mut manager = TtsManager::with_engine(
+        Arc::new(SilentSynthesizers),
+        Box::new(Engine(captured.clone())),
+        Synthesizer::Auto,
+    );
+    let dictionary = [okur_core::dictionary::DictionaryEntry::new("skip", "")];
+    okur_core::speech::SpeechOutput::set_dictionary(&mut manager, &dictionary);
+    let route = Route {
+        backend_revision: 1,
+        settings_revision: 1,
+    };
+    let mut reading = match bound
+        .open_plain_line(&port, &session, tx, &builder, 0, &manager, route, 96)
+        .map_err(error)?
+    {
+        PlainReadingOpen::Ready(reading) => reading,
+        _ => return Err("no closed line".into()),
+    };
+    let extent = reading.extent();
+    assert_eq!(extent.end - extent.start, text.len() as u64);
+    let expected = okur_core::pronounce::spoken_in(
+        &text,
+        Punctuation::default(),
+        TextProcessing::default(),
+        &dictionary,
+    );
+    let mut spoken = Vec::new();
+    let mut final_seen = false;
+    let mut retained_busy = 0;
+    let mut demands = 0;
+    let mut rewind_eviction = false;
+    let start = Instant::now();
+    let mut first_publication = None;
+    let mut largest_step = Duration::ZERO;
+    let mut retired = false;
+    assert!(builder.evict_published_piece(0).is_some());
+    if case == Case::Forgotten {
+        assert!(builder.forget_published_piece(0));
+    }
+    for _ in 0..512 {
+        if reading.phase == Phase::Rendering && !rewind_eviction {
+            // The original first pass has completed and rewound. The
+            // second pass must recover an original, not a new unit.
+            assert!(builder.evict_published_piece(1).is_some());
+            rewind_eviction = true;
+        }
+        let prior = reading.completed_through();
+        if reading.prepared.is_some() {
+            let before = port.accounting().map_err(error)?;
+            f.sink
+                .with_live_write_held(|| {
+                    assert_eq!(
+                        reading.advance(&port, tx, &builder, &manager),
+                        Err(ErrorCode::Busy)
+                    );
+                })
+                .map_err(error)?;
+            assert_eq!(port.accounting().map_err(error)?, before);
+            assert_eq!(reading.completed_through(), prior);
+            retained_busy += 1;
+        }
+        let step_started = Instant::now();
+        let step = reading
+            .advance(&port, tx, &builder, &manager)
+            .map_err(error)?;
+        largest_step = largest_step.max(step_started.elapsed());
+        match step {
+            PlainReadingStep::Working => assert_eq!(reading.completed_through(), prior),
+            PlainReadingStep::Demand(descriptor) => {
+                demands += 1;
+                let foreign = PlainPieceDescriptor {
+                    ordinal: descriptor.ordinal + 1000,
+                    ..descriptor
+                };
+                assert!(matches!(
+                    reading.reserve_refetch(&port, tx, &mut builder, foreign, allowance, 64 * 1024),
+                    Err(ErrorCode::Stale)
+                ));
+                let before = port.accounting().map_err(error)?;
+                let mut recovery = reading
+                    .reserve_refetch(&port, tx, &mut builder, descriptor, allowance, 64 * 1024)
+                    .map_err(error)?;
+                let observation = PlainRefetchObservation {
+                    source: key.source,
+                    before: f.context.resolved,
+                    after: f.context.resolved,
+                    permission: Permission::Granted,
+                    sensitivity: Sensitivity::Ordinary,
+                    extent: recovery.request().fragment(),
+                };
+                assert_eq!(recovery.request().descriptor(), descriptor);
+                {
+                    let (_, reply) = recovery.native_destination().map_err(error)?;
+                    reply.copy_from_slice(text.as_bytes());
+                }
+                assert!(matches!(
+                    recovery.native_destination(),
+                    Err(ErrorCode::Stale)
+                ));
+                f.sink
+                    .with_live_write_held(|| {
+                        assert_eq!(recovery.set_reply_len(text.len()), Err(ErrorCode::Busy));
+                    })
+                    .map_err(error)?;
+                assert_eq!(
+                    recovery.set_reply_len(text.len() + 1),
+                    Err(ErrorCode::Stale)
+                );
+                recovery.set_reply_len(text.len()).map_err(error)?;
+                recovery.prepare(&observation).map_err(error)?;
+                f.sink
+                    .with_live_write_held(|| {
+                        assert_eq!(recovery.finish(), Err(ErrorCode::Busy));
+                    })
+                    .map_err(error)?;
+                recovery.finish().map_err(error)?;
+                if case == Case::RetireRefetch {
+                    assert!(session.revocation().cancel());
+                    assert_eq!(recovery.install(), Err(ErrorCode::Stale));
+                    drop(recovery);
+                    assert_eq!(
+                        reading.advance(&port, tx, &builder, &manager),
+                        Err(ErrorCode::Stale)
+                    );
+                    assert_eq!(reading.completed_through(), extent.start);
+                    assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
+                    retired = true;
+                    break;
+                }
+                f.sink
+                    .with_live_write_held(|| {
+                        assert_eq!(recovery.install(), Err(ErrorCode::Busy));
+                    })
+                    .map_err(error)?;
+                recovery.install().map_err(error)?;
+                drop(recovery);
+                assert_eq!(port.accounting().map_err(error)?, before);
+                assert_eq!(reading.completed_through(), prior);
+            }
+            PlainReadingStep::Unknown { offset } => {
+                assert_eq!(case, Case::Forgotten);
+                assert_eq!(offset, extent.start);
+                assert_eq!(reading.completed_through(), extent.start);
+                assert!(port.take_dispatch().map_err(error)?.is_none());
+                break;
+            }
+            PlainReadingStep::Published(tag) => {
+                first_publication.get_or_insert_with(|| start.elapsed());
+                assert_eq!(reading.completed_through(), prior);
+                let ready = port.take_dispatch().map_err(error)?.ok_or("prepared")?;
+                assert_eq!(ready.tag(), tag);
+                let mut native = port.begin_native_call(&ready).map_err(error)?;
+                manager
+                    .invoke_fenced_speech(&port, route, &mut native)
+                    .map_err(error)?;
+                let (identity, text) = captured
+                    .lock()
+                    .map_err(error)?
+                    .call
+                    .take()
+                    .ok_or("tagged call")?;
+                assert_eq!(identity.tag(), tag);
+                assert!(!text.is_empty());
+                spoken.push(text);
+                let mut started = native
+                    .retain_progress(NativeProgress::Started)
+                    .map_err(error)?;
+                assert_eq!(started.acknowledge(&port), Ok(CallbackDisposition::Current));
+                let mut mark = native
+                    .retain_progress(NativeProgress::Mark(
+                        native.logical_start_mark(tag.id()).ok_or("start mark")?,
+                    ))
+                    .map_err(error)?;
+                assert_eq!(mark.acknowledge(&port), Ok(CallbackDisposition::Current));
+                assert_eq!(reading.completed_through(), prior);
+                if case == Case::RetireTerminal {
+                    assert!(session.revocation().cancel());
+                    manager
+                        .cancel_fenced_speech(&port, route, &mut native)
+                        .map_err(error)?;
+                    let mut receipt = native.release(NativeTerminal::Cancelled);
+                    assert_eq!(
+                        receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                        Ok(CallbackDisposition::StaleRetired)
+                    );
+                    assert_eq!(reading.completed_through(), prior);
+                    assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
+                    retired = true;
+                    break;
+                }
+                let mut receipt = native.release(NativeTerminal::Completed);
+                assert_eq!(receipt.acknowledge(&port), Err(ErrorCode::Unsupported));
+                f.sink
+                    .with_live_write_held(|| {
+                        assert_eq!(
+                            receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                            Err(ErrorCode::Busy)
+                        );
+                    })
+                    .map_err(error)?;
+                assert_eq!(reading.completed_through(), prior);
+                assert_eq!(
+                    receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                    Ok(CallbackDisposition::Current)
+                );
+                assert!(reading.completed_through() > prior);
+                assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
+            }
+            PlainReadingStep::Completed(done) => {
+                assert_eq!(done, extent);
+                assert_eq!(reading.completed_through(), extent.end);
+                final_seen = true;
+                break;
+            }
+            other => return Err(format!("unexpected step {other:?}")),
+        }
+    }
+    if case == Case::Complete {
+        assert!(final_seen);
+        assert!(spoken.len() > 1);
+        assert_eq!(retained_busy, spoken.len());
+        assert_eq!(spoken.join(" "), expected);
+        assert_eq!(demands, 2);
+        eprintln!("portable plain-line: {} source bytes, {} fragments, {} demands, first publication {:?}, max advance {:?}, total {:?}",
+            text.len(), spoken.len(), demands, first_publication, largest_step, start.elapsed());
+    } else if case == Case::Forgotten {
+        assert!(!final_seen);
+        assert!(spoken.is_empty());
+        assert_eq!(demands, 0);
+    } else {
+        assert!(retired);
+        assert!(!final_seen);
+    }
+    drop(reading);
+    assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
+    Ok(())
+}

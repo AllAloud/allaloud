@@ -2,8 +2,8 @@
 //! semantic reducer lives here. Native owners must drain/cancel independently.
 mod document_window;
 pub use document_window::{
-    BoundDocumentReading, BoundPlainUnitReading, DocumentWindowCursor, FencedWindowPreparation,
-    PlainReadingOpen, PlainReadingStep, WindowReadingStep,
+    BoundDocumentReading, BoundPlainUnitReading, DocumentWindowCursor, FencedPlainRefetch,
+    FencedWindowPreparation, PlainReadingOpen, PlainReadingStep, WindowReadingStep,
 };
 
 use crate::command_admission::{
