@@ -8,6 +8,8 @@ pub mod actions;
 pub mod clock;
 pub mod com;
 pub mod desktop;
+pub mod doc_p01_fixture_adapter;
+pub mod document_text_probe;
 pub mod ease_of_access;
 pub mod elevation;
 pub mod error;
