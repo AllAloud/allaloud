@@ -151,6 +151,49 @@ fn browser_executable() -> Result<PathBuf, String> {
     Err("native Chromium fixture blocked: Chrome not installed".to_owned())
 }
 
+/// Start only a newly created private Chromium profile and local fixture.
+fn launch_owned_browser(body: &str) -> Result<(Browser, u32, Vec<u16>), String> {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "fixture clock unavailable".to_owned())?
+        .as_nanos();
+    let title = format!("AllAloud-IA2-fixture-{}-{nonce}", std::process::id());
+    let directory = std::env::temp_dir().join(&title);
+    std::fs::create_dir(&directory).map_err(|e| format!("fixture directory: {e}"))?;
+    let mut browser = Browser {
+        process: None,
+        directory,
+    };
+    let page = browser.directory.join("fixture.html");
+    std::fs::write(&page, format!(
+        "<!doctype html><meta charset=utf-8><title>Isolated fixture loading</title><body>{body}<script>document.title='{title}'</script></body>"
+    )).map_err(|e| format!("fixture HTML: {e}"))?;
+    let executable = browser_executable()?;
+    let child = Command::new(executable)
+        .arg(format!(
+            "--user-data-dir={}",
+            browser.directory.join("profile").display()
+        ))
+        .args([
+            "--new-window",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-mode",
+            "--disable-background-networking",
+            "--force-renderer-accessibility",
+        ])
+        .arg(page)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("owned Chromium start: {e}"))?;
+    let pid = child.id();
+    browser.process = Some(child);
+    let title_units: Vec<u16> = title.encode_utf16().collect();
+    Ok((browser, pid, title_units))
+}
+
 fn find_field(
     node: FixtureIa2Node,
     extent: i32,
@@ -196,45 +239,10 @@ pub(super) fn with_owned_field(
         .flat_map(|i| [char::from(b'a' + (i % 23) as u8), 'é', '😀', 'e', '\u{301}'])
         .collect();
     let expected_units: Vec<u16> = expected.encode_utf16().collect();
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "fixture clock unavailable".to_owned())?
-        .as_nanos();
-    let title = format!("AllAloud-IA2-fixture-{}-{nonce}", std::process::id());
-    let directory = std::env::temp_dir().join(&title);
-    std::fs::create_dir(&directory).map_err(|e| format!("fixture directory: {e}"))?;
-    let mut browser = Browser {
-        process: None,
-        directory,
-    };
-    let page = browser.directory.join("fixture.html");
-    std::fs::write(&page, format!(
-        "<!doctype html><meta charset=utf-8><title>{title}</title><textarea aria-label='Synthetic text' rows=10 cols=80>{expected}</textarea>"
-    )).map_err(|e| format!("fixture HTML: {e}"))?;
-    let executable = browser_executable()?;
-    let child = Command::new(executable)
-        .arg(format!(
-            "--user-data-dir={}",
-            browser.directory.join("profile").display()
-        ))
-        .args([
-            "--new-window",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-mode",
-            "--disable-background-networking",
-            "--force-renderer-accessibility",
-        ])
-        .arg(page)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("owned Chromium start: {e}"))?;
-    let pid = child.id();
-    browser.process = Some(child);
+    let body =
+        format!("<textarea aria-label='Synthetic text' rows=10 cols=80>{expected}</textarea>");
+    let (mut browser, pid, title_units) = launch_owned_browser(&body)?;
     let _apartment = crate::com::Mta::enter().map_err(|e| format!("COM: {e}"))?;
-    let title_units: Vec<u16> = title.encode_utf16().collect();
     let cancel = CancellationToken::new();
     let journal = Cell::new(1u64);
     let original = journal.get();
@@ -376,4 +384,185 @@ fn exercise_direct(case: OwnedField<'_>) -> Result<(), String> {
         Some(Ia2RangeError::Stale)
     );
     Ok(())
+}
+
+/// Independent bounded structural fixture. The native tree may contain
+/// additional browser wrappers; all of their child extents are verified,
+/// and every one of the independently generated editable fields is
+/// checked in document order, not inferred from a reported count.
+#[test]
+#[ignore = "explicit owned Chromium structural qualification; not an ordinary unit test"]
+fn native_chromium_ia2_complete_structural_walk() -> Result<(), String> {
+    use std::fmt::Write;
+    use xa11y_windows::ia2::{
+        FixtureIa2Enter, FixtureIa2Frame, FixtureIa2Record, FixtureIa2Walker,
+    };
+    const FIELDS: usize = 257;
+    const STACK: usize = 16;
+    let mut body = String::new();
+    for index in 0..FIELDS {
+        write!(&mut body,
+            "<textarea aria-label='Synthetic field {index:04}' rows=1 cols=24>field-{index:04}</textarea>"
+        ).map_err(|_| "fixture HTML construction")?;
+    }
+    let (mut browser, pid, title) = launch_owned_browser(&body)?;
+    let apartment = crate::com::Mta::enter().map_err(|e| format!("COM: {e}"))?;
+    let cancel = CancellationToken::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let render = loop {
+        if browser
+            .process
+            .as_mut()
+            .ok_or("fixture process missing")?
+            .try_wait()
+            .map_err(|e| format!("fixture process: {e}"))?
+            .is_some()
+        {
+            return Err("owned Chromium exited before structure readiness".to_owned());
+        }
+        if let Some(render) = exact_render(pid, &title) {
+            let current = || exact_render(pid, &title) == Some(render);
+            if let Ok(root) = FixtureIa2Node::open_render(render, current) {
+                if root.child_count(current).is_ok_and(|count| count > 0) {
+                    break render;
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("native structural fixture readiness timed out".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let current = || exact_render(pid, &title) == Some(render) && !cancel.is_cancelled();
+    let root = FixtureIa2Node::open_render(render, current).map_err(|e| format!("root: {e:?}"))?;
+    let mut storage: [Option<FixtureIa2Frame>; STACK] = std::array::from_fn(|_| None);
+    let storage_bytes = std::mem::size_of_val(&storage);
+    let clock = Instant::now();
+    let mut walk = FixtureIa2Walker::start(root, &mut storage, &current)
+        .map_err(|e| format!("walk start: {e:?}"))?;
+    let mut oracle: [Option<(FixtureIa2Enter, i32)>; STACK] = [None; STACK];
+    let mut depth = 0usize;
+    let mut deepest = 0usize;
+    let mut entered = 0u64;
+    let mut left = 0u64;
+    let mut fields = 0usize;
+    while let Some(record) = walk.prepare().map_err(|e| format!("walk prepare: {e:?}"))? {
+        let before = walk.accepted_nodes();
+        // Retry must return the exact acquired record, without advancing.
+        assert_eq!(
+            walk.prepare().map_err(|e| format!("walk retry: {e:?}"))?,
+            Some(record)
+        );
+        assert_eq!(walk.accepted_nodes(), before);
+        match record {
+            FixtureIa2Record::Enter(entry) => {
+                assert_eq!(entry.occurrence, entered);
+                assert_eq!(entry.depth, depth + 1);
+                if depth == 0 {
+                    assert!(entry.parent_occurrence.is_none() && entry.parent_native_id.is_none());
+                    assert_eq!(entry.ordinal, 0);
+                    // A forged leave cannot consume this pending enter.
+                    let wrong = FixtureIa2Record::Leave {
+                        native_id: entry.native_id,
+                        occurrence: entry.occurrence,
+                        depth: entry.depth,
+                    };
+                    assert_eq!(walk.accept(wrong), Err(Ia2RangeError::Stale));
+                    assert_eq!(walk.accepted_nodes(), before);
+                } else {
+                    let (parent, ordinal) = oracle
+                        .get_mut(depth - 1)
+                        .and_then(Option::as_mut)
+                        .ok_or("oracle parent missing")?;
+                    assert_eq!(entry.parent_occurrence, Some(parent.occurrence));
+                    assert_eq!(entry.parent_native_id, Some(parent.native_id));
+                    assert_eq!(entry.ordinal, *ordinal);
+                    *ordinal = ordinal.checked_add(1).ok_or("oracle ordinal overflow")?;
+                }
+                let slot = oracle.get_mut(depth).ok_or("oracle depth exhausted")?;
+                assert!(slot.is_none());
+                *slot = Some((entry, 0));
+                depth += 1;
+                deepest = deepest.max(depth);
+                entered += 1;
+                if entry.role == 0x2a {
+                    assert!(fields < FIELDS);
+                    let expected = format!("field-{fields:04}");
+                    let node = walk.pending_node().ok_or("pending field missing")?;
+                    assert_eq!(node.native_id(), entry.native_id);
+                    let extent = node
+                        .text_extent(current)
+                        .map_err(|e| format!("field extent: {e:?}"))?;
+                    assert_eq!(extent as usize, expected.encode_utf16().count());
+                    let reply = node
+                        .read_utf16_range(0, extent, current)
+                        .map_err(|e| format!("field text: {e:?}"))?;
+                    assert!(reply.iter().copied().eq(expected.encode_utf16()));
+                    fields += 1;
+                }
+            }
+            FixtureIa2Record::Leave {
+                native_id,
+                occurrence,
+                depth: native_depth,
+            } => {
+                assert_eq!(native_depth, depth);
+                depth = depth.checked_sub(1).ok_or("oracle underflow")?;
+                let (entry, consumed) = oracle
+                    .get_mut(depth)
+                    .and_then(Option::take)
+                    .ok_or("oracle leave without enter")?;
+                assert_eq!(entry.native_id, native_id);
+                assert_eq!(entry.occurrence, occurrence);
+                assert_eq!(entry.child_count, consumed);
+                left += 1;
+            }
+        }
+        walk.accept(record)
+            .map_err(|e| format!("walk accept: {e:?}"))?;
+    }
+    assert_eq!(fields, FIELDS);
+    assert_eq!(entered, left);
+    assert_eq!(walk.accepted_nodes(), entered);
+    assert!(walk.declared_end());
+    assert_eq!(depth, 0);
+    assert!(oracle.iter().all(Option::is_none));
+    drop(walk);
+    assert!(storage.iter().all(Option::is_none));
+    println!("DOC-P01 IA2 structural fixture: fields={fields} nodes={entered} depth={deepest} scratch_cell_bytes={storage_bytes} elapsed_us={}", clock.elapsed().as_micros());
+
+    // An independent acquisition with insufficient scratch fails closed:
+    // the original root's children must not be silently treated as end.
+    let root = FixtureIa2Node::open_render(render, current).map_err(|e| format!("root: {e:?}"))?;
+    let mut tiny = [None];
+    let mut walk = FixtureIa2Walker::start(root, &mut tiny, &current)
+        .map_err(|e| format!("tiny walk: {e:?}"))?;
+    let first = walk
+        .prepare()
+        .map_err(|e| format!("tiny root: {e:?}"))?
+        .ok_or("tiny root missing")?;
+    walk.accept(first)
+        .map_err(|e| format!("tiny accept: {e:?}"))?;
+    assert_eq!(walk.prepare(), Err(Ia2RangeError::InvalidBudget));
+    assert!(!walk.declared_end());
+    drop(walk);
+    assert!(tiny.iter().all(Option::is_none));
+
+    // Revoke after native acquisition but before continuation commit.
+    let root = FixtureIa2Node::open_render(render, current).map_err(|e| format!("root: {e:?}"))?;
+    let mut walk = FixtureIa2Walker::start(root, &mut storage, &current)
+        .map_err(|e| format!("cancel walk: {e:?}"))?;
+    let pending = walk
+        .prepare()
+        .map_err(|e| format!("cancel prepare: {e:?}"))?
+        .ok_or("cancel pending missing")?;
+    let _ = cancel.cancel();
+    assert_eq!(walk.accept(pending), Err(Ia2RangeError::Stale));
+    assert_eq!(walk.prepare(), Err(Ia2RangeError::Stale));
+    assert_eq!(walk.accepted_nodes(), 0);
+    assert!(!walk.declared_end());
+    drop(walk);
+    assert!(storage.iter().all(Option::is_none));
+    drop(apartment);
+    browser.close()
 }
