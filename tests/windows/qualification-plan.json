@@ -1,4 +1,10 @@
 {
+  "TypedTextNative": [
+    "typed-native-ready",
+    "typed-native-select",
+    "typed-native-replace",
+    "typed-native-active"
+  ],
   "Desktop": [
     "reader-startup",
     "graceful-stop",

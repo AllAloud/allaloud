@@ -124,6 +124,7 @@ fn run_case(
     report: &mpsc::SyncSender<Result<(), String>>,
     stop: &AtomicBool,
 ) -> Result<(), String> {
+    let _apartment = okur_windows::com::Mta::enter().map_err(err)?;
     let hwnd = foreground(pid)?;
     let automation = okur_windows::uia_capture::automation().map_err(err)?;
     let element = uia_text::focused_named(&automation, FIELD)
@@ -298,6 +299,7 @@ struct Source {
     exit: ExitSender,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    drained: Arc<AtomicBool>,
 }
 
 impl EventSource for Source {
@@ -339,6 +341,7 @@ impl EventSource for Source {
             worker
                 .join()
                 .map_err(|_| RuntimeError::EventSource("native fixture owner failed".into()))?;
+            self.drained.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -367,6 +370,7 @@ pub async fn run(pid: u32, case: &str) -> Result<(), String> {
     let case = Case::parse(case)?;
     let _ = foreground(pid)?;
     let exits = Exits::new();
+    let drained = Arc::new(AtomicBool::new(false));
     let platform = Platform {
         keyboard_hook: Box::new(MockKeyboardHook::new()),
         event_source: Box::new(Source {
@@ -375,6 +379,7 @@ pub async fn run(pid: u32, case: &str) -> Result<(), String> {
             exit: exits.sender(),
             stop: Arc::new(AtomicBool::new(false)),
             worker: None,
+            drained: drained.clone(),
         }),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
@@ -398,6 +403,9 @@ pub async fn run(pid: u32, case: &str) -> Result<(), String> {
     let reason = okur_runtime::host::run(platform, config, exits)
         .await
         .map_err(err)?;
+    if !drained.load(Ordering::Acquire) {
+        return Err("native fixture worker was not joined".into());
+    }
     if reason != ExitReason::EmergencyStop {
         return Err(format!("unexpected actual host exit: {reason:?}"));
     }

@@ -26,7 +26,7 @@ function Cdp([string]$Method,[hashtable]$Parameters) {
     $bytes=[Text.Encoding]::UTF8.GetBytes($json)
     $timeout=[Threading.CancellationTokenSource]::new(5000)
     try {
-        $socket.SendAsync([ArraySegment[byte]]::new($bytes),[Net.WebSockets.WebSocketMessageType]::Text,$true,$timeout.Token).GetAwaiter().GetResult()
+        [void]$socket.SendAsync([ArraySegment[byte]]::new($bytes),[Net.WebSockets.WebSocketMessageType]::Text,$true,$timeout.Token).GetAwaiter().GetResult()
         for($i=0;$i -lt 32;$i++) {
             $stream=[IO.MemoryStream]::new()
             try {
@@ -105,7 +105,7 @@ window.resetFixture=()=>{edit.focus();edit.value="A😀B";edit.setSelectionRange
 resetFixture();
 </script>
 '@ | Set-Content -Encoding utf8 $html
-    $chrome=@((Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'),(Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Google/Chrome/Application/chrome.exe'))|Where-Object {Test-Path $_}|Select-Object -First 1
+    $chrome=@($env:ProgramFiles,[Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) | Where-Object {$_} | ForEach-Object {Join-Path $_ 'Google/Chrome/Application/chrome.exe'} | Where-Object {Test-Path $_} | Select-Object -First 1
     if(!$chrome){throw 'Native Chrome provider unavailable'}
     $uri=([uri]$html).AbsoluteUri
     $browserProcess=Start-Process $chrome -ArgumentList @('--no-first-run','--no-default-browser-check','--disable-background-networking','--force-renderer-accessibility','--enable-features=UiaProvider','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',('--user-data-dir="'+$profile+'"'),('"'+$uri+'"')) -PassThru
@@ -121,16 +121,21 @@ resetFixture();
     if($port -le 0 -or $port -gt 65535){throw 'Invalid private browser port'}
     $deadline.Restart()
     do {
-        $pages=@(Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -TimeoutSec 3|Where-Object {$_.type -eq 'page' -and $_.url -ceq $uri})
+        $targets=Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -TimeoutSec 3
+        $pages=@(foreach($target in $targets){
+            if($target.type -is [string] -and $target.type -ceq 'page' -and $target.url -is [string] -and $target.url -ceq $uri){$target}
+        })
         if($pages.Count -eq 1){break}
         if($deadline.Elapsed.TotalSeconds -ge 20){throw 'Exact private fixture target unavailable'}
         Start-Sleep -Milliseconds 100
     } while($true)
-    $endpoint=[uri]$pages[0].webSocketDebuggerUrl
+    $socketUrl=$pages[0].webSocketDebuggerUrl
+    if($socketUrl -isnot [string] -or !$socketUrl){throw 'Expected exactly one scalar fixture WebSocket URL'}
+    $endpoint=[uri]$socketUrl
     if($endpoint.Host -ne '127.0.0.1' -or $endpoint.Port -ne $port){throw 'Nonloopback private CDP endpoint refused'}
     $socket=[Net.WebSockets.ClientWebSocket]::new()
     $timeout=[Threading.CancellationTokenSource]::new(5000)
-    try {$socket.ConnectAsync($endpoint,$timeout.Token).GetAwaiter().GetResult()} finally {$timeout.Dispose()}
+    try {[void]$socket.ConnectAsync($endpoint,$timeout.Token).GetAwaiter().GetResult()} finally {$timeout.Dispose()}
     $deadline.Restart()
     do {
         try {Assert-Front;break} catch {
@@ -168,10 +173,13 @@ resetFixture();
         }
     }
 } catch {
-    Record-Case 'typed-native-setup' 'failed' $_.Exception.Message
+    Record-Case 'typed-native-ready' 'failed' $_.Exception.Message
 } finally {
     if($socket){$socket.Dispose()}
     if($browserProcess -and !$browserProcess.HasExited){Stop-Process -Id $browserProcess.Id -Force -ErrorAction SilentlyContinue}
-    $results.ToArray()|ConvertTo-Json -Depth 6|Set-Content -Encoding utf8 (Join-Path $diag 'live-results.json')
+    foreach($id in @('typed-native-ready','typed-native-select','typed-native-replace','typed-native-active')){
+        if(!@($results|Where-Object name -eq $id).Count){Record-Case $id 'not-reached' 'Prior fixture setup failed'}
+    }
+    ConvertTo-Json -InputObject $results.ToArray() -Depth 6|Set-Content -Encoding utf8 (Join-Path $diag 'live-results.json')
 }
 if(@($results|Where-Object status -eq 'failed').Count -or @($results|Where-Object status -eq 'passed').Count -ne 4){throw 'Typed native receipt qualification failed'}

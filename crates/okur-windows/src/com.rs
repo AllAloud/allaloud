@@ -13,10 +13,10 @@ pub fn init_mta() {
 /// Thread-affine COM apartment guard for newly created runtime workers.
 /// A successful CoInitializeEx (including S_FALSE) must be balanced on this
 /// same thread. RPC_E_CHANGED_MODE is a failure, not proof of an MTA.
-pub(crate) struct Mta(std::marker::PhantomData<std::rc::Rc<()>>);
+pub struct Mta(std::marker::PhantomData<std::rc::Rc<()>>);
 
 impl Mta {
-    pub(crate) fn enter() -> windows::core::Result<Self> {
+    pub fn enter() -> windows::core::Result<Self> {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
         // SAFETY: no reserved pointer, initialized and uninitialized on this thread.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;

@@ -79,7 +79,7 @@ pub fn focused_named(automation: &AutomationClient, name: &str) -> Option<Automa
         return None;
     }
     let actual = unsafe { element.CurrentName() }.ok()?;
-    (actual.to_string() == name).then_some(element)
+    (actual == name).then_some(element)
 }
 
 /// Acquire the original native text/caret pattern; no fallback from an
