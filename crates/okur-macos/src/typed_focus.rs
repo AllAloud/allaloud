@@ -138,7 +138,7 @@ impl ScalarProbe<'_> {
                                         source: self.source,
                                         provider_kind: ProviderKind::Ax,
                                         capability,
-                                        fact: Fact::Known(role),
+                                        fact: Fact::Known(okur_model::element::role(role, None)),
                                     })
                                 }),
                             Capability::Name => self
@@ -220,7 +220,10 @@ impl ScalarProbe<'_> {
                 QueryResult::Complete {
                     facts: CommandQueryFacts::Role(fact),
                     ..
-                } => capability == Capability::Role && fact.fact == Fact::Known(expected),
+                } => {
+                    capability == Capability::Role
+                        && fact.fact == Fact::Known(okur_model::element::role(expected, None))
+                }
                 QueryResult::Complete {
                     facts: CommandQueryFacts::Name(fact),
                     ..
