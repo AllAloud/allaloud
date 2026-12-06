@@ -230,3 +230,29 @@ Current VirtualCursor owns its buffer; D0/W3 must reconcile zero-copy
 pinned cursor ownership with the existing reducer before enabling
 live W3 progression. No invented cursor, clone or output permission.
 No active interception or production activation.
+
+## Follow-up: retained native progress and optional owner drain
+
+744314c5: after actual invoked handle identity and native observation,
+use NativeDispatch::retain_progress. Keep the exact receipt on Busy.
+For bound reading mark, acknowledge_page performs the actual final
+cursor commitment; do not call raw callback(Mark) first. Terminal
+acknowledge cannot overtake retained progress. Preserve subsequent
+actual events in the existing bounded native owner; no unbounded
+queue or overwrite. An unconsumed dropped receipt fails closed.
+Pause/resume_fenced_speech target exact original invoked manager/route
+and hold one pending request until actual Paused/Resumed observation.
+No inference from native method return, no retry on uncertain effect.
+The platform owner independently qualifies actual callback source,
+handle, ordering and control capability. Legacy fixture APIs are not
+native authorization. Exact stop and terminal release remain separate.
+
+AuxiliaryOwner is a lifecycle-only token for selected Cue/Tactile.
+Owner registration requires actual existing supervisor and scoped
+provider ownership; never infer permission, delivery or readiness
+from discovery or a token. Selection replacement/disable requests
+old owner cancellation, waits actual drain; release is explicit and
+independent of the speech ledger. Lost token blocks replacement.
+No new transport, driver, payload budget, global audio stop or C6
+delivery. Native scope/device qualification and session shutdown
+supervision still required. No production interception activation.

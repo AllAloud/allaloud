@@ -1393,3 +1393,71 @@ ready feedback and cancellation with original reserves. Actual
 platform owner contention/acoustic and long logical units remain
 unqualified. No activation, main merge, new native owner or
 C6 tactile claim.
+
+## Native progress retention, playback control and auxiliary lifetime
+
+Exact code 744314c5fda98d9fbefd9611dd05651c92277afd. Prior W2
+b874ffe3 CI 47606690393 all eight enabled jobs PASS; controlled
+ingress soak skipped. No D0 common merge.
+
+The existing native-ready operation now retains at most one nonterminal
+NativeProgressReceipt at a time (fixed content-free control metadata,
+no extra payload allowance or callback queue). It must come from an
+actually invoked NativeDispatch, exact registered mark/owner, not
+method return. Busy retains the original event; raw duplicate delivery
+and terminal overtaking are blocked while the receipt is held.
+Wrong port/consumed receipt cannot release or advance the current
+operation. Bound marks use acknowledge_page at the existing final
+cursor fence. Terminal can be received and Rust payload released
+while a progress receipt is outstanding, but exact ledger terminal
+acknowledgement waits for reduction or abandonment. Dropping an
+unconsumed receipt fails closed using the existing exact native
+operation failure claim, unless the operation is already revoked;
+it does not acknowledge release or retry speech. Native owner must
+retain any subsequent actual events within its existing bounded
+resource contract, not coalesce or fabricate order. Generic fixture
+callbacks remain compatible; native-ready nonterminal callbacks
+before the actual invocation are rejected.
+
+Pause/resume use the original invoked TTS manager and tag, actual
+route and current origin. One pending request stored in the existing
+charged Entry, no stage change from method return. Only corresponding
+actual native Paused/Resumed observation confirms the state. Busy
+before invocation performs no effect; unknown native effect revokes
+the exact operation without retry. Independent scoped cancellation
+and actual terminal remain necessary. No new user command route,
+no backend rewrite. Provider-specific evidence of control order
+and actual pause/resume capability is still mandatory; the adapter
+cannot infer it from untagged is_speaking/reached or method success.
+
+Optional cue/tactile owner lifecycle: two fixed independent control
+records (selection revision, exact claimed owner, waker), one
+noncloneable token each. This is not an extra scheduler, native
+allocation budget, or usable alternative modality. Selecting a
+different route/disable wakes and invalidates only the previous
+owner; replacement remains Busy until the original actual owner
+explicitly acknowledges resource drain. Release requires no ledger
+lock. Dropping an owner without release deliberately leaves the
+claim blocked for the session: no fake drain, no automatic
+replacement. Emergency stop wakes both, and their own checks
+also reject dead sessions. Speech mute/route changes are separate;
+discovery remains PresentUnqualified at most, and no W1 eligibility
+or speech authority changes. Real owner registration with the
+existing lifecycle supervisor and native memory/handle accounting
+remain necessary; no Windows PlaySoundW global stop or tactile
+delivery is supplied.
+
+Runtime library 236 passed, 0 failures, 3 optional ignored (2.17s).
+New tests retained_native_progress_prevents_terminal_overtaking_and_rejects_loss,
+playback_control_waits_for_exact_native_observation_and_never_retries_unknown,
+auxiliary_owner_retirement_requires_actual_drain_without_arming_output;
+actual_tts_owner_fixture_uses_bounded_renderer_exact_call_and_cursor_fence
+extended to retain original mark through C1 Busy and terminal arrival.
+Strict runtime all-target/all-feature Clippy passed; format, source
+reliability, OpenSpec and reference separation checked at handoff.
+These are controlled portable owner observations, not native provider
+or acoustic evidence. D0 common integration of W3 94a31455 and
+w3-reading-binding-common.patch still pending; no independent merge.
+Native owners must qualify exact callback handle, control order,
+bounded event retention and actual scoped device stop/release.
+LAB-P02 and C6 delivery remain open. No activation or budget increase.
