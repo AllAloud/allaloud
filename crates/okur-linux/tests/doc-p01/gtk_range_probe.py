@@ -15,6 +15,13 @@ TEXT="org.a11y.atspi.Text"
 REG="org.a11y.atspi.Registry"
 ROOT="/org/a11y/atspi/accessible/root"
 times=[]
+extent=int(os.environ.get("ALLALOUD_FIXTURE_SCALARS","600000"))
+assert 4096<=extent<=600000 and extent%4==0
+def cpu_ticks(pid):
+    # Only our own disposable application, no user-process inspection.
+    fields=Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()
+    return int(fields[11])+int(fields[12])
+
 def call(dest,path,method,*args):
     start=time.monotonic()
     result=subprocess.run(["gdbus","call","--session","--timeout","2","--dest",dest,
@@ -57,7 +64,7 @@ while stack:
         continue
     if role=="text":
         length=count(dest,path,TEXT,"CharacterCount")
-        if length==600000:
+        if length==extent:
             ordinary=(dest,path)
         elif length==4:
             short=(dest,path)
@@ -67,7 +74,7 @@ while stack:
     stack.extend(children(dest,path))
 assert ordinary and short and protected, (bool(ordinary),bool(short),bool(protected))
 dest,path=ordinary
-assert count(dest,path,TEXT,"CharacterCount")==600000
+assert count(dest,path,TEXT,"CharacterCount")==extent
 pattern="\u05d0\U0001f642a\u0301"
 paragraphs=bool(os.environ.get("ALLALOUD_FIXTURE_PARAGRAPHS"))
 def expected_scalar(index):
@@ -75,32 +82,43 @@ def expected_scalar(index):
         return "\n"
     return pattern[index % 4]
 range_times=[]
-for begin,end in ((0,1024),(299999,301023),(599000,600000),(600000,600000)):
+extent=int(os.environ.get("ALLALOUD_FIXTURE_SCALARS","600000"))
+assert 4096<=extent<=600000 and extent%4==0
+def cpu_ticks(pid):
+    # Only our own disposable application, no user-process inspection.
+    fields=Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()
+    return int(fields[11])+int(fields[12])
+
+for begin,end in ((0,1024),(extent//2-1,extent//2+1023),(extent-1000,extent),(extent,extent)):
     text,=ast.literal_eval(call(dest,path,TEXT+".GetText",begin,end))
     range_times.append(times[-1])
     assert text=="".join(expected_scalar(i) for i in range(begin,end))
     assert len(text.encode("utf-8"))<=4096
-print(f"PASS: actual GTK3 provider indexed navigation ({len(seen)} fixture objects), protected role recognized before text, 600000 scalars; four sampled ranges, median {statistics.median(range_times):.1f} ms, max {max(range_times):.1f} ms including gdbus subprocess")
+print(f"PASS: actual GTK3 provider indexed navigation ({len(seen)} fixture objects), protected role recognized before text, {extent} scalars; four sampled ranges, median {statistics.median(range_times):.1f} ms, max {max(range_times):.1f} ms including gdbus subprocess")
 
 
 # Independent application mutation: the test controls only its own child PID.
 # A same-length replacement keeps the original object and native counts.
 large_mutation=bool(os.environ.get("ALLALOUD_FIXTURE_MUTATE_LARGE"))
 dest,path=ordinary if large_mutation else short
-expected_count=600000 if large_mutation else 4
+expected_count=extent if large_mutation else 4
 before,=ast.literal_eval(call(dest,path,TEXT+".GetText",0,4))
 assert before==pattern
-os.kill(int(sys.argv[1]),signal.SIGUSR1)
+pid=int(sys.argv[1])
+os.kill(pid,signal.SIGUSR1)
 journal=Path(os.environ["ALLALOUD_FIXTURE_JOURNAL"])
 deadline=time.monotonic()+3
 while not journal.exists() and time.monotonic()<deadline:
     time.sleep(.02)
 assert journal.read_text().strip()=="2"
+start=time.monotonic()
+ticks=cpu_ticks(pid)
 try:
     assert count(dest,path,TEXT,"CharacterCount")==expected_count
 except subprocess.CalledProcessError as exc:
     idle=Path(os.environ["ALLALOUD_FIXTURE_IDLE_JOURNAL"]).exists()
     print("FAIL: fixture mutation committed, subsequent provider count query failed:", exc.stderr.strip(), "post-mutation main-loop idle observed:", idle, file=sys.stderr)
+    print(f"DIAGNOSTIC: extent={expected_count}; wall={time.monotonic()-start:.3f}s; provider CPU={(cpu_ticks(pid)-ticks)/os.sysconf('SC_CLK_TCK'):.3f}s",file=sys.stderr)
     raise
 after,=ast.literal_eval(call(dest,path,TEXT+".GetText",0,4))
 assert after=="\u05d0\U0001f642b\u0301" and after!=before

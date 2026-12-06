@@ -478,3 +478,45 @@ and prior aggregate dependency regression pass on aiserver. New combined
 Rust fixture requires hosted compilation/execution; no pass claimed yet.
 Earlier typed C1 action candidate retains its own exact CI evidence.
 GTK long-line mutation, inotify and full production authority remain open.
+
+## GTK long-line size sweep and foreground lifetime seam
+
+The default 600000-scalar fixture and native call setting are unchanged.
+`ALLALOUD_FIXTURE_SCALARS=25000|100000|600000` with the existing
+`gtk-large-mutation` mode permits a diagnostic extent sweep (multiples
+of four, 4096..600000). Samples use the same scalar sequence and bounded
+ranges at start/middle/end. On aiserver, 25000 and 100000 single-line
+mutations passed; the 600000 single-line mutation again committed its
+application journal but failed the next CharacterCount request, with
+no post-mutation idle callback. From the fixture-owned process stat,
+CPU time advanced 3.660 s over 3.664 s of observed failed-call wall
+time. The gdbus requested timeout remains 2 s, but observed wall time
+was longer; it is NOT a measured two-second end-to-end guarantee.
+The paragraph-delimited 600000-scalar case and ordinary GTK check
+passed again. This supports a CPU-intensive provider-side main-loop
+stall, not a precise GTK/Pango internal diagnosis. No fix to third-party
+GTK code is claimed. Do not increase timeout, truncate, silently retry
+or restamp the returned result. Production recovery must revoke original
+provider work, remain responsive and account for true ownership drain.
+
+The current xa11y Linux event mapping drops raw StateChanged(defunct)
+and PropertyChange(accessible-role/accessible-parent) before the public
+KindFilter sees them; it does not subscribe to daemon NameOwnerChanged.
+Its existing event subscription also uses distinct connections and the
+launcher falls back to an unbounded session connection after builder
+failure. A normalized-kind-only authority grant cannot establish
+provider/object lifetime or privacy. Request D0 approval for a narrow
+additive seam in the existing xa11y provider layer (no second transport):
+content-free raw boundary notification before payload decode, verified
+daemon-origin owner loss for the exact registered bus ID/unique sender,
+raw role/parent/defunct/unknown state invalidation, explicit loss/error
+retirement independent of blocked callback, and bounded identity/state/
+role acquisition on the same verified provider connection. Do not expose
+unbounded native strings or silently infer roles from snapshots. The
+approved bounded receive dependency and aggregate metadata accounting
+remain prerequisites. Bind native X11 focus and independently established
+process/window incarnation off the input callback, treat application-set
+window PID properties as hints rather than authority, retain unknown
+composition/secure state as unsupported. Only original registered scope
+and current revision may enter C1. Existing passive normalized revocation
+remains fail-closed; no vendor/shared code modification in this checkpoint.

@@ -44,7 +44,11 @@ int main(int argc, char **argv) {
     /* Generate content only inside the independent application provider. */
     GString *contents = g_string_sized_new(1350000);
     gboolean paragraphs = g_getenv("ALLALOUD_FIXTURE_PARAGRAPHS") != NULL;
-    for (int i = 0; i < 150000; ++i) {
+    const gchar *extent = g_getenv("ALLALOUD_FIXTURE_SCALARS");
+    guint64 scalars = extent ? g_ascii_strtoull(extent, NULL, 10) : 600000;
+    if (scalars < 4096 || scalars > 600000 || scalars % 4 != 0)
+        g_error("unsupported fixture extent");
+    for (guint64 i = 0; i < scalars / 4; ++i) {
         if (paragraphs && i % 64 == 63)
             g_string_append(contents, "\327\220\360\237\231\202a\n");
         else

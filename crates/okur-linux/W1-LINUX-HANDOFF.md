@@ -386,3 +386,13 @@ eight applicable jobs pass; actual native log 145913685673 verifies five
 native document, typed focus and both activation tests, including the
 independent one-call/effect supervisor assertions. 62065fc8 pool review
 75666f82 still separate; no new pool qualification inferred.
+
+GTK diagnostic extent sweep: 25000/100000 single-line mutations pass,
+600000 fails with no post-mutation idle; failed-call CPU 3.660s over
+3.664s wall, despite requested 2s gdbus timeout. This is evidence of
+provider-side computation, not exact internal root cause or a fix.
+Paragraph and ordinary cases rerun. Raw defunct/role/parent and individual
+provider bus-owner loss are missing from inherited normalized filter;
+D0 narrow additive existing-provider seam requested, with original
+native identity, content-free boundaries, bounded scalar acquisition,
+independent retirement and no positive C1 until independently resolved.
