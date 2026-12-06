@@ -293,3 +293,23 @@ scope: raw notification text through existing pronunciation, not
 complete production notification rules, state-only region effects,
 or history. D0 review and actual W1 native qualification required.
 No global dedup removal, main merge or interception activation.
+
+## Native-ready notification history and exact routing
+
+357069ca: isolated NotificationPresentation::prepare_history_eligible
+requires explicit ordinary presentation eligibility plus port user
+opt-in; normal prepare excludes history. Generation sampled before
+render; clear/disable/enable cannot renew. History records only at
+final native-ready invocation, then genuine tagged observations
+update the exact entry; no history from cancelled-before-invocation.
+Windows LAB-P02 controlled C1/TtsManager regression verifies three
+distinct completed history entries for two independent identical
+reports and one attested pair. Native owner still needs actual
+registration/callback/acoustic evidence and D0-approved pin.
+
+06dd110d: acknowledge_window_line rejects misrouted foreign reader,
+session, transfer, cursor and wrong pending tag without consuming the
+valid original mark. Actual original retirement still consumes stale
+progress; Busy retains receipt. Do not use a routing error as terminal
+evidence or mutate another cursor. Existing W3 same-transfer structural
+identity exposed only crate-privately. No activation.

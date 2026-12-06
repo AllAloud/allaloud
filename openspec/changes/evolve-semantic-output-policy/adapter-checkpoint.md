@@ -1544,3 +1544,42 @@ existing cached tests only; no heavy full workspace build, no new
 worktree, target ~888 MiB. D0 common reconciliation, actual platform
 native callbacks, full reducer adoption, arbitrary/long units and C6
 delivery remain acceptance gates. No main merge or activation.
+
+## Native-ready history and misrouted reading callback correction
+
+Exact 84f38197 hosted 47615914907 all eight enabled jobs PASS,
+OpenSpec 47615917552 PASS, optional ingress soak skipped. D0
+approved common f31285d8 unchanged. No independent repin.
+
+357069ca78f46629435be900216fa8852a7d8f70 extends the existing bounded
+detached preparation with explicit history eligibility; ordinary
+preparation still excludes history. The original user opt-in and
+history generation are captured at reservation, not refreshed after
+pronunciation. A clear/disable/enable racing any detached worker
+cannot recreate old history. Existing native-ready entry is recorded
+only at final original invocation commitment, not dispatch payload
+handover; native rejection before invocation never creates history.
+Existing legacy fixture history-at-attempt path unchanged. Actual
+native failure/terminal metadata retains its existing meaning.
+NotificationPresentation::prepare_history_eligible is explicit
+trusted ordinary presentation-owner opt-in, not automatic user consent.
+Default history off, same item/byte limits, no logging/persistence,
+no replay/typing/private-text eligibility. LAB-P02 isolated real C1
+receiver/TtsManager test now additionally checks three independent
+history identities, exact rendered text and actual controlled start
+and terminal status. No acoustic or production history claim.
+
+06dd110d9cb527fe98764bd290c0fbd3cc819f9c separates original transfer
+identity from original retirement for retained window callbacks.
+W3 binding's crate-private same_transfer is structural Arc identity
+only, no authority. Reject wrong session, port, transfer, cursor or
+pending tag before consuming a mark. A wrong runtime with identical
+public transfer key is tested during actual combined reading; receipt
+survives, original session remains current, later correct progress
+still passes. Exact original terminal/Busy/final mutation behavior
+unchanged. Runtime 277 PASS / 0 failed / 3 optional ignored at both
+checkpoints, strict runtime Clippy and fmt/diff PASS. Source
+qualification remains controlled portable, no new native backend,
+host live integration, arbitrary/oversized unit support, main merge
+or activation. D0/W1/W3 acceptance and actual device evidence remain
+required.
