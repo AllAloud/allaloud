@@ -513,6 +513,25 @@ impl TtsManager {
         )
     }
 
+    /// Reserve the selected native owner's additional operation
+    /// backing before constructing it. The caller supplies measured
+    /// supported capacities, not an opaque OS-allocation estimate.
+    /// No extra queue or budget; Busy means allocate nothing and keep
+    /// the original dispatch. Keep the token until actual drain.
+    pub fn reserve_fenced_native_backing(
+        &self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        dispatch: &output_port::NativeDispatch,
+        bytes: usize,
+    ) -> Result<output_port::NativeBackingReservation, okur_core::semantic_contract::ErrorCode>
+    {
+        let revision = self
+            .manager_revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        dispatch.reserve_backing(port, route, revision, bytes)
+    }
+
     /// Execute exactly one existing native TTS method for the original
     /// prepared payload. No second pronunciation, automatic fallback,
     /// retry, implicit interrupt or fabricated playback acknowledgement.

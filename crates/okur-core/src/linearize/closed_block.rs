@@ -87,6 +87,7 @@ fn allowed_child(parent: &Role, child: &Role) -> bool {
         Role::Paragraph | Role::Text | Role::Generic => {
             matches!(child, Role::Text | Role::Generic | Role::Link { .. })
         }
+        Role::BlockQuote | Role::Landmark { .. } if *child == Role::Table => true,
         Role::ListItem | Role::TableCell | Role::BlockQuote | Role::Landmark { .. } => matches!(
             child,
             Role::Paragraph

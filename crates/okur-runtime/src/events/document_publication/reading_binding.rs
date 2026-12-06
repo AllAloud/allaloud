@@ -144,4 +144,55 @@ impl DocumentReadingBinding {
         self.validate(admission)?;
         Ok(result)
     }
+    /// W2 whole-unit input binding; does not grant speech authority.
+    pub fn open_plain_unit(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        builder: &DocumentPlainFieldBuilder,
+        unit: PlainLogicalUnit,
+    ) -> Result<PlainUnitOpen, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = builder.open_logical_unit(transaction, unit)?;
+        self.validate(admission)?;
+        Ok(result)
+    }
+
+    pub fn plain_input<'a>(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        builder: &DocumentPlainFieldBuilder,
+        reader: &'a mut PlainUnitReader,
+    ) -> Result<PlainUnitInput<'a>, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = reader.input(transaction, builder)?;
+        self.validate(admission)?;
+        Ok(result)
+    }
+    /// W2 grammar preflight to render transition on the exact original
+    /// reader. Busy does not advance or reset it.
+    pub fn rewind_plain_unit(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        reader: &mut PlainUnitReader,
+    ) -> Result<(), Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        reader.rewind_after_preflight(transaction)
+    }
+
+    /// Input consumption is not native speech progress. W2 must commit
+    /// actual output separately under its original session authority.
+    pub fn consume_plain_input(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        reader: &mut PlainUnitReader,
+        start: u64,
+        end: u64,
+    ) -> Result<(), Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        reader.consume(transaction, start, end)
+    }
 }

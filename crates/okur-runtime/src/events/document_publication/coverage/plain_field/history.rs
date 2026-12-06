@@ -2,6 +2,8 @@
 //! transport, independent budget or action authority. Recovery uses a fresh
 //! original-revision numeric field query, never the consumed page token.
 use super::*;
+mod logical_unit;
+pub use logical_unit::*;
 use okur_core::semantic_contract::{DocumentTextFragment, FragmentCoordinate, ScopeState};
 use sha2::{Digest, Sha256};
 
@@ -181,6 +183,7 @@ impl PlainRefetchRequest {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlainRefetchObservation {
     pub source: SourceRef,
     pub before: ScopeState,
@@ -196,7 +199,10 @@ pub struct PlainRefetchCredit {
     request: PlainRefetchRequest,
     checkpoint: PieceCheckpoint,
     digest: [u8; 32],
+    rendered: Option<Arc<PublishedPlainPiece>>,
     acquired: Option<AcquiredDocumentBytes>,
+    observation: Option<PlainRefetchObservation>,
+    reply_started: bool,
     initialized: bool,
     _metadata: CacheLease,
 }
@@ -380,7 +386,10 @@ impl DocumentPlainFieldBuilder {
             request,
             checkpoint,
             digest,
+            rendered: None,
             acquired: Some(acquired),
+            observation: None,
+            reply_started: false,
             initialized: false,
             _metadata: metadata,
         })
@@ -438,68 +447,110 @@ impl PlainRefetchCredit {
         self.request
     }
     pub fn native_destination(&mut self) -> Result<(&DocumentCredit, &mut [u8]), Rejection> {
-        self.initialized = false;
+        // Once the owner reports the reply length, even an early Busy
+        // must not turn the same acquisition into another native query.
+        if self.reply_started {
+            return Err(Rejection::Stale);
+        }
         self.acquired
             .as_mut()
             .ok_or(Rejection::Stale)?
             .native_destination()
     }
-    /// Mark the independently returned initialized UTF-8 length. A
-    /// shortened reply cannot be treated as the original fragment.
-    pub fn set_reply_len(&mut self, initialized: usize) -> Result<(), Rejection> {
-        self.initialized = false;
-        if initialized != self.request.fragment.utf8_bytes {
-            self.acquired = None;
-            return Err(Rejection::Stale);
-        }
-        self.acquired
-            .as_mut()
-            .ok_or(Rejection::Stale)?
-            .set_reply_len(initialized)?;
-        self.initialized = true;
-        Ok(())
+
+    fn discard(&mut self) {
+        self.rendered = None;
+        self.acquired = None;
     }
 
-    /// Independent owner supplies original numeric extent and authority
-    /// before/after fresh query. Same-length changed bytes fail digest.
-    /// On Busy the acquired input remains owned for retry.
-    pub fn finish(
-        &mut self,
-        observation: &PlainRefetchObservation,
-    ) -> Result<PendingPlainRefetch, Rejection> {
-        let result = self.finish_inner(observation);
-        if !matches!(result, Err(Rejection::WouldBlock)) {
-            // A non-retryable mismatch cannot be rewritten into success.
-            // The caller must explicitly abandon the original demand.
-            self.acquired = None;
+    /// Mark the independently returned initialized UTF-8 length. Busy
+    /// permits retrying only this length acknowledgement, not writing
+    /// another reply into the original acquired destination.
+    pub fn set_reply_len(&mut self, initialized: usize) -> Result<(), Rejection> {
+        if self.initialized {
+            return Err(Rejection::Stale);
+        }
+        self.reply_started = true;
+        if initialized != self.request.fragment.utf8_bytes {
+            self.discard();
+            return Err(Rejection::Stale);
+        }
+        let result = self
+            .acquired
+            .as_mut()
+            .ok_or(Rejection::Stale)?
+            .set_reply_len(initialized);
+        match result {
+            Ok(()) => {
+                self.initialized = true;
+                Ok(())
+            }
+            Err(Rejection::WouldBlock) => Err(Rejection::WouldBlock),
+            Err(reason) => {
+                self.discard();
+                Err(reason)
+            }
+        }
+    }
+
+    /// Retain the original raw reply or prepared immutable piece on Busy.
+    /// The owner must still independently monitor and retire native
+    /// revision/permission authority, not refresh the observation here.
+    pub fn prepare(&mut self, observation: &PlainRefetchObservation) -> Result<(), Rejection> {
+        let result = self.prepare_inner(observation);
+        if matches!(result,Err(reason) if reason!=Rejection::WouldBlock) {
+            self.discard();
         }
         result
     }
 
-    fn finish_inner(
-        &self,
+    pub fn finish(
+        &mut self,
         observation: &PlainRefetchObservation,
     ) -> Result<PendingPlainRefetch, Rejection> {
+        let result = (|| {
+            self.prepare_inner(observation)?;
+            self.acquired.as_ref().ok_or(Rejection::Stale)?.validate()?;
+            let piece = self.rendered.take().ok_or(Rejection::Stale)?;
+            Ok(PendingPlainRefetch {
+                request: self.request,
+                piece,
+            })
+        })();
+        if !matches!(result, Err(Rejection::WouldBlock)) {
+            self.discard();
+        }
+        result
+    }
+
+    fn prepare_inner(&mut self, observation: &PlainRefetchObservation) -> Result<(), Rejection> {
         let acquired = self.acquired.as_ref().ok_or(Rejection::Stale)?;
         if !self.initialized {
             return Err(Rejection::InvalidChunk);
-        }
-        acquired.validate()?;
-        if observation.source != self.request.key.source
-            || observation.extent != self.request.fragment
-        {
-            return Err(Rejection::Stale);
         }
         if observation.permission != Permission::Granted
             || observation.sensitivity != Sensitivity::Ordinary
         {
             return Err(Rejection::Protected);
         }
+        if self.observation.is_some_and(|known| known != *observation) {
+            return Err(Rejection::Stale);
+        }
+        if observation.source != self.request.key.source
+            || observation.extent != self.request.fragment
+        {
+            return Err(Rejection::Stale);
+        }
         for resolved in [&observation.before, &observation.after] {
             self.request
                 .key
                 .validate(resolved, observation.sensitivity)
                 .map_err(|_| Rejection::Stale)?;
+        }
+        self.observation = Some(*observation);
+        acquired.validate()?;
+        if self.rendered.is_some() {
+            return Ok(());
         }
         let raw = acquired.text()?;
         if raw.len() != self.request.fragment.utf8_bytes
@@ -583,10 +634,7 @@ impl PlainRefetchCredit {
             digest,
             _lease: lease,
         });
-        acquired.validate()?;
-        Ok(PendingPlainRefetch {
-            request: self.request,
-            piece,
-        })
+        self.rendered = Some(piece);
+        Ok(())
     }
 }

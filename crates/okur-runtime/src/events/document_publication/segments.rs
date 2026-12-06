@@ -221,6 +221,8 @@ impl DocumentBuildCredit {
                 table_closed: None,
                 region_request: None,
                 region_closed: None,
+                region_path_request: None,
+                region_path_closed: None,
                 table_row: row,
                 _lease: lease,
             }),
@@ -245,9 +247,22 @@ pub struct PublishedDocumentSegment {
     table_closed: Option<okur_core::linearize::ClosedTableExtent>,
     region_request: Option<okur_core::linearize::RegionWindowRequest>,
     region_closed: Option<okur_core::linearize::ClosedRegionExtent>,
+    region_path_request: Option<okur_core::linearize::RegionPathRequest>,
+    region_path_closed: Option<
+        [Option<okur_core::linearize::ClosedRegionExtent>; okur_core::linearize::REGION_PATH_MAX],
+    >,
     table_row: Option<PublishedTableRow>,
     _lease: CacheLease,
 }
+/// Absolute ordered span projection of a streamed region window. Borrow
+/// the existing role; never duplicate a large role string or semantic tree.
+pub struct GlobalRegionSpan<'a> {
+    pub node_id: usize,
+    pub role: &'a okur_core::Role,
+    pub start: u64,
+    pub end: u64,
+}
+
 impl PublishedDocumentSegment {
     pub fn range(&self) -> DocumentSegmentRange {
         self.range
@@ -292,6 +307,76 @@ impl PublishedDocumentSegment {
     }
     pub fn table_row(&self) -> Option<&PublishedTableRow> {
         self.table_row.as_ref()
+    }
+    /// Visit the original span order, inserting each actual enclosing
+    /// closure immediately after its closing-line span, even when several
+    /// ancestors close in one window. The local VirtualBuffer intentionally
+    /// does not pretend a span beginning in an older window is local.
+    pub fn visit_region_window_spans(
+        &self,
+        mut emit: impl FnMut(GlobalRegionSpan<'_>),
+    ) -> Result<(), Rejection> {
+        if self.region_request.is_none() && self.region_path_request.is_none() {
+            return Err(Rejection::Unsupported);
+        }
+        let base = self.closed_position.ok_or(Rejection::InvalidChunk)?.utf8;
+        let mut extents = [None; okur_core::linearize::REGION_PATH_MAX];
+        if let Some(path) = self.region_path_closed {
+            extents = path;
+        } else {
+            *extents.first_mut().ok_or(Rejection::InvalidChunk)? = self.region_closed;
+        }
+        // Validate all closing spans before invoking the caller. Fixed-size
+        // metadata; no allocation and no partial callback on invalid proof.
+        for closed in extents.iter().flatten() {
+            let matches = self
+                .buffer
+                .spans
+                .iter()
+                .filter(|span| {
+                    span.node_id == closed.region_id
+                        && base.checked_add(span.start_offset as u64) == Some(closed.end_line)
+                        && base.checked_add(span.end_offset as u64) == Some(closed.end)
+                })
+                .count();
+            if matches != 1 || closed.start > closed.end_line {
+                return Err(Rejection::InvalidChunk);
+            }
+        }
+        for span in &self.buffer.spans {
+            let start = base
+                .checked_add(span.start_offset as u64)
+                .ok_or(Rejection::InvalidChunk)?;
+            let end = base
+                .checked_add(span.end_offset as u64)
+                .ok_or(Rejection::InvalidChunk)?;
+            emit(GlobalRegionSpan {
+                node_id: span.node_id,
+                role: &span.role,
+                start,
+                end,
+            });
+            for closed in extents.iter().flatten().filter(|closed| {
+                closed.region_id == span.node_id && closed.end_line == start && closed.end == end
+            }) {
+                emit(GlobalRegionSpan {
+                    node_id: span.node_id,
+                    role: &span.role,
+                    start: closed.start,
+                    end: closed.end,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// All actual nested region closures, outer-to-inner slots.
+    pub fn closed_region_path(
+        &self,
+    ) -> Option<
+        &[Option<okur_core::linearize::ClosedRegionExtent>; okur_core::linearize::REGION_PATH_MAX],
+    > {
+        self.region_path_closed.as_ref()
     }
     pub fn closed_region(&self) -> Option<okur_core::linearize::ClosedRegionExtent> {
         self.region_closed

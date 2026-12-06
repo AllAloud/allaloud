@@ -2,6 +2,7 @@
 //! This attaches the actual original transfer binding, not a replacement
 //! document model. The existing host/reducer owns the semantic cursor.
 use super::*;
+mod plain_reading;
 use crate::events::document_publication::{
     ClosedEndReceipt, ClosedLineLookup, ClosedRefetchRequest, ClosedWindowDescriptor,
     DocumentDirectory, DocumentReadingBinding, DocumentReadingOrigin, DocumentTransaction,
@@ -11,6 +12,7 @@ use crate::speech::TtsManager;
 use okur_core::semantic_contract::{DocumentAdmissionError as Rejection, DocumentTerminal};
 use okur_core::settings::SayAllUnit;
 use okur_core::{VirtualBuffer, VirtualCursor};
+pub use plain_reading::{BoundPlainUnitReading, PlainReadingOpen, PlainReadingStep};
 use std::borrow::Borrow;
 
 fn rejection(error: Rejection) -> ErrorCode {
@@ -48,6 +50,7 @@ pub struct BoundDocumentReading {
     next_mark: u64,
     expected_cursor: Option<CursorBefore>,
     has_progress: bool,
+    plain_selected: bool,
     whole: Option<WholeUnitProgress>,
     pending: Option<PendingLine>,
 }
@@ -98,6 +101,7 @@ impl OutputPort {
             next_mark: 1,
             expected_cursor: None,
             has_progress: false,
+            plain_selected: false,
             whole: None,
             pending: None,
         })
@@ -253,6 +257,7 @@ struct PendingLine {
     progressed: bool,
     fragment: Option<UnitFragment>,
     next_line: u64,
+    next_sentence: usize,
     completed: bool,
 }
 
@@ -285,29 +290,39 @@ impl FencedWindowPreparation<'_> {
             id: self.target.mark,
             byte_offset: 0,
         }];
-        let tag = if let Some(fragment) = self.fragment {
-            let (mut binding, _, source) =
-                page_reading_piece(self.segment.buffer(), self.reader.unit, self.target.index)?;
-            binding.mark = self.target.mark;
-            if binding != self.target || source.len() != fragment.source_len {
+        let piece = whole_window_piece(
+            self.segment.buffer(),
+            self.reader.unit,
+            self.target.index,
+            self.target.sentence.unwrap_or(0),
+            self.target.mark,
+        )?;
+        if piece.binding != self.target {
+            return Err(ErrorCode::Stale);
+        }
+        let mut fragment = self.fragment;
+        let tag = if let Some(fragment) = fragment.as_mut() {
+            if piece.bytes != fragment.source_len {
                 return Err(ErrorCode::Stale);
             }
-            let text = source
-                .get(fragment.start..fragment.end)
-                .ok_or(ErrorCode::InvalidBoundary)?;
-            self.render
-                .run(&self.session.origin, Priority::Reading, &[text], &marks)?
-        } else {
-            let piece = window_piece(
-                self.segment.buffer(),
-                self.reader.unit,
-                self.target.index,
-                self.target.sentence.unwrap_or(0),
-                self.target.mark,
+            let (tag, selected) = self.render.run_with_fragment(
+                &self.session.origin,
+                Priority::Reading,
+                &piece.chunks,
+                &marks,
+                Some(FragmentRender {
+                    plan: fragment.plan,
+                    parts: piece.chunks,
+                    from: fragment.from,
+                    preflight_all: self.reader.whole.is_none(),
+                }),
             )?;
-            if piece.binding != self.target {
-                return Err(ErrorCode::Stale);
-            }
+            let selected = selected.ok_or(ErrorCode::Fault)?;
+            fragment.start = selected.start;
+            fragment.end = selected.end;
+            fragment.next = selected.next;
+            tag
+        } else {
             self.render.run(
                 &self.session.origin,
                 Priority::Reading,
@@ -315,7 +330,7 @@ impl FencedWindowPreparation<'_> {
                 &marks,
             )?
         };
-        if let Some(fragment) = self.fragment {
+        if let Some(fragment) = fragment {
             if self.reader.whole.is_none() {
                 self.reader.whole = Some(WholeUnitProgress {
                     segment: self.segment.clone(),
@@ -339,8 +354,9 @@ impl FencedWindowPreparation<'_> {
             segment: self.segment,
             before: self.before,
             progressed: false,
-            fragment: self.fragment,
+            fragment,
             next_line: self.next,
+            next_sentence: self.next_sentence,
             completed: false,
         });
         Ok(tag)
@@ -361,6 +377,31 @@ fn window_piece(
     piece.binding.mark = mark;
     piece.next_mark = mark.checked_add(1).ok_or(ErrorCode::Fault)?;
     Ok(piece)
+}
+
+// The same existing unit selector is used for both ordinary and
+// continued resident units. Borrow all three sentence slices without
+// flattening the whole sentence. No artificial boundary between them.
+fn whole_window_piece(
+    buffer: &VirtualBuffer,
+    unit: SayAllUnit,
+    line: usize,
+    sentence: usize,
+    mark: u64,
+) -> Result<ReadingPiece<'_>, ErrorCode> {
+    if unit == SayAllUnit::Sentence {
+        return window_piece(buffer, unit, line, sentence, mark);
+    }
+    let (mut binding, next_line, source) = page_reading_piece(buffer, unit, line)?;
+    binding.mark = mark;
+    Ok(ReadingPiece {
+        binding,
+        chunks: [source, "", ""],
+        next_line,
+        next_sentence: 0,
+        next_mark: mark.checked_add(1).ok_or(ErrorCode::Fault)?,
+        bytes: source.len(),
+    })
 }
 
 impl Drop for BoundDocumentReading {
@@ -454,7 +495,7 @@ impl BoundDocumentReading {
         unit: SayAllUnit,
         global_utf8: Option<u64>,
     ) -> Result<DocumentWindowCursor, ErrorCode> {
-        if self.next_line.is_some() {
+        if self.plain_selected || self.next_line.is_some() {
             return Err(ErrorCode::Busy);
         }
         let ClosedLineLookup::Resident {
@@ -584,76 +625,47 @@ impl BoundDocumentReading {
         };
         let preparation = manager.fenced_preparation(route, true, stage_limit)?;
         let mut fragment = None;
-        // A resident line or paragraph contains its complete inherited
-        // speech. Only that original unit can qualify the conservative
-        // partition plan. Sentence and nonresident oversized coverage
-        // remain explicitly unsupported, not arbitrary source chunks.
-        let piece = if self.unit != SayAllUnit::Sentence {
-            let (mut binding, next_line, source) =
-                page_reading_piece(segment.buffer(), self.unit, local_line)?;
-            if self.whole.is_some() || source.len() > stage_limit {
-                if stage_limit < 8 {
-                    return Err(ErrorCode::InvalidBudget);
+        let mut piece = whole_window_piece(
+            segment.buffer(),
+            self.unit,
+            local_line,
+            self.next_sentence,
+            self.next_mark,
+        )?;
+        if self.whole.is_some() || piece.bytes > stage_limit {
+            let (plan, offset) = if let Some(whole) = &self.whole {
+                if whole.stage_limit != stage_limit
+                    || whole.manager_revision != preparation.profile.manager_revision
+                {
+                    return Err(ErrorCode::Stale);
                 }
-                let (plan, offset) = if let Some(whole) = &self.whole {
-                    if whole.stage_limit != stage_limit
-                        || whole.manager_revision != preparation.profile.manager_revision
-                    {
-                        return Err(ErrorCode::Stale);
-                    }
-                    (whole.plan, whole.offset)
-                } else {
-                    (
-                        okur_core::pronounce::WholeUnitPlan::new(
-                            source,
-                            preparation.profile.processing,
-                            preparation.dictionary,
-                            stage_limit,
-                        )?,
-                        0,
-                    )
-                };
-                let (range, next) = plan.next(source, offset)?.ok_or(ErrorCode::Partial)?;
-                let text = source
-                    .get(range.clone())
-                    .ok_or(ErrorCode::InvalidBoundary)?;
-                fragment = Some(UnitFragment {
-                    plan,
-                    from: offset,
-                    start: range.start,
-                    end: range.end,
-                    next,
-                    source_len: source.len(),
-                    stage_limit,
-                    manager_revision: preparation.profile.manager_revision,
-                });
-                binding.mark = self.next_mark;
-                ReadingPiece {
-                    binding,
-                    chunks: [text, "", ""],
-                    next_line,
-                    next_sentence: 0,
-                    next_mark: self.next_mark.checked_add(1).ok_or(ErrorCode::Fault)?,
-                    bytes: text.len(),
-                }
+                (whole.plan, whole.offset)
             } else {
-                window_piece(
-                    segment.buffer(),
-                    self.unit,
-                    local_line,
-                    self.next_sentence,
-                    self.next_mark,
-                )?
-            }
-        } else {
-            window_piece(
-                segment.buffer(),
-                self.unit,
-                local_line,
-                self.next_sentence,
-                self.next_mark,
-            )?
-        };
+                (
+                    okur_core::pronounce::WholeUnitPlan::new_parts(
+                        piece.chunks,
+                        preparation.profile.processing,
+                        preparation.dictionary,
+                        stage_limit,
+                    )?,
+                    0,
+                )
+            };
+            let (range, next) = plan
+                .next_parts(piece.chunks, offset)?
+                .ok_or(ErrorCode::Partial)?;
+            fragment = Some(UnitFragment {
+                plan,
+                from: offset,
+                start: range.start,
+                end: range.end,
+                next,
+                source_len: piece.bytes,
+                stage_limit,
+                manager_revision: preparation.profile.manager_revision,
+            });
+            piece.chunks = okur_core::pronounce::WholeUnitPlan::slice_parts(piece.chunks, range)?;
+        }
         let next = segment
             .closed_position()
             .ok_or(ErrorCode::InvalidBoundary)?
@@ -948,7 +960,7 @@ impl ReleasedNativeDispatch {
                     reader.expected_cursor = Some(CursorBefore::capture(cursor));
                     reader.has_progress = true;
                     reader.next_line = Some(pending.next_line);
-                    reader.next_sentence = 0;
+                    reader.next_sentence = pending.next_sentence;
                     old_whole = reader.whole.take();
                 } else {
                     whole.offset = fragment.next;
