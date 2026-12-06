@@ -798,3 +798,35 @@ floor. Use hosted exact-revision verification. Existing accepted
 general nested rich unit claim, Complete terminal, production activation
 or main merge. D0 common integration and actual native/host acceptance
 remain required.
+
+## Provider-wide connection exclusivity correction — 2026-12-06
+
+Exact preceding 41afb461 / 47613331263 completed all seven standard
+hosted jobs, including Windows. W1-LINUX identified a narrower
+ownership requirement: distinct source IDs within one provider
+incarnation must not reserve competing connections. Replaced the
+per-SourceOrder claim with a one-shot atomic flag in the existing
+bounded C1 known-provider registry. This is not an extra registry.
+The claim survives foreground replacement and cannot revive a retired
+provider. Pressure rollback remains before claim consumption; source
+identity and original authority are checked again before return.
+NativeConnectionOwner/Pool::validate_page now verifies exact runtime
+instance, original registered source, generation and document epoch,
+plus the existing page credit's live authority. It does not authorize
+native requests without that original credit or bind multiple
+transfers to one outstanding page operation.
+
+Updated the real capacity/retirement regression to use distinct
+provider incarnations, rather than same-provider aliases. Added
+alias and equal-key foreign-runtime rejection, exact page validation,
+and retained-owner drain checks. Both targeted connection tests passed.
+All 206 runtime tests passed (2 ignored), including 38 DOC-P01
+regressions; fmt/diff/OpenSpec29/29 pass. The initial full local
+rebuild of 41afb461 timed out after 300s; removed only 15 abandoned
+object files (189035264 bytes) in this lane after checking idle use.
+Fresh targeted build succeeded; free space now ~5.7GiB, so no
+additional heavy local lint rebuild. Exact hosted CI requested.
+W2 owns the coordinated shared cursor Borrow<VirtualBuffer> work;
+do not independently duplicate it. Native allocator/transport proof,
+actual production host integration and general oversized-unit
+publication remain open. No production activation or new pin.

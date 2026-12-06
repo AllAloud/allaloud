@@ -114,6 +114,19 @@ impl ConnectionBacking {
             self.wake.notify_waiters();
         }
     }
+    fn validate_page(&self, credit: &DocumentCredit) -> Result<(), Rejection> {
+        let transfer = &credit.worker.0;
+        if !Arc::ptr_eq(&self.sink.live, &credit.sink.live)
+            || transfer.key.source != self.source
+            || transfer.generation != self.generation
+            || transfer.epoch != self.epoch
+        {
+            return Err(Rejection::Stale);
+        }
+        self.validate()?;
+        credit.validate()
+    }
+
     fn validate(&self) -> Result<(), Rejection> {
         if self.retired.load(Ordering::Acquire)
             || self.sink.is_closed()
@@ -234,9 +247,7 @@ impl EventSink {
         let EventSender::Bounded { budget, .. } = &self.sender else {
             return Err(Rejection::Unsupported);
         };
-        if source.provider.is_none() {
-            return Err(Rejection::Stale);
-        }
+        let provider = source.provider.ok_or(Rejection::Stale)?;
         let state = self.live.try_read().map_err(|_| Rejection::WouldBlock)?;
         let registration = state.source(source).ok_or(Rejection::Stale)?;
         validate_source(self, &state, source, generation, epoch, &registration)?;
@@ -256,7 +267,7 @@ impl EventSink {
         let cache = CacheBudget::reserve(budget, bytes)?;
         // The registration is consumed only after all fallible capacity
         // reservations succeed. Failed pressure does not consume it.
-        if !registration.claim_connection() {
+        if !state.claim_connection(provider) {
             return Err(Rejection::Stale);
         }
         let backing = Arc::new(ConnectionBacking {
@@ -272,6 +283,14 @@ impl EventSink {
             _cache: cache,
             _owner: owner,
         });
+        validate_source(
+            self,
+            &state,
+            source,
+            generation,
+            epoch,
+            &backing.registration,
+        )?;
         Ok(NativeConnectionOwner { backing })
     }
 }
@@ -284,11 +303,19 @@ impl NativeConnectionOwner {
     pub fn retire(&self) {
         self.backing.retire();
     }
+    /// Connection ownership cannot replace the original per-page credit.
+    pub fn validate_page(&self, credit: &DocumentCredit) -> Result<(), Rejection> {
+        self.backing.validate_page(credit)
+    }
     pub fn validate(&self) -> Result<(), Rejection> {
         self.backing.validate()
     }
 }
 impl NativeConnectionPool {
+    /// Reject a credit from a different runtime, source or original epoch.
+    pub fn validate_page(&self, credit: &DocumentCredit) -> Result<(), Rejection> {
+        self.backing.validate_page(credit)
+    }
     pub fn validate(&self) -> Result<(), Rejection> {
         self.backing.validate()
     }

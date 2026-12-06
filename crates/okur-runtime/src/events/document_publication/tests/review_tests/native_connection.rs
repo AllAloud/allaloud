@@ -30,6 +30,16 @@ async fn connection_storage_and_control_are_separate_and_retain_original_charge(
             .err(),
         Some(Rejection::Stale)
     );
+    let alias = SourceRef {
+        source: key.source.source.checked_next().ok_or(ErrorCode::Fault)?,
+        ..key.source
+    };
+    sink.register_live_source(generation, alias)?;
+    assert_eq!(
+        sink.reserve_native_connection(alias, generation, epoch, allowance)
+            .err(),
+        Some(Rejection::Stale)
+    );
     // Actual bounded backing allocations under their original leases.
     let storage = pool
         .try_reserve_storage(60 * 1024)
@@ -52,6 +62,23 @@ async fn connection_storage_and_control_are_separate_and_retain_original_charge(
     assert!(pool.usage().1 .0 > 4096);
     // A live connection does not take the page worker or ingress slot.
     let credit = reserve(&t)?;
+    assert_eq!(owner.validate_page(&credit), Ok(()));
+    assert_eq!(pool.validate_page(&credit), Ok(()));
+    let (alias_transfer, _) = begin(&sink, context, generation, alias.source)?;
+    let alias_credit = reserve(&alias_transfer)?;
+    assert_eq!(pool.validate_page(&alias_credit), Err(Rejection::Stale));
+    drop((alias_credit, alias_transfer));
+    let (foreign_sink, _foreign_rx, foreign_context, foreign_generation) = fixture()?;
+    let (foreign, foreign_key) = begin(
+        &foreign_sink,
+        foreign_context,
+        foreign_generation,
+        SourceId::FIRST,
+    )?;
+    assert_eq!(foreign_key, key);
+    let foreign_credit = reserve(&foreign)?;
+    assert_eq!(pool.validate_page(&foreign_credit), Err(Rejection::Stale));
+    drop((foreign_credit, foreign));
     drop(credit);
     assert_eq!(
         sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
@@ -90,17 +117,43 @@ async fn connection_storage_and_control_are_separate_and_retain_original_charge(
 async fn connection_owner_ceiling_includes_retired_backing_and_epoch_revocation(
 ) -> Result<(), ErrorCode> {
     let (sink, _rx, context, generation) = fixture()?;
-    let (t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
-    let epoch = sink.document_epoch().current();
     let allowance =
         NativeConnectionAllowance::new(16 * 1024, 4096).map_err(|_| ErrorCode::Fault)?;
     let baseline = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
-    let mut source = key.source;
+    let mut generation = generation;
+    let mut provider = ProviderInstanceId::FIRST;
     let mut pins = Vec::new();
-    for _ in 0..MAX_ACTIVE_PROVIDERS {
+    // Distinct original provider incarnations, not aliases of the same
+    // one. Old payload allocations survive each foreground replacement.
+    let publish = |provider, generation| -> Result<(u64, SourceRef), ErrorCode> {
+        let mut next = context;
+        next.resolved.scope.provider = Some(provider);
+        let mut object = next.resolved.object.ok_or(ErrorCode::Fault)?;
+        object.scope.provider = provider;
+        next.resolved.object = Some(object);
+        next.resolved.revision = Some(RevisionRef {
+            object,
+            revision: Revision::FIRST,
+        });
+        let generation = sink.publish_live_contexts(generation, &[next])?;
+        let source = SourceRef {
+            session: next.resolved.scope.session,
+            provider: Some(provider),
+            source: SourceId::FIRST,
+        };
         sink.register_live_source(generation, source)?;
+        Ok((generation, source))
+    };
+    for _ in 0..MAX_ACTIVE_PROVIDERS {
+        let (next, source) = publish(provider, generation)?;
+        generation = next;
         let owner = sink
-            .reserve_native_connection(source, generation, epoch, allowance)
+            .reserve_native_connection(
+                source,
+                generation,
+                sink.document_epoch().current(),
+                allowance,
+            )
             .map_err(|_| ErrorCode::Fault)?;
         let pool = owner.pool();
         pins.push(
@@ -108,9 +161,10 @@ async fn connection_owner_ceiling_includes_retired_backing_and_epoch_revocation(
                 .map_err(|_| ErrorCode::Fault)?,
         );
         drop((owner, pool));
-        source.source = source.source.checked_next().ok_or(ErrorCode::Fault)?;
+        provider = provider.checked_next().ok_or(ErrorCode::Fault)?;
     }
-    sink.register_live_source(generation, source)?;
+    let (generation, source) = publish(provider, generation)?;
+    let epoch = sink.document_epoch().current();
     assert_eq!(
         sink.reserve_native_connection(source, generation, epoch, allowance)
             .err(),
@@ -132,7 +186,6 @@ async fn connection_owner_ceiling_includes_retired_backing_and_epoch_revocation(
         sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
         baseline
     );
-    drop(t);
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }

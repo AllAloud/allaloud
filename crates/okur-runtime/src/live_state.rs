@@ -51,9 +51,17 @@ pub(crate) struct LiveState {
     pub(crate) session: Option<SessionId>,
     active: Vec<LiveContext>,
     // No provider identity is reused once retired. Bounded session registry.
-    known: Vec<(ProviderInstanceId, bool)>,
+    known: Vec<KnownProvider>,
     sources: Vec<Arc<SourceOrder>>,
     expires_at: Option<Instant>,
+}
+
+// This is the existing bounded C1 provider identity registry, not a
+// second connection authority table. A retired incarnation is never reused.
+struct KnownProvider {
+    id: ProviderInstanceId,
+    retired: bool,
+    connection_claimed: AtomicBool,
 }
 
 pub(crate) struct SourceOrder {
@@ -62,7 +70,6 @@ pub(crate) struct SourceOrder {
     offered: AtomicU64,
     reduced: AtomicU64,
     gaps: AtomicU64,
-    connection_claimed: AtomicBool,
 }
 impl SourceOrder {
     fn new(source: SourceRef) -> Self {
@@ -72,18 +79,8 @@ impl SourceOrder {
             offered: AtomicU64::new(0),
             reduced: AtomicU64::new(0),
             gaps: AtomicU64::new(0),
-            connection_claimed: AtomicBool::new(false),
         }
     }
-    /// One isolated connection owner per original registered source.
-    /// Retirement requires a distinct original source registration; an
-    /// idempotent registration cannot revive the consumed owner.
-    pub(crate) fn claim_connection(&self) -> bool {
-        self.connection_claimed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
     pub(crate) fn can_offer(&self, sequence: SourceSequence) -> bool {
         sequence.get() > self.offered.load(Ordering::Acquire)
     }
@@ -225,9 +222,9 @@ impl LiveState {
             {
                 return Err(ErrorCode::Stale);
             }
-            match self.known.iter().find(|(id, _)| *id == provider) {
-                Some((_, true)) => return Err(ErrorCode::Stale),
-                Some((_, false)) => {}
+            match self.known.iter().find(|entry| entry.id == provider) {
+                Some(entry) if entry.retired => return Err(ErrorCode::Stale),
+                Some(_) => {}
                 None => new_count += 1,
             }
             if let Some(old) = self.context(Some(provider)) {
@@ -267,8 +264,12 @@ impl LiveState {
                 .iter()
                 .filter_map(|context| context.resolved.scope.provider)
             {
-                if !self.known.iter().any(|(id, _)| *id == provider) {
-                    self.known.push((provider, false));
+                if !self.known.iter().any(|entry| entry.id == provider) {
+                    self.known.push(KnownProvider {
+                        id: provider,
+                        retired: false,
+                        connection_claimed: AtomicBool::new(false),
+                    });
                 }
             }
             self.active.clear();
@@ -319,6 +320,21 @@ impl LiveState {
         Ok(changed)
     }
 
+    /// One claim across all source IDs of the original provider incarnation.
+    /// Called under the existing C1 read guard after original source and
+    /// capacity validation. The atomic claim does not require a writer.
+    pub(crate) fn claim_connection(&self, provider: ProviderInstanceId) -> bool {
+        self.known
+            .iter()
+            .find(|entry| entry.id == provider && !entry.retired)
+            .is_some_and(|entry| {
+                entry
+                    .connection_claimed
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            })
+    }
+
     pub(crate) fn register_source(
         &mut self,
         expected: u64,
@@ -343,13 +359,13 @@ impl LiveState {
         let Some(index) = self
             .known
             .iter()
-            .position(|(id, retired)| *id == provider && !*retired)
+            .position(|entry| entry.id == provider && !entry.retired)
         else {
             return Err(ErrorCode::Stale);
         };
         self.advance()?;
-        let (_, retired) = self.known.get_mut(index).ok_or(ErrorCode::Fault)?;
-        *retired = true;
+        let entry = self.known.get_mut(index).ok_or(ErrorCode::Fault)?;
+        entry.retired = true;
         self.active
             .retain(|context| context.resolved.scope.provider != Some(provider));
         self.sources
