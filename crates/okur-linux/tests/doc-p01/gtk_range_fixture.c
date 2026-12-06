@@ -84,6 +84,8 @@ int main(int argc, char **argv) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(window), box);
     GtkWidget *text = gtk_text_view_new();
+    if (g_getenv("ALLALOUD_FIXTURE_WRAP_CHAR"))
+        gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(text), GTK_WRAP_CHAR);
     atk_object_set_name(gtk_widget_get_accessible(text), "Fixture ordinary text");
     /* Generate content only inside the independent application provider. */
     GString *contents = g_string_sized_new(1350000);

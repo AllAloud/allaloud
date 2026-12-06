@@ -456,3 +456,15 @@ retained pressure, 16 parent-close/native backing race rounds and
 in-flight cancellation targeted, no redundant C1/full Unicode rerun.
 Both exact hosted reviews pending at this checkpoint. Inotify warning
 still reproduced; no host-global cleanup or kernel change authorized.
+
+Event-driven private X11/GTK focus witness now independently observes
+server-generated FocusOut/FocusIn A-B-A (no intermediate polling),
+process birth and both DestroyNotify, plus original daemon/provider
+identity/exit. Passed twice locally. Strict XRes >=1.2 mode requires
+server-issued local client PID for each fixture XID, same daemon PID,
+no application PID fallback. libXRes/Xvfb absent locally; hosted
+qualification pending. No production registration or physical hook.
+GTK 600k unbroken mutation still failed; own provider symbol-only
+sample shows GTK/Pango rendering stack, incomplete unwind. Character
+wrap layout-only variant also failed; no content or deadline change.
+Original unresolved regression preserved. Inotify still warns.

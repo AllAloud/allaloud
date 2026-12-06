@@ -6,6 +6,7 @@ import time
 import statistics
 import os
 import signal
+import shutil
 import sys
 from pathlib import Path
 
@@ -98,6 +99,15 @@ expected_count=extent if large_mutation else 4
 before,=ast.literal_eval(call(dest,path,TEXT+".GetText",0,4))
 assert before==pattern
 pid=int(sys.argv[1])
+diagnose=os.environ.get("ALLALOUD_FIXTURE_STACK_DIAGNOSTIC")=="1"
+if diagnose:
+    # Verify the exact runner-owned application before the optional
+    # symbol-only stack sample. Never attach to an existing desktop app.
+    assert os.environ["AT_SPI_BUS_ADDRESS"]==os.environ["DBUS_SESSION_BUS_ADDRESS"]
+    bus_pid=call(DBUS,"/org/freedesktop/DBus",DBUS+".GetConnectionUnixProcessID",dest)
+    assert int(re.fullmatch(r"\(uint32 (\d+),\)",bus_pid).group(1))==pid
+    assert Path(f"/proc/{pid}").stat().st_uid==os.getuid()
+    born=Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[19]
 os.kill(pid,signal.SIGUSR1)
 journal=Path(os.environ["ALLALOUD_FIXTURE_JOURNAL"])
 deadline=time.monotonic()+3
@@ -112,6 +122,20 @@ except subprocess.CalledProcessError as exc:
     idle=Path(os.environ["ALLALOUD_FIXTURE_IDLE_JOURNAL"]).exists()
     print("FAIL: fixture mutation committed, subsequent provider count query failed:", exc.stderr.strip(), "post-mutation main-loop idle observed:", idle, file=sys.stderr)
     print(f"DIAGNOSTIC: extent={expected_count}; wall={time.monotonic()-start:.3f}s; provider CPU={(cpu_ticks(pid)-ticks)/os.sysconf('SC_CLK_TCK'):.3f}s",file=sys.stderr)
+    if diagnose and shutil.which("eu-stack"):
+        # Diagnostic only AFTER the original failed query. No core dump,
+        # content reads, or changed acceptance deadline.
+        try:
+            assert Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[19]==born
+            result=subprocess.run(["eu-stack","-1","-n","20","-m","-p",str(pid)],
+                capture_output=True,text=True,timeout=3)
+            print(f"FIXTURE stack diagnostic exit={result.returncode}",file=sys.stderr)
+            for line in result.stdout.splitlines():
+                if line.startswith("#"):
+                    print(re.sub(r"0x[0-9a-fA-F]+","<address>",line),file=sys.stderr)
+            if result.returncode!=0: print("Incomplete stack sample",file=sys.stderr)
+        except (OSError,subprocess.TimeoutExpired,AssertionError) as sample_error:
+            print("Fixture stack sample unavailable:",type(sample_error).__name__,file=sys.stderr)
     raise
 after,=ast.literal_eval(call(dest,path,TEXT+".GetText",0,4))
 assert after=="\u05d0\U0001f642b\u0301" and after!=before

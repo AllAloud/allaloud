@@ -619,3 +619,50 @@ actual Pending=0 and provider exit; passed in 0.18s total fixture time.
 This establishes independent processing under that controlled stall,
 not arbitrary callback blocking or production pressure/loss coverage.
 No protected or real desktop content queried. Inotify warning persists.
+
+## Event-driven X11 focus and X client identity
+
+The real GTK focus fixture now uses a separate, passive C Xlib witness
+of server-generated FocusOut/FocusIn and DestroyNotify on its two
+runner-owned windows. No keyboard events, grabs or input synthesis.
+It observes A-to-B-to-A without intermediate focus polling; the
+original sample is stale even when the final sampled facts match.
+Checks process birth ticks and existing independent AT-SPI bus/PID/UID,
+then independently observes both window destructions and original
+provider exit while the daemon remains. The new ordinary focus test
+passed twice on aiserver. Application-journal XIDs are still fixture
+oracles, not general discovery/authority.
+
+Strict gtk-focus-xres mode builds the same witness with libXRes and
+uses private authenticated Xvfb. It requires XRes >= 1.2, exactly one
+local client PID for each XID, matching independent daemon-issued
+AT-SPI PID; no fallback to application window PID property or ordinary
+mode. This is the native library's server-issued client PID facility
+(see X.Org resource protocol v1.2 and at-spi2-core atspi-device-x11.c).
+Aiserver lacks libXRes development package and Xvfb; no host package
+installation. The strict mode needs hosted compile/run; not yet a
+positive production identity qualification. General object-to-window
+mapping, native event continuity/queue loss, PID namespaces and
+composition/security still require proof. No shared or production
+dependency change.
+
+## GTK long-line rendering diagnostic
+
+The original 600000-scalar unbroken line mutation failed again:
+3.677 s observed wall, 3.670 s provider CPU, no idle callback.
+An optional eu-stack symbol-only diagnostic AFTER the failed call,
+bound to the fixture-owned PID/UID/process birth, sampled the main
+thread in pango_renderer_set_alpha / pango_renderer_draw_layout_line /
+gtk_text_layout_draw / gtk_container_propagate_draw (incomplete
+unwind, GTK 3.24.49 / Pango library 1.56.3). No core, raw addresses,
+or user process data collected. Supports expensive drawing as part
+of this particular stall; does not prove exact internal cause.
+
+Added layout-only comparison gtk-large-wrapped-mutation (GTK_WRAP_CHAR).
+Same full text, Unicode samples, extent and mutation/deadline; also
+failed, 4.512 s wall / 4.500 s CPU, no idle. No successful mitigation
+claimed. Preserve original and wrapped failures; earlier paragraph
+case is not a correction for arbitrary document content. AllAloud
+must remain responsive and revoke stale work even when third-party
+provider rendering is slow. Actual GTK/Pango upstream correction
+and independent resource retirement remain outstanding.
