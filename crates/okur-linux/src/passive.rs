@@ -362,26 +362,49 @@ mod tests {
                 }
             }))?
         };
-        let call = |method: &str| -> Result<(), Box<dyn std::error::Error>> {
-            let output = std::process::Command::new("gdbus")
-                .args([
-                    "call",
-                    "--session",
-                    "--timeout",
-                    "2",
-                    "--dest",
-                    &owner,
-                    "--object-path",
-                    "/org/allaloud/DocumentFixture",
-                    "--method",
-                    method,
-                ])
-                .output()?;
+        let command = |method: &str, args: &[&str]| {
+            let mut cmd = std::process::Command::new("gdbus");
+            cmd.args([
+                "call",
+                "--session",
+                "--timeout",
+                "2",
+                "--dest",
+                &owner,
+                "--object-path",
+                "/org/allaloud/DocumentFixture",
+                "--method",
+                method,
+            ])
+            .args(args);
+            cmd
+        };
+        let call = |method: &str, args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+            let output = command(method, args).output()?;
             if !output.status.success() {
                 return Err("fixture call failed".into());
             }
-            Ok(())
+            Ok(String::from_utf8(output.stdout)?.trim().to_owned())
         };
+        // Independently held synthetic provider acquisition. The passive
+        // receive worker must continue revoking while this call cannot finish.
+        call("org.allaloud.FixtureControl.SetMode", &["4"])?;
+        let mut delayed = command("org.a11y.atspi.Text.GetText", &["0", "4"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let pending = || {
+            call(
+                "org.freedesktop.DBus.Properties.Get",
+                &["org.allaloud.FixtureControl", "Pending"],
+            )
+        };
+        let start = Instant::now();
+        while pending()? != "(<uint32 1>,)" && start.elapsed() < Duration::from_secs(1) {
+            thread::sleep(POLL);
+        }
+        assert_eq!(pending()?, "(<uint32 1>,)");
+        assert!(delayed.try_wait()?.is_none());
         let wait = |counter: &AtomicU64, n| {
             let start = Instant::now();
             while counter.load(Ordering::Acquire) < n && start.elapsed() < Duration::from_secs(2) {
@@ -389,15 +412,20 @@ mod tests {
             }
             assert_eq!(counter.load(Ordering::Acquire), n);
         };
-        call("org.allaloud.FixtureControl.EmitBoundaries")?;
+        call("org.allaloud.FixtureControl.EmitBoundaries", &[])?;
         wait(&boundaries, 128);
         assert_eq!(losses.load(Ordering::Acquire), 0);
-        call("org.allaloud.FixtureControl.Retire")?;
+        assert_eq!(pending()?, "(<uint32 1>,)");
+        assert!(delayed.try_wait()?.is_none());
+        call("org.allaloud.FixtureControl.Release", &[])?;
+        assert!(delayed.wait()?.success());
+        assert_eq!(pending()?, "(<uint32 0>,)");
+        call("org.allaloud.FixtureControl.Retire", &[])?;
         wait(&losses, 1);
         assert!(!unexpected.load(Ordering::Acquire));
         assert!(matches!(sub.recv_status(POLL), RecvStatus::Timeout));
         assert_eq!(admission.accounting().committed, 0);
-        eprintln!("PASS: 128 content-free raw boundaries, exact daemon/bus/sender loss, no normalized event or command");
+        eprintln!("PASS: 128 content-free raw boundaries during independently pending native call, actual remote drain, exact daemon/bus/sender loss, no normalized event or command");
         drop(sub);
         Ok(())
     }

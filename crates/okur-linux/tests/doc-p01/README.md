@@ -609,3 +609,13 @@ the shared corrected atomic reservation/close word. Observed post-close
 denial and pre-close ownership are required; not an atomic effect fence
 for opaque foreign calls. No shared source changes on this lane.
 New exact qualification pending.
+
+Follow-up local execution: cached package rebuilt after free space
+recovered; 20/20 unit tests and four native opt-ins passed. Exact raw
+boundary test subsequently strengthened to hold a real synthetic native
+range call while processing all 128 signals. Independently observes
+Pending=1 before and after the boundary burst, then explicit release,
+actual Pending=0 and provider exit; passed in 0.18s total fixture time.
+This establishes independent processing under that controlled stall,
+not arbitrary callback blocking or production pressure/loss coverage.
+No protected or real desktop content queried. Inotify warning persists.

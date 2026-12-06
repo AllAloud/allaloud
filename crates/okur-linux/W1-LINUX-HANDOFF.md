@@ -436,3 +436,23 @@ tests. Initial provider seam compiled; final targeted rebuild deferred
 below 6 GiB headroom, C syntax/fmt/OpenSpec/diff verified. Existing
 zbus count queue/post-receive checks not full allocation or loss proof.
 Review-only hosted qualification required before D0 adoption.
+
+After server headroom recovered, exact raw lifetime provider and passive
+owner implementation compiled with existing locked dependencies; 20/20
+Linux unit tests and all four opt-in tests passed. Raw 128-event pressure
+and daemon-verified exact owner loss passed; independent supervisor
+confirmed original unique name absent. Whole-bus loss retired owner
+in observed 25ms including supervisor delay; cleanup drained. Strengthened
+raw test holds one actual private native range request independently
+(Pending=1 before and after all 128 boundaries), then explicitly
+releases/observes Pending=0 and retires exact original sender. This
+stronger test passed locally (0.18s full fixture), plus 20/20 unit and
+startup/normalized historical tests. No positive authority granted.
+Raw production source unchanged from 39d6d5de; no byte-bounded receive
+claim, legacy diagnostic separate connection remains suspended. Initial
+hosted review 0722a95e / 47600462940. Atomic scratch review 7b5df04d /
+47600467958 starts exactly dc09f2af, shared trees/manifests identical;
+retained pressure, 16 parent-close/native backing race rounds and
+in-flight cancellation targeted, no redundant C1/full Unicode rerun.
+Both exact hosted reviews pending at this checkpoint. Inotify warning
+still reproduced; no host-global cleanup or kernel change authorized.
