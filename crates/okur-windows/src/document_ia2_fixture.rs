@@ -393,24 +393,25 @@ fn exercise_direct(case: OwnedField<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// Independent bounded structural fixture. The native tree may contain
-/// additional browser wrappers; all of their child extents are verified,
-/// and every one of the independently generated editable fields is
-/// checked in document order, not inferred from a reported count.
-#[test]
-#[ignore = "explicit owned Chromium structural qualification; not an ordinary unit test"]
-fn native_chromium_ia2_complete_structural_walk() -> Result<(), String> {
+pub(super) const STRUCTURAL_FIELDS: usize = 257;
+
+pub(super) struct OwnedStructure<'a> {
+    pub root: FixtureIa2Node,
+    pub current: &'a dyn Fn() -> bool,
+    pub cancel: &'a CancellationToken,
+    reopen_root: &'a dyn Fn() -> Result<FixtureIa2Node, Ia2RangeError>,
+}
+
+/// Only the owned synthetic document, with its original native root.
+pub(super) fn with_owned_structure(
+    exercise: impl FnOnce(OwnedStructure<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     use std::fmt::Write;
-    use xa11y_windows::ia2::{
-        FixtureIa2Enter, FixtureIa2Frame, FixtureIa2Record, FixtureIa2Walker,
-    };
     let _fixture = FIXTURE_BROWSER_LOCK
         .lock()
         .map_err(|_| "previous owned fixture failed")?;
-    const FIELDS: usize = 257;
-    const STACK: usize = 16;
     let mut body = String::new();
-    for index in 0..FIELDS {
+    for index in 0..STRUCTURAL_FIELDS {
         write!(&mut body,
             "<textarea aria-label='Synthetic field {index:04}' rows=1 cols=24>field-{index:04}</textarea>"
         ).map_err(|_| "fixture HTML construction")?;
@@ -418,6 +419,8 @@ fn native_chromium_ia2_complete_structural_walk() -> Result<(), String> {
     let (mut browser, pid, title) = launch_owned_browser(&body)?;
     let apartment = crate::com::Mta::enter().map_err(|e| format!("COM: {e}"))?;
     let cancel = CancellationToken::new();
+    let journal = Cell::new(1u64);
+    let original = journal.get();
     let deadline = Instant::now() + Duration::from_secs(30);
     let render = loop {
         if browser
@@ -443,12 +446,50 @@ fn native_chromium_ia2_complete_structural_walk() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let current = || exact_render(pid, &title) == Some(render) && !cancel.is_cancelled();
+    let current = || {
+        exact_render(pid, &title) == Some(render)
+            && !cancel.is_cancelled()
+            && journal.get() == original
+    };
     let root = FixtureIa2Node::open_render(render, current).map_err(|e| format!("root: {e:?}"))?;
+    let reopen_root = || FixtureIa2Node::open_render(render, current);
+    let result = exercise(OwnedStructure {
+        root,
+        current: &current,
+        cancel: &cancel,
+        reopen_root: &reopen_root,
+    });
+    drop(apartment);
+    let cleanup = browser.close();
+    result.and(cleanup)
+}
+
+/// Independent bounded structural fixture. The native tree may contain
+/// additional browser wrappers; all of their child extents are verified,
+/// and every one of the independently generated editable fields is
+/// checked in document order, not inferred from a reported count.
+#[test]
+#[ignore = "explicit owned Chromium structural qualification; not an ordinary unit test"]
+fn native_chromium_ia2_complete_structural_walk() -> Result<(), String> {
+    with_owned_structure(exercise_structure)
+}
+
+fn exercise_structure(case: OwnedStructure<'_>) -> Result<(), String> {
+    use xa11y_windows::ia2::{
+        FixtureIa2Enter, FixtureIa2Frame, FixtureIa2Record, FixtureIa2Walker,
+    };
+    const FIELDS: usize = STRUCTURAL_FIELDS;
+    const STACK: usize = 16;
+    let OwnedStructure {
+        root,
+        current,
+        cancel,
+        reopen_root,
+    } = case;
     let mut storage: [Option<FixtureIa2Frame>; STACK] = std::array::from_fn(|_| None);
     let storage_bytes = std::mem::size_of_val(&storage);
     let clock = Instant::now();
-    let mut walk = FixtureIa2Walker::start(root, &mut storage, &current)
+    let mut walk = FixtureIa2Walker::start(root, &mut storage, current)
         .map_err(|e| format!("walk start: {e:?}"))?;
     let mut oracle: [Option<(FixtureIa2Enter, i32)>; STACK] = [None; STACK];
     let mut depth = 0usize;
@@ -543,9 +584,9 @@ fn native_chromium_ia2_complete_structural_walk() -> Result<(), String> {
 
     // An independent acquisition with insufficient scratch fails closed:
     // the original root's children must not be silently treated as end.
-    let root = FixtureIa2Node::open_render(render, current).map_err(|e| format!("root: {e:?}"))?;
+    let root = reopen_root().map_err(|e| format!("root: {e:?}"))?;
     let mut tiny = [None];
-    let mut walk = FixtureIa2Walker::start(root, &mut tiny, &current)
+    let mut walk = FixtureIa2Walker::start(root, &mut tiny, current)
         .map_err(|e| format!("tiny walk: {e:?}"))?;
     let first = walk
         .prepare()
@@ -559,8 +600,8 @@ fn native_chromium_ia2_complete_structural_walk() -> Result<(), String> {
     assert!(tiny.iter().all(Option::is_none));
 
     // Revoke after native acquisition but before continuation commit.
-    let root = FixtureIa2Node::open_render(render, current).map_err(|e| format!("root: {e:?}"))?;
-    let mut walk = FixtureIa2Walker::start(root, &mut storage, &current)
+    let root = reopen_root().map_err(|e| format!("root: {e:?}"))?;
+    let mut walk = FixtureIa2Walker::start(root, &mut storage, current)
         .map_err(|e| format!("cancel walk: {e:?}"))?;
     let pending = walk
         .prepare()
@@ -573,6 +614,5 @@ fn native_chromium_ia2_complete_structural_walk() -> Result<(), String> {
     assert!(!walk.declared_end());
     drop(walk);
     assert!(storage.iter().all(Option::is_none));
-    drop(apartment);
-    browser.close()
+    Ok(())
 }
