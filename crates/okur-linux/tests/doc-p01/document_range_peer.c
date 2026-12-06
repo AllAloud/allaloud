@@ -169,4 +169,3 @@ fail:
     if (error) g_printerr("fixture setup failed: %s\n", error->message);
     return 1;
 }
-
