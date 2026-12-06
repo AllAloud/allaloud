@@ -80,6 +80,14 @@ pub fn present_marked(
     port.submit_marked(original, Priority::Reading, rendered, marks)
 }
 
+/// The existing Say All producer retains its ORIGINAL OutputOrigin for
+/// each continuation. This advisory pre-acquisition check is not a
+/// cursor-mutation permit; marked submission still fences the origin.
+/// Never call command_origin again to refresh an interrupted producer.
+pub fn reading_may_continue(port: &OutputPort, original: &OutputOrigin) -> Result<bool, ErrorCode> {
+    port.reading_is_current(original)
+}
+
 /// One owner calls this. Native submission follows the final logical
 /// check immediately, outside the ledger. The adapter retains original
 /// dispatch until it can independently confirm release of native resources.

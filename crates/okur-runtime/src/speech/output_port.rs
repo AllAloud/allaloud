@@ -147,6 +147,7 @@ pub struct OutputOrigin {
     owner: Weak<Inner>,
     authority: Authority,
     epoch: u64,
+    reading_generation: u64,
     route: Route,
     expires_at: Instant,
     identity: OriginIdentity,
@@ -167,6 +168,7 @@ pub struct ObservationCapture {
     source: SourceRef,
     sequence: SourceSequence,
     epoch: u64,
+    reading_generation: u64,
     route: Route,
     expires_at: Instant,
 }
@@ -204,6 +206,7 @@ impl ObservationCapture {
         let (generation, document_epoch, metadata, paired_metadata) = receipt.parts();
         self.validate(generation, document_epoch, metadata)?;
         let mut expires_at = self.expires_at.min(self.lease.expires_at);
+        let mut reading_generation = self.reading_generation;
         let paired = match (paired_metadata, correlated) {
             (Some(metadata), Some(other)) => {
                 other.validate(generation, document_epoch, metadata)?;
@@ -214,6 +217,9 @@ impl ObservationCapture {
                     return Err(ErrorCode::Stale);
                 }
                 expires_at = expires_at.min(other.expires_at).min(other.lease.expires_at);
+                // Preserve independent alert correlation across a selective
+                // reading interruption, but never upgrade reading authority.
+                reading_generation = reading_generation.min(other.reading_generation);
                 Some(other.lease)
             }
             (None, None) => None,
@@ -236,6 +242,7 @@ impl ObservationCapture {
                 paired,
             },
             epoch: self.epoch,
+            reading_generation,
             route: self.route,
             expires_at,
         })
@@ -550,6 +557,7 @@ struct Ledger {
     next_id: u64,
     next_probe: u64,
     last_reported_probe: u64,
+    reading_generation: u64,
     critical_burst: usize,
     entries: Vec<Entry>,
     charged: usize,
@@ -723,6 +731,7 @@ impl OutputPort {
                 next_id: 1,
                 next_probe: 1,
                 last_reported_probe: 0,
+                reading_generation: 1,
                 critical_burst: 0,
                 entries: Vec::with_capacity(MAX_OUTPUTS),
                 charged: 0,
@@ -910,6 +919,7 @@ impl OutputPort {
             },
             authority: Authority::Command(command.clone()),
             epoch: health.epoch,
+            reading_generation: ledger.reading_generation,
             route: ledger.route,
             expires_at: health.expires_at.min(command.expires_at()),
         })
@@ -937,6 +947,7 @@ impl OutputPort {
             source,
             sequence,
             epoch: health.epoch,
+            reading_generation: ledger.reading_generation,
             route: ledger.route,
             expires_at: health.expires_at,
         })
@@ -979,19 +990,41 @@ impl OutputPort {
         current && Instant::now() < origin.expires_at
     }
 
+    /// The same original authority is needed for all output. Reading
+    /// additionally requires the immutable selective-reading generation.
+    /// A continuation cannot refresh that generation from the current port.
+    fn presentation_current(
+        &self,
+        ledger: &Ledger,
+        origin: &OutputOrigin,
+        priority: Priority,
+    ) -> bool {
+        (priority != Priority::Reading || origin.reading_generation == ledger.reading_generation)
+            && self.authority(ledger, origin)
+    }
+
     fn reap_pending(&self, ledger: &mut Ledger) {
         let mut index = 0;
         while let Some(entry) = ledger.entries.get(index) {
             let abandoned = entry.stage == Stage::Prepared
                 && self.0.prepared_owner.load(Ordering::Acquire) != entry.tag.id;
             if abandoned
-                || (entry.stage == Stage::Pending && !self.authority(ledger, &entry.origin))
+                || (entry.stage == Stage::Pending
+                    && !self.presentation_current(ledger, &entry.origin, entry.priority))
             {
                 ledger.retire(index, NativeEvent::Cancelled);
             } else {
                 index += 1;
             }
         }
+    }
+
+    /// Advisory check for the existing Say All producer to stop acquiring
+    /// further units. This never authorizes output or a cursor mutation;
+    /// the final admission/dispatch fence rechecks the immutable origin.
+    pub fn reading_is_current(&self, original: &OutputOrigin) -> Result<bool, ErrorCode> {
+        let ledger = self.ledger()?;
+        Ok(self.presentation_current(&ledger, original, Priority::Reading))
     }
 
     /// Reserve capacity invisibly, allocate bounded text, validate original
@@ -1178,6 +1211,18 @@ impl OutputPort {
         }
         let id = ledger.next_id;
         let next = id.checked_add(1).ok_or(ErrorCode::Fault)?;
+        // Reserve the monotonic reading generation before final commitment.
+        // Exhaustion is a typed failure, never wrapping or partial interruption.
+        let next_reading = if policy.interrupt_reading {
+            Some(
+                ledger
+                    .reading_generation
+                    .checked_add(1)
+                    .ok_or(ErrorCode::Fault)?,
+            )
+        } else {
+            None
+        };
         let tag = OutputTag {
             port: self.0.incarnation,
             session: self.0.session,
@@ -1199,14 +1244,19 @@ impl OutputPort {
             text: Some(text.into()),
         };
         before_commit();
-        if !self.authority(&ledger, origin) {
+        if !self.presentation_current(&ledger, origin, priority) {
             return Err(ErrorCode::Stale);
         }
         ledger.next_id = next;
         ledger.charged += charge;
         ledger.counts.committed = ledger.counts.committed.saturating_add(1);
         ledger.entries.push(entry);
-        let wake_cancel = policy.interrupt_reading && self.preempt_reading(&mut ledger);
+        let wake_cancel = if let Some(generation) = next_reading {
+            ledger.reading_generation = generation;
+            self.preempt_reading(&mut ledger)
+        } else {
+            false
+        };
         drop(ledger);
         if wake_cancel {
             self.0.selective_cancel.wake();
@@ -1272,7 +1322,7 @@ impl OutputPort {
         if entry.stage != Stage::Prepared {
             return Err(ErrorCode::Stale);
         }
-        if entry.preempted || !self.authority(&ledger, &entry.origin) {
+        if entry.preempted || !self.presentation_current(&ledger, &entry.origin, entry.priority) {
             return Err(ErrorCode::CancelledBeforeDispatch);
         }
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
@@ -1314,7 +1364,8 @@ impl OutputPort {
             return Ok(CallbackDisposition::Stale);
         };
         let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
-        let current = !entry.preempted && self.authority(&ledger, &entry.origin);
+        let current =
+            !entry.preempted && self.presentation_current(&ledger, &entry.origin, entry.priority);
         // Non-terminal stale callbacks have no semantic effect, regardless
         // of their marker or state. Terminal inventory still drains below.
         if !current && !event.terminal() {
@@ -1963,6 +2014,119 @@ mod tests {
             .map_err(|e| e.to_string())?;
         assert_eq!(origin.identity().observation, Some(mb));
         assert_eq!(origin.identity().correlated_observation, Some(ma));
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "same move")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(native.tag(), tag);
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn attested_pair_across_reading_cut_cannot_refresh_older_capture() -> Result<(), String> {
+        use crate::events::LiveEnvelope;
+        use okur_core::event::{AccessibilityEvent, LiveRegionEvent, Politeness};
+        let mut f = Fixture::new()?;
+        let feedback = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let first = SourceSequence::FIRST.checked_next().ok_or("sequence")?;
+        let second = first.checked_next().ok_or("sequence")?;
+        let a = f
+            .port
+            .begin_observation(f.source, first)
+            .map_err(|e| e.to_string())?;
+        let interrupt = f
+            .port
+            .submit_interrupting_reading(&feedback, Priority::Critical, "urgent")
+            .map_err(|e| e.to_string())?;
+        let b = f
+            .port
+            .begin_observation(f.source, second)
+            .map_err(|e| e.to_string())?;
+        let mut ma = f.metadata(first);
+        ma.matching = ScopeMatch::ObjectRevision;
+        ma.target = f.context.resolved.object;
+        ma.revision = f.context.resolved.revision;
+        ma.causal = Some(CausalId::FIRST);
+        let mb = LiveMetadata {
+            source_seq: second,
+            observed_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: second.get(),
+            },
+            enqueued_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: second.get(),
+            },
+            ..ma
+        };
+        let mut region = LiveRegionEvent::new("same move", Politeness::Assertive);
+        region.atomic = true;
+        region.region_id = Some("synthetic".into());
+        let e1 = LiveEnvelope::new(
+            a.lease.generation,
+            ma,
+            AccessibilityEvent::LiveRegion(region),
+        )
+        .map_err(|e| e.to_string())?;
+        let e2 = LiveEnvelope::new(
+            b.lease.generation,
+            mb,
+            AccessibilityEvent::AppNotification {
+                text: "same move".into(),
+                politeness: Politeness::Assertive,
+                app: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let pair = LiveEnvelope::owner_attested_pair(e1, e2).map_err(|_| "pair rejected")?;
+        assert!(matches!(
+            f.sink
+                .send_live(pair, &f.context.resolved, Some(b.document_epoch)),
+            Admission::Accepted(_)
+        ));
+        let mut item = f.receiver.recv_scoped().await.ok_or("missing item")?;
+        let origin = b
+            .admitted(
+                item.take_output_receipt().ok_or("missing receipt")?,
+                Some(a),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(origin.identity().observation, Some(mb));
+        assert_eq!(origin.identity().correlated_observation, Some(ma));
+        assert_eq!(
+            f.port.submit(&origin, Priority::Reading, "old pair"),
+            Err(ErrorCode::Stale)
+        );
+        assert!(!f
+            .port
+            .reading_is_current(&origin)
+            .map_err(|e| e.to_string())?);
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(prepared.tag(), interrupt);
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(interrupt, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
         let tag = f
             .port
             .submit(&origin, Priority::Interactive, "same move")
@@ -3524,6 +3688,179 @@ mod tests {
         assert_eq!(end.committed, MAX_OUTPUTS as u64);
         assert_eq!(end.retired, end.committed);
         assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_producer_cannot_resume_with_old_reading_origin() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let clone = original.clone();
+        assert!(f
+            .port
+            .reading_is_current(&original)
+            .map_err(|e| e.to_string())?);
+        let next = SourceSequence::FIRST.checked_next().ok_or("sequence")?;
+        let feedback = f.origin(next).await.map_err(|e| e.to_string())?;
+        // Even an interruption with no Reading inventory must retire a
+        // producer that is acquiring its next unit off the scheduler.
+        let tag = f
+            .port
+            .submit_interrupting_reading(&feedback, Priority::Interactive, "focus")
+            .map_err(|e| e.to_string())?;
+        assert!(!f
+            .port
+            .reading_is_current(&clone)
+            .map_err(|e| e.to_string())?);
+        assert_eq!(
+            f.port
+                .submit(&original, Priority::Reading, "old continuation"),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port.submit_marked(
+                &clone,
+                Priority::Reading,
+                "old",
+                &[SpeechMark {
+                    id: 1,
+                    byte_offset: 0
+                }]
+            ),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port
+                .submit_history_eligible(&clone, Priority::Reading, "old", &[]),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port
+                .submit(&feedback, Priority::Reading, "not a fresh read"),
+            Err(ErrorCode::Stale)
+        );
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let fresh = f
+            .origin(next.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(f
+            .port
+            .reading_is_current(&fresh)
+            .map_err(|e| e.to_string())?);
+        let reading = f
+            .port
+            .submit(&fresh, Priority::Reading, "new reading")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(reading, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn capture_started_before_interrupt_cannot_acquire_new_reading_generation(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let first = SourceSequence::FIRST;
+        let capture = f
+            .port
+            .begin_observation(f.source, first)
+            .map_err(|e| e.to_string())?;
+        // Use a separate original origin for the interruption; enqueue
+        // the first capture before reducing it, to preserve C1 sequence.
+        let metadata = f.metadata(first);
+        let envelope = crate::events::LiveEnvelope::new(
+            capture.lease.generation,
+            metadata,
+            okur_core::event::AccessibilityEvent::AppNotification {
+                text: "synthetic delayed".into(),
+                politeness: okur_core::event::Politeness::Assertive,
+                app: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(matches!(
+            f.sink
+                .send_live(envelope, &f.context.resolved, Some(capture.document_epoch)),
+            Admission::Accepted(_)
+        ));
+        let mut delayed = f.receiver.recv_scoped().await.ok_or("receipt")?;
+        let receipt = delayed.take_output_receipt().ok_or("receipt")?;
+        let feedback = f
+            .origin(first.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        f.port
+            .submit_interrupting_reading(&feedback, Priority::Critical, "urgent")
+            .map_err(|e| e.to_string())?;
+        let old = capture.admitted(receipt, None).map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.submit(&old, Priority::Reading, "old"),
+            Err(ErrorCode::Stale)
+        );
+        // The delayed independent observation retains its original
+        // authority for non-reading presentation, not new reading.
+        assert!(f
+            .port
+            .submit(&old, Priority::Critical, "independent")
+            .is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_interrupt_does_not_retire_producer_generation() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut expired = original.clone();
+        expired.expires_at = Instant::now();
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&expired, Priority::Critical, "old"),
+            Err(ErrorCode::Stale)
+        );
+        assert!(f
+            .port
+            .reading_is_current(&original)
+            .map_err(|e| e.to_string())?);
+        {
+            let mut ledger = f.port.ledger().map_err(|e| e.to_string())?;
+            ledger.reading_generation = u64::MAX;
+        }
+        let mut original = original;
+        original.reading_generation = u64::MAX;
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&original, Priority::Critical, "overflow"),
+            Err(ErrorCode::Fault)
+        );
+        assert!(f
+            .port
+            .reading_is_current(&original)
+            .map_err(|e| e.to_string())?);
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.committed, 0);
         Ok(())
     }
 
