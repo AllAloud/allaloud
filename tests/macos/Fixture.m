@@ -158,8 +158,7 @@
         // with LF at every 80th UTF-16 unit. Never modify the original fixture.
         BOOL shortLines = [arguments containsObject:@"--document-credit-short-lines"];
         if (shortLines) {
-            if (![arguments containsObject:@"--document-credit-fixture-directory"] ||
-                [arguments containsObject:@"--document-credit-revision-fixture"]) {
+            if (![arguments containsObject:@"--document-credit-fixture-directory"]) {
                 [NSApp terminate:nil]; return;
             }
             for (NSUInteger i = 79; i < 1100000; i += 80) {
@@ -208,8 +207,9 @@
                         withString:@"AFTER"];
                     [self creditLifecycle:@"revision-returned"];
                     if (text.string.length != 1100000 || self.window.firstResponder != text) return;
-                    NSString *next = [NSString stringWithFormat:@"%d:immutable-credit-root:2",
-                        NSProcessInfo.processInfo.processIdentifier];
+                    NSString *next = [NSString stringWithFormat:@"%d:%@:2",
+                        NSProcessInfo.processInfo.processIdentifier,
+                        shortLines ? @"immutable-credit-lines-root" : @"immutable-credit-root"];
                     if (![next writeToFile:journal atomically:YES
                         encoding:NSUTF8StringEncoding error:NULL]) return;
                     [@"same-length-revision-2" writeToFile:receipt atomically:YES
