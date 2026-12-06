@@ -50,6 +50,7 @@ fn exercise_refetch(sink: &EventSink, case: Case) -> Result<(), String> {
         .map_err(failure)?;
     let acknowledged = Cell::new(0);
     let drained = Cell::new(false);
+    let drop_charge = Cell::new(None);
     assert!(cache()? > floor, "the first page has its own reservation");
     let owner = permit
         .bind(&first, |_| {
@@ -57,6 +58,7 @@ fn exercise_refetch(sink: &EventSink, case: Case) -> Result<(), String> {
                 sink,
                 acknowledged: &acknowledged,
                 drained: &drained,
+                drop_charge: &drop_charge,
                 floor,
             })
         })
@@ -75,6 +77,7 @@ fn exercise_refetch(sink: &EventSink, case: Case) -> Result<(), String> {
     // observe exact release of the traversal permit after final ack.
     // The two resident semantic windows and coverage remain charged.
     let before_drain = cache()?;
+    drop_charge.set(Some(before_drain));
     assert!(!drained.get());
     assert_eq!(acknowledged.get(), 2);
     consumer
