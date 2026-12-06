@@ -1,5 +1,5 @@
-//! Windows integration proposal for W3 259aaee0's accepted-page receipt
-//! and native_destination seam. Enable only after D0 approves this pin.
+//! Windows isolated integration for D0-approved W3 259aaee0 accepted-page
+//! receipt and native_destination seam. No production authority.
 //! Real owned Chromium native projection, not a production permission,
 //! arbitrary text/role mapping, full rich AOM, or opaque memory proof.
 //! Add as child module of native_traversal_fixture in isolated review ref.
@@ -454,14 +454,16 @@ fn acknowledged_walk(
             page.push(fragment).map_err(failure)?;
         }
         let mut staged = false;
+        let mut unstaged = Some(page);
         for _ in 0..8 {
-            match consumer.stage(projection.header, page) {
+            let original = unstaged.take().ok_or("original staged page missing")?;
+            match consumer.stage(projection.header, original) {
                 StructuredStage::Ready => {
                     staged = true;
                     break;
                 }
                 StructuredStage::Retry(original) => {
-                    page = original;
+                    unstaged = Some(original);
                     std::thread::yield_now();
                 }
                 StructuredStage::Rejected(reason) => return Err(failure(reason)),

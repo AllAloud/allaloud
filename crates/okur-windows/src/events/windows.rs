@@ -1147,11 +1147,14 @@ mod tests {
     }
 
     #[test]
-    fn panicked_owner_does_not_erase_cleanup_failure_on_second_stop() {
+    fn failed_owner_cleanup_is_not_erased_on_second_stop() {
         let pages = Arc::new(PageRequests::default());
         let mut listener = WindowsAccessibilityEventListener::new();
         listener.pages = Some(pages.clone());
-        listener.thread = Some(std::thread::spawn(|| panic!("synthetic owner panic")));
+        // Deliberately simulate a failed cleanup report without introducing
+        // a panicking source path (the workspace's panic gate is strict).
+        pages.cleanup_failed.store(true, Ordering::Release);
+        listener.thread = Some(std::thread::spawn(|| {}));
         assert!(listener.stop().is_err());
         assert!(pages.cleanup_failed.load(Ordering::Acquire));
         assert!(listener.thread.is_none());

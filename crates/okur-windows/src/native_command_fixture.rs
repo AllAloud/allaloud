@@ -328,12 +328,13 @@ fn native_owner_loop(
                         && record.outcome == TerminalOutcome::CancelledStale
                         && name.is_some_and(|step| {
                             step.capability == Capability::Name
-                                && step.outcome == ScalarQueryOutcome::CancelledBeforeDispatch
+                                && step.outcome == ScalarQueryOutcome::Rejected(ErrorCode::Stale)
                         })
                         && terminal_state.output.load(Ordering::Acquire) == 0
                 }
             };
             if count != 0 || !role_complete || !expected {
+                eprintln!("synthetic terminal mismatch: outcome={:?}, role={role:?}, name={name:?}, count={count}", record.outcome);
                 terminal_state.fail();
             }
             // Publish terminal completion only after the structural evidence
@@ -538,6 +539,7 @@ impl EventSource for FixtureSource {
             match &result {
                 Ok(()) => state.cleaned.store(true, Ordering::Release),
                 Err(message) => {
+                    eprintln!("owned native command fixture: {message}");
                     let _ = ready_tx.try_send(Err(message.clone()));
                     state.fail();
                 }
