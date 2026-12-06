@@ -501,12 +501,12 @@ fn admitted_records_feed_oversized_plain_field_under_same_cache_ledger() -> Resu
                 .prepare_piece(&page, fragment_index)
                 .map_err(|_| ErrorCode::Fault)?;
             let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+            let mut busy_words = 0;
             assert!(matches!(
-                builder.take_piece_with_words(&page, fragment_index, |_, _, _| panic!(
-                    "busy must not emit words"
-                )),
+                builder.take_piece_with_words(&page, fragment_index, |_, _, _| busy_words += 1),
                 Err(Rejection::WouldBlock)
             ));
+            assert_eq!(busy_words, 0);
             drop(held);
         }
         loop {
@@ -633,6 +633,7 @@ fn linked_fragment_wrong_occurrence_never_admits() -> Result<(), ErrorCode> {
     Ok(())
 }
 
+mod native_connection;
 mod native_traversal;
 mod reading_binding;
 mod rich_pipeline;

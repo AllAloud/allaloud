@@ -132,3 +132,27 @@ async fn reading_binding_epoch_retirement_is_independent_of_new_transfer() -> Re
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn reading_revocation_is_not_delayed_by_live_lock_contention() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let lane = admission(&sink)?;
+    let (t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let origin = DocumentReadingOrigin {
+        root: key.root,
+        scope: key.scope,
+        generation,
+        document_epoch: sink.document_epoch().current(),
+    };
+    let binding = t
+        .bind_reading(&lane, origin)
+        .map_err(|_| ErrorCode::Fault)?;
+    let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    sink.document_epoch().advance();
+    assert_eq!(binding.validate(&lane), Err(Rejection::Stale));
+    drop(held);
+    assert_eq!(binding.revoked().await, DocumentTerminal::Superseded);
+    drop((binding, t));
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}

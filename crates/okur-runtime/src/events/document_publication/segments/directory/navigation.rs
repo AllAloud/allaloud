@@ -188,6 +188,7 @@ pub enum ClosedTextUnit {
     Line,
     Word,
     Paragraph,
+    Sentence,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -219,6 +220,7 @@ impl DocumentDirectory {
             ClosedTextUnit::Line => position.lines,
             ClosedTextUnit::Word => position.words,
             ClosedTextUnit::Paragraph => position.paragraphs,
+            ClosedTextUnit::Sentence => position.sentences,
         };
         for entry in &self.entries {
             let descriptor = entry.descriptor().ok_or(Rejection::InvalidChunk)?;
@@ -243,6 +245,7 @@ impl DocumentDirectory {
                         .paragraphs
                         .get(local_index)
                         .is_some_and(|paragraph| paragraph.paragraph_index == local_index),
+                    ClosedTextUnit::Sentence => buffer.sentence_unit(local_index).is_some(),
                 };
                 if !exists {
                     return Err(Rejection::InvalidChunk);

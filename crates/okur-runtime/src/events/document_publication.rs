@@ -3,7 +3,9 @@
 //! ledger; no independent channel. The document cache ledger covers retained
 //! pages, including active workers, across all transfers on the sink.
 mod coverage;
+mod native_connection;
 mod native_traversal;
+pub use native_connection::*;
 mod reading_binding;
 pub use native_traversal::*;
 pub use reading_binding::*;
@@ -36,6 +38,7 @@ pub(crate) struct CacheBudget {
     high_water: AtomicUsize,
     transactions: AtomicUsize,
     builds: AtomicUsize,
+    connections: AtomicUsize,
 }
 
 impl CacheBudget {
@@ -172,7 +175,10 @@ impl TransferState {
     }
 
     fn validate(&self, sink: &EventSink) -> Result<(), Rejection> {
-        if self.terminal.get().is_some() {
+        if self.terminal.get().is_some()
+            || sink.is_closed()
+            || !sink.document.accepts(Some(self.epoch))
+        {
             return Err(Rejection::Stale);
         }
         let state = sink.live.try_read().map_err(|error| match error {

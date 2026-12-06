@@ -5,12 +5,12 @@ use okur_core::semantic_contract::{
     SourceSequence,
 };
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 
-const MAX_ACTIVE_PROVIDERS: usize = 8;
+pub(crate) const MAX_ACTIVE_PROVIDERS: usize = 8;
 const MAX_PROVIDER_IDENTITIES: usize = 64;
 const MAX_LIVE_SOURCES: usize = 256;
 pub const HEALTH_LEASE: Duration = Duration::from_millis(250);
@@ -62,6 +62,7 @@ pub(crate) struct SourceOrder {
     offered: AtomicU64,
     reduced: AtomicU64,
     gaps: AtomicU64,
+    connection_claimed: AtomicBool,
 }
 impl SourceOrder {
     fn new(source: SourceRef) -> Self {
@@ -71,8 +72,18 @@ impl SourceOrder {
             offered: AtomicU64::new(0),
             reduced: AtomicU64::new(0),
             gaps: AtomicU64::new(0),
+            connection_claimed: AtomicBool::new(false),
         }
     }
+    /// One isolated connection owner per original registered source.
+    /// Retirement requires a distinct original source registration; an
+    /// idempotent registration cannot revive the consumed owner.
+    pub(crate) fn claim_connection(&self) -> bool {
+        self.connection_claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
     pub(crate) fn can_offer(&self, sequence: SourceSequence) -> bool {
         sequence.get() > self.offered.load(Ordering::Acquire)
     }

@@ -249,6 +249,7 @@ pub struct ClosedBlockPosition {
     pub lines: u64,
     pub words: u64,
     pub paragraphs: u64,
+    pub sentences: u64,
 }
 impl ClosedBlockPosition {
     pub fn append(&mut self, buffer: &VirtualBuffer) -> Result<Self, ErrorCode> {
@@ -282,6 +283,10 @@ impl ClosedBlockPosition {
             paragraphs: start
                 .paragraphs
                 .checked_add(buffer.paragraphs.len() as u64)
+                .ok_or(ErrorCode::InvalidBoundary)?,
+            sentences: start
+                .sentences
+                .checked_add(buffer.sentence_count() as u64)
                 .ok_or(ErrorCode::InvalidBoundary)?,
         };
         Ok(start)

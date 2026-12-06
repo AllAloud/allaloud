@@ -203,6 +203,7 @@ struct Oracle {
     lines: Vec<BufferLine>,
     words: Vec<BufferWord>,
     paragraphs: Vec<BufferParagraph>,
+    sentences: Vec<(usize, String)>,
     spans: Vec<BufferSpan>,
     headings: Vec<(usize, u32)>,
     links: Vec<usize>,
@@ -236,6 +237,9 @@ impl Oracle {
             paragraph.end_offset += offset;
             self.paragraphs.push(paragraph);
         }
+        okur_core::cursor::visit_sentence_units(buffer, 0..buffer.lines.len(), |unit| {
+            self.sentences.push((offset + unit.offset, unit.speech()))
+        });
         for mut span in buffer.spans.clone() {
             span.start_offset += offset;
             span.end_offset += offset;
@@ -268,6 +272,12 @@ impl Oracle {
         assert_eq!(self.lines, reference.lines);
         assert_eq!(self.words, reference.words);
         assert_eq!(self.paragraphs, reference.paragraphs);
+        let mut sentences = Vec::new();
+        okur_core::cursor::visit_sentence_units(reference, 0..reference.lines.len(), |unit| {
+            sentences.push((unit.offset, unit.speech()))
+        });
+        assert_eq!(self.sentences, sentences);
+        assert_eq!(self.position.sentences, sentences.len() as u64);
         assert_eq!(self.spans, reference.spans);
         assert_eq!(self.headings, reference.headings);
         assert_eq!(self.links, reference.links);
@@ -1096,6 +1106,7 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         (ClosedTextUnit::Line, full.lines.len()),
         (ClosedTextUnit::Word, full.words.len()),
         (ClosedTextUnit::Paragraph, full.paragraphs.len()),
+        (ClosedTextUnit::Sentence, full.sentence_count()),
     ] {
         for index in 0..count {
             let (segment, local_index) =
@@ -1119,6 +1130,13 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
                     let l = buffer.words.get(local_index).ok_or(ErrorCode::Fault)?;
                     let g = full.words.get(index).ok_or(ErrorCode::Fault)?;
                     ((l.start_offset, &l.text), (g.start_offset, &g.text))
+                }
+                ClosedTextUnit::Sentence => {
+                    let l = buffer.sentence_unit(local_index).ok_or(ErrorCode::Fault)?;
+                    let g = full.sentence_unit(index).ok_or(ErrorCode::Fault)?;
+                    assert_eq!(l.offset as u64 + base.utf8, g.offset as u64);
+                    assert_eq!(l.speech(), g.speech());
+                    continue;
                 }
                 ClosedTextUnit::Paragraph => {
                     let l = buffer.paragraphs.get(local_index).ok_or(ErrorCode::Fault)?;
@@ -1150,6 +1168,10 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         Ok(Some(ClosedStructureLookup::Found { global_offset, .. })) if global_offset == heading)
     );
     let first_pin = directory.evict(a.anchor.range).ok_or(ErrorCode::Fault)?;
+    assert!(
+        matches!(directory.closed_text_unit(consumer.transaction(), ClosedTextUnit::Sentence, a.start.sentences),
+        Ok(ClosedTextLookup::Demand(known)) if known == a)
+    );
     assert!(
         matches!(directory.previous_closed_structure(consumer.transaction(), b.anchor.range, 0, ClosedStructure::Heading(None)),
         Ok(Some(ClosedStructureLookup::Demand(known))) if known == a)

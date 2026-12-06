@@ -396,6 +396,10 @@ impl ClosedRefetchCredit {
                 .paragraphs
                 .checked_add(buffer.paragraphs.len() as u64)
                 .ok_or(Rejection::InvalidChunk)?,
+            sentences: start
+                .sentences
+                .checked_add(buffer.sentence_count() as u64)
+                .ok_or(Rejection::InvalidChunk)?,
         };
         if end != request.descriptor.end {
             return Err(Rejection::Stale);

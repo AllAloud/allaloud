@@ -1463,27 +1463,30 @@ mod tests {
 /// ".", "!" or "?" before a space or the text's end ("Hello, world." | "Is it done?" | "Yes!"
 /// | "Wait; maybe: no." [obs, 510/s1-s3]).
 pub fn sentences(text: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
+    sentence_ranges(text).collect()
+}
+
+/// Borrowed range iterator underlying the original sentence splitter.
+pub(crate) fn sentence_ranges(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut start: Option<usize> = None;
     let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if start.is_none() && !c.is_whitespace() {
-            start = Some(i);
-        }
-        let next_is_space = chars.peek().is_none_or(|(_, n)| n.is_whitespace());
-        if matches!(c, '.' | '!' | '?') && next_is_space {
-            if let Some(s) = start.take() {
-                ranges.push((s, i + c.len_utf8()));
+    std::iter::from_fn(move || {
+        while let Some((i, c)) = chars.next() {
+            if start.is_none() && !c.is_whitespace() {
+                start = Some(i);
+            }
+            let next_is_space = chars.peek().is_none_or(|(_, n)| n.is_whitespace());
+            if matches!(c, '.' | '!' | '?') && next_is_space {
+                if let Some(s) = start.take() {
+                    return Some((s, i + c.len_utf8()));
+                }
             }
         }
-    }
-    if let Some(s) = start {
-        let end = s + text.get(s..).unwrap_or_default().trim_end().len();
-        if end > s {
-            ranges.push((s, end));
-        }
-    }
-    ranges
+        start.take().and_then(|s| {
+            let end = s + text.get(s..).unwrap_or_default().trim_end().len();
+            (end > s).then_some((s, end))
+        })
+    })
 }
 
 #[cfg(test)]

@@ -3,6 +3,106 @@ use crate::buffer::{BufferLine, TableCellInfo, VirtualBuffer};
 use crate::messages::msg;
 use crate::speech::SpeechFormatter;
 
+/// Borrowed original sentence speech. No complete speech string is copied
+/// merely to count or locate a sentence in a bounded semantic window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BorrowedSentence<'a> {
+    pub offset: usize,
+    pub lead: &'a str,
+    pub text: &'a str,
+    pub trail: &'a str,
+}
+impl BorrowedSentence<'_> {
+    pub fn speech(self) -> String {
+        format!("{}{}{}", self.lead, self.text, self.trail)
+    }
+}
+
+/// Shared original sentence semantics, including list markers and link
+/// punctuation. The bounded caller supplies complete original lines.
+pub fn visit_sentence_units<'a>(
+    buffer: &'a VirtualBuffer,
+    lines: std::ops::Range<usize>,
+    mut emit: impl FnMut(BorrowedSentence<'a>),
+) {
+    for line in buffer.lines.get(lines).unwrap_or_default() {
+        let (mark, text, speech) = split_list_mark(line);
+        if let Some(mark) = mark {
+            emit(BorrowedSentence {
+                offset: line.start_offset,
+                lead: "",
+                text: mark,
+                trail: "",
+            });
+        }
+        let base = line.start_offset + line.text.len().saturating_sub(text.len());
+        let (before, after) = match speech.find(text).filter(|_| !text.is_empty()) {
+            Some(at) => (
+                speech.get(..at).unwrap_or_default(),
+                speech.get(at + text.len()..).unwrap_or_default(),
+            ),
+            None => ("", ""),
+        };
+        // A link's name, when its line goes on past it.
+        let link = matches!(line.role, Role::Link { .. })
+            .then(|| buffer.node(line.node_id))
+            .flatten()
+            .and_then(|node| node.name.as_deref())
+            .filter(|name| !name.is_empty() && text.len() > name.len())
+            .filter(|name| text.starts_with(*name))
+            .map(str::len);
+        let split = link.unwrap_or(0);
+        let rest = text.get(split..).unwrap_or_default();
+        let mut ranges = link
+            .into_iter()
+            .map(|end| (0, end))
+            .chain(crate::editing::sentence_ranges(rest).map(|(s, e)| (split + s, split + e)))
+            .peekable();
+        if ranges.peek().is_none() && mark.is_none() {
+            emit(BorrowedSentence {
+                offset: line.start_offset,
+                lead: "",
+                text: &line.speech,
+                trail: "",
+            });
+        }
+        let mut first = true;
+        while let Some((start, end)) = ranges.next() {
+            let part = text.get(start..end).unwrap_or_default();
+            let lead = if first { before } else { "" };
+            let trail = if ranges.peek().is_none() { after } else { "" };
+            first = false;
+            emit(BorrowedSentence {
+                offset: base + start,
+                lead,
+                text: part,
+                trail,
+            });
+        }
+    }
+}
+
+impl VirtualBuffer {
+    /// Count and lookup use the same logical sentence rules as the cursor.
+    /// Use only on bounded windows outside the native callback.
+    pub fn sentence_count(&self) -> usize {
+        let mut count = 0usize;
+        visit_sentence_units(self, 0..self.lines.len(), |_| count += 1);
+        count
+    }
+    pub fn sentence_unit(&self, index: usize) -> Option<BorrowedSentence<'_>> {
+        let mut count = 0usize;
+        let mut found = None;
+        visit_sentence_units(self, 0..self.lines.len(), |unit| {
+            if count == index {
+                found = Some(unit);
+            }
+            count += 1;
+        });
+        found
+    }
+}
+
 /// Lines a Page Down or Page Up moves the virtual cursor: JAWS's Lines Per Page, 24 by default
 /// (JAWS 2025 Settings Center help, HTML Options) [obs, 502/s7-s9].
 pub const LINES_PER_PAGE: usize = 24;
@@ -2042,49 +2142,9 @@ impl VirtualCursor {
     /// [`Self::sentence_units`] of the lines `lines`: a line's sentences are its own.
     fn sentence_units_of(&self, lines: std::ops::Range<usize>) -> Vec<(usize, String)> {
         let mut units = Vec::new();
-        for line in self.buffer.lines.get(lines).unwrap_or_default() {
-            let (mark, text, speech) = split_list_mark(line);
-            if let Some(mark) = mark {
-                units.push((line.start_offset, mark.to_owned()));
-            }
-            let base = line.start_offset + line.text.len().saturating_sub(text.len());
-            let (before, after) = match speech.find(text).filter(|_| !text.is_empty()) {
-                Some(at) => (
-                    speech.get(..at).unwrap_or_default(),
-                    speech.get(at + text.len()..).unwrap_or_default(),
-                ),
-                None => ("", ""),
-            };
-            // A link's name, when its line goes on past it.
-            let link = matches!(line.role, Role::Link { .. })
-                .then(|| self.buffer.node(line.node_id))
-                .flatten()
-                .and_then(|node| node.name.as_deref())
-                .filter(|name| !name.is_empty() && text.len() > name.len())
-                .filter(|name| text.starts_with(*name))
-                .map(str::len);
-            let mut ranges = crate::editing::sentences(text);
-            if let Some(end) = link {
-                let rest = text.get(end..).unwrap_or_default();
-                ranges = std::iter::once((0, end))
-                    .chain(
-                        crate::editing::sentences(rest)
-                            .into_iter()
-                            .map(|(s, e)| (end + s, end + e)),
-                    )
-                    .collect();
-            }
-            if ranges.is_empty() && mark.is_none() {
-                units.push((line.start_offset, line.speech.clone()));
-            }
-            let last = ranges.len().saturating_sub(1);
-            for (i, (start, end)) in ranges.into_iter().enumerate() {
-                let part = text.get(start..end).unwrap_or_default();
-                let lead = if i == 0 { before } else { "" };
-                let trail = if i == last { after } else { "" };
-                units.push((base + start, format!("{lead}{part}{trail}")));
-            }
-        }
+        visit_sentence_units(&self.buffer, lines, |unit| {
+            units.push((unit.offset, unit.speech()))
+        });
         units
     }
 

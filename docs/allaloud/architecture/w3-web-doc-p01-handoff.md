@@ -739,3 +739,62 @@ refetch/end, complete host demand/recovery integration and contention
 qualification, W2 final reading dispatch/session linkage, native
 cross-platform readiness and release gates. No Complete terminal,
 production activation, budget increase or main merge.
+
+## Sentence windows, connection lifetime and exact CI correction — 2026-12-06
+
+94a31455 hosted run 47605345433 completed: six standard jobs green,
+Windows stopped at the source gate because the new Busy regression
+used a forbidden panic macro. Replaced it with an explicit callback
+counter and equality assertion. Nonvendored source panic/unwrap scan
+is clean; no gate exemptions or baseline changes.
+
+The original cursor sentence rendering now delegates to a borrowed
+visitor over original line text, list marks, link punctuation and
+speech prefixes/suffixes. The editing sentence splitter delegates to
+the same allocation-free range iterator. Bounded windows carry a
+global sentence ordinal in their existing ClosedBlockPosition; original
+refetch checks include that ordinal, and directory/reading-binding
+lookup distinguishes resident sentence, evicted demand and unknown.
+No new cursor or output authority, no copy of the resident buffer.
+Extended the full reference oracle and navigation regression for
+sentence offsets/speech. Transfer validation also checks epoch and
+closed state before the contended live-state lock, so known revocation
+cannot appear as Busy. Added original reading-binding regression.
+The shared pinned VirtualCursor ownership change still requires D0
+review with W2; this proposal only provides exact borrowed unit lookup.
+
+Implements D0 a8506006's isolated connection/control lifetime accounting
+proposal with original C1 SourceOrder identity and generation/epoch.
+EventSink::reserve_native_connection takes NativeConnectionAllowance
+(storage/control capacities including overhead) before connection setup.
+Both partitions are pre-reserved from the SAME existing document cache;
+control cannot be spent by data allocations. The original registered
+source is single-use for this owner, and a failed capacity reservation
+does not consume its claim. Outstanding connection backings are bounded
+by the existing active-provider ceiling, including retired backings.
+NativeConnectionOwner retires its shared NativeConnectionPool;
+try_reserve_storage/control returns an Arc<NativeConnectionLease>.
+Actual transport allocations must attach that lease to their last
+owner; no accounting for an uncharged external allocation is implied.
+Retirement prevents new allocations, wakes independently of payload
+pressure and does not return the reservation until all backing owners
+drain. Pre-reserved control storage supports local retirement; there
+is no post-retirement native-query grant or remote-drain claim.
+No new page-worker capacity, independent ledger, channel or scheduler.
+Added same-ledger global pressure rollback, separate control partition,
+actual bounded backing retention, duplicate-source rejection, page
+credit coexistence, owner ceiling/drain and epoch retirement tests.
+Native integration and requested-layout attribution remain W1-LINUX
+and D0 qualification gates; do not adopt a production dependency or
+change native pins on this proposal alone.
+
+Local fmt, diff, source scan and strict OpenSpec 29/29 pass. New
+code and tests are NOT locally compiled or executed: concurrent host
+use reduced free space below 5 GiB. Preserved prior committed evidence
+and reclaimed only idle, generated target files in this lane via
+cargo clean (reported 1.4GiB removed); free space still below the hard
+floor. Use hosted exact-revision verification. Existing accepted
+259aaee0 native pins unchanged. No complete huge-line publication,
+general nested rich unit claim, Complete terminal, production activation
+or main merge. D0 common integration and actual native/host acceptance
+remain required.
