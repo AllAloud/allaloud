@@ -514,7 +514,6 @@ mod tests {
     use okur_core::semantic_contract::*;
 
     // Isolated review-only include. No shared production interface edits.
-    #[cfg(target_os = "linux")]
     mod linux_fixture_review {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),

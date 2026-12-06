@@ -109,7 +109,7 @@ fn fixture_char(offset: u64, revision: u64) -> char {
     match offset % 4 {
         0 => '\u{05d0}',
         1 => '\u{1f642}',
-        2 if revision % 2 == 1 => 'a',
+        2 if revision & 1 == 1 => 'a',
         2 => 'b',
         _ => '\u{0301}',
     }
@@ -269,6 +269,7 @@ fn accept<'a>(
 // native D-Bus transport probes in okur-linux qualify the lower layer.
 struct Source<'a> {
     revision: std::cell::Cell<u64>,
+    incarnation: std::cell::Cell<bool>,
     calls: std::cell::Cell<u64>,
     cancel_after: Option<&'a CancellationToken>,
 }
@@ -276,7 +277,11 @@ impl FixtureSource for Source<'_> {
     fn current(&self) -> Witness<'_> {
         Witness {
             bus: "isolated-fixture-bus",
-            sender: ":fixture.1",
+            sender: if self.incarnation.get() {
+                ":fixture.2"
+            } else {
+                ":fixture.1"
+            },
             revision: self.revision.get(),
         }
     }
@@ -299,7 +304,7 @@ impl FixtureSource for Source<'_> {
             let value = match offset % 4 {
                 0 => "א",
                 1 => "🙂",
-                2 if original.revision % 2 == 1 => "a",
+                2 if original.revision & 1 == 1 => "a",
                 2 => "b",
                 _ => "\u{0301}",
             };
@@ -337,6 +342,7 @@ fn linux_fixture_shared_credit_full_unicode_and_retry() -> Result<(), ErrorCode>
     let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
     let source = Source {
         revision: std::cell::Cell::new(1),
+        incarnation: std::cell::Cell::new(false),
         calls: std::cell::Cell::new(0),
         cancel_after: None,
     };
@@ -405,6 +411,7 @@ fn linux_fixture_post_return_cancel_and_revision_rejection() -> Result<(), Error
     let cancelled = CancellationToken::new();
     let source = Source {
         revision: std::cell::Cell::new(1),
+        incarnation: std::cell::Cell::new(false),
         calls: std::cell::Cell::new(0),
         cancel_after: Some(&cancelled),
     };
@@ -424,6 +431,7 @@ fn linux_fixture_post_return_cancel_and_revision_rejection() -> Result<(), Error
     let cancel = CancellationToken::new();
     let source = Source {
         revision: std::cell::Cell::new(1),
+        incarnation: std::cell::Cell::new(false),
         calls: std::cell::Cell::new(0),
         cancel_after: None,
     };
@@ -437,6 +445,50 @@ fn linux_fixture_post_return_cancel_and_revision_rejection() -> Result<(), Error
     assert_eq!(cursor.offset, 0);
     assert_eq!(source.calls.get(), 1);
     assert!(transaction.terminate(DocumentTerminal::Cancelled));
+    drop(transaction);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[test]
+fn linux_fixture_original_provider_incarnation_and_shared_terminal() -> Result<(), ErrorCode> {
+    // Replacement provider, identical path/extent/revision, different native owner.
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let cancel = CancellationToken::new();
+    let source = Source {
+        revision: std::cell::Cell::new(1),
+        incarnation: std::cell::Cell::new(false),
+        calls: std::cell::Cell::new(0),
+        cancel_after: None,
+    };
+    let mut cursor = Cursor::new(&source, &cancel, key);
+    let pending = acquire(&cursor, reserve(&transaction)?).map_err(|_| ErrorCode::Fault)?;
+    source.incarnation.set(true);
+    assert!(matches!(
+        accept(&mut transaction, &mut cursor, pending),
+        Acceptance::Rejected(FixtureError::Shared(Rejection::Stale))
+    ));
+    assert_eq!(cursor.offset, 0);
+    assert_eq!(source.calls.get(), 1);
+    assert!(transaction.terminate(DocumentTerminal::Superseded));
+    drop(transaction);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+
+    // Independent registration. A completed native result must still be
+    // discarded when the shared transfer has terminally cancelled.
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let cancel = CancellationToken::new();
+    let mut cursor = Cursor::new(&source, &cancel, key);
+    let pending = acquire(&cursor, reserve(&transaction)?).map_err(|_| ErrorCode::Fault)?;
+    assert!(transaction.terminate(DocumentTerminal::Cancelled));
+    assert!(matches!(
+        accept(&mut transaction, &mut cursor, pending),
+        Acceptance::Rejected(FixtureError::Shared(Rejection::Stale))
+    ));
+    assert_eq!(cursor.offset, 0);
+    assert_eq!(source.calls.get(), 2);
     drop(transaction);
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
