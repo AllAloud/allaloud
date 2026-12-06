@@ -1,0 +1,36 @@
+diff -r -U0 a/src/serialized/data.rs b/src/serialized/data.rs
+--- a/src/serialized/data.rs
++++ b/src/serialized/data.rs
+@@ -35,0 +36,2 @@
++    // Kept after the backing bytes; a slice or clone shares this ownership.
++    _storage_guard: Option<Box<dyn std::fmt::Debug + Send + Sync>>,
+@@ -57,0 +60 @@
++                _storage_guard: None,
+@@ -395,0 +399 @@
++                _storage_guard: None,
+@@ -406,0 +411,23 @@
++    /// Construct owned serialized bytes with a caller-provided storage guard.
++    /// Clones and slices share the guard until the backing storage is dropped.
++    /// The caller must acquire its reservation before allocating the bytes.
++    pub fn new_guarded(
++        bytes: Vec<u8>,
++        context: Context,
++        guard: Box<dyn std::fmt::Debug + Send + Sync>,
++    ) -> Data<'static, 'static> {
++        let end = bytes.len();
++        Data {
++            inner: Arc::new(Inner {
++                bytes: Cow::Owned(bytes),
++                #[cfg(unix)]
++                fds: vec![],
++                #[cfg(not(unix))]
++                _fds: std::marker::PhantomData,
++                _storage_guard: Some(guard),
++            }),
++            context,
++            range: 0..end,
++        }
++    }
++
+@@ -425,0 +453 @@
++                _storage_guard: None,

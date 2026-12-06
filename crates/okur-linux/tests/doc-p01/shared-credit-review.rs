@@ -49,6 +49,7 @@ trait FixtureSource {
         original: Witness<'_>,
         range: Range<u64>,
         output: &mut [u8],
+        scratch_bytes: usize,
         current: &dyn Fn() -> bool,
     ) -> Result<Receipt<'_>, FixtureError>;
 }
@@ -142,6 +143,7 @@ fn acquire<'a>(cursor: &Cursor<'a>, credit: DocumentCredit) -> Result<Pending<'a
         cursor.witness,
         cursor.offset..end,
         acquired.bytes_mut(),
+        request.scratch_bytes,
         &|| cursor.live().is_ok(),
     )?;
     cursor.live()?;
@@ -290,6 +292,7 @@ impl FixtureSource for Source<'_> {
         original: Witness<'_>,
         range: Range<u64>,
         output: &mut [u8],
+        _scratch_bytes: usize,
         current: &dyn Fn() -> bool,
     ) -> Result<Receipt<'_>, FixtureError> {
         if !current() || original != self.current() {
