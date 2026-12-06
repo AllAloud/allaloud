@@ -2741,6 +2741,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fixed_child_storage_rejects_out_of_capacity_before_native_acquisition() {
+        let invalid = AXElement::from_owned(std::ptr::null());
+        let checks = std::cell::Cell::new(0);
+        let allowed = || {
+            checks.set(checks.get() + 1);
+            true
+        };
+        assert!(matches!(
+            fixture_fixed_children::<0>(&invalid, 1, 0, 1, &allowed),
+            Err(ReaderTextError::Oversize)
+        ));
+        assert!(matches!(
+            fixture_fixed_children::<65>(&invalid, 1, 0, 1, &allowed),
+            Err(ReaderTextError::Oversize)
+        ));
+        assert!(matches!(
+            fixture_fixed_children::<8>(&invalid, 1, 0, 9, &allowed),
+            Err(ReaderTextError::Oversize)
+        ));
+        assert!(matches!(
+            fixture_fixed_children::<8>(&invalid, 1, 0, 0, &allowed),
+            Err(ReaderTextError::Oversize)
+        ));
+        assert_eq!(checks.get(), 0);
+    }
+
+    #[test]
     fn observation_stamps_cannot_cross_owners_or_survive_retirement(
     ) -> std::result::Result<(), &'static str> {
         let first = ObservationLifetime::new();
