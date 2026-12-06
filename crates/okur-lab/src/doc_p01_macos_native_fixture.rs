@@ -11,7 +11,7 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant};
-use xa11y_macos::{ReaderAnchor, ReaderSession};
+use xa11y_macos::{ReaderAnchor, ReaderObservationReceipt, ReaderSession};
 
 // Carbon Boolean is an unsigned byte. Only query the public security state;
 // never attempt to change it. The regular W1 guard remains unchanged.
@@ -167,19 +167,54 @@ fn doc_p01_ax_native_credit_fixture(
         }
     };
     let mut reader = ReaderSession::new().map_err(|_| ErrorCode::NativeFailure)?;
-    let anchor: ReaderAnchor = loop {
+    let (anchor, observation): (ReaderAnchor, Option<ReaderObservationReceipt>) = loop {
         if started.elapsed() >= Duration::from_secs(5) {
             return Err(ErrorCode::Deadline);
         }
-        if let Ok(structure) = reader.structure_for_pid_guarded(pid, basic) {
+        if demand_mode {
+            // Establish the original owner receipt before shared admission,
+            // not when a pending page needs servicing. Readiness polling is
+            // allowed here only, before original publication.
+            match reader.structure_observation_for_pid_guarded(pid, basic) {
+                Ok(receipt) => {
+                    let anchor = receipt.structure().anchor;
+                    if reader.fixture_credit_root_matches(pid, anchor, basic)
+                        && reader.observation_unrevoked(&receipt)
+                    {
+                        break (anchor, Some(receipt));
+                    }
+                }
+                Err(xa11y_macos::ReaderTextError::Unsupported) => {
+                    return Err(ErrorCode::Unsupported);
+                }
+                Err(_) => {}
+            }
+        } else if let Ok(structure) = reader.structure_for_pid_guarded(pid, basic) {
             if reader.fixture_credit_root_matches(pid, structure.anchor, basic) {
-                break structure.anchor;
+                break (structure.anchor, None);
             }
         }
         reader.wait(Duration::from_millis(25));
     };
     ready.set(true);
-    let independent = || basic() && reader.fixture_credit_root_matches(pid, anchor, basic);
+    let original = || {
+        let valid = basic()
+            && observation
+                .as_ref()
+                .is_none_or(|receipt| reader.observation_unrevoked(receipt));
+        if let Some(receipt) = observation.as_ref().filter(|_| !valid) {
+            reader.retire_observation(receipt);
+        }
+        valid
+    };
+    let independent = || {
+        let valid =
+            original() && reader.fixture_credit_root_matches(pid, anchor, original) && original();
+        if let Some(receipt) = observation.as_ref().filter(|_| !valid) {
+            reader.retire_observation(receipt);
+        }
+        valid
+    };
     let extent = reader
         .fixture_text_extent(pid, anchor.focus_generation, independent)
         .map_err(|_| ErrorCode::NativeFailure)?;
@@ -299,8 +334,8 @@ fn doc_p01_ax_native_credit_fixture(
                     original_key: key,
                     extent_utf16: extent,
                     range_utf16: range.clone(),
-                    original_authority: &basic,
-                    native_policy: &basic,
+                    original_authority: &original,
+                    native_policy: &original,
                 },
             )
             .map_err(diagnose)?;
@@ -368,8 +403,8 @@ fn doc_p01_ax_native_credit_fixture(
                 original_key: key,
                 extent_utf16: extent,
                 range_utf16: 0..4096,
-                original_authority: &basic,
-                native_policy: &basic,
+                original_authority: &original,
+                native_policy: &original,
             },
         )
         .map_err(diagnose)?;
@@ -395,6 +430,14 @@ fn doc_p01_ax_native_credit_fixture(
             reader.wait(Duration::from_millis(5));
         }
         let retirement = Instant::now();
+        let receipt = observation.as_ref().ok_or(ErrorCode::Fault)?;
+        // Native owner and shared transfer retire together on independent
+        // witness loss. Do not rely on notification delivery or later
+        // acceptance to revoke the original native observation.
+        reader.retire_observation(receipt);
+        if reader.observation_unrevoked(receipt) {
+            return Err(ErrorCode::Fault);
+        }
         sink.invalidate_live(LiveInvalidation::DocumentRetired);
         if !sink.is_closed()
             || sink.live_lease(ProviderInstanceId::FIRST).is_some()
@@ -426,7 +469,7 @@ fn doc_p01_ax_native_credit_fixture(
             std::thread::sleep(Duration::from_millis(5));
         }
         println!(
-            r#"{{"event":"doc_p01_ax_demand_revision","status":"PASS","requested_ranges":3,"native_pages_before_revision":4,"first_exact_range_us":{first_range_us},"max_requested_range_us":{max_range_us},"retirement_us":{},"same_length_revision":true,"old_page_rejected":true,"c1_retired":true,"cache_drained":true,"published":false}}"#,
+            r#"{{"event":"doc_p01_ax_demand_revision","status":"PASS","requested_ranges":3,"native_pages_before_revision":4,"first_exact_range_us":{first_range_us},"max_requested_range_us":{max_range_us},"retirement_us":{},"same_length_revision":true,"original_observation_retired":true,"old_page_rejected":true,"c1_retired":true,"cache_drained":true,"published":false}}"#,
             retire_us
         );
         return Ok(FixtureCompletion::ExpectedRevisionRetirement);

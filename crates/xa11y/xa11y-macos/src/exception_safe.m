@@ -575,6 +575,58 @@ void safe_cf_run_loop_run(void) {
     CFRunLoopRun();
 }
 
+// A content-free version-0 source only wakes the registered native owner.
+// It has no callback context, provider call, payload or request queue.
+// The source stays signalled even when the owner has not entered its wait.
+static void reader_wake_perform(void *info) { (void)info; }
+
+bool safe_reader_wake_source_create(CFRunLoopRef *outLoop, CFRunLoopSourceRef *outSource) {
+    if (!outLoop || !outSource) return false;
+    *outLoop = NULL;
+    *outSource = NULL;
+    CFRunLoopRef loop = NULL;
+    CFRunLoopSourceRef source = NULL;
+    @try {
+        loop = CFRunLoopGetCurrent();
+        if (!loop) return false;
+        CFRetain(loop);
+        CFRunLoopSourceContext context = {0};
+        context.perform = reader_wake_perform;
+        source = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context);
+        if (!source) return false;
+        CFRunLoopAddSource(loop, source, kCFRunLoopDefaultMode);
+        if (!CFRunLoopContainsSource(loop, source, kCFRunLoopDefaultMode)) return false;
+        *outLoop = loop;
+        *outSource = source;
+        loop = NULL;
+        source = NULL;
+        return true;
+    } @catch (NSException *e) {
+        (void)e; return false;
+    } @finally {
+        if (source) { CFRunLoopSourceInvalidate(source); CFRelease(source); }
+        if (loop) CFRelease(loop);
+    }
+}
+
+// Public Core Foundation signal/wake APIs are thread-safe. The Rust waker
+// holds retained refs and a retired flag; an in-flight wake may race
+// invalidation, but cannot dispatch a provider call or restore authority.
+bool safe_reader_wake_source_signal(CFRunLoopRef loop, CFRunLoopSourceRef source) {
+    @try {
+        if (!loop || !source || !CFRunLoopSourceIsValid(source)) return false;
+        CFRunLoopSourceSignal(source);
+        CFRunLoopWakeUp(loop);
+        return true;
+    } @catch (NSException *e) { (void)e; return false; }
+}
+
+void safe_reader_wake_source_retire(CFRunLoopSourceRef source) {
+    @try {
+        if (source) CFRunLoopSourceInvalidate(source);
+    } @catch (NSException *e) { (void)e; }
+}
+
 // Stop a RunLoop (thread-safe, can be called from any thread).
 void safe_cf_run_loop_stop(CFRunLoopRef rl) {
     @try {

@@ -6,7 +6,7 @@ mode="$1"
 case "$mode" in
   full|full-lines|demand-revision) test "$#" -eq 1; cargo build -p okur-lab --bin doc-p01-macos-fixture ;;
   exit-only) test "$#" -eq 1 ;;
-  scalar-command|scalar-revision)
+  scalar-command|scalar-revision|scalar-stop)
     test "$#" -eq 2
     test "${GITHUB_ACTIONS:-}" = true
     test "${ALLALOUD_ISOLATED_MACOS_COMMAND:-}" = 1
@@ -91,7 +91,7 @@ PYMEASURE
 # Preserve body failure; cleanup must also independently pass.
 trap 'status=$?; trap - EXIT; cleanup "$status"; exit $?' EXIT
 journal=revision
-if [[ "$mode" == scalar-command || "$mode" == scalar-revision ]]; then
+if [[ "$mode" == scalar-command || "$mode" == scalar-revision || "$mode" == scalar-stop ]]; then
   journal=scalar-revision
   open -n dist/AllAloudValidation.app --args --typed-scalar-revision-directory "$scratch" --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
 elif [[ "$mode" == full-lines ]]; then
@@ -111,12 +111,12 @@ pid="$(cat "$scratch/ready")"
 [[ "$pid" =~ ^[0-9]+$ ]]
 if [[ "$mode" == exit-only ]]; then
   echo 'fixture_lifecycle isolated_exit_only=true'
-elif [[ "$mode" == scalar-command || "$mode" == scalar-revision ]]; then
-  if [[ "$mode" == scalar-command ]]; then
-    case_name=native_macos_typed_scalar_command
-  else
-    case_name=native_macos_typed_scalar_revision_revoked
-  fi
+elif [[ "$mode" == scalar-command || "$mode" == scalar-revision || "$mode" == scalar-stop ]]; then
+  case "$mode" in
+    scalar-command) case_name=native_macos_typed_scalar_command ;;
+    scalar-revision) case_name=native_macos_typed_scalar_revision_revoked ;;
+    scalar-stop) case_name=native_macos_typed_scalar_owner_stopped ;;
+  esac
   ALLALOUD_DOC_P01_FIXTURE_PID="$pid" ALLALOUD_DOC_P01_FIXTURE_DIRECTORY="$scratch" "$2" --ignored --exact "command_admission::tests::macos_native_command_review::$case_name" --nocapture
 else
   ALLALOUD_DOC_P01_FIXTURE_MODE="$mode" ALLALOUD_DOC_P01_FIXTURE_PID="$pid" ALLALOUD_DOC_P01_FIXTURE_DIRECTORY="$scratch" target/debug/doc-p01-macos-fixture

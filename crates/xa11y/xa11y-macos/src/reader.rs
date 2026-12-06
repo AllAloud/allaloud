@@ -9,6 +9,9 @@ extern "C" {
         focus: *mut CFTypeRef,
         window: *mut CFTypeRef,
     ) -> i32;
+    fn safe_reader_wake_source_create(loop_ref: *mut CFTypeRef, source: *mut CFTypeRef) -> bool;
+    fn safe_reader_wake_source_signal(loop_ref: CFTypeRef, source: CFTypeRef) -> bool;
+    fn safe_reader_wake_source_retire(source: CFTypeRef);
     fn safe_reader_child_count(element: AXUIElementRef, count: *mut isize) -> i32;
     fn safe_reader_child_page(
         element: AXUIElementRef,
@@ -63,6 +66,8 @@ pub struct ReaderSession {
     previous_window: Option<AXElement>,
     focus_generation: u64,
     window_generation: u64,
+    observations: ObservationLifetime,
+    command_wake: Option<ReaderCommandWake>,
     _thread_affinity: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -93,6 +98,65 @@ pub struct ReaderAnchor {
 pub struct ReaderStructure {
     pub application_pid: i32,
     pub anchor: ReaderAnchor,
+}
+
+// One allocation per owner, no native resource or receipt registry.
+// The weak receipt cannot retain a retired AX owner or its native handles.
+struct ObservationLifetime {
+    epoch: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+}
+
+impl ObservationLifetime {
+    fn new() -> Self {
+        Self {
+            epoch: std::rc::Rc::new(std::cell::Cell::new(Some(0))),
+        }
+    }
+
+    fn advance(&self) {
+        advance_notice_serial(&self.epoch);
+    }
+
+    fn stamp(&self) -> Option<ObservationStamp> {
+        Some(ObservationStamp {
+            owner: std::rc::Rc::downgrade(&self.epoch),
+            epoch: self.epoch.get()?,
+        })
+    }
+
+    fn matches(&self, stamp: &ObservationStamp) -> bool {
+        stamp.owner.upgrade().is_some_and(|owner| {
+            std::rc::Rc::ptr_eq(&owner, &self.epoch) && owner.get() == Some(stamp.epoch)
+        })
+    }
+
+    fn revoke_if_original(&self, stamp: &ObservationStamp) {
+        if self.matches(stamp) {
+            self.advance();
+        }
+    }
+}
+
+struct ObservationStamp {
+    owner: std::rc::Weak<std::cell::Cell<Option<u64>>>,
+    epoch: u64,
+}
+
+/// A content-free, non-Send receipt of an ORIGINAL structural observation.
+/// A receipt is not an AX revision, a sensitivity or an input witness.
+/// It only rules out subsequent observed transitions, owner retirement,
+/// and replacement observations. Missing/delayed events can still hide
+/// transitions; this must never be the sole positive authority.
+pub struct ReaderObservationReceipt {
+    structure: ReaderStructure,
+    stamp: ObservationStamp,
+    notice: u64,
+}
+
+impl ReaderObservationReceipt {
+    pub fn structure(&self) -> ReaderStructure {
+        self.structure
+    }
 }
 
 fn same(a: Option<&AXElement>, b: Option<&AXElement>) -> bool {
@@ -167,6 +231,99 @@ impl ReaderNoticeFence<'_> {
     }
 }
 
+// The shared request ledger is the only queue. A CF source signal is
+// merely a wake hint, with no native provider calls or original authority.
+struct CommandWakeState {
+    loop_ref: CFTypeRef,
+    source: CFTypeRef,
+    live: std::sync::atomic::AtomicBool,
+    signals: std::sync::atomic::AtomicU64,
+}
+
+// SAFETY: only retained CFRunLoop/CFRunLoopSource references cross threads.
+// Their signal/wake and retain/release operations are thread-safe. The
+// owner-confined ReaderCommandWake invalidates its source before dropping
+// its ownership; no AX handles, raw Rust callback context or content cross.
+unsafe impl Send for CommandWakeState {}
+unsafe impl Sync for CommandWakeState {}
+
+impl std::task::Wake for CommandWakeState {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.live.load(Ordering::Acquire)
+            && unsafe { safe_reader_wake_source_signal(self.loop_ref, self.source) }
+        {
+            // Diagnostic only, never used to authorize or count commands.
+            let _ = self
+                .signals
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                    Some(count.saturating_add(1))
+                });
+        }
+    }
+}
+
+impl Drop for CommandWakeState {
+    fn drop(&mut self) {
+        // Owner already invalidated the source; last shared waker only
+        // releases retained CF wake objects, not native AX ownership.
+        unsafe {
+            safe_cf_release(self.source);
+            safe_cf_release(self.loop_ref);
+        }
+    }
+}
+
+struct ReaderCommandWake {
+    shared: std::sync::Arc<CommandWakeState>,
+    _owner: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl ReaderCommandWake {
+    fn new() -> std::result::Result<Self, ReaderTextError> {
+        let mut loop_ref = std::ptr::null();
+        let mut source = std::ptr::null();
+        if !unsafe { safe_reader_wake_source_create(&mut loop_ref, &mut source) }
+            || loop_ref.is_null()
+            || source.is_null()
+        {
+            return Err(ReaderTextError::Unavailable);
+        }
+        Ok(Self {
+            shared: std::sync::Arc::new(CommandWakeState {
+                loop_ref,
+                source,
+                live: std::sync::atomic::AtomicBool::new(true),
+                signals: std::sync::atomic::AtomicU64::new(0),
+            }),
+            _owner: std::marker::PhantomData,
+        })
+    }
+
+    fn waker(&self) -> std::task::Waker {
+        std::task::Waker::from(self.shared.clone())
+    }
+
+    fn signal_count(&self) -> u64 {
+        self.shared
+            .signals
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for ReaderCommandWake {
+    fn drop(&mut self) {
+        self.shared
+            .live
+            .store(false, std::sync::atomic::Ordering::Release);
+        unsafe { safe_reader_wake_source_retire(self.shared.source) };
+    }
+}
+
 impl ReaderSession {
     pub fn new() -> Result<Self> {
         // Initialize the owner-thread counter before any native observer
@@ -209,6 +366,8 @@ impl ReaderSession {
             previous_window: None,
             focus_generation: 0,
             window_generation: 0,
+            observations: ObservationLifetime::new(),
+            command_wake: None,
             _thread_affinity: std::marker::PhantomData,
         })
     }
@@ -304,6 +463,7 @@ impl ReaderSession {
     }
 
     fn remove_focus_observer(&mut self) {
+        self.observations.advance();
         let old = self.observed_focus.take();
         let registered = std::mem::take(&mut self.focus_notifications);
         self.focus_retry_after = None;
@@ -337,9 +497,35 @@ impl ReaderSession {
         }
     }
 
-    /// Sleep at most one poll interval; notifications can wake it earlier.
+    /// Bind the actual owner's existing C1 wake port. The waker cannot
+    /// admit commands or acquire native facts. Always inspect the original
+    /// shared ledger after registering and waking; signals may coalesce.
+    pub fn command_waker(&mut self) -> std::result::Result<std::task::Waker, ReaderTextError> {
+        if self.command_wake.is_none() {
+            self.command_wake = Some(ReaderCommandWake::new()?);
+        }
+        self.command_wake
+            .as_ref()
+            .map(ReaderCommandWake::waker)
+            .ok_or(ReaderTextError::Unavailable)
+    }
+
+    /// Content-free diagnostic count of successful native wake signals.
+    /// Not a command count, a delivery receipt, or a provider witness.
+    pub fn command_wake_signal_count(&self) -> Option<u64> {
+        self.command_wake
+            .as_ref()
+            .map(ReaderCommandWake::signal_count)
+    }
+
+    pub fn retire_command_waker(&mut self) {
+        self.command_wake = None;
+    }
+
+    /// Sleep at most one poll interval; notifications or the registered
+    /// command source can wake the existing native loop earlier.
     pub fn wait(&self, interval: Duration) {
-        if self.observer.is_some() {
+        if self.observer.is_some() || self.command_wake.is_some() {
             let start = Instant::now();
             let result = CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, interval, true);
             if matches!(
@@ -412,13 +598,39 @@ impl ReaderSession {
         focus_generation: u64,
         window_generation: u64,
     ) -> Option<ReaderAnchor> {
-        let window = self.previous_window.as_ref()?;
-        let mut window_pid = 0;
-        if self.previous_birth.is_none()
+        let original_focus = self.previous_focus.as_ref()?;
+        let original_window = self.previous_window.as_ref()?;
+        if focus_generation == 0
+            || window_generation == 0
+            || focus_generation != self.focus_generation
+            || window_generation != self.window_generation
+            || self.previous_birth.is_none()
             || self.process_generation == 0
-            || unsafe { safe_ax_get_pid(window.as_ptr(), &mut window_pid) } != AX_ERROR_SUCCESS
-            || window_pid != self.previous_pid
-            || !self.focus_is_current(focus_generation, window_generation)
+            || !reader_accessibility_trusted()
+        {
+            return None;
+        }
+        let (pid, app) = self.focused_application()?;
+        if pid != self.previous_pid || launch_identity(pid) != self.previous_birth {
+            return None;
+        }
+        // The typed anchor requires both native handles. Use the same
+        // strict two-attribute boundary as the native scalar acquisition.
+        // No fallback to an absent window or replacement target.
+        let (focus, window) = checked_focus_window(&app).ok()?;
+        for element in [original_window, &focus, &window] {
+            let mut owner = 0;
+            if unsafe { safe_ax_get_pid(element.as_ptr(), &mut owner) } != AX_ERROR_SUCCESS
+                || owner != pid
+            {
+                return None;
+            }
+        }
+        if !same(Some(original_focus), Some(&focus))
+            || !same(Some(original_window), Some(&window))
+            || self.focused_pid() != Some(pid)
+            || launch_identity(pid) != self.previous_birth
+            || !reader_accessibility_trusted()
         {
             return None;
         }
@@ -636,6 +848,8 @@ impl ReaderSession {
     }
 
     fn retire_local_observation(&mut self) {
+        self.retire_command_waker();
+        self.observations.advance();
         self.previous_focus = None;
         self.previous_window = None;
         self.previous_pid = 0;
@@ -677,6 +891,9 @@ impl ReaderSession {
             } else {
                 self.window_generation
             };
+        // A fresh capture supersedes a previous receipt even if the
+        // native structural IDs happen to be unchanged.
+        self.observations.advance();
         self.process_generation = process_generation;
         self.focus_generation = focus_generation;
         self.window_generation = window_generation;
@@ -711,6 +928,110 @@ impl ReaderSession {
         allowed: impl Fn() -> bool,
     ) -> std::result::Result<ReaderStructure, ReaderTextError> {
         self.structure_scoped(Some(pid), &allowed)
+    }
+
+    /// Begin a new content-free structural observation with a negative-only
+    /// receipt. This is additive; the legacy and passive polling interfaces
+    /// remain unchanged. Required focus/window notification registrations
+    /// must be present; no claim of reliable delivery follows.
+    pub fn structure_observation_guarded(
+        &mut self,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<ReaderObservationReceipt, ReaderTextError> {
+        self.structure_observation_scoped(None, &allowed)
+    }
+
+    pub fn structure_observation_for_pid_guarded(
+        &mut self,
+        pid: i32,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<ReaderObservationReceipt, ReaderTextError> {
+        self.structure_observation_scoped(Some(pid), &allowed)
+    }
+
+    fn structure_observation_scoped(
+        &mut self,
+        expected_pid: Option<i32>,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<ReaderObservationReceipt, ReaderTextError> {
+        use ReaderTextError::*;
+        let notice = notice_serial().ok_or(Stale)?;
+        let structure = self.structure_scoped(expected_pid, allowed)?;
+        let result = (|| {
+            if !allowed() {
+                return Err(Protected);
+            }
+            if notice_serial() != Some(notice) {
+                return Err(Stale);
+            }
+            if !self.structural_notifications_registered() {
+                return Err(Unsupported);
+            }
+            let stamp = self.observations.stamp().ok_or(Stale)?;
+            Ok(ReaderObservationReceipt {
+                structure,
+                stamp,
+                notice,
+            })
+        })();
+        if result.is_err() {
+            self.retire_local_observation();
+        }
+        result
+    }
+
+    fn structural_notifications_registered(&self) -> bool {
+        self.observer_source.is_some()
+            && self.observer.is_some()
+            && self.observed_pid == self.previous_pid
+            && self.application_notifications & 0b11 == 0b11
+    }
+
+    /// Pure owner-local negative fence. No IPC, content or re-registration.
+    pub fn observation_unrevoked(&self, receipt: &ReaderObservationReceipt) -> bool {
+        self.observations.matches(&receipt.stamp)
+            && notice_serial() == Some(receipt.notice)
+            && self.structural_notifications_registered()
+            && receipt.structure.application_pid == self.previous_pid
+            && self.previous_birth.is_some()
+            && self.previous_focus.is_some()
+            && self.previous_window.is_some()
+            && receipt.structure.anchor
+                == ReaderAnchor {
+                    process_generation: self.process_generation,
+                    window_generation: self.window_generation,
+                    focus_generation: self.focus_generation,
+                }
+    }
+
+    /// Permanently retire only the original owner observation. No native
+    /// calls, fresh capture, or modification of an independent successor.
+    pub fn retire_observation(&self, receipt: &ReaderObservationReceipt) {
+        self.observations.revoke_if_original(&receipt.stamp);
+    }
+
+    /// Revalidate the original structure and caller's privacy policy, with
+    /// the receipt checked before and after native IPC. No retarget/retry or
+    /// fresh receipt can be minted here. A failed original revalidation
+    /// permanently revokes only that receipt, never a successor's stamp.
+    pub fn revalidate_observation(
+        &self,
+        receipt: &ReaderObservationReceipt,
+        allowed: impl Fn() -> bool,
+    ) -> bool {
+        let anchor = receipt.structure.anchor;
+        let valid = allowed()
+            && self.observation_unrevoked(receipt)
+            && crate::reader_frontmost_pid() == Some(receipt.structure.application_pid)
+            && self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                == Some(anchor)
+            && crate::reader_frontmost_pid() == Some(receipt.structure.application_pid)
+            && allowed()
+            && self.observation_unrevoked(receipt);
+        if !valid {
+            self.observations.revoke_if_original(&receipt.stamp);
+        }
+        valid
     }
 
     fn structure_scoped(
@@ -1153,6 +1474,7 @@ impl ReaderSession {
     }
 
     fn release_observer(&mut self) {
+        self.observations.advance();
         if let Some(source) = self.observer_source.take() {
             unsafe { safe_cf_run_loop_remove_source(source.as_ptr()) };
         }
@@ -1212,13 +1534,22 @@ impl ReaderSession {
         if !same(Some(old_window), Some(&window)) {
             return Err(("window-identity", Stale));
         }
-        let mut owner = 0;
-        let status = unsafe { safe_ax_get_pid(focus.as_ptr(), &mut owner) };
-        if status != AX_ERROR_SUCCESS {
-            return Err(("focus-pid-query", text_error(status)));
+        for element in [&focus, &window] {
+            let mut owner = 0;
+            let status = unsafe { safe_ax_get_pid(element.as_ptr(), &mut owner) };
+            if status != AX_ERROR_SUCCESS {
+                return Err(("target-pid-query", text_error(status)));
+            }
+            if owner != pid {
+                return Err(("target-owner", Stale));
+            }
         }
-        if owner != pid {
-            return Err(("focus-owner", Stale));
+        if crate::reader_frontmost_pid() != Some(pid) || launch_identity(pid) != self.previous_birth
+        {
+            return Err(("post-native-identity", Stale));
+        }
+        if !reader_accessibility_trusted() {
+            return Err(("post-native-permission", PermissionDenied));
         }
         Ok(focus)
     }
@@ -1297,6 +1628,7 @@ impl ReaderSession {
             return Err(Protected);
         }
         let name = fixture_bounded_string(&raw, 128)?;
+        drop(raw);
         let after = self.fixture_scalar_target(pid, generation, &allowed)?;
         if !same(Some(&focus), Some(&after)) || fixture_ordinary_role(&after)? != role {
             return Err(Stale);
@@ -1570,7 +1902,8 @@ impl ReaderSession {
             Ok(false) => return Err(("root-mismatch", Stale)),
             Err(error) => return Err(("root-unavailable", error)),
         }
-        fixture_text_area_ordinary(&focus).map_err(|error| ("ordinary-role", error))?;
+        fixture_text_area_ordinary_guarded(&focus, allowed)
+            .map_err(|error| ("ordinary-role", error))?;
         if !allowed() {
             return Err(("policy-after-metadata", Protected));
         }
@@ -1756,6 +2089,9 @@ impl ReaderSession {
         if root.is_none() {
             fixture_text_area_ordinary(&focus).map_err(|error| report("role", error))?;
         }
+        if root.is_some() && !allowed() {
+            return Err(Protected);
+        }
         if checked_count(&focus).map_err(|error| report("pre-count", error))? != extent {
             return Err(report("pre-extent", Stale));
         }
@@ -1788,6 +2124,9 @@ impl ReaderSession {
         let current = resolve("post-focus")?;
         if !same(Some(&focus), Some(&current)) {
             return Err(report("post-focus-identity", Stale));
+        }
+        if root.is_some() && !allowed() {
+            return Err(Protected);
         }
         if checked_count(&current).map_err(|error| report("post-count", error))? != extent {
             return Err(report("post-extent", Stale));
@@ -1876,6 +2215,166 @@ impl ReaderSession {
             return Err(Protected);
         }
         Ok((total, requested))
+    }
+
+    /// Isolated native demand seam for the independently witnessed synthetic
+    /// structure fixture. The requested original ordinal is used directly;
+    /// never walk preceding siblings or build an index. Caller owns the
+    /// destination and must independently reserve native backing/scratch
+    /// before the call. The receipt and revision predicate are separate:
+    /// neither child count nor notification silence grants a revision.
+    /// No shared directory/continuation implementation or production grant.
+    pub fn fixture_structure_window_into(
+        &self,
+        receipt: &ReaderObservationReceipt,
+        group_index: usize,
+        offset: usize,
+        destination: &mut [usize],
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<(usize, usize), ReaderTextError> {
+        use ReaderTextError::*;
+        let extent = [10000usize, 25000, 100001]
+            .get(group_index)
+            .copied()
+            .ok_or(Unsupported)?;
+        if destination.is_empty() || destination.len() > 64 || offset > extent {
+            return Err(Oversize);
+        }
+        let result = self.acquire_fixture_structure_window(
+            receipt,
+            group_index,
+            extent,
+            offset,
+            destination,
+            &allowed,
+        );
+        if result.is_err() {
+            // Original observed acquisition failure is terminal for this
+            // receipt. No partial output, retry or successor revocation.
+            self.observations.revoke_if_original(&receipt.stamp);
+        }
+        result
+    }
+
+    fn acquire_fixture_structure_window(
+        &self,
+        receipt: &ReaderObservationReceipt,
+        group_index: usize,
+        extent: usize,
+        offset: usize,
+        destination: &mut [usize],
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<(usize, usize), ReaderTextError> {
+        use ReaderTextError::*;
+        let guard = || allowed() && self.observation_unrevoked(receipt);
+        if !guard() || !self.revalidate_observation(receipt, guard) {
+            return Err(Stale);
+        }
+        let pid = receipt.structure().application_pid;
+        if !crate::reader_application_matches(pid, &["org.allaloud.validation"]) {
+            return Err(Stale);
+        }
+        let window = self.previous_window.as_ref().ok_or(Stale)?;
+        let (window_count, roots) = fixture_fixed_children::<16>(window, pid, 0, 16, &guard)?;
+        // Never silently truncate the bounded root resolution.
+        if window_count > 16 {
+            return Err(Oversize);
+        }
+        let mut root = None;
+        for candidate in roots.into_iter().flatten() {
+            if !guard() {
+                return Err(Protected);
+            }
+            match fixture_identifier_matches(&candidate, format_args!("allaloud.doc.structure")) {
+                Ok(true) => {
+                    if root.is_some() {
+                        return Err(Malformed);
+                    }
+                    root = Some(candidate);
+                }
+                Ok(false) | Err(Missing | Unsupported) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let root = root.ok_or(Unsupported)?;
+        if !guard() {
+            return Err(Protected);
+        }
+        let parent = checked_attribute(&root, "AXParent")?;
+        if !unsafe { safe_reader_is_element(parent.as_ptr()) } || !same(Some(window), Some(&parent))
+        {
+            return Err(Stale);
+        }
+        drop(parent);
+        let (group_count, groups) =
+            fixture_fixed_children::<1>(&root, pid, group_index, 1, &guard)?;
+        if group_count != 4 {
+            return Err(Malformed);
+        }
+        let group = groups.into_iter().flatten().next().ok_or(Malformed)?;
+        if !guard() {
+            return Err(Protected);
+        }
+        if !fixture_identifier_matches(&group, format_args!("wide-{extent}"))? {
+            return Err(Stale);
+        }
+        if !guard() {
+            return Err(Protected);
+        }
+        let parent = checked_attribute(&group, "AXParent")?;
+        if !unsafe { safe_reader_is_element(parent.as_ptr()) } || !same(Some(&root), Some(&parent))
+        {
+            return Err(Stale);
+        }
+        drop(parent);
+        let (total, children) =
+            fixture_fixed_children::<64>(&group, pid, offset, destination.len(), &guard)?;
+        let count = destination.len().min(extent - offset);
+        if total != extent || children.iter().flatten().count() != count {
+            return Err(Stale);
+        }
+        // Validate the complete requested slice before touching caller
+        // output. Only exact provider-observed fixture identity/order is
+        // projected; native handles are dropped before final admission.
+        let mut verified = [0usize; 64];
+        for (index, child) in children.iter().flatten().enumerate() {
+            if !guard() {
+                return Err(Protected);
+            }
+            let ordinal = offset.checked_add(index).ok_or(Oversize)?;
+            if !fixture_identifier_matches(child, format_args!("leaf-{extent}-{ordinal}"))? {
+                return Err(Stale);
+            }
+            if !guard() {
+                return Err(Protected);
+            }
+            let role = checked_attribute(child, "AXRole")?;
+            if !fixture_matches_literal(&role, "AXStaticText")? {
+                return Err(Malformed);
+            }
+            drop(role);
+            if !guard() {
+                return Err(Protected);
+            }
+            let parent = checked_attribute(child, "AXParent")?;
+            if !unsafe { safe_reader_is_element(parent.as_ptr()) }
+                || !same(Some(&group), Some(&parent))
+            {
+                return Err(Stale);
+            }
+            *verified.get_mut(index).ok_or(Oversize)? = ordinal;
+        }
+        drop(children);
+        drop(group);
+        drop(root);
+        if !guard() || !self.revalidate_observation(receipt, guard) {
+            return Err(Stale);
+        }
+        destination
+            .get_mut(..count)
+            .ok_or(Oversize)?
+            .copy_from_slice(verified.get(..count).ok_or(Oversize)?);
+        Ok((total, count))
     }
 
     /// Fixture-only bounded structural sampling. Resolves the original
@@ -2090,7 +2589,13 @@ impl ReaderSession {
 
 impl Drop for ReaderSession {
     fn drop(&mut self) {
-        self.remove_observer();
+        // Terminal retirement: invalidate the original wake source and
+        // receipt, remove local observer source, then release native handles
+        // on their owner. Do not issue new per-notification provider IPC
+        // during shutdown. The OS owns cleanup of a released AXObserver;
+        // this does not assert a remotely confirmed removal or bound the
+        // duration of opaque CF/AX destruction.
+        self.retire_local_observation();
     }
 }
 
@@ -2168,6 +2673,38 @@ fn fixture_text_area_ordinary(focus: &AXElement) -> std::result::Result<(), Read
     }
 }
 
+// Credit-bound variant: check original policy around each native
+// metadata acquisition. No additional content is acquired after denial.
+fn fixture_text_area_ordinary_guarded(
+    focus: &AXElement,
+    allowed: &dyn Fn() -> bool,
+) -> std::result::Result<(), ReaderTextError> {
+    use ReaderTextError::*;
+    if !allowed() {
+        return Err(Protected);
+    }
+    let role = checked_attribute(focus, "AXRole")?;
+    if !allowed() {
+        return Err(Protected);
+    }
+    if !fixture_matches_literal(&role, "AXTextArea")? {
+        return Err(Unsupported);
+    }
+    drop(role);
+    if !allowed() {
+        return Err(Protected);
+    }
+    let subrole = checked_attribute(focus, "AXSubrole");
+    if !allowed() {
+        return Err(Protected);
+    }
+    match subrole {
+        Ok(value) if fixture_matches_literal(&value, "AXSecureTextField")? => Err(Protected),
+        Ok(_) | Err(Missing | Unsupported) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn fixture_bounded_string(
     value: &AXElement,
     limit: usize,
@@ -2201,6 +2738,26 @@ fn fixture_identifier(node: &AXElement) -> std::result::Result<String, ReaderTex
     fixture_bounded_string(&value, 128)
 }
 
+// Fixed stack formatting of synthetic numeric fixture identifiers. The
+// provider still owns the actual identifier and its CF allocation.
+fn fixture_identifier_matches(
+    node: &AXElement,
+    expected: std::fmt::Arguments<'_>,
+) -> std::result::Result<bool, ReaderTextError> {
+    use std::io::Write;
+    use ReaderTextError::*;
+    let mut bytes = [0u8; 64];
+    let mut writer = bytes.as_mut_slice();
+    writer.write_fmt(expected).map_err(|_| Oversize)?;
+    let length = 64 - writer.len();
+    let expected =
+        std::str::from_utf8(bytes.get(..length).ok_or(Oversize)?).map_err(|_| Malformed)?;
+    let value = checked_attribute(node, "AXIdentifier")?;
+    fixture_matches_literal(&value, expected)
+}
+
+// One native child-slice implementation. The existing accepted standalone
+// fixture retains its bounded Vec; the new demand path uses fixed slots.
 fn fixture_children_slice(
     node: &AXElement,
     pid: i32,
@@ -2208,6 +2765,45 @@ fn fixture_children_slice(
     limit: usize,
     allowed: &dyn Fn() -> bool,
 ) -> std::result::Result<(usize, Vec<AXElement>), ReaderTextError> {
+    let mut result = Vec::new();
+    let total =
+        fixture_visit_children(node, pid, offset, limit, allowed, |index, count, child| {
+            if index == 0 {
+                result = Vec::with_capacity(count);
+            }
+            result.push(child);
+            Ok(())
+        })?;
+    Ok((total, result))
+}
+
+fn fixture_fixed_children<const N: usize>(
+    node: &AXElement,
+    pid: i32,
+    offset: usize,
+    limit: usize,
+    allowed: &dyn Fn() -> bool,
+) -> std::result::Result<(usize, [Option<AXElement>; N]), ReaderTextError> {
+    use ReaderTextError::*;
+    if N == 0 || N > 64 || limit > N {
+        return Err(Oversize);
+    }
+    let mut slots = std::array::from_fn(|_| None);
+    let total = fixture_visit_children(node, pid, offset, limit, allowed, |index, _, child| {
+        *slots.get_mut(index).ok_or(Oversize)? = Some(child);
+        Ok(())
+    })?;
+    Ok((total, slots))
+}
+
+fn fixture_visit_children(
+    node: &AXElement,
+    pid: i32,
+    offset: usize,
+    limit: usize,
+    allowed: &dyn Fn() -> bool,
+    mut visit: impl FnMut(usize, usize, AXElement) -> std::result::Result<(), ReaderTextError>,
+) -> std::result::Result<usize, ReaderTextError> {
     use ReaderTextError::*;
     if limit == 0 || limit > 64 {
         return Err(Oversize);
@@ -2225,7 +2821,6 @@ fn fixture_children_slice(
         return Err(Stale);
     }
     let requested = limit.min(total - offset);
-    let mut result = Vec::new();
     if !allowed() {
         return Err(Protected);
     }
@@ -2252,7 +2847,6 @@ fn fixture_children_slice(
         {
             return Err(Malformed);
         }
-        result = Vec::with_capacity(requested);
         for i in 0..requested {
             if !allowed() {
                 return Err(Protected);
@@ -2267,7 +2861,7 @@ fn fixture_children_slice(
             {
                 return Err(Malformed);
             }
-            result.push(AXElement::from_borrowed(child));
+            visit(i, requested, AXElement::from_borrowed(child))?;
         }
     }
     let mut after = 0;
@@ -2279,7 +2873,7 @@ fn fixture_children_slice(
     if !allowed() {
         return Err(Protected);
     }
-    Ok((total, result))
+    Ok(total)
 }
 
 fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>> {
@@ -2315,6 +2909,107 @@ fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_source_wakes_owner_for_pre_wait_signal_and_retires_old_waker(
+    ) -> std::result::Result<(), &'static str> {
+        use core_foundation::runloop::CFRunLoopRunResult;
+        use std::sync::atomic::Ordering;
+        let owner = ReaderCommandWake::new().map_err(|_| "native wake source creation")?;
+        let shared = owner.shared.clone();
+        let old_waker = owner.waker();
+        let worker_waker = old_waker.clone();
+        std::thread::spawn(move || worker_waker.wake())
+            .join()
+            .map_err(|_| "wake thread")?;
+        assert_eq!(owner.signal_count(), 1);
+        // Signal happened before the owner entered the native wait.
+        assert!(matches!(
+            CFRunLoop::run_in_mode(
+                unsafe { kCFRunLoopDefaultMode },
+                Duration::from_millis(500),
+                true
+            ),
+            CFRunLoopRunResult::HandledSource
+        ));
+        drop(owner);
+        assert!(!shared.live.load(Ordering::Acquire));
+        let count = shared.signals.load(Ordering::Relaxed);
+        let replacement = ReaderCommandWake::new().map_err(|_| "replacement source")?;
+        old_waker.wake_by_ref();
+        assert_eq!(shared.signals.load(Ordering::Relaxed), count);
+        assert_eq!(replacement.signal_count(), 0);
+        replacement.waker().wake();
+        assert!(matches!(
+            CFRunLoop::run_in_mode(
+                unsafe { kCFRunLoopDefaultMode },
+                Duration::from_millis(500),
+                true
+            ),
+            CFRunLoopRunResult::HandledSource
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn fixed_child_storage_rejects_out_of_capacity_before_native_acquisition() {
+        let invalid = AXElement::from_owned(std::ptr::null());
+        let checks = std::cell::Cell::new(0);
+        let allowed = || {
+            checks.set(checks.get() + 1);
+            true
+        };
+        assert!(matches!(
+            fixture_fixed_children::<0>(&invalid, 1, 0, 1, &allowed),
+            Err(ReaderTextError::Oversize)
+        ));
+        assert!(matches!(
+            fixture_fixed_children::<65>(&invalid, 1, 0, 1, &allowed),
+            Err(ReaderTextError::Oversize)
+        ));
+        assert!(matches!(
+            fixture_fixed_children::<8>(&invalid, 1, 0, 9, &allowed),
+            Err(ReaderTextError::Oversize)
+        ));
+        assert!(matches!(
+            fixture_fixed_children::<8>(&invalid, 1, 0, 0, &allowed),
+            Err(ReaderTextError::Oversize)
+        ));
+        assert_eq!(checks.get(), 0);
+    }
+
+    #[test]
+    fn observation_stamps_cannot_cross_owners_or_survive_retirement(
+    ) -> std::result::Result<(), &'static str> {
+        let first = ObservationLifetime::new();
+        let second = ObservationLifetime::new();
+        let old = first.stamp().ok_or("initial observation epoch")?;
+        assert!(first.matches(&old));
+        assert!(!second.matches(&old));
+        first.advance();
+        let current = first.stamp().ok_or("second observation epoch")?;
+        assert!(!first.matches(&old));
+        first.revoke_if_original(&old);
+        assert!(first.matches(&current));
+        first.revoke_if_original(&current);
+        assert!(!first.matches(&current));
+        drop(first);
+        assert!(old.owner.upgrade().is_none());
+        assert!(current.owner.upgrade().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn observation_epoch_overflow_poison_is_permanent() {
+        let owner = ObservationLifetime::new();
+        owner.epoch.set(Some(u64::MAX));
+        let last = owner.stamp();
+        assert!(last.is_some());
+        owner.advance();
+        assert!(owner.stamp().is_none());
+        owner.advance();
+        assert!(owner.stamp().is_none());
+    }
 
     #[test]
     fn notice_serial_is_monotonic_and_permanently_poisoned_on_overflow() {
