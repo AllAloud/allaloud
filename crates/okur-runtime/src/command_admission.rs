@@ -2575,7 +2575,7 @@ pub(crate) mod tests {
         pub(crate) sink: EventSink,
         _receiver: EventReceiver,
         admission: CommandAdmission,
-        owner: InputOwner,
+        owner: Box<InputOwner>,
         reducer: CommandReducer,
         pub(crate) context: LiveContext,
         pub(crate) eligibility: Eligibility,
@@ -2615,7 +2615,9 @@ pub(crate) mod tests {
             CommandAdmission::new_contract_test(sink.clone(), profile)
         }
         .checked()?;
-        let owner = admission.claim_input_owner().checked()?;
+        // Keep the fixed production inventory in place across test fixture
+        // construction; do not repeatedly move it through returned tuples.
+        let owner = Box::new(admission.claim_input_owner().checked()?);
         let reducer = admission.claim_reducer().checked()?;
         let prep = admission.begin_prepare().checked()?;
         sink.publish_live_contexts(0, &[context]).checked()?;
@@ -5239,7 +5241,7 @@ pub(crate) mod tests {
         sink.register_live_source(generation, source).checked()?;
         let profile = CommandProfile::inherited(1, KeyboardSettings::default()).checked()?;
         let admission = CommandAdmission::new_typed_focus(sink.clone(), profile).checked()?;
-        let owner = admission.claim_input_owner().checked()?;
+        let owner = Box::new(admission.claim_input_owner().checked()?);
         let reducer = admission.claim_reducer().checked()?;
         let lease = sink.live_lease(ProviderInstanceId::FIRST).checked()?;
         let mut f = Fixture {

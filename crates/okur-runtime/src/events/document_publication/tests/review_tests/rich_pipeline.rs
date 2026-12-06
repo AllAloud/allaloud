@@ -2614,8 +2614,8 @@ fn wide_region_split_closing_record_and_following_block() -> Result<(), ErrorCod
 // Real accepted W3 pages and resident pins, the actual W1 commitment
 // fixture and actual W2 TtsManager owner. Only native playback evidence
 // is controlled; this is not a physical-device claim.
-#[tokio::test]
-async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), String> {
+#[test]
+fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), String> {
     use crate::command_admission::tests::{commit_reading, reading_fixture, rearm};
     use crate::speech::output_port::{
         CallbackDisposition, NativeProgress, NativeTerminal, Route, WindowReadingStep,
@@ -2680,6 +2680,14 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
         }
     }
 
+    // Keep the extensive synchronous fixture off the async state
+    // machine's stack. Only the small original revocation future is
+    // driven by this runtime. No enlarged test-thread stack.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _entered = runtime.enter();
     // Distinct scenarios share the real W3 pipeline, not a fabricated
     // PublishedDocumentSegment or same-numbered transfer.
     for (unit, cancel, inside) in [
@@ -3224,7 +3232,10 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
             let new_reader = port
                 .bind_document_reading(&replacement, &new_transaction)
                 .map_err(map)?;
-            assert_eq!(old_revocation.await, DocumentTerminal::Cancelled);
+            assert_eq!(
+                runtime.block_on(old_revocation),
+                DocumentTerminal::Cancelled
+            );
             assert!(port.reading_session_current(&replacement).map_err(map)?);
             drop((new_reader, replacement, new_transaction));
         } else {
