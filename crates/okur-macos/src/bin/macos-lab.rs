@@ -913,7 +913,7 @@ fn fixture_document_structure(pid: i32, full: bool) -> i32 {
     match result {
         Ok(160) => {
             println!(
-                r#"{{"event":"doc_p01_structure_probe","status":"PASS","depth_edges":160,"wide_full_coverage":{full},"revision_pinned":false,"max_child_batch":64}}"#
+                r#"{{"event":"doc_p01_structure_probe","status":"PASS","depth_edges":160,"wide_full_coverage":{full},"revision_pinned":false,"max_child_batch":64,"cancelled_child_after_native_return":true}}"#
             );
             0
         }

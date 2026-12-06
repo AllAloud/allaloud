@@ -147,6 +147,7 @@ class EvidenceTests(unittest.TestCase):
                 for size in (10000, 25000, 100001)]
         rows.append({"event": "doc_p01_structure_probe", "status": "PASS",
                      "depth_edges": 160, "max_child_batch": 64,
+                     "cancelled_child_after_native_return": True,
                      "wide_full_coverage": False, "revision_pinned": False})
         self.assertEqual(summary.document_structure_status(rows), "PASS")
         self.assertEqual(summary.document_structure_status(rows[1:]), "FAIL")
@@ -163,8 +164,12 @@ class EvidenceTests(unittest.TestCase):
                  "full_coverage": True} for size in (10000, 25000, 100001)]
         rows.append({"event": "doc_p01_structure_probe", "status": "PASS",
                      "depth_edges": 160, "max_child_batch": 64,
+                     "cancelled_child_after_native_return": True,
                      "wide_full_coverage": True, "revision_pinned": False})
         self.assertEqual(summary.document_structure_full_status(rows), "PASS")
+        rows[-1]["cancelled_child_after_native_return"] = False
+        self.assertEqual(summary.document_structure_full_status(rows), "FAIL")
+        rows[-1]["cancelled_child_after_native_return"] = True
         rows[2]["samples"] -= 1
         self.assertEqual(summary.document_structure_full_status(rows), "FAIL")
         rows[2]["samples"] += 1

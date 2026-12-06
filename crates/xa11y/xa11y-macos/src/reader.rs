@@ -1325,6 +1325,22 @@ impl ReaderSession {
             return Err(Stale);
         }
         let window = self.previous_window.as_ref().ok_or(Stale)?;
+        // Deny a real nonempty child result after the native range call,
+        // before any child handles can be retained by the Rust consumer.
+        let policy_checks = std::cell::Cell::new(0usize);
+        let cancelled = fixture_children_slice(window, pid, 0, 1, &|| {
+            let next = policy_checks.get() + 1;
+            policy_checks.set(next);
+            next < 3 && allowed()
+        });
+        if !matches!(cancelled, Err(Protected)) || policy_checks.get() != 3 {
+            return Err(Malformed);
+        }
+        // Confirm the denied batch did not consume or invalidate the original
+        // native authority. Only the synthetic permission predicate changed.
+        if self.fixture_focus(pid, generation).is_none() {
+            return Err(Stale);
+        }
         let roots = fixture_children_slice(window, pid, 0, 16, &allowed)?;
         let root = roots
             .1
@@ -1349,7 +1365,10 @@ impl ReaderSession {
             // Full mode walks every original numeric offset exactly once.
             let page_count = if full { expected.div_ceil(64) } else { 3 };
             for page in 0..page_count {
-                if !allowed() || self.fixture_focus(pid, generation).is_none() {
+                if !allowed() {
+                    return Err(Protected);
+                }
+                if self.fixture_focus(pid, generation).is_none() {
                     return Err(Stale);
                 }
                 let offset = if full {

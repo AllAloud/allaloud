@@ -171,6 +171,7 @@ def document_structure_status(rows):
     return "PASS" if (
         final.get("depth_edges") == 160
         and final.get("max_child_batch") == 64
+        and final.get("cancelled_child_after_native_return") is True
         and final.get("wide_full_coverage") is False
         and final.get("revision_pinned") is False
         and [row.get("extent") for row in samples] == [10000, 25000, 100001]
@@ -190,6 +191,7 @@ def document_structure_full_status(rows):
     return "PASS" if (
         final.get("depth_edges") == 160
         and final.get("max_child_batch") == 64
+        and final.get("cancelled_child_after_native_return") is True
         and final.get("wide_full_coverage") is True
         and final.get("revision_pinned") is False
         and [row.get("extent") for row in samples] == [10000, 25000, 100001]
