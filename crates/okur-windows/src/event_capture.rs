@@ -3127,6 +3127,7 @@ fn record_at(
         if defer_document_text {
             tracing::debug!("read-only browser document focus: field text acquisition skipped");
         }
+        let text_started = std::time::Instant::now();
         let text_context = if (focused || changes_focus_context || caret_moved)
             && !protected
             && !defer_document_text
@@ -3165,6 +3166,15 @@ fn record_at(
         } else {
             None
         };
+        if state.live && focused && class.starts_with("Chrome_") {
+            tracing::debug!(
+                class = %class,
+                deferred = defer_document_text,
+                acquired = text_context.is_some(),
+                acquisition_us = text_started.elapsed().as_micros(),
+                "DOC-P01 native focus text acquisition"
+            );
+        }
         stages.push(("text", clock.elapsed().as_millis()));
         // A list's rows changing as it draws them are not recorded: the reference machine's
         // own lists (its installed programs) stay out of the public corpus.

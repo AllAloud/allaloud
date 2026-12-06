@@ -728,9 +728,12 @@ fn start_page_worker(
                                 let title = root.name.clone().unwrap_or_default();
                                 let ms = started.elapsed().as_millis();
                                 tracing::debug!(%title, ms, "page read again for the focus");
-                                if !sender.send_scoped(
-                                    AccessibilityEvent::DocumentLoaded { title, root },
-                                    Some(job.epoch),
+                                if !super::document_metrics::publish(
+                                    &sender,
+                                    title,
+                                    root,
+                                    job.epoch,
+                                    "worker-quick",
                                 ) {
                                     return;
                                 }
@@ -767,9 +770,12 @@ fn start_page_worker(
                                     tracing::debug!(%title, ms, "page refined")
                                 }
                             }
-                            let _ = sender.send_scoped(
-                                AccessibilityEvent::DocumentLoaded { title, root },
-                                Some(job.epoch),
+                            let _ = super::document_metrics::publish(
+                                &sender,
+                                title,
+                                root,
+                                job.epoch,
+                                "worker-full",
                             );
                         }
                         Err(e) => tracing::warn!("page refresh failed: {e}"),
@@ -894,10 +900,7 @@ fn load_page_if_new(
             }
             let ms = started.elapsed().as_millis();
             tracing::debug!(%title, ms, "page loaded");
-            if sender.send_scoped(
-                AccessibilityEvent::DocumentLoaded { title, root },
-                Some(scope),
-            ) {
+            if super::document_metrics::publish(sender, title, root, scope, "focus-quick") {
                 let _ = pages.send_original(PageRequest::Refine(window), scope);
             }
         }
