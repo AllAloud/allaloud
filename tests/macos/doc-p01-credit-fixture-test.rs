@@ -39,7 +39,7 @@ fn fixture_journal_matches(path: &std::path::Path, expected: &[u8]) -> bool {
     file.read(&mut extra).is_ok_and(|n| n == 0)
 }
 
-fn exact_fixture_units(start: usize, length: usize, text: &str) -> bool {
+fn exact_fixture_units(start: usize, length: usize, text: &str, short_lines: bool) -> bool {
     let end = start.checked_add(length);
     if end.is_none_or(|n| n > 1_100_000) || text.encode_utf16().count() != length {
         return false;
@@ -53,6 +53,8 @@ fn exact_fixture_units(start: usize, length: usize, text: &str) -> bool {
             unicode.get(pos - 550000).copied()
         } else if pos >= 1099997 {
             b"END".get(pos - 1099997).map(|b| u16::from(*b))
+        } else if short_lines && pos % 80 == 79 {
+            Some(u16::from(b'\n'))
         } else {
             Some(u16::from(b'x'))
         };
@@ -94,10 +96,17 @@ fn doc_p01_ax_native_credit_fixture(
     let directory = std::env::var_os("ALLALOUD_DOC_P01_FIXTURE_DIRECTORY")
         .map(std::path::PathBuf::from)
         .ok_or(ErrorCode::Stale)?;
-    let demand_mode = match std::env::var("ALLALOUD_DOC_P01_FIXTURE_MODE").as_deref() {
-        Ok("demand-revision") => true,
-        Ok("full") | Err(std::env::VarError::NotPresent) => false,
+    let (demand_mode, short_lines) = match std::env::var("ALLALOUD_DOC_P01_FIXTURE_MODE").as_deref()
+    {
+        Ok("demand-revision") => (true, false),
+        Ok("full-lines") => (false, true),
+        Ok("full") | Err(std::env::VarError::NotPresent) => (false, false),
         _ => return Err(ErrorCode::Unsupported),
+    };
+    let layout = if short_lines {
+        "short-lines"
+    } else {
+        "long-line"
     };
     if !xa11y_macos::reader_accessibility_trusted() {
         println!(
@@ -107,7 +116,15 @@ fn doc_p01_ax_native_credit_fixture(
         return Ok(FixtureCompletion::Interrupted);
     }
     let original_ticket = sink.live_generation().ok_or(ErrorCode::Stale)?;
-    let witness = format!("{pid}:immutable-credit-root:1");
+    let root_witness = if short_lines {
+        "immutable-credit-lines-root"
+    } else {
+        "immutable-credit-root"
+    };
+    let witness = format!("{pid}:{root_witness}:1");
+    println!(
+        r#"{{"event":"doc_p01_ax_fixture_layout","layout":"{layout}","extent_utf16":1100000}}"#
+    );
     let journal = directory.join("revision");
     let started = Instant::now();
     let denial = std::cell::Cell::new(None::<&'static str>);
@@ -302,7 +319,7 @@ fn doc_p01_ax_native_credit_fixture(
             };
             let bytes =
                 std::str::from_utf8(retained.bytes()).map_err(|_| ErrorCode::InvalidBoundary)?;
-            if !exact_fixture_units(range.start, range.len(), bytes)
+            if !exact_fixture_units(range.start, range.len(), bytes, short_lines)
                 || partial.declared_end()
                 || partial.terminate(DocumentTerminal::Complete)
                 || !partial.terminate(DocumentTerminal::Cancelled)
@@ -491,7 +508,7 @@ fn doc_p01_ax_native_credit_fixture(
             };
             let text =
                 std::str::from_utf8(retained.bytes()).map_err(|_| ErrorCode::InvalidBoundary)?;
-            if !exact_fixture_units(start, end - start, text) {
+            if !exact_fixture_units(start, end - start, text, short_lines) {
                 return Err(ErrorCode::InvalidBoundary);
             }
             coverage.accept(
@@ -554,7 +571,7 @@ fn doc_p01_ax_native_credit_fixture(
             sink.invalidate_live(LiveInvalidation::UnknownFocus);
         }
         println!(
-            r#"{{"event":"doc_p01_ax_full_failure_cleanup","status":"FAIL","error":"{error:?}","accepted_pages":{pages},"terminal_once":{terminal_ok},"declared_end":{declared_end},"cache_drained":{cache_drained},"ingress_drained":{ingress_drained},"original_retired":{}}}"#,
+            r#"{{"event":"doc_p01_ax_full_failure_cleanup","status":"FAIL","layout":"{layout}","error":"{error:?}","accepted_pages":{pages},"terminal_once":{terminal_ok},"declared_end":{declared_end},"cache_drained":{cache_drained},"ingress_drained":{ingress_drained},"original_retired":{}}}"#,
             sink.is_closed()
         );
         if !terminal_ok || !cache_drained || !ingress_drained || !sink.is_closed() {
@@ -677,7 +694,7 @@ fn doc_p01_ax_native_credit_fixture(
         FIXTURE_KNOWN_SCRATCH_BYTES
     );
     println!(
-        r#"{{"event":"doc_p01_ax_shared_credit","status":"PASS","utf16_units":{extent},"utf8_bytes":{},"pages":{pages},"elapsed_ms":{},"max_page_us":{max_page_us},"cache_high_water":{high_water},"revoked_after_acquisition":true,"cache_drained":true,"complete_disabled":true,"synthetic_revision_only":true}}"#,
+        r#"{{"event":"doc_p01_ax_shared_credit","status":"PASS","layout":"{layout}","utf16_units":{extent},"utf8_bytes":{},"pages":{pages},"elapsed_ms":{},"max_page_us":{max_page_us},"cache_high_water":{high_water},"revoked_after_acquisition":true,"cache_drained":true,"complete_disabled":true,"synthetic_revision_only":true}}"#,
         coverage.utf8_end(),
         traversal.elapsed().as_millis()
     );
@@ -765,5 +782,22 @@ impl EventSource for FixtureSource {
 
     fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod layout_oracle_tests {
+    use super::exact_fixture_units;
+
+    #[test]
+    fn original_and_short_line_control_keep_distinct_exact_coverage() {
+        assert!(exact_fixture_units(0, 5, "BEGIN", false));
+        assert!(exact_fixture_units(0, 5, "BEGIN", true));
+        assert!(exact_fixture_units(78, 3, "xxx", false));
+        assert!(!exact_fixture_units(78, 3, "xxx", true));
+        assert!(exact_fixture_units(78, 3, "x\nx", true));
+        assert!(!exact_fixture_units(78, 3, "x\nx", false));
+        assert!(exact_fixture_units(550000, 7, "A😀e\u{301}אב", true));
+        assert!(exact_fixture_units(1099997, 3, "END", true));
     }
 }

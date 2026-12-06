@@ -1,11 +1,21 @@
 // Independently created synthetic AppKit validation fixture. No real user data.
 #import <AppKit/AppKit.h>
+#import <sys/resource.h>
+#import <math.h>
 
 @interface FixtureDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic,strong) NSWindow *window;
 @property(nonatomic,copy) NSString *effectFile;
 @property(nonatomic,copy) NSString *lineFile;
 @property(nonatomic,copy) NSString *creditLifecycleDirectory;
+@property(nonatomic,strong) NSTimer *creditMeasurementTimer;
+@property(nonatomic,copy) NSString *creditLayout;
+@property(nonatomic) NSTimeInterval creditMeasurementStart;
+@property(nonatomic) NSTimeInterval creditLastTick;
+@property(nonatomic) NSTimeInterval creditMaxGap;
+@property(nonatomic) NSUInteger creditTicks;
+@property(nonatomic) NSUInteger creditLateTicks;
+@property(nonatomic) double creditInitialCpu;
 @end
 @implementation FixtureDelegate
 - (void)recordCheckboxAction:(NSButton *)sender {
@@ -19,8 +29,63 @@
     NSString *pid = [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier];
     [pid writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
+// Content-free provider telemetry: fixed-size counters on the existing
+// AppKit main loop. No per-tick I/O or content access, and no reader-side
+// scheduling or authority. A delayed timer is diagnostic, not a proof
+// of the cause of a failed AX call.
+- (void)beginCreditMeasurements:(NSString *)layout {
+    if (!self.creditLifecycleDirectory) return;
+    self.creditLayout = layout;
+    self.creditMeasurementStart = NSProcessInfo.processInfo.systemUptime;
+    self.creditLastTick = self.creditMeasurementStart;
+    struct rusage usage = {0};
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        self.creditInitialCpu = usage.ru_utime.tv_sec + usage.ru_utime.tv_usec / 1e6
+            + usage.ru_stime.tv_sec + usage.ru_stime.tv_usec / 1e6;
+    }
+    __weak FixtureDelegate *owner = self;
+    self.creditMeasurementTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
+        FixtureDelegate *fixture = owner;
+        if (!fixture) return;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        NSTimeInterval gap = now - fixture.creditLastTick;
+        fixture.creditLastTick = now;
+        fixture.creditMaxGap = fmax(fixture.creditMaxGap, gap);
+        fixture.creditTicks += 1;
+        if (gap > 0.15) fixture.creditLateTicks += 1;
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:self.creditMeasurementTimer forMode:NSRunLoopCommonModes];
+}
+- (void)finishCreditMeasurements {
+    if (!self.creditLayout || !self.creditLifecycleDirectory) return;
+    [self.creditMeasurementTimer invalidate];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval finalGap = now - self.creditLastTick;
+    self.creditMaxGap = fmax(self.creditMaxGap, finalGap);
+    struct rusage usage = {0};
+    BOOL available = getrusage(RUSAGE_SELF, &usage) == 0;
+    double cpu = available ? (usage.ru_utime.tv_sec + usage.ru_utime.tv_usec / 1e6
+        + usage.ru_stime.tv_sec + usage.ru_stime.tv_usec / 1e6 - self.creditInitialCpu) : 0;
+    NSDictionary *record = @{
+        @"event": @"doc_p01_provider_measurement",
+        @"pid": @(NSProcessInfo.processInfo.processIdentifier),
+        @"layout": self.creditLayout,
+        @"elapsed_ms": @((now - self.creditMeasurementStart) * 1000.0),
+        @"main_loop_ticks": @(self.creditTicks),
+        @"late_intervals_over_150ms": @(self.creditLateTicks),
+        @"max_main_loop_gap_ms": @(self.creditMaxGap * 1000.0),
+        @"final_gap_ms": @(finalGap * 1000.0),
+        @"rusage_available": @(available),
+        @"cpu_ms": @(fmax(0, cpu) * 1000.0),
+        @"peak_rss_bytes": @(available ? usage.ru_maxrss : 0),
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:record options:0 error:NULL];
+    if (data) [data writeToFile:[self.creditLifecycleDirectory stringByAppendingPathComponent:@"provider-measurement.json"] atomically:YES];
+}
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification;
+    [self finishCreditMeasurements];
     [self creditLifecycle:@"terminating"];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -89,6 +154,18 @@
         // synthetic content only in the provider, never in the reader.
         NSMutableString *document = [[@"" stringByPaddingToLength:1100000
             withString:@"x" startingAtIndex:0] mutableCopy];
+        // Separate layout control; same length and exact marker coordinates,
+        // with LF at every 80th UTF-16 unit. Never modify the original fixture.
+        BOOL shortLines = [arguments containsObject:@"--document-credit-short-lines"];
+        if (shortLines) {
+            if (![arguments containsObject:@"--document-credit-fixture-directory"] ||
+                [arguments containsObject:@"--document-credit-revision-fixture"]) {
+                [NSApp terminate:nil]; return;
+            }
+            for (NSUInteger i = 79; i < 1100000; i += 80) {
+                [document replaceCharactersInRange:NSMakeRange(i, 1) withString:@"\n"];
+            }
+        }
         [document replaceCharactersInRange:NSMakeRange(0, 5) withString:@"BEGIN"];
         [document replaceCharactersInRange:NSMakeRange(550000, 7) withString:@"A😀e\u0301אב"];
         [document replaceCharactersInRange:NSMakeRange(1099997, 3) withString:@"END"];
@@ -106,12 +183,14 @@
             text.editable = NO;
             text.accessibilityIdentifier = @"allaloud.doc.credit.root";
             NSString *journal = [arguments[creditIndex + 1] stringByAppendingPathComponent:@"revision"];
-            NSString *witness = [NSString stringWithFormat:@"%d:immutable-credit-root:1",
-                NSProcessInfo.processInfo.processIdentifier];
+            NSString *witness = [NSString stringWithFormat:@"%d:%@:1",
+                NSProcessInfo.processInfo.processIdentifier,
+                shortLines ? @"immutable-credit-lines-root" : @"immutable-credit-root"];
             if (![witness writeToFile:journal atomically:YES
                 encoding:NSUTF8StringEncoding error:NULL]) {
                 [NSApp terminate:nil]; return;
             }
+            [self beginCreditMeasurements:shortLines ? @"short-lines" : @"long-line"];
             if ([arguments containsObject:@"--document-credit-revision-fixture"]) {
                 NSString *request = [arguments[creditIndex + 1] stringByAppendingPathComponent:@"revise"];
                 NSString *receipt = [arguments[creditIndex + 1] stringByAppendingPathComponent:@"revised"];
@@ -262,14 +341,29 @@
         NSString *journal = arguments[typedIndex + 1];
         // Only the fixture changes its own first responder. No external
         // input, activation, or unrelated application access.
-        [NSTimer scheduledTimerWithTimeInterval:2.5 repeats:NO block:^(NSTimer *timer) {
-            (void)timer;
-            if (NSApp.isActive && self.window.isKeyWindow
-                && [self.window makeFirstResponder:check]) {
-                [@"checkbox" writeToFile:journal atomically:YES
-                    encoding:NSUTF8StringEncoding error:NULL];
-            }
-        }];
+        NSUInteger triggerIndex = [arguments indexOfObject:@"--typed-focus-switch-trigger"];
+        if (triggerIndex != NSNotFound && triggerIndex + 1 < arguments.count) {
+            NSString *trigger = arguments[triggerIndex + 1];
+            NSTimer *switchTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:trigger]) return;
+                [timer invalidate];
+                if (NSApp.isActive && self.window.isKeyWindow
+                    && [self.window makeFirstResponder:check]) {
+                    [@"checkbox" writeToFile:journal atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL];
+                }
+            }];
+            [[NSRunLoop mainRunLoop] addTimer:switchTimer forMode:NSRunLoopCommonModes];
+        } else {
+            [NSTimer scheduledTimerWithTimeInterval:2.5 repeats:NO block:^(NSTimer *timer) {
+                (void)timer;
+                if (NSApp.isActive && self.window.isKeyWindow
+                    && [self.window makeFirstResponder:check]) {
+                    [@"checkbox" writeToFile:journal atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL];
+                }
+            }];
+        }
     }
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--scenario"]) {
         // Only change this synthetic app's own controls; never steal focus back.

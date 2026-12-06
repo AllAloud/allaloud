@@ -4,7 +4,7 @@ set -euo pipefail
 test "$(uname -m)" = arm64
 mode="$1"
 case "$mode" in
-  full|demand-revision) test "$#" -eq 1; cargo build -p okur-lab --bin doc-p01-macos-fixture ;;
+  full|full-lines|demand-revision) test "$#" -eq 1; cargo build -p okur-lab --bin doc-p01-macos-fixture ;;
   exit-only) test "$#" -eq 1 ;;
   scalar-command|scalar-revision)
     test "$#" -eq 2
@@ -37,6 +37,32 @@ cleanup() {
           printf 'fixture_lifecycle phase=%s observed=false\n' "$phase"
         fi
       done
+      # Provider measurements are bounded content-free diagnostic output.
+      # Do not allow a missing or invalid record to replace the exit oracle.
+      if [[ "$mode" == full || "$mode" == full-lines || "$mode" == demand-revision || "$mode" == exit-only ]]; then
+        if ! python3 - "$scratch/provider-measurement.json" "$pid" "$mode" <<'PYMEASURE'
+import json, math, sys
+path, pid, mode = sys.argv[1:]
+with open(path, "rb") as stream:
+    raw = stream.read(4097)
+assert len(raw) <= 4096, "oversized measurement record"
+row = json.loads(raw)
+assert row["event"] == "doc_p01_provider_measurement"
+assert row["pid"] == int(pid)
+assert row["layout"] == ("short-lines" if mode == "full-lines" else "long-line")
+for key in ["elapsed_ms", "main_loop_ticks", "late_intervals_over_150ms", "max_main_loop_gap_ms", "final_gap_ms", "cpu_ms", "peak_rss_bytes"]:
+    value = row[key]
+    assert type(value) in (int, float) and math.isfinite(value) and value >= 0, key
+assert row["late_intervals_over_150ms"] <= row["main_loop_ticks"]
+assert row["max_main_loop_gap_ms"] >= row["final_gap_ms"]
+assert type(row["rusage_available"]) is bool
+print(json.dumps(row, sort_keys=True))
+PYMEASURE
+        then
+          echo 'Provider measurement unavailable or invalid; not a provider responsiveness pass' >&2
+          failure=1
+        fi
+      fi
       if kill -0 "$pid" 2>/dev/null; then
         state="$(ps -p "$pid" -o stat= 2>/dev/null || true)"
         printf 'Fixture self-exit not confirmed; process state=%s; retaining exit signal\n' "$state" >&2
@@ -68,6 +94,8 @@ journal=revision
 if [[ "$mode" == scalar-command || "$mode" == scalar-revision ]]; then
   journal=scalar-revision
   open -n dist/AllAloudValidation.app --args --typed-scalar-revision-directory "$scratch" --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
+elif [[ "$mode" == full-lines ]]; then
+  open -n dist/AllAloudValidation.app --args --document-range-fixture --document-credit-short-lines --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
 elif [[ "$mode" == demand-revision ]]; then
   open -n dist/AllAloudValidation.app --args --document-range-fixture --document-credit-revision-fixture --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
 else

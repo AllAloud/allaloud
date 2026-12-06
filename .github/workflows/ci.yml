@@ -151,31 +151,32 @@ jobs:
           test "$(uname -m)" = arm64
           cargo clippy --locked -p okur-macos -p xa11y-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
           cargo test --locked -p okur-macos -p xa11y-macos --lib
-      - name: Passive structural C1 fixture through packaged host
+      - name: Original passive structural receipt through real native provider
         if: runner.os == 'macOS'
-        timeout-minutes: 15
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --release -p okur --bin okur
-          bash tests/macos/build-fixture.sh
-          bash tests/macos/package.sh
-          mkdir -p diagnostics
+          cargo build --locked -p okur-macos --bin macos-lab
+          mkdir -p dist/receipt-fixture diagnostics
+          bash tests/macos/build-fixture.sh dist/receipt-fixture/AllAloudValidation.app
+          cp target/debug/macos-lab dist/receipt-fixture/macos-lab
+          codesign --force --sign - dist/receipt-fixture/macos-lab
           set +e
-          bash tests/macos/run-typed-focus-scenario.sh dist/allaloud-macos-arm64 >diagnostics/typed-structural.log 2>&1
+          bash tests/macos/run-typed-focus-scenario.sh dist/receipt-fixture --receipt-only >diagnostics/receipt-structural.log 2>&1
           status=$?
           set -e
-          cat diagnostics/typed-structural.log
+          cat diagnostics/receipt-structural.log
           case "$status" in
             0) ;;
-            77) echo 'BLOCKED: native fixture prerequisites unavailable; not a pass';;
+            77) echo 'BLOCKED: native Accessibility permission unavailable; not a pass';;
             *) exit "$status";;
           esac
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'macOS'
         with:
-          name: typed-structural-fixture
-          path: diagnostics/typed-structural.log
+          name: receipt-structural-fixture
+          path: diagnostics/receipt-structural.log
           if-no-files-found: warn
 
   advisory:

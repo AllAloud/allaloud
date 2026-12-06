@@ -63,6 +63,7 @@ pub struct ReaderSession {
     previous_window: Option<AXElement>,
     focus_generation: u64,
     window_generation: u64,
+    observations: ObservationLifetime,
     _thread_affinity: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -93,6 +94,65 @@ pub struct ReaderAnchor {
 pub struct ReaderStructure {
     pub application_pid: i32,
     pub anchor: ReaderAnchor,
+}
+
+// One allocation per owner, no native resource or receipt registry.
+// The weak receipt cannot retain a retired AX owner or its native handles.
+struct ObservationLifetime {
+    epoch: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+}
+
+impl ObservationLifetime {
+    fn new() -> Self {
+        Self {
+            epoch: std::rc::Rc::new(std::cell::Cell::new(Some(0))),
+        }
+    }
+
+    fn advance(&self) {
+        advance_notice_serial(&self.epoch);
+    }
+
+    fn stamp(&self) -> Option<ObservationStamp> {
+        Some(ObservationStamp {
+            owner: std::rc::Rc::downgrade(&self.epoch),
+            epoch: self.epoch.get()?,
+        })
+    }
+
+    fn matches(&self, stamp: &ObservationStamp) -> bool {
+        stamp.owner.upgrade().is_some_and(|owner| {
+            std::rc::Rc::ptr_eq(&owner, &self.epoch) && owner.get() == Some(stamp.epoch)
+        })
+    }
+
+    fn revoke_if_original(&self, stamp: &ObservationStamp) {
+        if self.matches(stamp) {
+            self.advance();
+        }
+    }
+}
+
+struct ObservationStamp {
+    owner: std::rc::Weak<std::cell::Cell<Option<u64>>>,
+    epoch: u64,
+}
+
+/// A content-free, non-Send receipt of an ORIGINAL structural observation.
+/// A receipt is not an AX revision, a sensitivity or an input witness.
+/// It only rules out subsequent observed transitions, owner retirement,
+/// and replacement observations. Missing/delayed events can still hide
+/// transitions; this must never be the sole positive authority.
+pub struct ReaderObservationReceipt {
+    structure: ReaderStructure,
+    stamp: ObservationStamp,
+    notice: u64,
+}
+
+impl ReaderObservationReceipt {
+    pub fn structure(&self) -> ReaderStructure {
+        self.structure
+    }
 }
 
 fn same(a: Option<&AXElement>, b: Option<&AXElement>) -> bool {
@@ -209,6 +269,7 @@ impl ReaderSession {
             previous_window: None,
             focus_generation: 0,
             window_generation: 0,
+            observations: ObservationLifetime::new(),
             _thread_affinity: std::marker::PhantomData,
         })
     }
@@ -304,6 +365,7 @@ impl ReaderSession {
     }
 
     fn remove_focus_observer(&mut self) {
+        self.observations.advance();
         let old = self.observed_focus.take();
         let registered = std::mem::take(&mut self.focus_notifications);
         self.focus_retry_after = None;
@@ -636,6 +698,7 @@ impl ReaderSession {
     }
 
     fn retire_local_observation(&mut self) {
+        self.observations.advance();
         self.previous_focus = None;
         self.previous_window = None;
         self.previous_pid = 0;
@@ -677,6 +740,9 @@ impl ReaderSession {
             } else {
                 self.window_generation
             };
+        // A fresh capture supersedes a previous receipt even if the
+        // native structural IDs happen to be unchanged.
+        self.observations.advance();
         self.process_generation = process_generation;
         self.focus_generation = focus_generation;
         self.window_generation = window_generation;
@@ -711,6 +777,104 @@ impl ReaderSession {
         allowed: impl Fn() -> bool,
     ) -> std::result::Result<ReaderStructure, ReaderTextError> {
         self.structure_scoped(Some(pid), &allowed)
+    }
+
+    /// Begin a new content-free structural observation with a negative-only
+    /// receipt. This is additive; the legacy and passive polling interfaces
+    /// remain unchanged. Required focus/window notification registrations
+    /// must be present; no claim of reliable delivery follows.
+    pub fn structure_observation_guarded(
+        &mut self,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<ReaderObservationReceipt, ReaderTextError> {
+        self.structure_observation_scoped(None, &allowed)
+    }
+
+    pub fn structure_observation_for_pid_guarded(
+        &mut self,
+        pid: i32,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<ReaderObservationReceipt, ReaderTextError> {
+        self.structure_observation_scoped(Some(pid), &allowed)
+    }
+
+    fn structure_observation_scoped(
+        &mut self,
+        expected_pid: Option<i32>,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<ReaderObservationReceipt, ReaderTextError> {
+        use ReaderTextError::*;
+        let notice = notice_serial().ok_or(Stale)?;
+        let structure = self.structure_scoped(expected_pid, allowed)?;
+        let result = (|| {
+            if !allowed() {
+                return Err(Protected);
+            }
+            if notice_serial() != Some(notice) {
+                return Err(Stale);
+            }
+            if !self.structural_notifications_registered() {
+                return Err(Unsupported);
+            }
+            let stamp = self.observations.stamp().ok_or(Stale)?;
+            Ok(ReaderObservationReceipt {
+                structure,
+                stamp,
+                notice,
+            })
+        })();
+        if result.is_err() {
+            self.retire_local_observation();
+        }
+        result
+    }
+
+    fn structural_notifications_registered(&self) -> bool {
+        self.observer_source.is_some()
+            && self.observer.is_some()
+            && self.observed_pid == self.previous_pid
+            && self.application_notifications & 0b11 == 0b11
+    }
+
+    /// Pure owner-local negative fence. No IPC, content or re-registration.
+    pub fn observation_unrevoked(&self, receipt: &ReaderObservationReceipt) -> bool {
+        self.observations.matches(&receipt.stamp)
+            && notice_serial() == Some(receipt.notice)
+            && self.structural_notifications_registered()
+            && receipt.structure.application_pid == self.previous_pid
+            && self.previous_birth.is_some()
+            && self.previous_focus.is_some()
+            && self.previous_window.is_some()
+            && receipt.structure.anchor
+                == ReaderAnchor {
+                    process_generation: self.process_generation,
+                    window_generation: self.window_generation,
+                    focus_generation: self.focus_generation,
+                }
+    }
+
+    /// Revalidate the original structure and caller's privacy policy, with
+    /// the receipt checked before and after native IPC. No retarget/retry or
+    /// fresh receipt can be minted here. A failed original revalidation
+    /// permanently revokes only that receipt, never a successor's stamp.
+    pub fn revalidate_observation(
+        &self,
+        receipt: &ReaderObservationReceipt,
+        allowed: impl Fn() -> bool,
+    ) -> bool {
+        let anchor = receipt.structure.anchor;
+        let valid = allowed()
+            && self.observation_unrevoked(receipt)
+            && crate::reader_frontmost_pid() == Some(receipt.structure.application_pid)
+            && self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                == Some(anchor)
+            && crate::reader_frontmost_pid() == Some(receipt.structure.application_pid)
+            && allowed()
+            && self.observation_unrevoked(receipt);
+        if !valid {
+            self.observations.revoke_if_original(&receipt.stamp);
+        }
+        valid
     }
 
     fn structure_scoped(
@@ -1153,6 +1317,7 @@ impl ReaderSession {
     }
 
     fn release_observer(&mut self) {
+        self.observations.advance();
         if let Some(source) = self.observer_source.take() {
             unsafe { safe_cf_run_loop_remove_source(source.as_ptr()) };
         }
@@ -2315,6 +2480,39 @@ fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observation_stamps_cannot_cross_owners_or_survive_retirement(
+    ) -> std::result::Result<(), &'static str> {
+        let first = ObservationLifetime::new();
+        let second = ObservationLifetime::new();
+        let old = first.stamp().ok_or("initial observation epoch")?;
+        assert!(first.matches(&old));
+        assert!(!second.matches(&old));
+        first.advance();
+        let current = first.stamp().ok_or("second observation epoch")?;
+        assert!(!first.matches(&old));
+        first.revoke_if_original(&old);
+        assert!(first.matches(&current));
+        first.revoke_if_original(&current);
+        assert!(!first.matches(&current));
+        drop(first);
+        assert!(old.owner.upgrade().is_none());
+        assert!(current.owner.upgrade().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn observation_epoch_overflow_poison_is_permanent() {
+        let owner = ObservationLifetime::new();
+        owner.epoch.set(Some(u64::MAX));
+        let last = owner.stamp();
+        assert!(last.is_some());
+        owner.advance();
+        assert!(owner.stamp().is_none());
+        owner.advance();
+        assert!(owner.stamp().is_none());
+    }
 
     #[test]
     fn notice_serial_is_monotonic_and_permanently_poisoned_on_overflow() {
