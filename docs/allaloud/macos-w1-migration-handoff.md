@@ -303,3 +303,36 @@ app sensitivity authority. New native qualification pending; classifier
 11/11, formatting, shell syntax and OpenSpec 29/29 passed. Shared
 document credit implementation 41e6c6f1 is a review candidate; no
 D0-pinned integrated port yet. Await pin before native document transport.
+
+## Checkpoint 8 — exhaustive native structural qualification
+
+Scalar broker CI 47589033820 at 72686349 failed compilation because
+the native xa11y Role was passed to the shared okur_core Role fact.
+6b1ee72a fixes both conversion sites through the existing canonical
+okur_model mapper. Corrected native run 47589305331 passed strict
+lint; native runtime results still pending at inspection.
+
+Local e37b6df6 adds strict bounded CFString scalar decoder regression
+tests and reuse for structural identifiers. Local bc58f640 adds full
+native traversal of all 135,001 wide fixture children (10k, 25k,
+100001) plus 160-edge deep path. Retains original sampled scenario.
+Every indexed child must match the independent fixture identity and
+parent oracle, each bounded slice <=64, original focus validated
+before and after each page, terminal empty slice verified at original
+extent. Only bounded current page retained, not a visited set or
+complete structural index. Measures per-group elapsed time, page
+count, slowest page and reader peak RSS via BSD time -l. Native opaque
+allocator usage and actual shared cache/ingress occupancy are not
+established by RSS. Full scenario explicitly allows 600 s acquisition
+deadline, 660 s synthetic provider lifetime, 12 min hosted step;
+these are qualification-only test limits, not live reader latency
+budgets. Timeout is failure, not truncation or completion.
+
+Local a4b78f09 additionally requires cancellation after native child
+slice returns but before retaining individual Rust child handles;
+the synthetic policy predicate is denied on the post-return gate.
+This is not preemption of synchronous AX IPC. Classifier 12/12,
+formatting, shell syntax, strict OpenSpec 29/29 and whitespace
+passed. New native execution pending. Keep commits local while
+47589305331 is active, avoiding cancellation. No shared document
+port change, D0 approval still outstanding. No new local builds.
