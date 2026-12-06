@@ -287,17 +287,50 @@ fn exercise_shared(sink: &EventSink, case: OwnedField<'_>) -> Result<(), String>
     );
 
     // Exercise C1's actual NativeBroker/NativeOwner on the same thread,
-    // independently of DOC-P01 transport. This is a bounded read-only
-    // native scalar fixture, not the typed-command route or action authority.
-    exercise_native_owner(sink, generation, context, key, &case)?;
+    // independently of DOC-P01 transport. Keep the owner until retirement.
+    let owner = exercise_native_owner(sink, generation, context, key, &case)?;
 
-    // Also revoke the original fixture journal after a native reply,
-    // independently of shared terminal cancellation.
+    // Revoke the original fixture journal immediately after a real native
+    // reply, while an actual shared credit still owns all fixture storage.
+    renew(sink, generation, context, &case)?;
+    let third = DocumentTransferKey {
+        transfer: second
+            .transfer
+            .checked_next()
+            .ok_or("fixture request overflow")?,
+        source_sequence: second
+            .source_sequence
+            .checked_next()
+            .ok_or("fixture sequence overflow")?,
+        ..second
+    };
+    let mut transaction = begin(sink, generation, epoch, third)?;
+    let credit = transaction
+        .reserve_page_with_scratch(allowance, FIXTURE_SCRATCH_FLOOR)
+        .map_err(failure)?;
+    credit.validate().map_err(failure)?;
     assert_eq!(
         case.field
-            .read_utf16_range_observed(0, 1, case.current, || case.journal.set(case.original + 1))
+            .read_utf16_range_observed(
+                0,
+                1,
+                || (case.current)() && credit.validate().is_ok(),
+                || case.journal.set(case.original + 1)
+            )
             .err(),
         Some(Ia2RangeError::Stale)
+    );
+    sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
+    assert!(credit.validate().is_err());
+    assert!(transaction.terminate(DocumentTerminal::Cancelled));
+    drop(credit);
+    drop(transaction);
+    drop(owner);
+    assert_eq!(
+        sink.document_cache_usage()
+            .ok_or("bounded cache unavailable")?
+            .0,
+        baseline_cache
     );
     Ok(())
 }
@@ -308,7 +341,7 @@ fn exercise_native_owner(
     context: LiveContext,
     key: DocumentTransferKey,
     case: &OwnedField<'_>,
-) -> Result<(), String> {
+) -> Result<okur_runtime::native_requests::NativeOwner, String> {
     use okur_core::semantic_contract::{
         Budget, CancellationToken, Capability, CapabilityState, ErrorCode, QueryResult,
         RequestMeta, RequestTarget, ScopeMatch, Usage,
@@ -414,8 +447,7 @@ fn exercise_native_owner(
         Some(RequestTerminal::CancelledBeforeDispatch)
     );
     assert_eq!(broker.reserved_bytes(provider).map_err(failure)?, 0);
-    drop(owner);
-    Ok(())
+    Ok(owner)
 }
 
 struct NoUi;
