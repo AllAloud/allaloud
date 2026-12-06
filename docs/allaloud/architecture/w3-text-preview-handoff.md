@@ -73,7 +73,7 @@ provider registration or production input interception is added.
   Exact artifact IDs 16008519647 (ARM64), 16009457566 (x64). Both have
   successful scoped legacy copy/cut announcements in speech history and
   actual clipboard oracle passes.
-- 21952b15: exact OpenSpec 47702130122 passed. CI 47702127320 and native
+- 21952b15: exact OpenSpec 47702130122 and CI 47702127320 passed. Native
   47702127793 completed failure on both architectures. Both actual-host
   unknown-composition refusal cases PASSED, exact C1 terminal consumed once,
   original owner joined, actual DOM composition and text unchanged.
@@ -94,6 +94,76 @@ provider registration or production input interception is added.
   or native action retry. New oracle waits for fresh reader feedback before
   opening the independent clipboard read to avoid lock contention, and still
   requires exact native contents even when reader feedback is missing.
+
+## Sixth common extraction — 2026-12-07
+
+D0 binding checkpoint: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7465400664.
+Sixth common 1c65c13a81dd530ca816d6e35138496d31877893 passed exact
+CI 47704822784 (including command stress) and OpenSpec 47704832940.
+
+- Full W3-TEXT candidate 94670c87d0da75c766f7f2af4a10e42d3f477ad8:
+  CI 47702996014 and OpenSpec 47702999218 passed. Native 47702996489
+  FAILED overall both architectures; exact artifacts 16010606045 ARM64,
+  16010760452 x64. Independently inspected case results: TextReview
+  26/26 (including native clipboard effect and fresh feedback), Protected
+  9/9, Notepad 5/5, ChromeModes 6/6 on each architecture. Typed ready and
+  unknown-composition refusal passed; positive selection/replacement and
+  active-provider composition failed. Retain full candidate and failed
+  cases unchanged; no production typed route activation.
+- D0 requested separate narrow source extraction. Published
+  af9f555f12c4621f5a6a1c6b0a06c14f7f123c58 on
+  review/w3-text-common-6, direct child of exact sixth common.
+  Six source/harness files byte-identical to the 94670c87 blobs:
+  engine.rs, engine/tests.rs, engine/text_feedback.rs,
+  actions.rs, clipboard_observation.rs and live-smoke.ps1. Remaining
+  two edits only register the clipboard module and two new feedback
+  assertion IDs. No typed UIA provider, lab, workflow, native runtime,
+  dependency or lockfile changes. Existing sixth C1 composition refusal
+  unchanged. Fmt/diff/locked metadata and Python harness 33/33 passed.
+- Exact native run 47709846507 SUCCESS on x64 and ARM64. Independently
+  inspected artifacts 16011874507 (x64, SHA256
+  fc2da6fdb197fc97a7a20844c133719f4ed4dddacd6d3c9c8008d5fb170438f5)
+  and 16013475045 (ARM64, SHA256
+  38c81fde58a18126109b2902321ecb254c6776061c247aea5b2e5c8b9cbf8d1c).
+  Each: TextReview 26, Protected 9, Notepad 5, ChromeModes 6; total
+  92 passed assertions, no failed, blocked or not-reached cases. Copy
+  and cut exact native application effects and corresponding fresh reader
+  feedback separately passed. Not acoustic or typed C0 evidence. Exact
+  OpenSpec 47709843721 passed; standard CI 47709840757 qualification
+  separately tracked. D0/W5 review required before integration.
+
+### Original native owner prerequisite
+
+Existing xa11y-windows IA2 ChromiumTextField::position() normalizes a
+negative caret offset to zero, and selection() ignores the selection
+count HRESULT and retrieves only the first range. focused() rejects
+explicit protected state but does not independently prove ordinary state
+on a failed native state query. These legacy acquisition projections
+cannot serve as C0 typed-effect observations without stricter provider
+acquisition. Do not alter the legacy reader or treat unavailable as none.
+
+The documented IA2 contract distinguishes S_FALSE/-1 inactive caret from
+an observed active offset. The original native owner must bind the
+actual ordinary object and revision; require exact supported native
+caret and zero/one selection observations, valid UTF-16 boundaries and
+bounded same-object before/after snapshots. IA2 addSelection and
+setSelection have different existing-selection prerequisites; neither
+their success nor setCaretOffset alone proves the intended effect.
+
+Microsoft documents input-context ownership constraints for IMM:
+cross-thread context access is not a reliable composition witness.
+UIA TextEdit composition events also originate with that provider.
+Do not grant Idle from a missing pattern, null range or event absence.
+An independently witnessed original native input composition state
+remains required; lack of that state keeps new typed operations disabled.
+
+References:
+- https://accessibility.linuxfoundation.org/a11yspecs/ia2/docs/html/interface_i_accessible_text.html
+- https://learn.microsoft.com/en-us/windows/win32/intl/developing-ime-aware-multiple-thread-applications
+- https://learn.microsoft.com/en-us/windows/win32/winauto/textedit-control-pattern
+
+Coordination: https://github.com/AllAloud/allaloud/issues/4#issuecomment-7466116785
+and https://github.com/AllAloud/allaloud/issues/4#issuecomment-7466183323.
 
 ## Remaining acceptance and ownership
 
