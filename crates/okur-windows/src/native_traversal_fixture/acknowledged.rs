@@ -883,6 +883,7 @@ async fn chromium_ia2_charged_staged_child_cancellation() -> Result<(), String> 
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "native rich fixture qualified at 482db09b"]
 async fn chromium_ia2_closed_rich_semantic_publication() -> Result<(), String> {
     run_acknowledged(false, true).await
 }

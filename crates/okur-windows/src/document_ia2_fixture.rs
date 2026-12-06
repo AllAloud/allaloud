@@ -246,10 +246,162 @@ fn firefox_fixture_window(pid: u32, title: &[u16]) -> Option<HWND> {
     Some(window)
 }
 
+/// A browser launcher may exit before its one direct UI child appears.
+/// For a fixture, retain the original process handle throughout discovery;
+/// PID, nonce title and image alone are not sufficient proof of ownership.
+/// Never follow another generation of children or attach to a new profile.
+struct FirefoxFixtureOwner {
+    handle: crate::elevation::windows_impl::Owned,
+    pid: u32,
+    creation: u64,
+}
+
+fn fixture_creation(handle: windows::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetProcessTimes;
+    let (mut creation, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: owned process handle and initialized outputs.
+    unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) }.ok()?;
+    Some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+}
+
+impl FirefoxFixtureOwner {
+    fn current(&self) -> bool {
+        use windows::Win32::Foundation::WAIT_TIMEOUT;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: retained process handle, zero timeout.
+        (unsafe { WaitForSingleObject(self.handle.0, 0) }) == WAIT_TIMEOUT
+            && fixture_creation(self.handle.0) == Some(self.creation)
+    }
+}
+impl Drop for FirefoxFixtureOwner {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+        // Only the independently verified original owned process object;
+        // never reopen a PID for termination or kill by executable name.
+        if self.current() {
+            // SAFETY: this is the retained private fixture process handle.
+            let stopped = unsafe { TerminateProcess(self.handle.0, 0) };
+            if stopped.is_ok() {
+                // SAFETY: bounded wait on that same owned process.
+                let _ = unsafe { WaitForSingleObject(self.handle.0, 2000) };
+            }
+        }
+    }
+}
+
+fn firefox_owner(
+    launch: &Child,
+    executable: &std::path::Path,
+    title: &[u16],
+) -> Result<Option<FirefoxFixtureOwner>, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
+    let launch_creation = fixture_creation(HANDLE(launch.as_raw_handle()))
+        .ok_or("original Firefox launcher stamp unavailable")?;
+    let session = crate::desktop::session_id().ok_or("fixture session unavailable")?;
+    let expected = executable.to_string_lossy();
+    // SAFETY: read-only process metadata snapshot; no process memory reads.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+        .map(crate::elevation::windows_impl::Owned)
+        .map_err(|e| format!("fixture process snapshot: {e}"))?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>())
+            .map_err(|_| "process entry size")?,
+        ..Default::default()
+    };
+    let mut found = None;
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_ok();
+    // Bound metadata discovery work; reject exhaustion, never silently
+    // select a partial search as unique.
+    for _ in 0..4096 {
+        if !more {
+            return Ok(found);
+        }
+        let pid = entry.th32ProcessID;
+        if (pid == launch.id() || entry.th32ParentProcessID == launch.id())
+            && firefox_fixture_window(pid, title).is_some()
+        {
+            let mut actual_session = 0;
+            // SAFETY: read-only independent session check.
+            unsafe { ProcessIdToSessionId(pid, &mut actual_session) }
+                .map_err(|_| "Firefox fixture session query failed")?;
+            if actual_session != session || found.is_some() {
+                return Err("ambiguous or wrong-session Firefox fixture".into());
+            }
+            // SAFETY: only original launched process/direct child with
+            // exact private fixture title; retain handle to prevent PID ABA.
+            let handle = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+                    false,
+                    pid,
+                )
+            }
+            .map(crate::elevation::windows_impl::Owned)
+            .map_err(|e| format!("fixture owner: {e}"))?;
+            let creation =
+                fixture_creation(handle.0).ok_or("Firefox process creation unavailable")?;
+            let mut image = [0u16; 1024];
+            let mut length = u32::try_from(image.len()).map_err(|_| "fixture image capacity")?;
+            // SAFETY: bounded caller-owned image path output.
+            unsafe {
+                QueryFullProcessImageNameW(
+                    handle.0,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(image.as_mut_ptr()),
+                    &mut length,
+                )
+            }
+            .map_err(|e| format!("Firefox fixture image: {e}"))?;
+            let actual = String::from_utf16(
+                image
+                    .get(..usize::try_from(length).map_err(|_| "image length")?)
+                    .ok_or("image extent")?,
+            )
+            .map_err(|_| "Firefox fixture image Unicode")?;
+            if creation < launch_creation
+                || (pid == launch.id() && creation != launch_creation)
+                || !actual.eq_ignore_ascii_case(&expected)
+                || firefox_fixture_window(pid, title).is_none()
+            {
+                return Err("Firefox fixture original ownership mismatch".into());
+            }
+            let candidate = FirefoxFixtureOwner {
+                handle,
+                pid,
+                creation,
+            };
+            if !candidate.current() {
+                return Err("Firefox fixture owner exited".into());
+            }
+            found = Some(candidate);
+        }
+        // SAFETY: next initialized entry of the same read-only snapshot.
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) }.is_ok();
+    }
+    Err("Firefox fixture process discovery budget exhausted".into())
+}
+
 /// Independent Firefox document discovery, with no DOM focus assumption,
 /// OS input, existing profile or Chromium render window. The process
-/// handle from launch is the only authorized process incarnation. A
-/// replaced launcher is explicitly unqualified, not searched by title.
+/// handle from launch is retained, including after launcher exit. Only
+/// one independently verified direct owned browser child may replace it.
 #[test]
 fn native_firefox_bounded_document_range() -> Result<(), String> {
     let _fixture = FIXTURE_BROWSER_LOCK
@@ -289,7 +441,7 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     std::fs::write(&page, format!(
         "<!doctype html><meta charset=utf-8><title>{title}</title><textarea aria-label='Synthetic Firefox field'>{text}</textarea>"
     )).map_err(|e| format!("fixture HTML: {e}"))?;
-    let process = Command::new(executable)
+    let process = Command::new(&executable)
         .args(["-no-remote", "-new-instance", "-profile"])
         .arg(profile)
         .arg(page)
@@ -298,44 +450,47 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("owned Firefox start: {e}"))?;
-    let pid = process.id();
     browser.process = Some(process);
     let units: Vec<u16> = title.encode_utf16().collect();
     let apartment = crate::com::Mta::enter().map_err(|e| format!("COM: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut window_seen = false;
+    let mut owner: Option<FirefoxFixtureOwner> = None;
     let mut last_failure = None;
     let (window, document) = loop {
-        if browser
-            .process
-            .as_mut()
-            .ok_or("fixture process missing")?
-            .try_wait()
-            .map_err(|e| format!("fixture process: {e}"))?
-            .is_some()
-        {
-            return Err(
-                "original Firefox launch process exited; replacement not authorized".into(),
-            );
+        if owner.is_none() {
+            owner = firefox_owner(
+                browser.process.as_ref().ok_or("fixture launch missing")?,
+                &executable,
+                &units,
+            )?;
         }
-        if let Some(window) = firefox_fixture_window(pid, &units) {
-            window_seen = true;
-            let current =
-                || firefox_fixture_window(pid, &units) == Some(window) && Instant::now() < deadline;
-            match FixtureIa2Node::open_document_in_client(window, current) {
-                Ok(document) => break (window, document),
-                Err(error) => last_failure = Some(error),
+        if let Some(owned) = owner.as_ref() {
+            if !owned.current() {
+                return Err("original Firefox UI owner retired".into());
+            }
+            if let Some(window) = firefox_fixture_window(owned.pid, &units) {
+                let current = || {
+                    owned.current()
+                        && firefox_fixture_window(owned.pid, &units) == Some(window)
+                        && Instant::now() < deadline
+                };
+                match FixtureIa2Node::open_document_in_client(window, current) {
+                    Ok(document) => break (window, document),
+                    Err(error) => last_failure = Some(error),
+                }
             }
         }
         if Instant::now() >= deadline {
-            return Err(format!("Firefox document discovery timed out: owned_window={window_seen} last_failure={last_failure:?}"));
+            return Err(format!("Firefox document discovery timed out: owned_window={} last_failure={last_failure:?}", owner.is_some()));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    let owned = owner.as_ref().ok_or("original Firefox UI owner missing")?;
     let cancel = CancellationToken::new();
     let current = || {
         !cancel.is_cancelled()
-            && firefox_fixture_window(pid, &units) == Some(window)
+            && owned.current()
+            && firefox_fixture_window(owned.pid, &units) == Some(window)
             && Instant::now() < deadline
     };
     let extent =
@@ -360,6 +515,7 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     ));
     drop(field);
     drop(apartment);
+    drop(owner);
     browser.close()
 }
 
