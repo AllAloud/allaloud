@@ -16,10 +16,7 @@ use okur_runtime::synthesizer::{SynthesizerFactory, TtsEngine, TtsError, VoiceIn
 use okur_runtime::EventSink;
 use std::{
     process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{atomic::AtomicBool, Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::Win32::Foundation::HWND;
@@ -243,22 +240,35 @@ $form.Controls.Add($button)
 $dir='__DIR__'
 $timer=[Windows.Forms.Timer]::new()
 $timer.Interval=15
-$timer.Add_Tick({
+$tick={
   $trigger=Join-Path $dir 'trigger'
   if(Test-Path -LiteralPath $trigger){
+    $serial=[IO.File]::ReadAllText($trigger)
     Remove-Item -LiteralPath $trigger
-    $raised=$button.AccessibilityObject.RaiseAutomationNotification(
-      [Windows.Forms.Automation.AutomationNotificationKind]::ActionCompleted,
-      [Windows.Forms.Automation.AutomationNotificationProcessing]::ImportantMostRecent,
-      'Synthetic upload completed')
-    if(-not $raised){ [IO.File]::WriteAllText((Join-Path $dir 'failed'),'raise failed') }
+    if($serial -notin @('1','2')){
+      [IO.File]::WriteAllText((Join-Path $dir 'failed'),'invalid synthetic trigger')
+      return
+    }
+    [IO.File]::WriteAllText((Join-Path $dir ('consumed-'+$serial)),'yes')
+    try {
+      $raised=$button.AccessibilityObject.RaiseAutomationNotification(
+        [Windows.Forms.Automation.AutomationNotificationKind]::ActionCompleted,
+        [Windows.Forms.Automation.AutomationNotificationProcessing]::ImportantMostRecent,
+        'Synthetic upload completed')
+      [IO.File]::WriteAllText((Join-Path $dir ('raised-'+$serial)),[string]$raised)
+      if(-not $raised){ [IO.File]::WriteAllText((Join-Path $dir 'failed'),'raise returned false') }
+    } catch {
+      [IO.File]::WriteAllText((Join-Path $dir 'failed'),'native raise exception')
+    }
   }
-})
-$form.Add_Shown({
+}.GetNewClosure()
+$timer.Add_Tick($tick)
+$shown={
   $form.Activate(); [void]$button.Focus()
   [IO.File]::WriteAllText((Join-Path $dir 'ready'),[string]$button.Handle.ToInt64())
   $timer.Start()
-})
+}.GetNewClosure()
+$form.Add_Shown($shown)
 [void]$form.ShowDialog()
 "#
     .replace("__TITLE__", &title)
@@ -275,9 +285,11 @@ $form.Add_Shown({
     fixture.process = Some(child);
     let title_units: Vec<u16> = title.encode_utf16().collect();
     let deadline = Instant::now() + Duration::from_secs(30);
+    let (mut window_seen, mut marker_seen, mut foreground_seen, mut button_seen) =
+        (false, false, false, false);
     let (window, button) = loop {
         if Instant::now() >= deadline {
-            return Err("owned notification UI readiness timed out".into());
+            return Err(format!("owned notification UI readiness timed out: window={window_seen} marker={marker_seen} foreground={foreground_seen} button={button_seen}"));
         }
         if fixture
             .process
@@ -289,19 +301,22 @@ $form.Add_Shown({
         {
             return Err("owned notification UI exited".into());
         }
-        if let (Some(window), Ok(handle)) = (
-            exact_top(pid, &title_units),
-            std::fs::read_to_string(fixture.directory.join("ready")),
-        ) {
+        let window = exact_top(pid, &title_units);
+        let marker = std::fs::read_to_string(fixture.directory.join("ready"));
+        window_seen |= window.is_some();
+        marker_seen |= marker.is_ok();
+        if let (Some(window), Ok(handle)) = (window, marker) {
             if let Ok(handle) = handle.parse::<isize>() {
                 let button = HWND(handle as *mut core::ffi::c_void);
                 let mut actual_pid = 0;
                 // SAFETY: read-only owned fixture window identity.
-                if unsafe { GetForegroundWindow() } == window
-                    && unsafe { GetAncestor(button, GA_ROOT) } == window
+                let foreground = unsafe { GetForegroundWindow() } == window;
+                let button_owned = unsafe { GetAncestor(button, GA_ROOT) } == window
                     && unsafe { GetWindowThreadProcessId(button, Some(&mut actual_pid)) } != 0
-                    && actual_pid == pid
-                {
+                    && actual_pid == pid;
+                foreground_seen |= foreground;
+                button_seen |= button_owned;
+                if foreground && button_owned {
                     break (window, button);
                 }
             }
@@ -381,7 +396,7 @@ $form.Add_Shown({
     let started = Instant::now();
     let mut sequence = SourceSequence::FIRST;
     let mut tags = Vec::new();
-    for _ in 0..2 {
+    for serial in 1..=2 {
         // Before the actual event emission, not reconstructed on callback or dequeue.
         assert_eq!(
             sink.publish_live_contexts(generation, &[context])
@@ -402,6 +417,7 @@ $form.Add_Shown({
             pid,
         )
         .map_err(fail)?;
+        let original_preparation_deadline = Instant::now() + OUTPUT_HEALTH_LEASE;
         let capture = port.begin_observation(source, sequence).map_err(fail)?;
         let instant = MonoInstant {
             clock: ClockId::FIRST,
@@ -436,12 +452,30 @@ $form.Add_Shown({
                 clock_start: started,
             });
         }
-        std::fs::write(fixture.directory.join("trigger"), b"").map_err(fail)?;
-        let receipt = tokio::time::timeout(Duration::from_secs(2), reducer.next())
-            .await
-            .map_err(fail)?
-            .map_err(fail)?
-            .ok_or("native receipt absent")?;
+        // The private source uses exactly one immutable trigger at a time.
+        // Its journal contains only fixture action/raise status, not text.
+        let staging = fixture.directory.join("trigger-staged");
+        std::fs::write(&staging, serial.to_string()).map_err(fail)?;
+        std::fs::rename(&staging, fixture.directory.join("trigger")).map_err(fail)?;
+        let receipt = match tokio::time::timeout(Duration::from_secs(2), reducer.next()).await {
+            Ok(Ok(Some(receipt))) => receipt,
+            _ => {
+                sink.fault("essential native notification not admitted");
+                let status =
+                    std::fs::read_to_string(fixture.directory.join(format!("raised-{serial}")))
+                        .ok();
+                let failed = fixture.directory.join("failed").exists();
+                let consumed = fixture
+                    .directory
+                    .join(format!("consumed-{serial}"))
+                    .exists();
+                let (pending, delivered) = slot
+                    .lock()
+                    .map(|state| (state.pending.is_some(), state.delivered.is_some()))
+                    .map_err(fail)?;
+                return Err(format!("native notification admission absent: action={serial} consumed={consumed} raised={status:?} source_failed={failed} pending={pending} delivered={delivered}"));
+            }
+        };
         let delivered = slot
             .lock()
             .map_err(fail)?
@@ -468,11 +502,43 @@ $form.Add_Shown({
         };
         assert_eq!(presentation.identity().observation, Some(observed));
         assert_eq!(presentation.identity().correlated_observation, None);
-        let tag = presentation
-            .prepare(&port, &manager, route, 128)
-            .map_err(fail)?
-            .run()
-            .map_err(fail)?;
+        // The same admitted item remains charged while preparation is
+        // retryable. A bounded retry may not renew either original lease.
+        // A failed/expired essential observation faults the fixture.
+        let mut attempts = 0usize;
+        let tag = loop {
+            attempts += 1;
+            let result = match presentation.prepare(&port, &manager, route, 128) {
+                Ok(job) => job.run(),
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(tag) => break tag,
+                Err(ErrorCode::Busy) => {
+                    if delivered.origin.validate().is_err()
+                        || sink.live_lease(ProviderInstanceId::FIRST).is_none()
+                    {
+                        sink.fault("original notification preparation expired");
+                        return Err(
+                            "original essential notification retired during preparation".into()
+                        );
+                    }
+                    // A fixed limit on retries is an acceptance bound,
+                    // not an extension of the existing health deadline.
+                    if attempts >= 8 || Instant::now() >= original_preparation_deadline {
+                        sink.fault("essential notification preparation remained busy");
+                        return Err(
+                            "original essential notification preparation remained busy".into()
+                        );
+                    }
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => {
+                    sink.fault("essential notification preparation rejected");
+                    return Err(fail(error));
+                }
+            }
+        };
         tags.push(tag);
         drop(presentation);
         let ready = port

@@ -1,0 +1,388 @@
+//! Isolated adapter acceptance with synthetic producer and actual W3
+//! credits. This is new consumer/backpressure coverage, not another
+//! native forward/refetch milestone or production authority.
+use super::{begin, failure, fixture_context, NeverStartHook, NoUi};
+use crate::bounded_document_consumer::{
+    PublicationStep, Submission, WindowsBoundedDocumentConsumer,
+};
+use okur_core::semantic_contract::*;
+use okur_core::{AomNode, Role, VirtualBuffer};
+use okur_runtime::events::document_publication::*;
+use okur_runtime::host::{Config, Exits, Platform};
+use okur_runtime::{EventSink, EventSource, RuntimeError, SilentSynthesizers};
+use std::{
+    cell::Cell,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+struct Producer<'a> {
+    sink: &'a EventSink,
+    acknowledged: &'a Cell<usize>,
+    drained: &'a Cell<bool>,
+    floor: usize,
+}
+
+impl NativeTraversalCommit for Producer<'_> {
+    fn commit_accepted(&mut self, _: &DocumentPageHeader) -> Result<(), DocumentAdmissionError> {
+        if !self
+            .sink
+            .document_cache_usage()
+            .is_some_and(|(bytes, _)| bytes >= self.floor)
+        {
+            return Err(DocumentAdmissionError::InvalidChunk);
+        }
+        self.acknowledged.set(self.acknowledged.get() + 1);
+        Ok(())
+    }
+}
+
+impl Drop for Producer<'_> {
+    fn drop(&mut self) {
+        assert!(self
+            .sink
+            .document_cache_usage()
+            .is_some_and(|(bytes, _)| bytes >= self.floor));
+        self.drained.set(true);
+    }
+}
+
+fn page(
+    consumer: &mut WindowsBoundedDocumentConsumer<'_, Producer<'_>>,
+    credit: DocumentCredit,
+    key: DocumentTransferKey,
+    first: bool,
+) -> Result<DocumentPageHeader, String> {
+    let request = credit.request();
+    let root = key.root.object;
+    let token = root.token.checked_next().ok_or("fixture token")?;
+    let token = if first {
+        token
+    } else {
+        token.checked_next().ok_or("fixture token")?
+    };
+    let object = ObjectRef { token, ..root };
+    let header = DocumentPageHeader {
+        key,
+        sequence: request.sequence,
+        requested: request.continuation,
+        next: first.then_some(DocumentContinuation {
+            key,
+            id: ContinuationId::FIRST,
+            native_range: None,
+        }),
+    };
+    let source: &[u8] = if first { b"FixtureAlpha" } else { b"Beta" };
+    let mut acquired = credit.allocate_bytes(source.len()).map_err(failure)?;
+    {
+        let (credit, destination) = acquired.native_destination().map_err(failure)?;
+        let _ = consumer.native_mut(credit).map_err(failure)?;
+        destination.copy_from_slice(source);
+    }
+    acquired.set_reply_len(source.len()).map_err(failure)?;
+    let mut page = acquired.allocate_records(7).map_err(failure)?;
+    page.reserve_aom_headers(if first { 2 } else { 1 })
+        .map_err(failure)?;
+    let absent = DocumentFieldPresence::Absent;
+    let present = DocumentFieldPresence::Present;
+    if first {
+        page.push(DocumentPageRecord::Enter(DocumentNodeEnter {
+            position: DocumentNodePosition {
+                object: root,
+                parent: None,
+                ordinal: 0,
+            },
+            occurrence: 0,
+            parent_occurrence: None,
+            known_children: Some(2),
+            fields: DocumentFieldDeclarations {
+                name: present,
+                text: absent,
+                value: absent,
+            },
+        }))
+        .map_err(failure)?;
+        page.push_aom_header(DocumentAomHeader {
+            occurrence: 0,
+            object: root,
+            node: AomNode::new(0, Role::Document),
+        })
+        .map_err(failure)?;
+        page.push(DocumentPageRecord::Fragment {
+            object: root,
+            occurrence: 0,
+            field: DocumentTextField::Name,
+            utf8_start: 0,
+            coordinate: FragmentCoordinate::Numeric {
+                unit: OffsetUnit::Utf16,
+                start: 0,
+                end: 7,
+            },
+            page_start: 0,
+            page_end: 7,
+            last: true,
+            native_continuity_attested: false,
+        })
+        .map_err(failure)?;
+    }
+    let occurrence = if first { 1 } else { 2 };
+    page.push(DocumentPageRecord::Enter(DocumentNodeEnter {
+        position: DocumentNodePosition {
+            object,
+            parent: Some(root),
+            ordinal: occurrence - 1,
+        },
+        occurrence,
+        parent_occurrence: Some(0),
+        known_children: Some(0),
+        fields: DocumentFieldDeclarations {
+            name: absent,
+            text: present,
+            value: absent,
+        },
+    }))
+    .map_err(failure)?;
+    page.push_aom_header(DocumentAomHeader {
+        occurrence,
+        object,
+        node: AomNode::new(
+            usize::try_from(occurrence).map_err(failure)?,
+            Role::Paragraph,
+        ),
+    })
+    .map_err(failure)?;
+    let (start, units) = if first { (7usize, 5u64) } else { (0, 4) };
+    page.push(DocumentPageRecord::Fragment {
+        object,
+        occurrence,
+        field: DocumentTextField::Text,
+        utf8_start: 0,
+        coordinate: FragmentCoordinate::Numeric {
+            unit: OffsetUnit::Utf16,
+            start: 0,
+            end: units,
+        },
+        page_start: start,
+        page_end: source.len(),
+        last: true,
+        native_continuity_attested: false,
+    })
+    .map_err(failure)?;
+    page.push(DocumentPageRecord::Leave { object, occurrence })
+        .map_err(failure)?;
+    if !first {
+        page.push(DocumentPageRecord::Leave {
+            object: root,
+            occurrence: 0,
+        })
+        .map_err(failure)?;
+    }
+    if !matches!(consumer.submit(header, page), Submission::Queued) {
+        return Err("original fixture page not queued".into());
+    }
+    Ok(header)
+}
+
+fn run_steps(
+    consumer: &mut WindowsBoundedDocumentConsumer<'_, Producer<'_>>,
+) -> Result<PublicationStep, String> {
+    for _ in 0..16 {
+        match consumer.step().map_err(failure)? {
+            PublicationStep::Progress => {}
+            outcome => return Ok(outcome),
+        }
+    }
+    Err("bounded consumer did not reach a handoff state".into())
+}
+
+fn exercise(sink: &EventSink) -> Result<(), String> {
+    let (context, key) = fixture_context();
+    let generation = sink.publish_live_contexts(0, &[context]).map_err(failure)?;
+    sink.register_live_source(generation, key.source)
+        .map_err(failure)?;
+    let epoch = sink.document_epoch().current();
+    let cache = || {
+        sink.document_cache_usage()
+            .map(|x| x.0)
+            .ok_or("missing cache accounting")
+    };
+    let ingress = || {
+        sink.ingress_bytes()
+            .map(|x| x.0)
+            .ok_or("missing ingress accounting")
+    };
+    let baseline = cache()?;
+    let baseline_ingress = ingress()?;
+    let mut transaction = begin(sink, generation, epoch, key)?;
+    let mut coverage = transaction.reserve_coverage_storage(16).map_err(failure)?;
+    let mut directory = transaction.reserve_directory(1).map_err(failure)?;
+    let assembly = directory
+        .reserve_closed_assembly(&transaction)
+        .map_err(failure)?;
+    let permit = transaction
+        .reserve_native_traversal(DocumentTraversalAllowance::new(4096, 16).map_err(failure)?)
+        .map_err(failure)?;
+    let floor = cache()?;
+    let allowance = DocumentPageAllowance::new(3, 32 * 1024).map_err(failure)?;
+    let first = transaction
+        .reserve_page_with_scratch(allowance, 16 * 1024)
+        .map_err(failure)?;
+    let acknowledged = Cell::new(0);
+    let drained = Cell::new(false);
+    let owner = permit
+        .bind(&first, |_| {
+            Ok(Producer {
+                sink,
+                acknowledged: &acknowledged,
+                drained: &drained,
+                floor,
+            })
+        })
+        .map_err(failure)?;
+    let linked = coverage.start_linked(&mut transaction).map_err(failure)?;
+    let mut consumer = WindowsBoundedDocumentConsumer::new(linked, owner, directory, assembly);
+    page(&mut consumer, first, key, true)?;
+    assert_eq!(
+        consumer.reserve_next(allowance, 16 * 1024).err(),
+        Some(DocumentAdmissionError::WouldBlock)
+    );
+    assert_eq!(run_steps(&mut consumer)?, PublicationStep::NeedPage);
+    assert_eq!(acknowledged.get(), 1);
+    let first_pin = {
+        let (transaction, directory) = consumer.directory_mut().map_err(failure)?;
+        match directory.lookup(transaction, 0).map_err(failure)? {
+            DocumentWindowLookup::Resident(pin) => pin,
+            _ => return Err("first window absent".into()),
+        }
+    };
+    assert!(first_pin.buffer().text.contains("Alpha"));
+    let second = consumer
+        .reserve_next(allowance, 16 * 1024)
+        .map_err(failure)?;
+    let final_header = page(&mut consumer, second, key, false)?;
+    // The single-entry directory is full. W3 retains the original prepared
+    // block and page. No additional provider query or duplicate ack.
+    assert_eq!(run_steps(&mut consumer)?, PublicationStep::Busy);
+    assert_eq!(acknowledged.get(), 2);
+    assert_eq!(
+        consumer.reserve_next(allowance, 16 * 1024).err(),
+        Some(DocumentAdmissionError::WouldBlock)
+    );
+    let held = cache()?;
+    assert_eq!(consumer.step().map_err(failure)?, PublicationStep::Busy);
+    assert_eq!(cache()?, held);
+    {
+        let (_, directory) = consumer.directory_mut().map_err(failure)?;
+        let range = first_pin.range();
+        let retired = directory.evict(range).ok_or("first eviction absent")?;
+        drop(retired);
+        assert_eq!(cache()?, held);
+        assert!(directory.forget(range));
+    }
+    drop(first_pin);
+    assert!(cache()? < held);
+    assert_eq!(run_steps(&mut consumer)?, PublicationStep::ForwardEnd);
+    assert_eq!(acknowledged.get(), 2);
+    assert!(!drained.get());
+    assert_eq!(
+        consumer.take_installation().err(),
+        Some(DocumentAdmissionError::Stale)
+    );
+    consumer
+        .drain_at_end(ClosedProviderEndObservation {
+            source: key.source,
+            before: context.resolved,
+            after: context.resolved,
+            permission: context.permission,
+            sensitivity: context.sensitivity,
+            final_sequence: final_header.sequence,
+            observed_nodes: 3,
+            observed_utf8_bytes: 16,
+            root_exhausted: true,
+        })
+        .map_err(failure)?;
+    assert!(drained.get());
+    let (directory, end) = consumer.take_installation().map_err(failure)?;
+    assert_eq!(consumer.step().err(), Some(DocumentAdmissionError::Stale));
+    drop(consumer);
+    assert!(transaction.terminal().is_none());
+    assert_eq!(end.coverage().nodes(), 3);
+    assert!(matches!(
+        directory.closed_coverage_status(&transaction, &end),
+        Ok(ClosedCoverageStatus::Unknown { occurrence: 0 })
+    ));
+    let second = match directory.lookup(&transaction, 2).map_err(failure)? {
+        DocumentWindowLookup::Resident(pin) => pin,
+        _ => return Err("original second semantic window absent".into()),
+    };
+    assert!(second.buffer().text.contains("Beta"));
+    drop(second);
+    drop((end, directory, coverage, transaction));
+    assert_eq!(cache()?, baseline);
+    assert_eq!(ingress()?, baseline_ingress);
+    sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
+    assert!(sink.is_closed());
+    Ok(())
+}
+
+struct Source(Arc<AtomicBool>);
+impl EventSource for Source {
+    fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
+        exercise(&sink).map_err(RuntimeError::EventSource)?;
+        self.0.store(true, Ordering::Release);
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn is_active(&self) -> bool {
+        false
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bounded_consumer_retains_original_page_and_installation_under_pressure(
+) -> Result<(), String> {
+    use okur_core::settings::{Settings, Synthesizer};
+    use okur_core::settings_layers::SettingsLayers;
+    let mut settings = Settings::default();
+    settings.voice.synthesizer = Synthesizer::NoSpeech;
+    let done = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let platform = Platform {
+        keyboard_hook: Box::new(NeverStartHook(started.clone())),
+        event_source: Box::new(Source(done.clone())),
+        synthesizers: Arc::new(SilentSynthesizers),
+        ui_spawner: Box::new(NoUi),
+        actions: None,
+        clock: None,
+        sounds: None,
+        start_options: None,
+    };
+    let config = Config {
+        layers: SettingsLayers::with_global(&settings),
+        settings,
+        settings_folder: None,
+        first_start: false,
+        speech_log: None,
+        buffer: VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)),
+        is_fixture: false,
+        console: false,
+    };
+    let result = okur_runtime::host::run(platform, config, Exits::new()).await;
+    assert!(
+        done.load(Ordering::Acquire),
+        "consumer qualification incomplete: {result:?}"
+    );
+    assert!(!started.load(Ordering::Acquire));
+    match result {
+        Err(RuntimeError::EventSource(message))
+            if message == "Accessibility ingress faulted during startup" =>
+        {
+            Ok(())
+        }
+        other => Err(format!("expected exact isolated retirement: {other:?}")),
+    }
+}
