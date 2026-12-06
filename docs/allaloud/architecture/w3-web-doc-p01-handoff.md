@@ -482,3 +482,43 @@ All four scratch tests, latest runtime 192 passed / 2 ignored, strict
 scoped Clippy, formatting, diff and OpenSpec 29/29 pass. Previous
 cded559c hosted 47596772688 all standard jobs passed. End-evidence
 checkpoint hosted 47597334594 queued. No main merge or activation.
+
+## Wide list incremental publication — 2026-12-06
+
+The existing Builder list entry/exit, list-item semantics, page settings,
+word/paragraph finalization and AOM sealing are now reused by a bounded
+list-item window path. A known wide top-level list (32+ direct items)
+requires a separate original owner-observed all-items count on its
+admitted metadata page, not just a raw child count. That fixture seam
+must be reviewed and independently established by actual native owners.
+Each original child must still be a ListItem in verified order.
+The existing limits on individual closed units remain unchanged.
+Announced list mode only; unqualified open shapes fail explicitly.
+
+Original root/list context is retained in the existing assembly allowance;
+the staged item uses existing staging credit. The original list count is
+announced once, nested list depth preserved, and the closing announcement
+and global span are emitted only after the admitted actual outer leave.
+Transport cuts, including between last item and list leave, do not
+introduce logical boundaries. Progress advances only after fenced
+installation. Original extent, list request and closed-list global
+extent survive bounded directory eviction and are verified on isolated
+refetch. No full-list AOM or second linearizer; the full tree is used
+only by the reference oracle. Persistent context copies are checked
+within the existing 64 KiB context reservation.
+
+Core 2,500-item / 12,502-node oracle matches text, speech lines, words,
+paragraphs, spans, list and item indexes and bounded ranges. Runtime
+same-sized admitted fixture installs 2,500 windows, directory capacity
+two, evicts/forgets older entries, refetches last window with exact
+global extent and equal lines; charged peak 18,955,256 B (not RSS).
+Additional split-record/Unicode test includes preceding/following
+paragraphs and waits for actual outer leave; missing count evidence
+rejects before first publication. Core 798 passed/3 ignored, runtime
+195 passed/2 ignored, catalog 7/7, strict scoped Clippy, fmt/diff and
+OpenSpec 29/29 pass. Both prior exact standard hosted runs 47597334594
+and 47597595035 green. D0 approved dc09f2af for isolated Linux scratch
+pin per 66ad1450; this new list seam is proposed, not a new native pin.
+No production Complete/activation, budget changes or main merge.
+General large tables, arbitrarily oversized individual rich units,
+native refetch/end/host and actual allocation qualification remain open.

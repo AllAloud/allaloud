@@ -2,12 +2,13 @@
 //! structural order and text bytes build the existing AOM/VirtualBuffer.
 //! The admitted page is borrowed under its original lease throughout build.
 //! One bounded closed top-level block may span consecutive transport pages.
-//! Multiple bounded units may share one original page. Arbitrarily oversized
-//! rich containers, native refetch and production allocation proof remain open.
+//! Multiple bounded units may share one original page. Attested wide top-level
+//! lists stream bounded child items. General oversized containers, native
+//! refetch and production allocation proof remain open.
 use super::*;
 use okur_core::linearize::{
-    ClosedBlockPosition, CLOSED_BLOCK_MAX_FIELD, CLOSED_BLOCK_MAX_NODES, CLOSED_BLOCK_MAX_STRINGS,
-    CLOSED_BLOCK_RETAINED_RESERVATION, CLOSED_BLOCK_SCRATCH_RESERVATION,
+    ClosedBlockPosition, ListWindowProgress, CLOSED_BLOCK_MAX_FIELD, CLOSED_BLOCK_MAX_NODES,
+    CLOSED_BLOCK_MAX_STRINGS, CLOSED_BLOCK_RETAINED_RESERVATION, CLOSED_BLOCK_SCRATCH_RESERVATION,
 };
 use okur_core::semantic_contract::DocumentTextField;
 use okur_core::AomNode;
@@ -22,6 +23,7 @@ const OPEN_UNIT_BYTES: usize = 1024 * 1024;
 pub struct ClosedDocumentAssembly {
     state: Arc<TransferState>,
     root: Option<AomNode>,
+    open_list: Option<OpenList>,
     position: ClosedBlockPosition,
     next_sequence: Option<Sequence>,
     next_continuation: Option<DocumentContinuation>,
@@ -42,6 +44,7 @@ struct Prepared {
     source_bytes: u64,
     header: DocumentPageHeader,
     root_left: bool,
+    open_list: Option<OpenList>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,6 +99,7 @@ impl DocumentDirectory {
         Ok(ClosedDocumentAssembly {
             state: self.state.clone(),
             root: None,
+            open_list: None,
             position: ClosedBlockPosition::default(),
             next_sequence: Some(Sequence::FIRST),
             next_continuation: None,
@@ -137,6 +141,24 @@ struct PageCursor {
     next_record: usize,
 }
 
+/// Original outer list context, bounded independently of the item count.
+/// The installed copy advances only when a window commits.
+#[derive(Clone)]
+struct OpenList {
+    node: AomNode,
+    object: ObjectRef,
+    occurrence: u64,
+    total: usize,
+    ordinal: usize,
+    progress: ListWindowProgress,
+    closed: bool,
+}
+impl OpenList {
+    fn final_item(&self) -> bool {
+        self.ordinal + 1 == self.total
+    }
+}
+
 struct StagedUnit {
     first_header: DocumentPageHeader,
     first_record: usize,
@@ -149,6 +171,7 @@ struct StagedUnit {
     root: Option<AomNode>,
     first_object: Option<ObjectRef>,
     block: Option<AomNode>,
+    list: Option<OpenList>,
     stack: Vec<(u64, AomNode)>,
     root_left: bool,
     _lease: CacheLease,
@@ -156,7 +179,12 @@ struct StagedUnit {
 
 impl StagedUnit {
     fn ready(&self) -> bool {
-        self.block.is_some() || (self.root_left && self.start == 0 && self.end == 1)
+        (self.block.is_some()
+            && self
+                .list
+                .as_ref()
+                .is_none_or(|list| !list.final_item() || list.closed))
+            || (self.root_left && self.start == 0 && self.end == 1)
     }
 
     fn new(
@@ -164,6 +192,7 @@ impl StagedUnit {
         first_header: DocumentPageHeader,
         first_record: usize,
         start: u64,
+        list: Option<&OpenList>,
     ) -> Result<Self, Rejection> {
         let lease = CacheBudget::reserve(&transaction.state._lease.0, OPEN_UNIT_BYTES)?;
         let mut stack = Vec::new();
@@ -182,6 +211,7 @@ impl StagedUnit {
             root: None,
             first_object: None,
             block: None,
+            list: list.cloned(),
             stack,
             root_left: false,
             _lease: lease,
@@ -193,6 +223,7 @@ impl StagedUnit {
         page: &AdmittedDocumentPage,
         index: usize,
         next_child: u64,
+        position: ClosedBlockPosition,
     ) -> Result<(), Rejection> {
         let record = page.records().get(index).ok_or(Rejection::InvalidChunk)?;
         match *record {
@@ -203,7 +234,12 @@ impl StagedUnit {
                 let end = self.end.checked_add(1).ok_or(Rejection::InvalidChunk)?;
                 // Reserve room for the existing document root in later units.
                 let count = end.checked_sub(self.start).ok_or(Rejection::InvalidChunk)?
-                    + u64::from(self.start != 0);
+                    + u64::from(self.start != 0)
+                    + u64::from(
+                        self.list
+                            .as_ref()
+                            .is_some_and(|list| list.occurrence < self.start),
+                    );
                 if count > CLOSED_BLOCK_MAX_NODES as u64 {
                     return Err(Rejection::Unsupported);
                 }
@@ -233,18 +269,59 @@ impl StagedUnit {
                     self.root = Some(node);
                 } else {
                     if self.stack.is_empty() {
-                        if self.first_object.is_some()
-                            || enter.parent_occurrence != Some(0)
-                            || enter.position.parent != Some(page.header().key.root.object)
-                            || enter.position.ordinal != next_child
-                        {
-                            return Err(Rejection::Unsupported);
+                        if let Some(list) = &self.list {
+                            if list.closed
+                                || enter.parent_occurrence != Some(list.occurrence)
+                                || enter.position.parent != Some(list.object)
+                                || enter.position.ordinal != list.ordinal as u64
+                                || node.role != okur_core::Role::ListItem
+                            {
+                                return Err(Rejection::Unsupported);
+                            }
+                            self.first_object.get_or_insert(enter.position.object);
+                        } else {
+                            if self.first_object.is_some()
+                                || enter.parent_occurrence != Some(0)
+                                || enter.position.parent != Some(page.header().key.root.object)
+                                || enter.position.ordinal != next_child
+                            {
+                                return Err(Rejection::Unsupported);
+                            }
+                            self.first_object = Some(enter.position.object);
+                            // Only a known, genuinely wide top-level list uses
+                            // the streamed path. Small closed units stay intact.
+                            if node.role == okur_core::Role::List
+                                && enter
+                                    .known_children
+                                    .is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
+                            {
+                                let total = usize::try_from(
+                                    page.attested_wide_list_items(
+                                        enter.occurrence,
+                                        enter.position.object,
+                                    )
+                                    .ok_or(Rejection::Unsupported)?,
+                                )
+                                .map_err(|_| Rejection::Unsupported)?;
+                                self.list = Some(OpenList {
+                                    progress: ListWindowProgress::new(node.id, total, position),
+                                    node,
+                                    object: enter.position.object,
+                                    occurrence: enter.occurrence,
+                                    total,
+                                    ordinal: 0,
+                                    closed: false,
+                                });
+                                self.end = end;
+                                self.last_header = Some(page.header());
+                                self.last_record =
+                                    index.checked_add(1).ok_or(Rejection::InvalidChunk)?;
+                                return Ok(());
+                            }
                         }
-                        self.first_object = Some(enter.position.object);
                     }
-                    // The root is one additional level in the core
-                    // closed-unit builder. Reject before growing a deep tree.
-                    if self.stack.len() >= 7 {
+                    // Count original root/list context in the same depth cap.
+                    if self.stack.len() >= if self.list.is_some() { 6 } else { 7 } {
                         return Err(Rejection::Unsupported);
                     }
                     self.stack.push((enter.occurrence, node));
@@ -268,6 +345,15 @@ impl StagedUnit {
                         return Err(Rejection::Unsupported);
                     }
                     self.root.as_mut().ok_or(Rejection::InvalidChunk)?
+                } else if let Some(list) = self
+                    .list
+                    .as_mut()
+                    .filter(|list| list.occurrence == occurrence)
+                {
+                    if !self.stack.is_empty() || list.ordinal != 0 || list.closed {
+                        return Err(Rejection::InvalidChunk);
+                    }
+                    &mut list.node
                 } else {
                     let (active, node) = self.stack.last_mut().ok_or(Rejection::InvalidChunk)?;
                     if *active != occurrence {
@@ -282,10 +368,29 @@ impl StagedUnit {
                     .ok_or(Rejection::InvalidChunk)?;
             }
             DocumentPageRecord::Leave { occurrence: 0, .. } => {
-                if self.root_left || !self.stack.is_empty() {
+                if self.root_left
+                    || !self.stack.is_empty()
+                    || self.list.as_ref().is_some_and(|list| !list.closed)
+                {
                     return Err(Rejection::InvalidChunk);
                 }
                 self.root_left = true;
+            }
+            DocumentPageRecord::Leave { occurrence, .. }
+                if self
+                    .list
+                    .as_ref()
+                    .is_some_and(|list| list.occurrence == occurrence) =>
+            {
+                let list = self.list.as_mut().ok_or(Rejection::InvalidChunk)?;
+                if !list.final_item()
+                    || list.closed
+                    || !self.stack.is_empty()
+                    || self.block.is_none()
+                {
+                    return Err(Rejection::InvalidChunk);
+                }
+                list.closed = true;
             }
             DocumentPageRecord::Leave { occurrence, .. } => {
                 let (active, node) = self.stack.pop().ok_or(Rejection::InvalidChunk)?;
@@ -346,6 +451,7 @@ impl ClosedDocumentAssembly {
                 header,
                 start,
                 self.next_occurrence,
+                self.open_list.as_ref(),
             )?);
         }
         let stage = self.staged.as_mut().ok_or(Rejection::InvalidChunk)?;
@@ -355,7 +461,7 @@ impl ClosedDocumentAssembly {
                 // A real closed block may end in the middle of the page.
                 // Consume its immediately following root close, if any;
                 // otherwise preserve the exact source cursor for next unit.
-                if stage.block.is_some()
+                if stage.ready()
                     && !matches!(
                         page.records().get(index),
                         Some(DocumentPageRecord::Leave { occurrence: 0, .. })
@@ -363,7 +469,7 @@ impl ClosedDocumentAssembly {
                 {
                     break;
                 }
-                stage.ingest_record(page, index, self.next_child)?;
+                stage.ingest_record(page, index, self.next_child, self.position)?;
                 next = index.checked_add(1).ok_or(Rejection::InvalidChunk)?;
             }
             if next == start {
@@ -376,9 +482,7 @@ impl ClosedDocumentAssembly {
             if drained && header.next.is_none() && !stage.root_left {
                 return Err(Rejection::InvalidChunk);
             }
-            let progress = if stage.block.is_some()
-                || (stage.root_left && stage.start == 0 && stage.end == 1)
-            {
+            let progress = if stage.ready() {
                 ClosedPageProgress::UnitReady
             } else if stage.root_left {
                 if stage.start == 0 || stage.end != stage.start || stage.source_bytes != 0 {
@@ -493,28 +597,87 @@ impl ClosedDocumentAssembly {
                 .as_ref()
                 .or(self.root.as_ref())
                 .ok_or(Rejection::InvalidChunk)?;
-            if crate::event_budget::retained_aom_bytes(context, ROOT_CONTEXT_BYTES).is_none() {
+            let contexts = [
+                self.root.as_ref(),
+                stage.root.as_ref(),
+                self.open_list.as_ref().map(|list| &list.node),
+                stage.list.as_ref().map(|list| &list.node),
+            ];
+            let persistent = contexts
+                .into_iter()
+                .flatten()
+                .try_fold(0usize, |total, node| {
+                    total.checked_add(crate::event_budget::retained_aom_bytes(
+                        node,
+                        ROOT_CONTEXT_BYTES,
+                    )?)
+                })
+                .ok_or(Rejection::InvalidChunk)?;
+            if persistent > ROOT_CONTEXT_BYTES {
                 return Err(Rejection::InvalidChunk);
             }
             // The original staged AOM and construction copy are separately charged.
             let mut root = context.clone();
-            if let Some(block) = block {
+            let mut next_list = None;
+            let mut list_request = None;
+            let mut list_closed = None;
+            let mut position = self.position;
+            let (mut segment, start, digest) = if let Some(list) = &stage.list {
+                let mut list = list.clone();
+                let mut node = list.node.clone();
+                node.children
+                    .try_reserve_exact(1)
+                    .map_err(|_| Rejection::WouldBlock)?;
+                node.children
+                    .push(block.ok_or(Rejection::InvalidChunk)?.clone());
                 root.children
                     .try_reserve_exact(1)
                     .map_err(|_| Rejection::WouldBlock)?;
-                root.children.push(block.clone());
-            }
-            let digest = super::refetch::closed_digest(&root)?;
-            let mut segment = build.build_closed_block(root, first)?;
-            let mut position = self.position;
-            let start = position
-                .append(segment.pending.segment.buffer())
-                .map_err(|_| Rejection::Unsupported)?;
+                root.children.push(node);
+                let digest = super::refetch::closed_digest(&root)?;
+                let piece = list
+                    .progress
+                    .request(first)
+                    .ok_or(Rejection::InvalidChunk)?;
+                let window = okur_core::linearize::build_list_window(root, piece)
+                    .map_err(|_| Rejection::Unsupported)?;
+                let placement = list
+                    .progress
+                    .installed(piece, &window)
+                    .map_err(|_| Rejection::InvalidChunk)?;
+                if list.closed != placement.closed.is_some() {
+                    return Err(Rejection::InvalidChunk);
+                }
+                position = placement.end;
+                list_request = Some(piece);
+                list_closed = placement.closed;
+                if !list.closed {
+                    list.ordinal += 1;
+                    next_list = Some(list);
+                }
+                let segment = build.finish(window.buffer)?;
+                (segment, placement.start, digest)
+            } else {
+                if let Some(block) = block {
+                    root.children
+                        .try_reserve_exact(1)
+                        .map_err(|_| Rejection::WouldBlock)?;
+                    root.children.push(block.clone());
+                }
+                let digest = super::refetch::closed_digest(&root)?;
+                let segment = build.build_closed_block(root, first)?;
+                let start = position
+                    .append(segment.pending.segment.buffer())
+                    .map_err(|_| Rejection::Unsupported)?;
+                (segment, start, digest)
+            };
             let sealed =
                 Arc::get_mut(&mut segment.pending.segment).ok_or(Rejection::InvalidChunk)?;
             sealed.closed_position = Some(start);
             sealed.closed_end = Some(position);
             sealed.closed_digest = Some(digest);
+            sealed.list_request = list_request;
+            sealed.list_closed = list_closed;
             sealed.closed_sequence = Some(header.sequence);
             sealed.closed_extent = Some(ClosedWindowExtent {
                 first: stage.first_header,
@@ -526,10 +689,10 @@ impl ClosedDocumentAssembly {
                 .source_bytes
                 .checked_add(stage.source_bytes)
                 .ok_or(Rejection::InvalidChunk)?;
-            Ok((segment, position, source_bytes, stage.end))
+            Ok((segment, position, source_bytes, stage.end, next_list))
         })();
         match result {
-            Ok((segment, position, source_bytes, end_occurrence)) => {
+            Ok((segment, position, source_bytes, end_occurrence, open_list)) => {
                 let stage = self.staged.take().ok_or(Rejection::InvalidChunk)?;
                 self.pending = Some(Prepared {
                     segment,
@@ -539,6 +702,7 @@ impl ClosedDocumentAssembly {
                     end_occurrence,
                     header,
                     root_left: stage.root_left,
+                    open_list,
                 });
                 Ok(())
             }
@@ -589,7 +753,11 @@ impl ClosedDocumentAssembly {
                 DocumentPageRecord::Enter(enter) if enter.parent_occurrence == Some(0))
                 })
                 .count();
-            if !complete || units != 1 {
+            let streamed = page.records().iter().any(|record| matches!(record,
+                DocumentPageRecord::Enter(enter) if enter.parent_occurrence == Some(0)
+                && enter.known_children.is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
+                && page.aom_headers().iter().any(|header| header.occurrence == enter.occurrence && header.node.role == okur_core::Role::List)));
+            if !complete || units != 1 || streamed {
                 return Err(Rejection::Unsupported);
             }
             if self.ingest_page(transaction, page)? != ClosedPageProgress::UnitReady {
@@ -630,6 +798,7 @@ impl ClosedDocumentAssembly {
         self.staged = None;
         self.page_cursor = None;
         self.root = None;
+        self.open_list = None;
         Ok(())
     }
 
@@ -656,6 +825,7 @@ impl ClosedDocumentAssembly {
             source_bytes,
             header,
             root_left,
+            open_list,
         } = prepared;
         let request = segment.request;
         match directory.install_inner(transaction, segment, true) {
@@ -665,7 +835,10 @@ impl ClosedDocumentAssembly {
                 }
                 self.position = position;
                 self.next_occurrence = end_occurrence;
-                self.next_child += 1; // <= next_occurrence, already checked
+                if open_list.is_none() {
+                    self.next_child += 1; // <= next_occurrence, already checked
+                }
+                self.open_list = open_list;
                 self.source_bytes = source_bytes;
                 if root_left {
                     self.final_sequence = Some(header.sequence);
@@ -681,6 +854,7 @@ impl ClosedDocumentAssembly {
                     source_bytes,
                     header,
                     root_left,
+                    open_list,
                 });
                 ClosedBlockInstallation::Retry
             }
@@ -712,6 +886,7 @@ impl ClosedDocumentAssembly {
         if self.pending.is_some()
             || self.staged.is_some()
             || self.page_cursor.is_some()
+            || self.open_list.is_some()
             || self.next_sequence.is_some()
             || structural.final_sequence() != final_sequence
             || proof.key() != self.state.key

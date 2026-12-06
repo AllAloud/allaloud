@@ -33,6 +33,7 @@ pub struct StructuredDocumentPage {
     records: Vec<DocumentPageRecord>,
     headers: Vec<DocumentAomHeader>,
     header_bytes: usize,
+    wide_list: Option<WideListObservation>,
 }
 /// Native owner-supplied original AOM metadata, separate from logical text
 /// fragments and parent/child records. No substitute role or synthetic id.
@@ -40,6 +41,15 @@ pub struct DocumentAomHeader {
     pub occurrence: u64,
     pub object: ObjectRef,
     pub node: AomNode,
+}
+
+/// Content-free, owner-observed count of direct list items. A raw child
+/// count alone does not establish that every child is a list item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct WideListObservation {
+    occurrence: u64,
+    object: ObjectRef,
+    items: u64,
 }
 
 fn page_charge(bytes: usize, records: usize, headers: usize, header_bytes: usize) -> Option<usize> {
@@ -80,6 +90,7 @@ impl AcquiredDocumentBytes {
             records,
             headers: Vec::new(),
             header_bytes: 0,
+            wide_list: None,
         })
     }
 }
@@ -159,6 +170,43 @@ impl StructuredDocumentPage {
         Ok(())
     }
 
+    /// Isolated native-owner fixture seam: attest that an independently
+    /// inspected direct-child extent consists only of list items, before
+    /// its count is announced. Do not infer this from known_children.
+    /// The original credit already binds source and revision. One new
+    /// wide-list header can fit in a valid bounded rich page; a second
+    /// observation must be placed on the next page.
+    pub fn attest_wide_list_items(
+        &mut self,
+        occurrence: u64,
+        object: ObjectRef,
+        items: u64,
+    ) -> Result<(), Rejection> {
+        self.acquired.validate()?;
+        if self.wide_list.is_some()
+            || items < okur_core::linearize::CLOSED_BLOCK_MAX_NODES as u64
+            || !self.records.iter().any(|record| {
+                matches!(record,
+                DocumentPageRecord::Enter(enter) if enter.occurrence == occurrence
+                    && enter.position.object == object && enter.parent_occurrence == Some(0)
+                    && enter.known_children == Some(items))
+            })
+            || !self.headers.iter().any(|header| {
+                header.occurrence == occurrence
+                    && header.object == object
+                    && header.node.role == okur_core::Role::List
+            })
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.wide_list = Some(WideListObservation {
+            occurrence,
+            object,
+            items,
+        });
+        Ok(())
+    }
+
     pub fn push(&mut self, record: DocumentPageRecord) -> Result<(), Rejection> {
         if self.records.len() == self.records.capacity() {
             return Err(Rejection::InvalidChunk);
@@ -188,6 +236,7 @@ pub enum StructuredAdmission {
 pub struct AdmittedDocumentPage {
     records: Vec<DocumentPageRecord>,
     headers: Vec<DocumentAomHeader>,
+    wide_list: Option<WideListObservation>,
     retained: RetainedDocumentBytes,
     header: DocumentPageHeader,
     state: Arc<TransferState>,
@@ -202,6 +251,16 @@ impl AdmittedDocumentPage {
     pub fn aom_headers(&self) -> &[DocumentAomHeader] {
         &self.headers
     }
+    pub(crate) fn attested_wide_list_items(
+        &self,
+        occurrence: u64,
+        object: ObjectRef,
+    ) -> Option<u64> {
+        self.wide_list
+            .filter(|entry| entry.occurrence == occurrence && entry.object == object)
+            .map(|entry| entry.items)
+    }
+
     pub fn records(&self) -> &[DocumentPageRecord] {
         &self.records
     }
@@ -434,6 +493,7 @@ impl LinkedDocumentConsumer<'_> {
             records,
             headers,
             header_bytes,
+            wide_list,
         } = page;
         match self.transaction.accept_bytes(&header, nodes, acquired) {
             PageAcceptance::Accepted(retained) => {
@@ -441,6 +501,7 @@ impl LinkedDocumentConsumer<'_> {
                 StructuredAdmission::Accepted(AdmittedDocumentPage {
                     records,
                     headers,
+                    wide_list,
                     retained,
                     header,
                     state: self.transaction.state.clone(),
@@ -455,6 +516,7 @@ impl LinkedDocumentConsumer<'_> {
                         records,
                         headers,
                         header_bytes,
+                        wide_list,
                     },
                 ));
                 StructuredAdmission::Retry

@@ -12,8 +12,10 @@
 
 mod bounded_lines;
 mod closed_block;
+mod streamed_list;
 pub use bounded_lines::{PlainLineProgress, PlainParagraphStream};
 pub use closed_block::*;
+pub use streamed_list::*;
 
 use crate::aom::{AomNode, Role};
 use crate::buffer::{
@@ -1699,24 +1701,33 @@ impl<'a> Builder<'a> {
             .filter(|c| c.role == Role::ListItem)
             .count();
         let nesting = self.list_depth;
-        let start = if nesting > 0 {
-            msg::list_start_nested(items, nesting).render()
-        } else {
-            msg::list_start(items).render()
-        };
-        let start_offset = self.emit_boundary(node.id, node.role.clone(), &start);
-        self.buffer.lists.push(start_offset);
+        let start_offset = self.emit_list_start(node, items);
         self.list_depth += 1;
         self.visit_children(node);
         self.list_depth -= 1;
         self.flush();
+        self.emit_list_end(node, nesting);
+        self.record_container(node, start_offset);
+    }
+
+    fn emit_list_start(&mut self, node: &AomNode, items: usize) -> usize {
+        let start = if self.list_depth > 0 {
+            msg::list_start_nested(items, self.list_depth).render()
+        } else {
+            msg::list_start(items).render()
+        };
+        let offset = self.emit_boundary(node.id, node.role.clone(), &start);
+        self.buffer.lists.push(offset);
+        offset
+    }
+
+    fn emit_list_end(&mut self, node: &AomNode, nesting: usize) -> usize {
         let end = if nesting > 0 {
             msg::list_end_nested(nesting).render()
         } else {
             msg::list_end().to_string()
         };
-        self.emit_boundary(node.id, node.role.clone(), &end);
-        self.record_container(node, start_offset);
+        self.emit_boundary(node.id, node.role.clone(), &end)
     }
 
     /// §9: "table with C columns and R rows", caption, one line per cell, "table end".
@@ -2024,7 +2035,15 @@ pub fn build_owned(root: AomNode) -> VirtualBuffer {
 }
 
 fn build_owned_with_title(root: AomNode, include_title: bool) -> VirtualBuffer {
-    let (mut buffer, annotations) = visit_page(&root, include_title);
+    let (buffer, annotations) = visit_page(&root, include_title);
+    seal_page(root, buffer, annotations)
+}
+
+fn seal_page(
+    root: AomNode,
+    mut buffer: VirtualBuffer,
+    annotations: Vec<(usize, &'static str, String)>,
+) -> VirtualBuffer {
     buffer.set_page(root);
     for (id, name, value) in annotations {
         if let Some(node) = buffer.node_mut(id) {
@@ -2083,17 +2102,7 @@ fn visit_page(
     root: &AomNode,
     include_title: bool,
 ) -> (VirtualBuffer, Vec<(usize, &'static str, String)>) {
-    let document_url = attr(root, "url");
-    let mut builder = Builder::new(document_url);
-    builder.same_page_links = attr(root, PLAIN_SAME_PAGE_LINKS).is_none();
-    builder.graphics = attr(root, NO_GRAPHICS).is_none();
-    builder.headings = heading_indication_of(root);
-    builder.web_left_out =
-        crate::settings::WebVerbosity::left_out_by_mark(attr(root, WEB_VERBOSITY));
-    builder.titles = attr(root, NO_TITLE_ATTRIBUTES).is_none();
-    builder.buffer.root_id = Some(root.id);
-    builder.buffer.mark_readable(root.id);
-
+    let mut builder = page_builder(root);
     // §1: line 0 is the page title.
     if root.role == Role::Document {
         if include_title {
@@ -2106,6 +2115,25 @@ fn visit_page(
     } else {
         builder.visit(root, None);
     }
+    finish_builder(builder)
+}
+
+fn page_builder(root: &AomNode) -> Builder<'_> {
+    let document_url = attr(root, "url");
+    let mut builder = Builder::new(document_url);
+    builder.same_page_links = attr(root, PLAIN_SAME_PAGE_LINKS).is_none();
+    builder.graphics = attr(root, NO_GRAPHICS).is_none();
+    builder.headings = heading_indication_of(root);
+    builder.web_left_out =
+        crate::settings::WebVerbosity::left_out_by_mark(attr(root, WEB_VERBOSITY));
+    builder.titles = attr(root, NO_TITLE_ATTRIBUTES).is_none();
+    builder.buffer.root_id = Some(root.id);
+    builder.buffer.mark_readable(root.id);
+
+    builder
+}
+
+fn finish_builder(mut builder: Builder<'_>) -> (VirtualBuffer, Vec<(usize, &'static str, String)>) {
     builder.flush();
     builder.end_paragraph_since(0);
 

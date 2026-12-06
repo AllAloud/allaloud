@@ -262,8 +262,22 @@ impl ClosedRefetchCredit {
             build,
             digest,
         } = self;
-        let mut segment =
-            build.build_closed_block(root, request.descriptor.anchor.range.logical_start == 0)?;
+        let mut segment = if let Some(piece) = request.descriptor.list_request {
+            let window = okur_core::linearize::build_list_window(root, piece)
+                .map_err(|_| Rejection::Unsupported)?;
+            match (window.boundary.close, request.descriptor.list_closed) {
+                (Some(local), Some(closed))
+                    if closed.list_id == window.boundary.list_id
+                        && request.descriptor.start.utf8.checked_add(local as u64)
+                            == Some(closed.end_line)
+                        && closed.end == request.descriptor.end.utf8 => {}
+                (None, None) => {}
+                _ => return Err(Rejection::Stale),
+            }
+            build.finish(window.buffer)?
+        } else {
+            build.build_closed_block(root, request.descriptor.anchor.range.logical_start == 0)?
+        };
         acquisition.validate()?;
         let sealed = Arc::get_mut(&mut segment.pending.segment).ok_or(Rejection::InvalidChunk)?;
         let start = request.descriptor.start;
@@ -294,6 +308,8 @@ impl ClosedRefetchCredit {
         sealed.closed_extent = Some(request.descriptor.extent);
         sealed.closed_sequence = Some(request.descriptor.extent.last.sequence);
         sealed.closed_digest = Some(digest);
+        sealed.list_request = request.descriptor.list_request;
+        sealed.list_closed = request.descriptor.list_closed;
         drop(acquisition);
         Ok(PendingClosedRefetch { request, segment })
     }

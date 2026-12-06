@@ -12,6 +12,8 @@ pub struct ClosedWindowDescriptor {
     pub extent: ClosedWindowExtent,
     pub start: ClosedBlockPosition,
     pub end: ClosedBlockPosition,
+    pub list_request: Option<okur_core::linearize::ListWindowRequest>,
+    pub list_closed: Option<okur_core::linearize::ClosedListExtent>,
 }
 
 impl Entry {
@@ -21,6 +23,8 @@ impl Entry {
             extent: self.closed_extent?,
             start: self.closed_position?,
             end: self.closed_end?,
+            list_request: self.list_request,
+            list_closed: self.list_closed,
         })
     }
 }

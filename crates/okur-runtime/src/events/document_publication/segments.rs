@@ -176,6 +176,8 @@ impl DocumentBuildCredit {
                 closed_extent: None,
                 closed_end: None,
                 closed_digest: None,
+                list_request: None,
+                list_closed: None,
                 _lease: lease,
             }),
         })
@@ -193,6 +195,8 @@ pub struct PublishedDocumentSegment {
     closed_extent: Option<ClosedWindowExtent>,
     closed_end: Option<okur_core::linearize::ClosedBlockPosition>,
     closed_digest: Option<[u8; 32]>,
+    list_request: Option<okur_core::linearize::ListWindowRequest>,
+    list_closed: Option<okur_core::linearize::ClosedListExtent>,
     _lease: CacheLease,
 }
 impl PublishedDocumentSegment {
@@ -212,6 +216,9 @@ impl PublishedDocumentSegment {
     }
     pub fn closed_extent(&self) -> Option<ClosedWindowExtent> {
         self.closed_extent
+    }
+    pub fn closed_list(&self) -> Option<okur_core::linearize::ClosedListExtent> {
+        self.list_closed
     }
     pub fn buffer(&self) -> &VirtualBuffer {
         &self.buffer
