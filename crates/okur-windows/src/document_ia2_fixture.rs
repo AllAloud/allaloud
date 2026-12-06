@@ -463,6 +463,63 @@ fn firefox_owner(
     Err("Firefox fixture process discovery budget exhausted".into())
 }
 
+#[derive(Default, Debug)]
+struct FirefoxFieldProbe {
+    nodes: usize,
+    text_objects: usize,
+    edit_objects: usize,
+    exact_extent: usize,
+    last_edit_extent: Option<i32>,
+}
+
+// The original fixture declares a single named editable field. Do not
+// infer its identity from length alone (a document can have the same
+// hypertext length). Collect only synthetic metadata for diagnostics.
+fn find_firefox_field(
+    node: FixtureIa2Node,
+    extent: i32,
+    depth: usize,
+    probe: &mut FirefoxFieldProbe,
+    current: &impl Fn() -> bool,
+) -> Result<Option<FixtureIa2Node>, Ia2RangeError> {
+    if depth > 8 || probe.nodes >= 64 {
+        return Err(Ia2RangeError::InvalidBudget);
+    }
+    probe.nodes += 1;
+    let role = node.role(current)?;
+    let length = match node.text_extent(current) {
+        Ok(length) => {
+            probe.text_objects += 1;
+            if length == extent {
+                probe.exact_extent += 1;
+            }
+            Some(length)
+        }
+        Err(Ia2RangeError::Unsupported) => None,
+        Err(error) => return Err(error),
+    };
+    if role == 0x2a {
+        probe.edit_objects += 1;
+        probe.last_edit_extent = length;
+        if length == Some(extent) {
+            let name = "Synthetic Firefox field";
+            let actual = node.fixture_exact_name(name.encode_utf16().count(), current)?;
+            if !actual.iter().copied().eq(name.encode_utf16()) {
+                return Err(Ia2RangeError::Stale);
+            }
+            return Ok(Some(node));
+        }
+    }
+    let count = node.child_count(current)?;
+    for index in 0..count {
+        let child = node.child_at(index, current)?;
+        if let Some(field) = find_firefox_field(child, extent, depth + 1, probe, current)? {
+            return Ok(Some(field));
+        }
+    }
+    Ok(None)
+}
+
 /// Independent Firefox document discovery, with no DOM focus assumption,
 /// OS input, existing profile or Chromium render window. The process
 /// handle from launch is retained, including after launcher exit. Only
@@ -505,7 +562,7 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     let page = browser.directory.join("fixture.html");
     let text = "Synthetic Firefox e\u{301} 😀 range";
     std::fs::write(&page, format!(
-        "<!doctype html><meta charset=utf-8><title>{title}</title><textarea aria-label='Synthetic Firefox field'>{text}</textarea>"
+        "<!doctype html><meta charset=utf-8><title>Isolated Firefox fixture loading</title><textarea aria-label='Synthetic Firefox field'>{text}</textarea><script>addEventListener('load',()=>{{document.title='{title}'}})</script>"
     )).map_err(|e| format!("fixture HTML: {e}"))?;
     let process = Command::new(&executable)
         .args(["-no-remote", "-new-instance", "-profile"])
@@ -522,7 +579,11 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut owner: Option<FirefoxFixtureOwner> = None;
     let mut last_failure = None;
-    let (window, document) = loop {
+    let extent =
+        i32::try_from(text.encode_utf16().count()).map_err(|e| format!("fixture extent: {e}"))?;
+    let mut last_probe = FirefoxFieldProbe::default();
+    let mut original_root = None;
+    let (window, field) = loop {
         if owner.is_none() {
             owner = firefox_owner(
                 browser.process.as_ref().ok_or("fixture launch missing")?,
@@ -541,13 +602,40 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
                         && Instant::now() < deadline
                 };
                 match FixtureIa2Node::open_document_in_client(window, current) {
-                    Ok(document) => break (window, document),
-                    Err(error) => last_failure = Some(error),
+                    Ok(document) => {
+                        // A native document may exist before its children
+                        // have been exposed. Pin the first verified root;
+                        // retries may observe readiness, not replace it.
+                        let identity = document.native_id();
+                        if original_root.is_some_and(|previous| previous != identity) {
+                            return Err(
+                                "original Firefox document replaced during readiness".into()
+                            );
+                        }
+                        original_root = Some(identity);
+                        last_probe = FirefoxFieldProbe::default();
+                        match find_firefox_field(document, extent, 0, &mut last_probe, &current) {
+                            Ok(Some(field)) => break (window, field),
+                            Ok(None) => last_failure = Some(Ia2RangeError::Unsupported),
+                            Err(
+                                error @ (Ia2RangeError::Unsupported | Ia2RangeError::NativeFailure),
+                            ) => last_failure = Some(error),
+                            Err(error) => {
+                                return Err(format!(
+                                    "Firefox field: {error:?}, probe={last_probe:?}"
+                                ))
+                            }
+                        }
+                    }
+                    Err(error @ (Ia2RangeError::Unsupported | Ia2RangeError::NativeFailure)) => {
+                        last_failure = Some(error)
+                    }
+                    Err(error) => return Err(format!("Firefox root: {error:?}")),
                 }
             }
         }
         if Instant::now() >= deadline {
-            return Err(format!("Firefox document discovery timed out: owned_window={} last_failure={last_failure:?}", owner.is_some()));
+            return Err(format!("Firefox field readiness timed out: owned_window={} root_seen={} expected_utf16={extent} probe={last_probe:?} last_failure={last_failure:?}", owner.is_some(), original_root.is_some()));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -559,12 +647,6 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
             && firefox_fixture_window(owned.pid, &units) == Some(window)
             && Instant::now() < deadline
     };
-    let extent =
-        i32::try_from(text.encode_utf16().count()).map_err(|e| format!("fixture extent: {e}"))?;
-    let mut remaining = 64usize;
-    let field = find_field(document, extent, 0, &mut remaining, &current)
-        .map_err(|e| format!("Firefox field: {e:?}"))?
-        .ok_or("Firefox exact range field not found")?;
     let reply = field
         .read_utf16_range(0, extent, current)
         .map_err(|e| format!("Firefox range: {e:?}"))?;
