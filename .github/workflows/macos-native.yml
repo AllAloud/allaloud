@@ -110,6 +110,21 @@ jobs:
             77) echo 'BLOCKED: provider restart probe lacks Accessibility permission' ;;
             *) exit "$status" ;;
           esac
+      - name: Passive typed AX ingress through the shared host
+        if: always() && steps.package.outcome == 'success'
+        run: |
+          mkdir -p diagnostics
+          set +e
+          bash tests/macos/run-typed-focus-scenario.sh dist/allaloud-macos-arm64 > diagnostics/macos-typed-focus.jsonl 2> diagnostics/macos-typed-focus-stderr.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-typed-focus.jsonl
+          cat diagnostics/macos-typed-focus-stderr.txt
+          case "$status" in
+            0) ;;
+            77) echo 'BLOCKED: typed fixture lacks required native permissions' ;;
+            *) exit "$status" ;;
+          esac
       - name: Native listen-only tap lifecycle smoke
         if: always() && steps.package.outcome == 'success'
         run: |

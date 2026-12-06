@@ -94,6 +94,19 @@ def recovery_status(rows):
     )) else "FAIL"
 
 
+def typed_focus_status(rows):
+    status = event_status(rows, "typed_fixture_ingress")
+    if status != "PASS":
+        return status
+    event = next(row for row in reversed(rows) if row.get("event") == "typed_fixture_ingress")
+    return "PASS" if (
+        event.get("roles") == 2
+        and all(event.get(key) is True for key in
+                ("duplicate_rejected", "native_owner", "speech_disabled"))
+        and event_status(rows, "typed_fixture_switch_journal") == "PASS"
+    ) else "FAIL"
+
+
 def summarize(directory):
     fixture = records(directory / "macos-fixture.jsonl")
     tap = records(directory / "macos-tap.jsonl")
@@ -104,6 +117,9 @@ def summarize(directory):
             fixture, "large_document", "bounded_fragment_status"
         ),
         "Listen-only tap lifecycle": tap_status(tap),
+        "Passive C1 native focus ingress": typed_focus_status(
+            records(directory / "macos-typed-focus.jsonl")
+        ),
         "Synthetic provider restart and stale lease recovery": recovery_status(
             records(directory / "macos-recovery.jsonl")
         ),

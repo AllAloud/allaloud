@@ -79,6 +79,16 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(summary.recovery_status(rows), "FAIL")
         self.assertEqual(summary.recovery_status(None), "NOT RUN")
 
+    def test_typed_focus_requires_duplicate_owner_and_independent_switch(self):
+        rows = [{"event": "typed_fixture_ingress", "passed": True, "roles": 2,
+                 "duplicate_rejected": True, "native_owner": True, "speech_disabled": True}]
+        self.assertEqual(summary.typed_focus_status(rows), "FAIL")
+        rows.append({"event": "typed_fixture_switch_journal", "passed": True})
+        self.assertEqual(summary.typed_focus_status(rows), "PASS")
+        rows[0]["duplicate_rejected"] = False
+        self.assertEqual(summary.typed_focus_status(rows), "FAIL")
+        self.assertEqual(summary.typed_focus_status(None), "NOT RUN")
+
     def test_report_never_promotes_physical_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

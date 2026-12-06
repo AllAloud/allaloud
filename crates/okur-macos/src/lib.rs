@@ -22,6 +22,8 @@ mod tap;
 mod tap_policy;
 #[cfg(any(target_os = "macos", test))]
 pub mod text;
+#[cfg(target_os = "macos")]
+pub mod typed_focus;
 pub mod window;
 #[cfg(target_os = "macos")]
 pub use xa11y_macos::reader_accessibility_trusted;

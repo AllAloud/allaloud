@@ -78,6 +78,31 @@ impl System {
         let Some(exit) = self.exit.take() else {
             crate::run::fail(true, "Mac lifecycle not initialized");
         };
+        // Explicit native synthetic qualification only. Never fall back to
+        // compatibility acquisition or output when this selector is present.
+        if let Some(value) = std::env::var_os("ALLALOUD_MAC_TYPED_FIXTURE_PID") {
+            let Some(pid) = value
+                .to_str()
+                .and_then(|value| value.parse::<i32>().ok())
+                .filter(|pid| okur_macos::lab_fixture_allowed(*pid))
+            else {
+                crate::run::fail(true, "Invalid typed AX fixture target");
+            };
+            return Platform {
+                keyboard_hook: Box::new(okur_macos::keyboard::MacKeyboard::new(
+                    exit.clone(),
+                    Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                )),
+                event_source: Box::new(okur_macos::typed_focus::TypedFixtureEvents::new(pid, exit)),
+                synthesizers: Arc::new(FixtureSilence),
+                ui_spawner: Box::new(NoUi),
+                actions: None,
+                clock: None,
+                sounds: None,
+                start_options: None,
+            };
+        }
         let fresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let window = Arc::new(okur_macos::window::WindowRequests::default());
@@ -119,5 +144,22 @@ struct NoUi;
 impl okur_runtime::ui_host::UiSpawner for NoUi {
     fn spawn(&self, _program: &std::path::Path) -> Option<okur_runtime::ui_host::UiProcess> {
         None
+    }
+}
+
+// A fixture cannot accidentally select an audible legacy modality.
+struct FixtureSilence;
+impl okur_runtime::SynthesizerFactory for FixtureSilence {
+    fn make(
+        &self,
+        kind: okur_core::settings::Synthesizer,
+    ) -> Result<Box<dyn okur_runtime::TtsEngine>, okur_runtime::TtsError> {
+        if kind == okur_core::settings::Synthesizer::NoSpeech {
+            Ok(Box::new(okur_runtime::NoSpeechEngine::new()))
+        } else {
+            Err(okur_runtime::TtsError::Unsupported(
+                "Typed fixture requires no-speech".into(),
+            ))
+        }
     }
 }

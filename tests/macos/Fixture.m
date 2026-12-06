@@ -79,6 +79,20 @@
             [NSApp terminate:nil];
         }];
     }
+    NSUInteger typedIndex = [arguments indexOfObject:@"--typed-focus-switch-file"];
+    if (typedIndex != NSNotFound && typedIndex + 1 < arguments.count) {
+        NSString *journal = arguments[typedIndex + 1];
+        // Only the fixture changes its own first responder. No external
+        // input, activation, or unrelated application access.
+        [NSTimer scheduledTimerWithTimeInterval:2.5 repeats:NO block:^(NSTimer *timer) {
+            (void)timer;
+            if (NSApp.isActive && self.window.isKeyWindow
+                && [self.window makeFirstResponder:check]) {
+                [@"checkbox" writeToFile:journal atomically:YES
+                    encoding:NSUTF8StringEncoding error:NULL];
+            }
+        }];
+    }
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--scenario"]) {
         // Only change this synthetic app's own controls; never steal focus back.
         __block NSUInteger step = 0;
