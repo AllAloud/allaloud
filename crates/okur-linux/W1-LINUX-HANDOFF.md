@@ -322,3 +322,15 @@ W3 54ee4b07 subordinate scratch implementation inspected: suitable
 candidate for native Data backing ownership via existing receive guard,
 requires D0 pin review and separately charged native metadata/scratch.
 0321f2cc remains current fixture pin. No dependency or API changes.
+
+## Combined native CI success and in-flight cancellation extension
+
+Inspected exact bd8d0a8f run 47593894968 job 145907371963: all eight
+applicable hosted jobs pass; actual three controlled and four separately
+executed native tests pass. Full native Unicode/retry 0.98 s fixture
+wall time; provider retirement 0.03 s. Successor strengthened scope
+review 68c57563 run 47594372970 remains running. New deterministic
+manual-release native in-flight cancellation fixture added; independent
+GIO peer oracle and existing aggregate transport regression pass.
+Combined new test compilation/execution pending. No production activation
+or claim of full native accounting, C1, remote drain or GTK/inotify fix.

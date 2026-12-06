@@ -342,3 +342,38 @@ Independent wait_closed is a local revocation signal, not remote drain.
 No new shared API, production adoption or pin change here. D0 combined
 W2/W3 candidate 3a2cfd11 uses earlier W3 cbe8b4e3; 54ee4b07 needs separate
 review. Exact combined native fixture CI still running at this checkpoint.
+
+## First combined native qualification and deterministic delayed cancellation
+
+Exact isolated review bd8d0a8f46b08aa4a8023b2d7fa4ffc35da68f5a,
+run 47593894968, job 145907371963: all eight applicable hosted jobs
+passed. Inspected the actual job log, not just the conclusion. Three
+controlled-source tests passed (0.01 s aggregate); four opt-in native
+tests each separately executed on disposable buses, all passed: full
+600000-scalar Unicode and acceptance retry (0.98 s, 586 native ranges),
+same-object revision (0.00 s rounded), retained storage across shared
+cancel and aggregate pressure (0.00 s rounded), provider retirement
+(0.03 s). Full test time is fixture wall time, not production acquisition
+latency or a percentile. The strengthened scope-borrow/independent peer
+exit review 68c57563 has a separate run 47594372970, still running at
+this checkpoint. Do not conflate those exact revisions.
+
+Added a fifth opt-in native test, native_shared_cancel_inflight. Its
+synthetic peer mode 4 holds one reply until explicitly released rather
+than relying on a scheduling race with a timer. A scoped native worker
+issues one actual range call, while the original shared transaction
+observes provider Pending=1 and terminates Cancelled. Shared cache
+charge must remain unchanged and new credit must be denied. The peer
+still reports pending before the explicit Release call. The original
+reply then returns, exact sender and Unicode content are verified,
+provider Pending=0 is independently queried, and native backing is
+retained while the original shared charge remains. After final native
+storage and scope drain the late page is rejected and the original
+shared cache returns to zero. This tests actual in-flight revocation,
+not an interruption of remote provider work or production C1 authority.
+The manual-release protocol oracle independently passed on aiserver;
+existing aggregate native dependency fixture passed against updated
+peer. New combined Rust test requires exact hosted compile/execution;
+no pass claimed for it yet. No budget, production transport, ABI or
+active interception change. W3 subordinate scratch proposal remains
+under D0 review; existing approved pin remains unchanged.

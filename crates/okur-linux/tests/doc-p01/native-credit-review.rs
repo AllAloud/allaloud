@@ -475,3 +475,108 @@ fn native_shared_provider_retirement() -> Result<(), ErrorCode> {
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires independently supervised private D-Bus range peer"]
+fn native_shared_cancel_inflight() -> Result<(), ErrorCode> {
+    let source = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let credit = reserve(&transaction)?;
+    let scratch = credit.request().scratch_bytes;
+    let mut acquired = credit
+        .allocate_bytes(OUTPUT)
+        .map_err(|_| ErrorCode::Fault)?;
+    let charged = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let scope = Scope::new(scratch, acquired.bytes_mut()).map_err(|_| ErrorCode::Fault)?;
+    let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
+    source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
+    let owner = source.owner.as_str();
+    conn.call_method(Some(owner), PATH, Some(CONTROL), "SetMode", &(4u32,))
+        .map_err(|_| ErrorCode::Fault)?;
+    let pending = || -> Result<u32, ErrorCode> {
+        let msg = conn
+            .call_method(
+                Some(owner),
+                PATH,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(CONTROL, "Pending"),
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        if msg.header().sender().map(|name| name.as_str()) != Some(owner) {
+            return Err(ErrorCode::Fault);
+        }
+        let value: zbus::zvariant::OwnedValue =
+            msg.body().deserialize().map_err(|_| ErrorCode::Fault)?;
+        u32::try_from(value).map_err(|_| ErrorCode::Fault)
+    };
+    let held = std::thread::scope(|threads| -> Result<_, ErrorCode> {
+        let worker = threads
+            .spawn(|| conn.call_method(Some(owner), PATH, Some(TEXT), "GetText", &(0i32, 1024i32)));
+        let start = std::time::Instant::now();
+        while pending()? != 1 {
+            if start.elapsed() >= Duration::from_secs(1) {
+                return Err(ErrorCode::Fault);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The independent peer has entered the operation and cannot deliver
+        // until explicitly released. This is not inferred from a client timer.
+        assert!(transaction.terminate(DocumentTerminal::Cancelled));
+        assert_eq!(pending()?, 1);
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            charged
+        );
+        assert!(reserve(&transaction).is_err());
+        conn.call_method(Some(owner), PATH, Some(CONTROL), "Release", &())
+            .map_err(|_| ErrorCode::Fault)?;
+        let reply = worker
+            .join()
+            .map_err(|_| ErrorCode::Fault)?
+            .map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(
+            reply.header().sender().map(|name| name.as_str()),
+            Some(owner)
+        );
+        let body = reply.body();
+        let text: &str = body.deserialize().map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(text.chars().count(), 1024);
+        assert!(
+            text.chars()
+                .enumerate()
+                .all(|(i, c)| c == fixture_char(i as u64, 1))
+        );
+        assert_eq!(pending()?, 0);
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            charged
+        );
+        Ok(reply.data().slice(..))
+    })?;
+    assert!(scope.counts.live.load(Ordering::Acquire) > 0);
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charged
+    );
+    drop(held);
+    drop(scope);
+    assert!(acquired.validate().is_err());
+    let header = DocumentPageHeader {
+        key,
+        sequence: Sequence::FIRST,
+        requested: None,
+        next: None,
+    };
+    assert!(matches!(
+        transaction.accept_bytes(&header, 1, acquired),
+        PageAcceptance::Rejected(Rejection::Stale)
+    ));
+    drop(transaction);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    eprintln!(
+        "PASS: provider pending at shared cancellation, original late reply returned, retained backing charged, rejected acceptance and final cache drain"
+    );
+    Ok(())
+}
