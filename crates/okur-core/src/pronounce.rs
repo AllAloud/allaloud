@@ -327,13 +327,93 @@ fn check_dictionary_budget(
 #[derive(Clone, Copy)]
 pub struct WholeUnitPlan {
     source_len: usize,
-    source_limit: usize,
-    // When a symbol rule can match a phrase, only a single space
-    // between unchanged ASCII word characters may be a cut. Block
-    // every possible left character of an internal pattern space.
-    // Fixed metadata: no source-sized separator list.
+    barrier: WholeUnitBarrier,
+}
+
+/// The same lexical barrier proof for resident and streamed original
+/// source. A transport-piece edge is never a separator.
+#[derive(Clone, Copy)]
+pub struct WholeUnitBarrier {
+    preferred: usize,
+    maximum: usize,
     phrase_left: u128,
     guarded: bool,
+}
+
+impl WholeUnitBarrier {
+    pub fn new(
+        processing: TextProcessing,
+        dictionary: &[crate::dictionary::DictionaryEntry],
+        stage_limit: usize,
+    ) -> Result<Self, ErrorCode> {
+        check_dictionary_budget(processing, dictionary, stage_limit)?;
+        if processing.numbers == NumberProcessing::ByJaws {
+            return Err(ErrorCode::Unsupported);
+        }
+        let mut phrase_left = 0u128;
+        let mut guarded = false;
+        if processing.use_dictionary {
+            for rule in dictionary {
+                if !rule.actual.contains(' ') {
+                    continue;
+                }
+                // Leading/trailing whitespace can consume the cut
+                // itself, independently of its adjacent lexical runs.
+                if rule.actual.starts_with(char::is_whitespace)
+                    || rule.actual.ends_with(char::is_whitespace)
+                {
+                    return Err(ErrorCode::Unsupported);
+                }
+                guarded = true;
+                // The accepted cut's actual left neighbor is ASCII
+                // alphanumeric. If a Unicode pattern could match
+                // across it, the lowercase character immediately
+                // before its space must equal that ASCII character.
+                // Contextual Greek sigma cannot become ASCII.
+                // Include both case-sensitive and insensitive
+                // possibilities; no allocation of folded patterns.
+                let mut previous = None;
+                for ch in rule.actual.chars() {
+                    if ch == ' ' {
+                        if let Some(left) = previous {
+                            if char::is_ascii(&left) {
+                                phrase_left |= 1u128 << (left as u32);
+                            }
+                        }
+                    }
+                    previous = ch.to_lowercase().last();
+                }
+            }
+        }
+        let preferred = stage_limit / 8;
+        if preferred == 0 {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        Ok(Self {
+            preferred,
+            maximum: stage_limit,
+            phrase_left,
+            guarded,
+        })
+    }
+
+    pub fn preferred_bytes(self) -> usize {
+        self.preferred
+    }
+    pub fn maximum_bytes(self) -> usize {
+        self.maximum
+    }
+
+    /// Caller establishes an actual literal ASCII space between these
+    /// neighbors. These are source bytes, never native offsets.
+    pub fn permits_space(self, left: Option<u8>, right: Option<u8>) -> bool {
+        !self.guarded
+            || left.is_some_and(|left| {
+                left.is_ascii_alphanumeric()
+                    && (self.phrase_left & (1u128 << left.to_ascii_lowercase())) == 0
+                    && right.is_some_and(|right| right.is_ascii_alphanumeric())
+            })
+    }
 }
 
 impl WholeUnitPlan {
@@ -360,38 +440,7 @@ impl WholeUnitPlan {
         dictionary: &[crate::dictionary::DictionaryEntry],
         stage_limit: usize,
     ) -> Result<Self, ErrorCode> {
-        check_dictionary_budget(processing, dictionary, stage_limit)?;
-        if processing.numbers == NumberProcessing::ByJaws {
-            return Err(ErrorCode::Unsupported);
-        }
-        let mut phrase_left = 0u128;
-        let mut guarded = false;
-        if processing.use_dictionary {
-            for rule in dictionary {
-                if !rule.actual.contains(' ') {
-                    continue;
-                }
-                // Leading/trailing spaces can consume the very
-                // separator we omit. Non-ASCII phrase matching needs
-                // its own case-fold/context proof. Do not guess.
-                if !rule.actual.is_ascii()
-                    || rule.actual.starts_with(char::is_whitespace)
-                    || rule.actual.ends_with(char::is_whitespace)
-                {
-                    return Err(ErrorCode::Unsupported);
-                }
-                guarded = true;
-                for pair in rule.actual.as_bytes().windows(2) {
-                    if let [left, b' '] = pair {
-                        phrase_left |= 1u128 << left.to_ascii_lowercase();
-                    }
-                }
-            }
-        }
-        let source_limit = stage_limit / 8;
-        if source_limit == 0 {
-            return Err(ErrorCode::InvalidBudget);
-        }
+        let barrier = WholeUnitBarrier::new(processing, dictionary, stage_limit)?;
         let source_len = parts
             .iter()
             .try_fold(0usize, |n, part| n.checked_add(part.len()))
@@ -404,7 +453,7 @@ impl WholeUnitPlan {
             } else {
                 has_text = true;
                 token += 1;
-                if token > source_limit {
+                if token > barrier.maximum_bytes() {
                     return Err(ErrorCode::InvalidBudget);
                 }
             }
@@ -414,9 +463,7 @@ impl WholeUnitPlan {
         }
         Ok(Self {
             source_len,
-            source_limit,
-            phrase_left,
-            guarded,
+            barrier,
         })
     }
 
@@ -488,38 +535,42 @@ impl WholeUnitPlan {
             return Ok(None);
         }
         let rest = Self::slice_parts(parts, start..len)?;
-        let end = if len - start <= self.source_limit {
+        let end = if len - start <= self.barrier.preferred_bytes() {
             len
         } else {
-            // Inspect bytes without slicing a possibly multibyte scalar.
-            // In guarded mode a cut must be surrounded by ASCII
-            // alphanumerics: direction stripping, repeated symbol
-            // filtering and the inherited respelling preserve those
-            // two neighboring characters. A crossing phrase would
-            // necessarily contain this left character + literal space.
+            // Preserve the original preferred cut. If the lexical
+            // run or guarded phrase is larger, try its first safe
+            // boundary within the actual stage allowance instead.
+            // The original bounded renderer must still prove every
+            // stage fits before any speech is published.
             let mut last = None;
             let mut bytes = rest.into_iter().flat_map(str::bytes).peekable();
             let mut previous = None;
-            for i in 0..=self.source_limit {
+            for i in 0..=self.barrier.maximum_bytes() {
                 let Some(byte) = bytes.next() else {
                     break;
                 };
-                if byte == b' ' {
-                    let safe = !self.guarded
-                        || previous.is_some_and(|left: u8| {
-                            left.is_ascii_alphanumeric()
-                                && (self.phrase_left & (1u128 << left.to_ascii_lowercase())) == 0
-                                && bytes.peek().is_some_and(u8::is_ascii_alphanumeric)
-                        });
-                    if safe {
-                        last = Some(i);
+                if i > self.barrier.preferred_bytes() && last.is_some() {
+                    break;
+                }
+                if i != 0
+                    && byte == b' '
+                    && self.barrier.permits_space(previous, bytes.peek().copied())
+                {
+                    last = Some(i);
+                    if i > self.barrier.preferred_bytes() {
+                        break;
                     }
                 }
                 previous = Some(byte);
             }
-            start
-                .checked_add(last.filter(|i| *i != 0).ok_or(ErrorCode::InvalidBudget)?)
-                .ok_or(ErrorCode::InvalidBoundary)?
+            if let Some(cut) = last {
+                start.checked_add(cut).ok_or(ErrorCode::InvalidBoundary)?
+            } else if len - start <= self.barrier.maximum_bytes() {
+                len
+            } else {
+                return Err(ErrorCode::InvalidBudget);
+            }
         };
         let suffix = Self::slice_parts(parts, end..len)?;
         let separators = suffix
@@ -1481,7 +1532,7 @@ mod tests {
             512
         )
         .is_ok());
-        for pattern in [" one", "one ", "café noir"] {
+        for pattern in [" one", "one "] {
             assert!(matches!(
                 WholeUnitPlan::new(
                     "one two",
@@ -1493,7 +1544,7 @@ mod tests {
             ));
         }
         assert!(matches!(
-            WholeUnitPlan::new(&"x".repeat(65), settings, &[], 512),
+            WholeUnitPlan::new(&"x".repeat(513), settings, &[], 512),
             Err(ErrorCode::InvalidBudget)
         ));
         Ok(())
@@ -1615,8 +1666,8 @@ mod tests {
                 );
             }
         }
-        // The only separator might be inside a possible match. Refuse
-        // rather than split it or increase the caller's allowance.
+        // A guarded phrase larger than the preferred allowance but
+        // within the actual stage ceiling must not be cut internally.
         let one = [DictionaryEntry::new("abcdefghij klmnopqrst", "x")];
         let plan = WholeUnitPlan::new(
             "abcdefghij klmnopqrst",
@@ -1624,10 +1675,72 @@ mod tests {
             &one,
             144,
         )?;
-        assert!(matches!(
-            plan.next("abcdefghij klmnopqrst", 0),
-            Err(ErrorCode::InvalidBudget)
-        ));
+        let (range, next) = plan
+            .next("abcdefghij klmnopqrst", 0)?
+            .ok_or(ErrorCode::Partial)?;
+        assert_eq!(range, 0..21);
+        assert_eq!(next, 21);
+        assert_eq!(
+            spoken_bounded(
+                "abcdefghij klmnopqrst",
+                Punctuation::All,
+                TextProcessing::default(),
+                &one,
+                144
+            )?,
+            "x"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unicode_phrases_and_larger_indivisible_runs_use_original_grammar() -> Result<(), ErrorCode> {
+        use crate::dictionary::DictionaryEntry;
+        let dictionary = [
+            DictionaryEntry::new("café noir", "coffee"),
+            DictionaryEntry::new("שלום עולם", "greeting"),
+            DictionaryEntry::new("東京 大阪", "cities"),
+            DictionaryEntry::new("K test", "kelvin"),
+            DictionaryEntry::new("mixé test", "mixed"),
+        ];
+        let source = format!(
+            "{} {} {}",
+            "alpha café NOIR beta שלום עולם delta 東京 大阪 gamma K test omega mixé test "
+                .repeat(256),
+            "a".repeat(100),
+            "中文".repeat(24)
+        );
+        for stage in [512, 1024] {
+            for level in [Punctuation::None, Punctuation::All] {
+                let plan =
+                    WholeUnitPlan::new(&source, TextProcessing::default(), &dictionary, stage)?;
+                let mut offset = 0;
+                let mut actual = Vec::new();
+                while let Some((range, next)) = plan.next(&source, offset)? {
+                    let text = source.get(range).ok_or(ErrorCode::InvalidBoundary)?;
+                    let spoken =
+                        spoken_bounded(text, level, TextProcessing::default(), &dictionary, stage)?;
+                    if !spoken.is_empty() {
+                        actual.push(spoken);
+                    }
+                    offset = next;
+                }
+                assert_eq!(offset, source.len());
+                assert_eq!(
+                    actual.join(" "),
+                    spoken_in(&source, level, TextProcessing::default(), &dictionary)
+                );
+            }
+        }
+        let barrier = WholeUnitBarrier::new(TextProcessing::default(), &dictionary, 512)?;
+        assert!(!barrier.permits_space(Some(b'k'), Some(b't')));
+        let long = "x".repeat(200);
+        let plan = WholeUnitPlan::new(&long, TextProcessing::default(), &[], 512)?;
+        assert_eq!(plan.next(&long, 0)?, Some((0..200, 200)));
+        assert_eq!(
+            spoken_bounded(&long, Punctuation::All, TextProcessing::default(), &[], 512)?,
+            long
+        );
         Ok(())
     }
 
