@@ -813,3 +813,57 @@ complete just because binding compiles. No main merge, activation or
 budget increase. Root dropped to 4.4GiB below 5GiB safety floor;
 stop heavy local builds/new checkouts, prioritize coordinated
 generated-artifact inventory/cleanup, no unrelated deletions.
+
+## macOS native linked/refetch and subordinate scratch acceptance
+
+D0 independently verified exact 0665ee11ad38d6334d6fab1a8f14a9fd13abcf3d
+47614462021 job145971331440 and e55033c60c08377b0439f4ed6a69935acf901bf5
+47615016306 job145973066935, both successful. Privately archived artifacts
+15973230558 SHA256 d26e8b6435521f32128a22132c4a539c88eb4d1ff180f297404c1c1500fadea1
+and 15972752648 SHA256 0aaaa8d3a56d3beb387eca9004ebbe521a61411298843f1bb40bed16f1fd445c;
+both ZIP integrity checks passed. Shared core/runtime trees exactly
+259aaee0 on both candidates. Native/lab manifests and lock differ
+(73 added lock lines, objc2 family and target-specific lab dependency);
+no production dependency approval inferred.
+
+Linked fixture actual four native nodes, three pages UTF16 16/8/15,
+UTF8 16/13/15 =44 bytes, exact admission/acknowledgment/resident checks.
+Native root released while cache still12666928 B, owner drop then
+12665304 B (1624 B reservation release). Evicted demand and exact
+fresh native descriptor refetch restore checked text/coordinates,
+AllResident. Independent same-length revision case holds16859880 B
+cache and rejects original refetch in29us, original receipt retired.
+Both owner joins/cooperative provider exits pass. Complete=false and
+live_install=false explicitly. Accept restricted native rich linked,
+demand/refetch, traversal lifetime and revision rejection milestone;
+not arbitrary document coverage, actual host cursor/reading or
+generic production AX authority. No repeated equivalent tests.
+
+Scratch normal and cancel cases acquire actual8 UTF16 units in
+312 B backing allowance, retain real Arc backing, original page
+worker excluded while retained, closed pool rejects, final backing
+drain releases16384 B original scratch. Unique terminals, cache/
+ingress drain, owner join and cooperative process exit both pass.
+Accept native subordinate scratch ownership milestone. Logical
+caller-owned capacity and fixture drop ordering only, no opaque
+CF/AX allocation, remote cancellation or allocator RSS proof.
+Preserve pathological long-line failure, no deadline/limit changes.
+
+Next Mac work: propose narrow serial native adapter integration
+against common runtime (not wholesale merge of lab branch); map
+actual original provider registration/revocation, live installation,
+existing host demand/cursor path, negative permission/focus/provider
+loss and scoped native output lifecycle. D0 reviews exact production
+source and dependency/layer/provenance deltas before adoption.
+No positive grant from fixture journal or observer registration.
+Physical accessibility, acoustic/device and arbitrary provider
+coverage remain gated; no Complete, interception, main merge.
+
+Common f31285d8 exact CI47613171204 all eight enabled jobs green,
+OpenSpec47613173119 green, ingress soak skipped. Accept isolated
+portable reading-binding reference for actual integration, not live
+reading completion. Keep previously nine-job-qualified authoritative
+baseline pending combined descendant review. W3 newer sentence/
+connection proposals require separate review; no mandatory repin.
+Server free14GiB verified after coordinated cleanup; no D0 deletion
+or local heavy build. Existing 5GiB safety floor remains.
