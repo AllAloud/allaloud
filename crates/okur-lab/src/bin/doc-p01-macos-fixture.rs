@@ -59,7 +59,10 @@ async fn main() -> std::process::ExitCode {
         okur_runtime::host::run(platform, config, exits),
     )
     .await;
-    if matches!(outcome, Ok(Ok(ExitReason::Interrupted))) && status.load(Ordering::Acquire) == 1 {
+    let completion = status.load(Ordering::Acquire);
+    if (matches!(outcome, Ok(Ok(ExitReason::Interrupted))) && completion == 1)
+        || (matches!(outcome, Ok(Ok(ExitReason::RuntimeFault))) && completion == 3)
+    {
         std::process::ExitCode::SUCCESS
     } else {
         eprintln!("DOC-P01 isolated host did not complete normally: {outcome:?}");

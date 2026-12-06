@@ -152,17 +152,32 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p diagnostics
-          bash tests/macos/run-doc-p01-shared-credit-scenario.sh 2>&1 | tee diagnostics/doc-p01-macos-credit.txt
+          bash tests/macos/run-doc-p01-shared-credit-scenario.sh full 2>&1 | tee diagnostics/doc-p01-macos-credit.txt
           if grep -Fq '"event":"doc_p01_ax_shared_credit","status":"BLOCKED"' diagnostics/doc-p01-macos-credit.txt; then
             echo 'BLOCKED: native Accessibility permission not granted; no native pass claimed'
           else
             grep -F '"event":"doc_p01_ax_shared_credit","status":"PASS"' diagnostics/doc-p01-macos-credit.txt
           fi
+      - name: Isolated native AX requested ranges and provider revision retirement
+        if: always() && runner.os == 'macOS'
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          bash tests/macos/run-doc-p01-shared-credit-scenario.sh demand-revision 2>&1 | tee diagnostics/doc-p01-macos-demand.txt
+          if grep -Fq '"event":"doc_p01_ax_shared_credit","status":"BLOCKED"' diagnostics/doc-p01-macos-demand.txt; then
+            echo 'BLOCKED: native Accessibility permission not granted; no native pass claimed'
+          else
+            grep -F '"event":"doc_p01_ax_demand_revision","status":"PASS"' diagnostics/doc-p01-macos-demand.txt
+          fi
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'macOS'
         with:
           name: doc-p01-macos-credit-fixture
-          path: diagnostics/doc-p01-macos-credit.txt
+          path: |
+            diagnostics/doc-p01-macos-credit.txt
+            diagnostics/doc-p01-macos-demand.txt
           if-no-files-found: warn
 
   advisory:

@@ -93,6 +93,29 @@
                 encoding:NSUTF8StringEncoding error:NULL]) {
                 [NSApp terminate:nil]; return;
             }
+            if ([arguments containsObject:@"--document-credit-revision-fixture"]) {
+                NSString *request = [arguments[creditIndex + 1] stringByAppendingPathComponent:@"revise"];
+                NSString *receipt = [arguments[creditIndex + 1] stringByAppendingPathComponent:@"revised"];
+                [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+                    if (![[NSFileManager defaultManager] fileExistsAtPath:request]) return;
+                    [timer invalidate];
+                    if (!NSApp.isActive || !self.window.isKeyWindow ||
+                        self.window.firstResponder != text || text.editable) return;
+                    // Retire the original witness BEFORE the provider changes
+                    // its synthetic document; never present changed content as r1.
+                    if (![@"revoking" writeToFile:journal atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL]) return;
+                    [text.textStorage replaceCharactersInRange:NSMakeRange(0, 5)
+                        withString:@"AFTER"];
+                    if (text.string.length != 1100000 || self.window.firstResponder != text) return;
+                    NSString *next = [NSString stringWithFormat:@"%d:immutable-credit-root:2",
+                        NSProcessInfo.processInfo.processIdentifier];
+                    if (![next writeToFile:journal atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL]) return;
+                    [@"same-length-revision-2" writeToFile:receipt atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL];
+                }];
+            }
         }
         // Independent same-length mutation only after the original sample.
         // The journal is a test oracle, not a native production revision.

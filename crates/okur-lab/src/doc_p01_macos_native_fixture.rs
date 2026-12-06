@@ -2,7 +2,7 @@
 //! bounded EventSink through the existing host's EventSource port.
 //! Never enables native input, actions, output or live document install.
 use okur_core::semantic_contract::*;
-use okur_runtime::events::{LiveContext, ProviderHealth};
+use okur_runtime::events::{LiveContext, LiveInvalidation, ProviderHealth};
 use okur_runtime::host::{ExitReason, ExitSender};
 use okur_runtime::{EventSink, EventSource, RuntimeError};
 use std::io::Read;
@@ -71,11 +71,17 @@ fn native_error(error: DocumentAdmissionError) -> ErrorCode {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FixtureCompletion {
+    Interrupted,
+    ExpectedRevisionRetirement,
+}
+
 fn doc_p01_ax_native_credit_fixture(
     sink: &EventSink,
     active: &AtomicBool,
     exit: &ExitSender,
-) -> Result<(), ErrorCode> {
+) -> Result<FixtureCompletion, ErrorCode> {
     use super::macos_fixture_adapter::{acquire_fixture_range, AxPageAcceptance, FixtureRange};
 
     let pid = std::env::var("ALLALOUD_DOC_P01_FIXTURE_PID")
@@ -86,12 +92,17 @@ fn doc_p01_ax_native_credit_fixture(
     let directory = std::env::var_os("ALLALOUD_DOC_P01_FIXTURE_DIRECTORY")
         .map(std::path::PathBuf::from)
         .ok_or(ErrorCode::Stale)?;
+    let demand_mode = match std::env::var("ALLALOUD_DOC_P01_FIXTURE_MODE").as_deref() {
+        Ok("demand-revision") => true,
+        Ok("full") | Err(std::env::VarError::NotPresent) => false,
+        _ => return Err(ErrorCode::Unsupported),
+    };
     if !xa11y_macos::reader_accessibility_trusted() {
         println!(
             r#"{{"event":"doc_p01_ax_shared_credit","status":"BLOCKED","permission":"accessibility"}}"#
         );
         exit.send(ExitReason::Interrupted);
-        return Ok(());
+        return Ok(FixtureCompletion::Interrupted);
     }
     let original_ticket = sink.live_generation().ok_or(ErrorCode::Stale)?;
     let witness = format!("{pid}:immutable-credit-root:1");
@@ -233,6 +244,173 @@ fn doc_p01_ax_native_credit_fixture(
         )
         .map_err(native_error)
     };
+    if demand_mode {
+        // Separate partial transfers against the SAME original revision.
+        // The pinned port cannot install W3 directory windows. Do not claim
+        // complete field coverage or fabricate preceding UTF-8 coordinates.
+        let mut first_range_us = 0u128;
+        let mut max_range_us = 0u128;
+        let ranges = [0..4096, 549990..554086, 1095904..1100000];
+        for (index, range) in ranges.into_iter().enumerate() {
+            if !independent() || sink.publish_live_contexts(generation, &[context])? != generation {
+                return Err(ErrorCode::Stale);
+            }
+            let page_start = Instant::now();
+            let mut partial = begin(key)?;
+            let header = DocumentPageHeader {
+                key,
+                sequence: Sequence::FIRST,
+                requested: None,
+                // Deliberately NOT provider end, even for the last sampled
+                // range: no traversal of the missing logical coverage.
+                next: Some(DocumentContinuation {
+                    key,
+                    id: ContinuationId::FIRST,
+                    native_range: None,
+                }),
+            };
+            let mut prepared = acquire_fixture_range(
+                &partial,
+                header,
+                FixtureRange {
+                    reader: &reader,
+                    pid,
+                    anchor,
+                    original_key: key,
+                    extent_utf16: extent,
+                    range_utf16: range.clone(),
+                    original_authority: &independent,
+                    native_policy: &basic,
+                },
+            )
+            .map_err(native_error)?;
+            let retained = loop {
+                match prepared.accept(&mut partial) {
+                    AxPageAcceptance::Accepted(bytes) => break bytes,
+                    AxPageAcceptance::Rejected(error) => return Err(native_error(error)),
+                    AxPageAcceptance::Retry(page) => {
+                        if !independent() || page_start.elapsed() >= Duration::from_millis(100) {
+                            return Err(ErrorCode::Deadline);
+                        }
+                        prepared = page;
+                        reader.wait(Duration::from_millis(1));
+                    }
+                }
+            };
+            let bytes =
+                std::str::from_utf8(retained.bytes()).map_err(|_| ErrorCode::InvalidBoundary)?;
+            if !exact_fixture_units(range.start, range.len(), bytes)
+                || partial.declared_end()
+                || partial.terminate(DocumentTerminal::Complete)
+                || !partial.terminate(DocumentTerminal::Cancelled)
+            {
+                return Err(ErrorCode::Fault);
+            }
+            let elapsed = page_start.elapsed().as_micros();
+            if index == 0 {
+                first_range_us = started.elapsed().as_micros();
+            }
+            max_range_us = max_range_us.max(elapsed);
+            drop(retained);
+            drop(partial);
+            if sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 != 0 {
+                return Err(ErrorCode::Fault);
+            }
+            println!(
+                r#"{{"event":"doc_p01_ax_requested_range","start_utf16":{},"end_utf16":{},"elapsed_us":{elapsed},"exact":true,"published":false}}"#,
+                range.start, range.end
+            );
+            key.transfer = key.transfer.checked_next().ok_or(ErrorCode::Fault)?;
+            key.source_sequence = key.source_sequence.checked_next().ok_or(ErrorCode::Fault)?;
+            acquired_pages.set(index + 1);
+        }
+
+        // Actual provider transition, independently journaled. Hold acquired
+        // old bytes until the new revision is witnessed; retire C1 before
+        // accepting/reusing any old content. No reader-side mutation of r1.
+        if !independent() || sink.publish_live_contexts(generation, &[context])? != generation {
+            return Err(ErrorCode::Stale);
+        }
+        let mut old = begin(key)?;
+        let header = DocumentPageHeader {
+            key,
+            sequence: Sequence::FIRST,
+            requested: None,
+            next: None,
+        };
+        let prepared = acquire_fixture_range(
+            &old,
+            header,
+            FixtureRange {
+                reader: &reader,
+                pid,
+                anchor,
+                original_key: key,
+                extent_utf16: extent,
+                range_utf16: 0..4096,
+                original_authority: &independent,
+                native_policy: &basic,
+            },
+        )
+        .map_err(native_error)?;
+        let held = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.join("revise"))
+            .map_err(|_| ErrorCode::NativeFailure)?;
+        let revision_wait = Instant::now();
+        let revised = format!("{pid}:immutable-credit-root:2");
+        // Stop authorizing r1 as soon as its independently authored witness
+        // disappears or changes. Do not wait for the mutation receipt.
+        while fixture_journal_matches(&journal, witness.as_bytes()) {
+            if revision_wait.elapsed() >= Duration::from_millis(500)
+                || !active.load(Ordering::Acquire)
+                || !xa11y_macos::reader_accessibility_trusted()
+                || secure_input()
+                || xa11y_macos::reader_frontmost_pid() != Some(pid)
+            {
+                return Err(ErrorCode::Stale);
+            }
+            reader.wait(Duration::from_millis(5));
+        }
+        let retirement = Instant::now();
+        sink.invalidate_live(LiveInvalidation::DocumentRetired);
+        if !sink.is_closed()
+            || sink.live_lease(ProviderInstanceId::FIRST).is_some()
+            || sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 != held
+            || !matches!(
+                prepared.accept(&mut old),
+                AxPageAcceptance::Rejected(DocumentAdmissionError::Stale)
+            )
+            || old.declared_end()
+            || !old.terminate(DocumentTerminal::Cancelled)
+        {
+            return Err(ErrorCode::Fault);
+        }
+        drop(old);
+        if sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 != 0
+            || sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0 != 0
+        {
+            return Err(ErrorCode::Fault);
+        }
+        let retire_us = retirement.elapsed().as_micros();
+        // Host is retired. Only inspect the bounded synthetic receipt,
+        // never reacquire a native range or renew the old C1 authority.
+        while !fixture_journal_matches(&directory.join("revised"), b"same-length-revision-2")
+            || !fixture_journal_matches(&journal, revised.as_bytes())
+        {
+            if revision_wait.elapsed() >= Duration::from_millis(500) {
+                return Err(ErrorCode::Stale);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!(
+            r#"{{"event":"doc_p01_ax_demand_revision","status":"PASS","requested_ranges":3,"native_pages_before_revision":4,"first_exact_range_us":{first_range_us},"max_requested_range_us":{max_range_us},"retirement_us":{},"same_length_revision":true,"old_page_rejected":true,"c1_retired":true,"cache_drained":true,"published":false}}"#,
+            retire_us
+        );
+        return Ok(FixtureCompletion::ExpectedRevisionRetirement);
+    }
     let mut transaction = begin(key)?;
     let mut coverage = DocumentFragmentCoverage::new(
         key,
@@ -303,7 +481,7 @@ fn doc_p01_ax_native_credit_fixture(
                         return Err(ErrorCode::Deadline);
                     }
                     prepared = page;
-                    std::thread::yield_now();
+                    reader.wait(Duration::from_millis(1));
                 }
             }
         };
@@ -464,7 +642,7 @@ fn doc_p01_ax_native_credit_fixture(
         }
         reader.wait(Duration::from_millis(10));
     }
-    Ok(())
+    Ok(FixtureCompletion::Interrupted)
 }
 
 /// Existing host source port, no alternate event queue or scheduler.
@@ -496,7 +674,10 @@ impl EventSource for FixtureSource {
         self.worker = Some(std::thread::spawn(move || {
             let result = doc_p01_ax_native_credit_fixture(&sink, &active, &exit);
             match result {
-                Ok(()) => status.store(1, Ordering::Release),
+                Ok(FixtureCompletion::Interrupted) => status.store(1, Ordering::Release),
+                Ok(FixtureCompletion::ExpectedRevisionRetirement) => {
+                    status.store(3, Ordering::Release)
+                }
                 Err(code) => {
                     eprintln!("DOC-P01 shared-credit fixture failed: {code:?}");
                     status.store(2, Ordering::Release);
