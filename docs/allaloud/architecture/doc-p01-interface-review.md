@@ -375,3 +375,60 @@ Do not switch native lanes to new baseline until D0 approval. Continue
 actual shared native integration and independent revision authority;
 no further exhaustive standalone run required. Free space 6.3 GiB;
 no heavy local build or new checkout.
+
+## Linux C1 action fixture and subordinate scratch interface pin
+
+D0 reviewed c30e3c22ece003836129389cbb26e3659230e5c3 and isolated
+edee862135a75ece7e494c149f85b673658893ff. Accept fixture design:
+existing command admission, explicit test-only binding, original object
+and revision, one registered owner and broker action, independent private
+D-Bus peer effect journal and supervisor call count. Both positive
+receipts must be real; with verified effect Completed, without
+OutcomeUnknown; no redispatch, no duplicate terminal, final zero broker
+inventory. No default activation binding or production authority.
+Fixture journal is controlled data, not a general native effect oracle;
+production evidence must bind actual observation to original request,
+target, scope, revision and effect, with cancellation/permission changes
+and unknown outcome handling. Agent reports independent protocol tests
+passed; D0 did not rerun. Combined action CI 47596085515 exact edee8621
+pending. Earlier 68c57563 run 47594372970 standard CI passed.
+Core/runtime trees at edee8621 exact 0321f2cc. Continue deterministic
+in-flight cancellation and native typed role/name/action qualification.
+
+D0 approves the additive DocumentScratchPool/DocumentScratchLease
+interface from 54ee4b07, pin source 62065fc8cff060c7174cc7310ab471265203ae24
+for ISOLATED fixture integration. Scratch source unchanged between
+these commits. This is permission to move Linux isolated fixture to
+the newer shared reference, not a mandatory all-lane repin, production
+ABI or acceptance of the entire new rich pipeline. Coordinate exact
+patch with W3; preserve neutral core/runtime trees, keep existing
+0321f2cc results. Pool converts the original scratch lease once;
+child Arc charges include estimated metadata, clones preserve same
+backing, parent release closes admission independently, last backing/
+pool releases original scratch and worker registration. Conservative
+whole-pool retention accepted for fixture testing; no second budget.
+Do not spend direct scratch twice. Require actual transport backing
+guard integration, wrapper/header/decoded/queue allocations reserved
+within the original allowance, unsolicited/control frame policy,
+remote drain distinction, exact final release and pressure tests.
+Pre/post validation is not a native effect fence: test reserve vs
+parent-close/cancel race, charge retention for a reservation won before
+close, reject new allocations after observed close, validate at actual
+allocation/use and final admission, no stale publication. Do not claim
+atomic allocation prevention merely from sampled validate. W3 owns
+shared correction if needed. Bound pool-handle retention and test
+parent/child/wake/worker races, including retained Data clone after
+retirement; no opaque provider-memory or allocator-rounding proof.
+Production zbus/zvariant adoption still not approved; upstreamability,
+full accounting, default compatibility, dependency source/lock audit,
+native provider matrix and retirement/recovery remain required.
+No raw native retries or alternate scheduler. GTK long-line mutation,
+inotify, foreground registration and actual native service remain open.
+
+W3 54ee4b07 hosted 47594401415 failed three localization-catalog test
+jobs (Windows and both neutral). Successor 62065fc8 adds precise literal
+declarations and page-independent staged rich units; hosted
+47596006517 running. Rich publication/full semantic integration
+requires separate review. Combined 3a2cfd11 standard jobs and command
+stress green, ingress soak running. No main merge or interception.
+Root free 6.3 GiB; no additional worktrees or heavy local builds.
