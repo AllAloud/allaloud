@@ -938,6 +938,19 @@ fn scratch_close_reserve_race_keeps_won_backing_and_never_reopens() -> Result<()
 
 #[test]
 fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<(), ErrorCode> {
+    qualify_published_plain_history(300, 1024, 127)
+}
+
+#[test]
+fn published_plain_field_exceeds_cache_capacity_with_exact_recovery() -> Result<(), ErrorCode> {
+    qualify_published_plain_history(640, 16384, 32767)
+}
+
+fn qualify_published_plain_history(
+    pages: usize,
+    scalars: usize,
+    output_bytes: usize,
+) -> Result<(), ErrorCode> {
     let (sink, _rx, context, generation) = fixture()?;
     let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
     let mut storage = t
@@ -954,7 +967,10 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
     let mut final_pin: Option<Arc<PublishedPlainPiece>> = None;
     let mut ordinal = 0u64;
     let mut raw_published = 0u64;
-    let text = "😀".repeat(1024);
+    let text = "😀".repeat(scalars);
+    let total = (text.len() as u64)
+        .checked_mul(pages as u64)
+        .ok_or(ErrorCode::Fault)?;
     let mut id = ContinuationId::FIRST;
     let mut raw_end = 0u64;
     let mut native_end = 0u64;
@@ -964,12 +980,12 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
     let mut hash = 0u64;
     let mut reference_hash = 0u64;
     let mut field_end = None;
-    for n in 0..300 {
+    for n in 0..pages {
         assert_eq!(
             sink.publish_live_contexts(generation, &[context])?,
             generation
         );
-        let last = n == 299;
+        let last = n + 1 == pages;
         let credit = consumer
             .reserve_page(page_allowance()?, 64 * 1024)
             .map_err(|_| ErrorCode::Fault)?;
@@ -1071,11 +1087,13 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
         if n == 0 {
             builder = Some(
                 consumer
-                    .reserve_published_plain_field(&page, 1, 127)
+                    .reserve_published_plain_field_with_history(&page, 1, output_bytes, 4)
                     .map_err(|_| ErrorCode::Fault)?,
             );
             assert_eq!(
-                consumer.reserve_published_plain_field(&page, 1, 127).err(),
+                consumer
+                    .reserve_published_plain_field(&page, 1, output_bytes)
+                    .err(),
                 Some(Rejection::InvalidChunk)
             );
         }
@@ -1132,6 +1150,13 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
             drop(guard);
         }
         loop {
+            if ordinal >= 4 {
+                let forget = ordinal - 3;
+                // Leave the first evicted descriptor and the two most
+                // recent pieces; history capacity is never expanded.
+                assert!(builder.evict_published_piece(forget).is_some());
+                assert!(builder.forget_published_piece(forget));
+            }
             let piece = builder
                 .publish_next_piece(&page, fragment_index)
                 .map_err(|_| ErrorCode::Fault)?;
@@ -1147,13 +1172,13 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
             assert_eq!(desc.utf8_start, normalized_end);
             assert_eq!(desc.line_ordinal, 0);
             assert_eq!(desc.line_start, 0);
-            assert!(piece.text().len() <= 127);
+            assert!(piece.text().len() <= output_bytes);
             assert!(piece.text().chars().all(|ch| ch == '😀'));
             assert_eq!(piece.validate(consumer.transaction()), Ok(()));
             normalized_end += piece.text().len() as u64;
             boundaries += usize::from(desc.line_end);
             for &(start, end) in piece.words() {
-                assert_eq!((start, end), (0, 1_228_800));
+                assert_eq!((start, end), (0, total));
                 word_count += 1;
             }
             for byte in piece.text().bytes() {
@@ -1161,6 +1186,11 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
             }
             if first_pin.is_none() {
                 first_pin = Some(piece.clone());
+                let evicted = builder.evict_published_piece(0).ok_or(ErrorCode::Fault)?;
+                assert!(Arc::ptr_eq(&evicted, &piece));
+                assert!(
+                    matches!(builder.published_byte(consumer.transaction(),0),Ok(PlainHistoryLookup::Demand(desc)) if desc == piece.descriptor())
+                );
             }
             if desc.field_done {
                 final_pin = Some(piece.clone());
@@ -1170,10 +1200,10 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
                 break;
             }
         }
-        assert_eq!(
-            builder.publish_next_piece(&page, fragment_index).err(),
-            Some(Rejection::InvalidChunk)
-        );
+        assert!(matches!(
+            builder.publish_next_piece(&page, fragment_index),
+            Err(Rejection::InvalidChunk | Rejection::WouldBlock)
+        ));
         drop(page);
         for byte in text.bytes() {
             reference_hash = reference_hash
@@ -1184,7 +1214,7 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
         native_end = next_native;
         id = id.checked_next().ok_or(ErrorCode::Fault)?;
     }
-    assert_eq!(normalized_end, 1_228_800);
+    assert_eq!(normalized_end, total);
     assert_eq!(raw_published, raw_end);
     assert_eq!(boundaries, 1);
     assert_eq!(word_count, 1);
@@ -1252,7 +1282,164 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
             final_sequence: field_end,
         }
     );
-    let builder_ref = builder.as_ref().ok_or(ErrorCode::Fault)?;
+    let builder_ref = builder.as_mut().ok_or(ErrorCode::Fault)?;
+    let first = first_pin.as_ref().ok_or(ErrorCode::Fault)?;
+    let final_piece = final_pin.as_ref().ok_or(ErrorCode::Fault)?;
+    assert!(matches!(
+        builder_ref.published_piece(consumer.transaction(), 1),
+        Ok(PlainHistoryLookup::Unknown)
+    ));
+    assert!(
+        matches!(builder_ref.published_word(consumer.transaction(),0),Ok(PlainHistoryLookup::Resident(pin)) if Arc::ptr_eq(&pin,final_piece))
+    );
+    assert!(matches!(
+        builder_ref.published_word(consumer.transaction(), 1),
+        Ok(PlainHistoryLookup::Unknown)
+    ));
+    let final_desc = final_piece.descriptor();
+    assert!(builder_ref
+        .evict_published_piece(final_desc.ordinal)
+        .is_some());
+    assert!(
+        matches!(builder_ref.published_word(consumer.transaction(),0),Ok(PlainHistoryLookup::Demand(desc)) if desc == final_desc)
+    );
+    // Fresh original-revision native-fixture range, not a consumed
+    // sequential token. Restore beginning and final delayed word.
+    for original in [first, final_piece] {
+        let desc = original.descriptor();
+        let mut credit = builder_ref
+            .reserve_plain_refetch(consumer.transaction(), desc, page_allowance()?, 64 * 1024)
+            .map_err(|_| ErrorCode::Fault)?;
+        let request = credit.request();
+        let extent = request.fragment();
+        let observation = PlainRefetchObservation {
+            source: key.source,
+            before: context.resolved,
+            after: context.resolved,
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            extent,
+        };
+        {
+            let (original_credit, destination) =
+                credit.native_destination().map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(original_credit.request().key, key);
+            assert!(original_credit.request().continuation.is_none());
+            destination.copy_from_slice(text.as_bytes());
+            // Same-length valid UTF-8 scalar, different original content.
+            destination
+                .get_mut(..4)
+                .ok_or(ErrorCode::Fault)?
+                .copy_from_slice("😁".as_bytes());
+        }
+        credit
+            .set_reply_len(text.len())
+            .map_err(|_| ErrorCode::Fault)?;
+        assert!(matches!(credit.finish(&observation), Err(Rejection::Stale)));
+        assert!(matches!(credit.finish(&observation), Err(Rejection::Stale)));
+        assert!(builder_ref.abandon_plain_refetch(request));
+        drop(credit);
+        let mut credit = builder_ref
+            .reserve_plain_refetch(consumer.transaction(), desc, page_allowance()?, 64 * 1024)
+            .map_err(|_| ErrorCode::Fault)?;
+
+        {
+            let (_, destination) = credit.native_destination().map_err(|_| ErrorCode::Fault)?;
+            destination.copy_from_slice(text.as_bytes());
+        }
+        credit
+            .set_reply_len(text.len())
+            .map_err(|_| ErrorCode::Fault)?;
+        let before = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        let pressure = CacheBudget::reserve(
+            &consumer.transaction().state._lease.0,
+            DOCUMENT_CACHE_BYTES - before,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+        assert!(matches!(
+            credit.finish(&observation),
+            Err(Rejection::WouldBlock)
+        ));
+        drop(pressure);
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            before
+        );
+        // Retry does not call native_destination again.
+        let pending = credit.finish(&observation).map_err(|_| ErrorCode::Fault)?;
+        drop(credit);
+        let guard = consumer
+            .transaction()
+            .state
+            .commit
+            .lock()
+            .map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(
+            builder_ref.install_plain_refetch(consumer.transaction(), &pending),
+            Err(Rejection::WouldBlock)
+        );
+        drop(guard);
+        assert_eq!(
+            builder_ref.install_plain_refetch(consumer.transaction(), &pending),
+            Ok(())
+        );
+        assert_eq!(
+            builder_ref.install_plain_refetch(consumer.transaction(), &pending),
+            Err(Rejection::Stale)
+        );
+        let restored = match builder_ref
+            .published_piece(consumer.transaction(), desc.ordinal)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            PlainHistoryLookup::Resident(pin) => pin,
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(restored.descriptor(), desc);
+        assert_eq!(restored.text(), original.text());
+        assert_eq!(restored.words(), original.words());
+        assert_eq!(builder_ref.published_progress(), Some(coverage.progress()));
+    }
+    // An abandoned/forgotten request cannot reconstruct known coverage.
+    assert!(builder_ref.evict_published_piece(0).is_some());
+    let mut credit = builder_ref
+        .reserve_plain_refetch(
+            consumer.transaction(),
+            first.descriptor(),
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let request = credit.request();
+    credit
+        .native_destination()
+        .map_err(|_| ErrorCode::Fault)?
+        .1
+        .copy_from_slice(text.as_bytes());
+    credit
+        .set_reply_len(text.len())
+        .map_err(|_| ErrorCode::Fault)?;
+    let pending = credit
+        .finish(&PlainRefetchObservation {
+            source: key.source,
+            before: context.resolved,
+            after: context.resolved,
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            extent: request.fragment(),
+        })
+        .map_err(|_| ErrorCode::Fault)?;
+    drop(credit);
+    assert!(builder_ref.forget_published_piece(0));
+    assert_eq!(
+        builder_ref.install_plain_refetch(consumer.transaction(), &pending),
+        Err(Rejection::Stale)
+    );
+    drop(pending);
+    assert!(matches!(
+        builder_ref.published_byte(consumer.transaction(), 0),
+        Ok(PlainHistoryLookup::Unknown)
+    ));
+
     let observation = ClosedProviderEndObservation {
         source: key.source,
         before: context.resolved,
@@ -1303,6 +1490,26 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
         .confirm_published_provider_end(&consumer, observation)
         .map_err(|_| ErrorCode::Fault)?;
     assert_eq!(end.coverage(), coverage);
+    for (unit, total) in [
+        (PlainHistoryUnit::Piece, coverage.progress().pieces),
+        (PlainHistoryUnit::Byte, coverage.progress().normalized_bytes),
+        (PlainHistoryUnit::LineEnd, coverage.progress().lines),
+        (PlainHistoryUnit::Word, coverage.progress().words),
+    ] {
+        assert!(matches!(
+            builder_ref.published_unit_to_end(consumer.transaction(), &end, unit, total),
+            Ok(None)
+        ));
+        assert!(matches!(
+            builder_ref.published_unit_to_end(consumer.transaction(), &end, unit, total - 1),
+            Ok(Some(PlainHistoryLookup::Resident(_)))
+        ));
+    }
+    assert!(matches!(
+        builder_ref.published_unit_to_end(consumer.transaction(), &end, PlainHistoryUnit::Byte, 0),
+        Ok(Some(PlainHistoryLookup::Unknown))
+    ));
+
     assert_eq!(end.validate(consumer.transaction()), Ok(()));
     drop(consumer);
     assert!(t.cancellation().cancel());
@@ -1313,7 +1520,7 @@ fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<
     assert_eq!(end.validate(&t), Err(Rejection::Stale));
     drop(end);
     assert!(last.descriptor().field_done && last.descriptor().line_end);
-    assert_eq!(last.words(), &[(0, 1_228_800)]);
+    assert_eq!(last.words(), &[(0, total)]);
     let (_, high) = sink.document_cache_usage().ok_or(ErrorCode::Fault)?;
     drop((builder, storage, t));
     assert!(

@@ -949,3 +949,78 @@ core changes. Free storage ~8.9 GiB. Fresh hosted CI requested.
 Arbitrary nested rich units, huge-line directory/refetch and reading
 dispatch, native allocation/owner authority/host and physical
 qualification remain open. No production activation or main merge.
+
+## Bounded oversized plain-field history and exact fresh recovery — 2026-12-06
+
+Preceding d9f4da66 exact hosted run 47618361506 completed successfully.
+This follow-up retains the original sole-plain-child shape restriction.
+reserve_published_plain_field_with_history opts into fixed capacity
+1..256 entries under the same exclusive publication claim, charged
+builder and existing cache ledger. Capacity zero preserves the
+streaming-only API. No second producer, task, channel or scheduler.
+Full metadata or an outstanding recovery demand blocks forward
+preparation without consuming the next piece. Eviction returns the
+actual old Arc; explicit forgetting loses recovery metadata, yielding
+Unknown rather than invented coverage. Resident lookup is by original
+piece ordinal, concatenated normalized field byte, logical line
+closure or global word ordinal. Word and line lookups locate closing
+metadata, not necessarily all text of that unit. Word range starts
+may precede the resident piece; no fragment may be spoken as a word
+or line on that basis. Original end receipt adds exact outside-total
+bounds, while forgotten in-range history stays Unknown.
+
+For each known piece, capture the existing constant-size paragraph
+normalizer and word scanner state before source consumption, original
+admitted fragment numeric extent and digest, exact consumed offset
+and output capacity. Original fragment digest is computed once per
+fragment; piece text/word-range digest is computed off the commit
+lock. The charged history entry retains the checkpoint on eviction;
+no raw fragment copy or whole-line buffer. All actual resident pins
+remain charged, including evicted owners held externally.
+
+reserve_plain_refetch selects only a known evicted numeric extent,
+reserving the existing actual acquisition worker, slot, cache and
+scratch before giving the owner a bounded destination. No old forward
+token is issued or admitted. Caller independently observes original
+revision/source, permission/sensitivity and exact native numeric
+field range before/after the fresh query and marks the actual reply
+length. Opaque native tokens unsupported. The original raw digest
+must match; replay the same existing normalization/word primitives
+from the original checkpoint and check exact piece interval, boundary
+flags and digest. On Busy keep actual acquired input, not reacquire;
+non-retryable mismatch consumes the input and needs explicit abandon.
+Result remains charged. Installation borrows the pending result and
+checks exact original transfer, outstanding serial, still-evicted
+descriptor and existing C1/commit fence; Busy leaves pending intact.
+Forget/abandon forbids resurrection, duplicate install is stale,
+no forward progress or semantic totals advance during recovery.
+
+The extended actual admitted 1,228,800 B / 10,200-piece fixture uses
+four history entries, keeps initial evicted metadata while forgetting
+intermediate intervals, and restores first/final pieces from fresh
+fixture-owned bytes under actual common acquisition credit. The
+last word crosses all 300 original pages. Reject same-length changed
+bytes, consumed failed reply, duplicate and forgotten late install.
+Exercise pressure and commit Busy with actual original ownership.
+This is a restricted portable recovery candidate, not native
+AX/UIA/AT-SPI refetch qualification or approved production API.
+Still needs W2 bounded logical-unit renderer cooperation: preserve
+whole-unit dictionary/number/punctuation/role semantics, never
+dispatch UTF-8 or transport pieces as independent speech units.
+W2 owns reading progress and actual native invocation; D0 approves
+combined integration. No automatic pin change, new budget, Complete,
+production activation or main merge.
+
+Final local qualification: core 804 passed / 3 ignored, runtime 211
+passed / 2 ignored, including all 43 DOC-P01 tests; strict scoped
+core/runtime Clippy, fmt/diff/OpenSpec 29/29 passed. Second fixture
+publishes 41,943,040 bytes (40 MiB) as one Unicode logical line/word
+over 640 original data pages and separate structural closing page,
+1,920 immutable pieces, same four-entry history, exact first/final
+recovery and pressure/commit/mismatch/forget cases. Targeted elapsed
+1.07s in local optimized test run, includes reference rolling hash;
+not native latency. Both tests intentionally fill the ledger for
+pressure validation, so measured high-water is exactly 33,554,432 B;
+no allocator RSS conclusion. Prior 47618361506 all seven standard
+jobs passed; optional stress/soak skipped. Server ~7.2GiB free.
+Fresh exact hosted CI requested.

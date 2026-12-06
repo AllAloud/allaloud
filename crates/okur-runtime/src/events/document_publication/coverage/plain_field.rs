@@ -3,6 +3,9 @@
 //! linearizer's context; this is not arbitrary role classification or speech
 //! authority. The worker neither owns nor reconstructs a complete field.
 use super::*;
+mod history;
+pub use history::*;
+use history::{FragmentCheckpoint, PieceCheckpoint, PlainHistory};
 use okur_core::linearize::{PlainLineProgress, PlainParagraphStream, WordBoundaryStream};
 use okur_core::semantic_contract::{DocumentFieldPresence, DocumentTextField, ObjectRef};
 
@@ -24,6 +27,7 @@ pub struct DocumentPlainFieldBuilder {
     ready: Option<ReadyPiece>,
     line_start: u64,
     publication: Option<Publication>,
+    fragment_checkpoint: Option<FragmentCheckpoint>,
     _lease: CacheLease,
 }
 
@@ -40,6 +44,7 @@ struct ReadyPiece {
     line_end: bool,
     fragment_done: bool,
     field_done: bool,
+    checkpoint: Option<PieceCheckpoint>,
 }
 
 pub struct DocumentPlainPiece<'a> {
@@ -102,6 +107,7 @@ impl LinkedDocumentConsumer<'_> {
             ready: None,
             line_start: 0,
             publication: None,
+            fragment_checkpoint: None,
             _lease: lease,
         })
     }
@@ -114,6 +120,18 @@ impl LinkedDocumentConsumer<'_> {
         page: &AdmittedDocumentPage,
         enter_index: usize,
         output_bytes: usize,
+    ) -> Result<DocumentPlainFieldBuilder, Rejection> {
+        self.reserve_published_plain_field_with_history(page, enter_index, output_bytes, 0)
+    }
+
+    /// The same exclusive publisher with bounded optional resident history.
+    /// Capacity zero keeps the original streaming-only behavior.
+    pub fn reserve_published_plain_field_with_history(
+        &self,
+        page: &AdmittedDocumentPage,
+        enter_index: usize,
+        output_bytes: usize,
+        capacity: usize,
     ) -> Result<DocumentPlainFieldBuilder, Rejection> {
         if !Arc::ptr_eq(&self.transaction.state, page.state()) {
             return Err(Rejection::Stale);
@@ -168,6 +186,7 @@ impl LinkedDocumentConsumer<'_> {
         }
         let mut builder =
             self.reserve_plain_field(enter.position.object, enter.occurrence, output_bytes)?;
+        let history = PlainHistory::new(&self.transaction.state, capacity)?;
         self.transaction
             .state
             .publication_created
@@ -176,6 +195,7 @@ impl LinkedDocumentConsumer<'_> {
         builder.publication = Some(Publication {
             committed: PlainFieldProgress::default(),
             pending: None,
+            history,
         });
         Ok(builder)
     }
@@ -220,10 +240,12 @@ impl DocumentPlainFieldBuilder {
     ) -> Result<(), Rejection> {
         self.state.validate(&self.sink)?;
         if self.ready.is_some()
-            || self
-                .publication
-                .as_ref()
-                .is_some_and(|p| p.pending.is_some())
+            || self.publication.as_ref().is_some_and(|p| {
+                p.pending.is_some()
+                    || p.history
+                        .as_ref()
+                        .is_some_and(|history| !history.can_append())
+            })
         {
             return Err(Rejection::WouldBlock);
         }
@@ -259,6 +281,27 @@ impl DocumentPlainFieldBuilder {
             .text
             .get(consumed..)
             .ok_or(Rejection::InvalidChunk)?;
+        // Snapshot the constant-size original linearizer state before
+        // consuming anything. Hash the admitted fragment only once, even
+        // when it produces thousands of tiny output pieces.
+        let checkpoint = if self
+            .publication
+            .as_ref()
+            .is_some_and(|p| p.history.is_some())
+        {
+            if self.current.is_none() {
+                self.fragment_checkpoint = Some(FragmentCheckpoint::new(&fragment));
+            }
+            Some(PieceCheckpoint {
+                fragment: self.fragment_checkpoint.ok_or(Rejection::InvalidChunk)?,
+                consumed,
+                output_bytes: self.output.len(),
+                stream: self.stream,
+                words: self.words,
+            })
+        } else {
+            None
+        };
         let PlainLineProgress {
             consumed: advanced,
             written,
@@ -315,6 +358,7 @@ impl DocumentPlainFieldBuilder {
             line_end,
             fragment_done,
             field_done: finished,
+            checkpoint,
         });
         Ok(())
     }
@@ -400,6 +444,7 @@ impl DocumentPlainFieldBuilder {
 struct Publication {
     committed: PlainFieldProgress,
     pending: Option<Arc<PublishedPlainPiece>>,
+    history: Option<PlainHistory>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -417,6 +462,7 @@ impl PlainFieldProgress {
         let desc = piece.descriptor();
         if self.final_sequence.is_some()
             || desc.ordinal != self.pieces
+            || desc.word_ordinal_start != self.words
             || desc.raw_start != self.raw_bytes
             || desc.raw_end < desc.raw_start
             || desc.utf8_start != self.normalized_bytes
@@ -475,6 +521,7 @@ pub struct PlainPieceDescriptor {
     pub object: ObjectRef,
     pub occurrence: u64,
     pub ordinal: u64,
+    pub word_ordinal_start: u64,
     pub source_page: DocumentPageHeader,
     pub source_record: usize,
     pub raw_start: u64,
@@ -493,6 +540,8 @@ pub struct PublishedPlainPiece {
     descriptor: PlainPieceDescriptor,
     text: String,
     words: Vec<(u64, u64)>,
+    checkpoint: Option<PieceCheckpoint>,
+    digest: [u8; 32],
     _lease: CacheLease,
 }
 impl PublishedPlainPiece {
@@ -533,6 +582,13 @@ impl DocumentPlainFieldBuilder {
             return Err(Rejection::Stale);
         }
         let publication = self.publication.as_ref().ok_or(Rejection::Unsupported)?;
+        if publication
+            .history
+            .as_ref()
+            .is_some_and(|history| !history.can_append())
+        {
+            return Err(Rejection::WouldBlock);
+        }
         if publication.pending.is_none() {
             if self.ready.is_none() {
                 self.prepare_piece(page, index)?;
@@ -541,6 +597,12 @@ impl DocumentPlainFieldBuilder {
             if ready.sequence != page.header().sequence || ready.record != index {
                 return Err(Rejection::InvalidChunk);
             }
+            let word_ordinal_start = self
+                .publication
+                .as_ref()
+                .ok_or(Rejection::Unsupported)?
+                .committed
+                .words;
             let ordinal = self
                 .publication
                 .as_ref()
@@ -587,12 +649,14 @@ impl DocumentPlainFieldBuilder {
                 self.failed = true;
                 return Err(Rejection::InvalidChunk);
             }
+            let digest = history::digest_content(&text, &words);
             let sealed = Arc::new(PublishedPlainPiece {
                 state: self.state.clone(),
                 descriptor: PlainPieceDescriptor {
                     object: self.object,
                     occurrence: self.occurrence,
                     ordinal,
+                    word_ordinal_start,
                     source_page: page.header(),
                     source_record: index,
                     raw_start: ready.raw_start,
@@ -606,6 +670,8 @@ impl DocumentPlainFieldBuilder {
                 },
                 text,
                 words,
+                checkpoint: ready.checkpoint,
+                digest,
                 _lease: lease,
             });
             self.publication
@@ -625,13 +691,14 @@ impl DocumentPlainFieldBuilder {
         let pending = publication
             .pending
             .as_ref()
-            .ok_or(Rejection::InvalidChunk)?;
+            .ok_or(Rejection::InvalidChunk)?
+            .clone();
         if pending.descriptor.source_page != page.header()
             || pending.descriptor.source_record != index
         {
             return Err(Rejection::InvalidChunk);
         }
-        let committed = publication.committed.appended(pending)?;
+        let committed = publication.committed.appended(&pending)?;
         let result = (|| {
             self.state.validate(&self.sink)?;
             let live = self
@@ -653,6 +720,9 @@ impl DocumentPlainFieldBuilder {
                 .map_err(|_| Rejection::WouldBlock)?;
             if self.state.terminal.get().is_some() {
                 return Err(Rejection::Stale);
+            }
+            if let Some(history) = &mut publication.history {
+                history.append(&pending, publication.committed.words)?;
             }
             let piece = publication.pending.take().ok_or(Rejection::InvalidChunk)?;
             publication.committed = committed;
