@@ -289,7 +289,38 @@ impl ScreenReaderEngine {
         if focus.role != Role::MenuItem {
             self.remember_field_text();
             self.last_text = focus.text.clone();
-            self.okur_place = None;
+            // Retain independent element review only across a known identical
+            // native window, not a matching title or control class alone.
+            let same_native_window = !focus.in_document
+                && !is_protected
+                && focus.platform.window_id.is_some()
+                && self.last_native_focus.as_ref().is_some_and(|previous| {
+                    !previous.in_document
+                        && previous.platform.window_id == focus.platform.window_id
+                        && previous.window_title == focus.window_title
+                })
+                && self.screen_model.as_ref().is_some_and(|model| {
+                    model.window == focus.window_title
+                        && model.layout() == crate::viewer_text::ViewerLayout::Elements
+                        && model.recognized().is_empty()
+                });
+            if !same_native_window {
+                self.okur_place = None;
+                self.native_object_review = self
+                    .native_object_review
+                    .map(|_| super::cursors::OkurPlace::Retired);
+            }
+            if is_protected
+                || self.last_native_focus.as_ref().is_some_and(|previous| {
+                    previous.platform.window_id.is_some()
+                        && focus.platform.window_id.is_some()
+                        && previous.platform.window_id != focus.platform.window_id
+                })
+            {
+                self.screen_model = None;
+                self.background_ocr = None;
+                self.route_awaits_screen = false;
+            }
             self.pending_edit = None;
             self.pending_text_read = None;
             self.typed_word.clear();

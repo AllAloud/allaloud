@@ -1809,7 +1809,7 @@ fn independent_text_review_keeps_clusters_and_retires_ambiguous_lines() {
     );
     // A duplicate is ambiguous; do not pick a matching string arbitrarily.
     engine.field_text(&context("Ae\u{301}😀אב\nAe\u{301}😀אב", 0));
-    assert!(engine.okur_place.is_none());
+    assert_eq!(engine.okur_place, Some(OkurPlace::Retired));
     assert!(!engine.route_awaits_screen);
     assert_eq!(engine.cursor.offset, document_offset);
     // Reject invalid scalar coordinates without replacing the last observation.
@@ -1824,7 +1824,9 @@ fn native_gui_structure_uses_review_only_and_disabled_scope_never_falls_through(
     use crate::command::{Command, Element};
     use crate::screen_model::{ScreenRun, Source, WindowText};
     let (mut engine, speech) = engine_with_speech();
-    let focus = FocusEvent::new(Role::Button).with_name("Initial action");
+    let mut focus = FocusEvent::new(Role::Button).with_name("Initial action");
+    focus.window_title = Some("Structure fixture".to_owned());
+    focus.platform.window_id = Some("fixture-window".to_owned());
     engine.handle_focus_event(&focus);
     engine.app_mode = AppMode::NativeControl;
     engine.last_window_title = Some("Structure fixture".to_owned());
@@ -1856,7 +1858,7 @@ fn native_gui_structure_uses_review_only_and_disabled_scope_never_falls_through(
         .execute(Command::MoveToNext(Element::Heading))
         .is_some());
     assert_eq!(
-        engine.okur_place,
+        engine.native_object_review,
         Some(OkurPlace::Text {
             line: 1,
             column: None
@@ -1866,7 +1868,7 @@ fn native_gui_structure_uses_review_only_and_disabled_scope_never_falls_through(
         .execute(Command::MoveToNext(Element::Button))
         .is_some());
     assert_eq!(
-        engine.okur_place,
+        engine.native_object_review,
         Some(OkurPlace::Text {
             line: 3,
             column: None
@@ -1875,6 +1877,66 @@ fn native_gui_structure_uses_review_only_and_disabled_scope_never_falls_through(
     assert_eq!(engine.cursor.offset, original_document);
     assert_eq!(engine.last_native_focus, original_focus);
     assert_eq!(engine.mouse, original_mouse);
+    assert_eq!(engine.okur_place, Some(OkurPlace::Top));
+    // Flat review moves independently and the object cursor retains Apply.
+    engine.handle_key_event(&key(Key::DownArrow));
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 0,
+            column: None
+        })
+    );
+    assert_eq!(
+        engine.native_object_review,
+        Some(OkurPlace::Text {
+            line: 3,
+            column: None
+        })
+    );
+    // Insertion above both anchors moves each by its own unchanged content.
+    engine.screen_text(&WindowText::elements(vec![
+        run("New label", 0, Role::Text),
+        run("Heading 1 (label)", 10, Role::Text),
+        run("Real heading", 20, Role::Heading { level: 2 }),
+        run("Name", 30, Role::Edit),
+        run("Apply", 40, Role::Button),
+        run("Cancel", 50, Role::Button),
+    ]));
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 1,
+            column: None
+        })
+    );
+    assert_eq!(
+        engine.native_object_review,
+        Some(OkurPlace::Text {
+            line: 4,
+            column: None
+        })
+    );
+    // A different native focus in the same explicitly identified window is
+    // not authority to relocate either review position.
+    let mut next_focus = focus.clone();
+    next_focus.name = Some("Cancel".to_owned());
+    engine.handle_focus_event(&next_focus);
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 1,
+            column: None
+        })
+    );
+    assert_eq!(
+        engine.native_object_review,
+        Some(OkurPlace::Text {
+            line: 4,
+            column: None
+        })
+    );
+
     engine.quick_keys_suspended = true;
     assert_eq!(
         engine.structural_navigation_scope(),
@@ -1884,13 +1946,53 @@ fn native_gui_structure_uses_review_only_and_disabled_scope_never_falls_through(
         .execute(Command::MoveToNext(Element::Button))
         .is_none());
     assert_eq!(
-        engine.okur_place,
+        engine.native_object_review,
         Some(OkurPlace::Text {
-            line: 3,
+            line: 4,
             column: None
         })
     );
+
+    engine.quick_keys_suspended = false;
+    // Duplicated original object name makes recovery ambiguous. The flat
+    // anchor still points to its unique original label.
+    engine.screen_text(&WindowText::elements(vec![
+        run("Heading 1 (label)", 0, Role::Text),
+        run("Apply", 10, Role::Button),
+        run("Apply", 20, Role::Button),
+    ]));
+    assert_eq!(engine.native_object_review, Some(OkurPlace::Retired));
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 0,
+            column: None
+        })
+    );
+    assert!(engine
+        .execute(Command::MoveToNext(Element::Button))
+        .is_none());
     assert_eq!(engine.cursor.offset, original_document);
+    // A protected focus cannot accept a screen capture carrying unclassified text.
+    let mut protected = FocusEvent::new(Role::Edit).with_name("Password");
+    protected.password = true;
+    protected.window_title = focus.window_title;
+    protected.platform.window_id = focus.platform.window_id;
+    engine.handle_focus_event(&protected);
+    engine.screen_text(&WindowText::elements(vec![run(
+        "synthetic-secret",
+        0,
+        Role::Edit,
+    )]));
+    assert!(engine.screen_model.is_none());
+    assert_eq!(
+        engine.structural_navigation_scope(),
+        StructuralNavigationScope::Disabled
+    );
+    assert!(speech
+        .take()
+        .iter()
+        .all(|s| !s.contains("synthetic-secret")));
 }
 
 /// The Okur cursor on a page, routed to the virtual cursor, reads the page's lines as its

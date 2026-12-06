@@ -180,6 +180,20 @@ pub(crate) fn grapheme_at_scalar(text: &str, offset: usize) -> Option<(usize, &s
     None
 }
 
+/// Presentation of the original observed caret. Preserve native line-break
+/// behavior; a cluster can span several scalars without changing its offset.
+fn grapheme_at_caret(context: &TextContext) -> Option<String> {
+    let scalar = char_at(context)?;
+    if is_line_break(scalar) {
+        return Some(scalar.to_string());
+    }
+    grapheme_at_scalar(&context.text, context.caret).map(|(_, text)| text.to_owned())
+}
+
+pub(crate) fn single_grapheme(text: &str) -> bool {
+    !text.is_empty() && text.graphemes(true).nth(1).is_none()
+}
+
 /// Step over complete extended graphemes, retaining scalar review columns.
 /// This is logical review, not a native visual caret operation.
 pub(crate) fn review_grapheme_step(
@@ -1077,7 +1091,7 @@ pub fn speech_in(
         // history: Delete on the empty last line [obs, 1142/s7]; End in a page's field
         // [obs, 1147/s3].
         EditKey::Character | EditKey::DeleteForward => {
-            char_at(after).map_or_else(|| "\n".to_owned(), |c| c.to_string())
+            grapheme_at_caret(after).unwrap_or_else(|| "\n".to_owned())
         }
         // A word move that stops at a line's end reads the line break, as a character move onto
         // it does [obs, 320/s7, s11].
@@ -1387,6 +1401,32 @@ mod tests {
             speech(EditKey::DeleteWordBackward, Some(&before), &after, "").as_deref(),
             Some("test")
         );
+    }
+
+    #[test]
+    fn observed_caret_reads_complete_cluster_without_changing_scalar_coordinate() {
+        let text = "Ae\u{301}👩\u{200d}💻נ\u{64e}\r\n";
+        for (offset, expected) in [
+            (1, "e\u{301}"),
+            (2, "e\u{301}"),
+            (3, "👩\u{200d}💻"),
+            (5, "👩\u{200d}💻"),
+            (6, "נ\u{64e}"),
+            (7, "נ\u{64e}"),
+            (8, "\r"),
+            (9, "\n"),
+        ] {
+            let context = ctx(text, offset, None);
+            assert_eq!(
+                speech(EditKey::Character, None, &context, "").as_deref(),
+                Some(expected)
+            );
+            assert_eq!(context.caret, offset);
+        }
+        assert!(single_grapheme("👩\u{200d}💻"));
+        assert!(single_grapheme("e\u{301}"));
+        assert!(!single_grapheme("ab"));
+        assert!(!single_grapheme(""));
     }
 
     #[test]

@@ -619,7 +619,7 @@ impl ScreenReaderEngine {
                 | EditKey::LineStart
                 | EditKey::DeleteForward
                 | EditKey::DeleteBackward
-        ) && speech.chars().count() == 1)
+        ) && crate::editing::single_grapheme(&speech))
             || (!speech.is_empty() && speech.chars().all(crate::editing::is_line_break));
         // A word and a selection are read with every symbol named [obs, 213/s11, 313/s7].
         let symbols = matches!(
@@ -643,7 +643,8 @@ impl ScreenReaderEngine {
                 .speak(&crate::pronounce::character(&speech), true);
         } else if character {
             self.speech.speak_character(&speech, true);
-            if matches!(key, EditKey::Character | EditKey::LineStart) {
+            if matches!(key, EditKey::Character | EditKey::LineStart) && speech.chars().count() == 1
+            {
                 self.schedule_phonetic(&speech);
             }
         } else if let Some((prefix, last)) = after_prefix {

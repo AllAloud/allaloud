@@ -339,6 +339,29 @@ impl WindowText {
     }
 }
 
+/// Existing structural commands with a native role interpretation.
+pub(crate) fn supports_native_structure(element: crate::command::Element) -> bool {
+    use crate::command::Element;
+    matches!(
+        element,
+        Element::Heading
+            | Element::HeadingLevel(_)
+            | Element::Button
+            | Element::Edit
+            | Element::CheckBox
+            | Element::RadioButton
+            | Element::ComboBox
+            | Element::FormField
+            | Element::Tab
+            | Element::List
+            | Element::ListItem
+            | Element::Table
+            | Element::Graphic
+            | Element::Link
+            | Element::Separator
+    )
+}
+
 /// Match only explicitly observed native roles; never interpret names as markup.
 fn native_structure_matches(element: crate::command::Element, role: &Role) -> bool {
     use crate::command::Element;
@@ -428,7 +451,6 @@ impl ScreenModel {
         element: crate::command::Element,
         forward: bool,
     ) -> Result<Option<usize>, crate::semantic_contract::ErrorCode> {
-        use crate::command::Element;
         use crate::semantic_contract::ErrorCode;
         if self.layout != ViewerLayout::Elements || !self.recognized.is_empty() {
             return Err(ErrorCode::Unsupported);
@@ -436,24 +458,7 @@ impl ScreenModel {
         if from.is_some_and(|index| index >= self.lines.len()) {
             return Err(ErrorCode::InvalidBoundary);
         }
-        if !matches!(
-            element,
-            Element::Heading
-                | Element::HeadingLevel(_)
-                | Element::Button
-                | Element::Edit
-                | Element::CheckBox
-                | Element::RadioButton
-                | Element::ComboBox
-                | Element::FormField
-                | Element::Tab
-                | Element::List
-                | Element::ListItem
-                | Element::Table
-                | Element::Graphic
-                | Element::Link
-                | Element::Separator
-        ) {
+        if !supports_native_structure(element) {
             return Err(ErrorCode::Unsupported);
         }
         let mut line = 0;

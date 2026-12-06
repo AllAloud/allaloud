@@ -60,6 +60,9 @@ impl Restriction {
 /// Where the Okur cursor is in what it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OkurPlace {
+    /// Original content disappeared or became ambiguous. Explicit user
+    /// routing or activation is required before reading it again.
+    Retired,
     /// The window's top, Page Up's: its title bar [obs, 752/s15, s16].
     Top,
     /// The window's bottom, Page Down's, below the text: "blank" [obs, 754/s12, s13].
@@ -165,6 +168,12 @@ impl ScreenReaderEngine {
     /// Numpad Minus: "Okur Cursor", where JAWS says "JAWS Cursor" [obs, 516/s1].
     pub(super) fn activate_okur_cursor(&mut self) -> Option<String> {
         self.set_active_cursor(ActiveCursor::Okur);
+        if self.okur_place == Some(OkurPlace::Retired) {
+            self.okur_place = None;
+        }
+        if self.native_object_review == Some(OkurPlace::Retired) {
+            self.native_object_review = None;
+        }
         self.request_screen();
         // In a window read element by element: "Okur scan cursor" [obs, 1002/s2].
         let said = if self.okur_scans() {
@@ -247,6 +256,9 @@ impl ScreenReaderEngine {
     /// PC to JAWS") [obs, 756/s13, s14]. In a page the virtual cursor goes to the Okur cursor's
     /// line; elsewhere a click at the mouse brings the caret there.
     pub(super) fn route_pc_to_okur(&mut self) -> Option<String> {
+        if self.okur_place == Some(OkurPlace::Retired) {
+            return None;
+        }
         if self.app_mode == super::AppMode::VirtualBuffer {
             if let Some(OkurPlace::Text { line, .. }) = self.okur_place {
                 let start = self
@@ -289,7 +301,7 @@ impl ScreenReaderEngine {
             return;
         }
         let Some(before) = self.last_text.as_ref() else {
-            self.okur_place = None;
+            self.okur_place = Some(OkurPlace::Retired);
             self.route_awaits_screen = false;
             return;
         };
@@ -298,24 +310,28 @@ impl ScreenReaderEngine {
         }
         let old_lines = crate::editing::text_lines(&before.text);
         let new_lines = crate::editing::text_lines(&after.text);
-        self.okur_place = old_lines.get(line).and_then(|original| {
-            if original.is_empty() || old_lines.iter().filter(|text| *text == original).count() != 1
-            {
-                return None;
-            }
-            let mut matches = new_lines
-                .iter()
-                .enumerate()
-                .filter(|(_, text)| *text == original);
-            let (new_line, _) = matches.next()?;
-            if matches.next().is_some() {
-                return None;
-            }
-            Some(OkurPlace::Text {
-                line: new_line,
-                column,
+        self.okur_place = old_lines
+            .get(line)
+            .and_then(|original| {
+                if original.is_empty()
+                    || old_lines.iter().filter(|text| *text == original).count() != 1
+                {
+                    return None;
+                }
+                let mut matches = new_lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, text)| *text == original);
+                let (new_line, _) = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                Some(OkurPlace::Text {
+                    line: new_line,
+                    column,
+                })
             })
-        });
+            .or(Some(OkurPlace::Retired));
         self.route_awaits_screen = false;
     }
 
@@ -371,7 +387,7 @@ impl ScreenReaderEngine {
         if self.structural_navigation_scope() != StructuralNavigationScope::NativeGui {
             return None;
         }
-        let from = match self.okur_place? {
+        let from = match self.native_object_review.or(self.okur_place)? {
             OkurPlace::Text { line, .. } => Some(line),
             OkurPlace::Top if forward => None,
             OkurPlace::Bottom | OkurPlace::AboveBottom if !forward => None,
@@ -379,12 +395,13 @@ impl ScreenReaderEngine {
         };
         let model = self.screen_model.as_ref()?;
         let next = model.native_structure_line(from, element, forward).ok()??;
-        self.okur_place = Some(OkurPlace::Text {
+        let spoken = model.lines().get(next)?.spoken();
+        self.native_object_review = Some(OkurPlace::Text {
             line: next,
             column: None,
         });
-        self.route_awaits_screen = false;
-        self.say_okur_line()
+        // Keep flat review and its pending explicit route unchanged.
+        self.say(spoken)
     }
 
     /// The lines the Okur cursor reads: the screen model's where it gives them
@@ -552,6 +569,7 @@ impl ScreenReaderEngine {
     /// window's top, its title: "sr-notepad-fixture.txt - Notepad" [obs, 752/s16].
     pub(super) fn okur_cursor_line(&self) -> Option<String> {
         Some(match self.okur_place? {
+            OkurPlace::Retired => return None,
             OkurPlace::Top => self.okur_top_line()?,
             OkurPlace::Bottom | OkurPlace::AboveBottom => String::new(),
             // An element's line with its role: "WPF ‹Button›" [obs, 1002/s11].
@@ -611,11 +629,13 @@ impl ScreenReaderEngine {
             && !event.modifiers.win
         {
             use crate::command::Command;
-            if let Some(command @ (Command::MoveToNext(_) | Command::MoveToPrior(_))) =
+            if let Some(command @ (Command::MoveToNext(element) | Command::MoveToPrior(element))) =
                 crate::command::command_for(event)
             {
-                let _ = self.okur_cursor_command(&command);
-                return Some(());
+                if crate::screen_model::supports_native_structure(element) {
+                    let _ = self.okur_cursor_command(&command);
+                    return Some(());
+                }
             }
         }
         let moved = self.move_okur_cursor(event);
@@ -777,7 +797,7 @@ impl ScreenReaderEngine {
                 line: line.saturating_sub(1),
                 column: first,
             },
-            (None, _) => return,
+            (None | Some(OkurPlace::Retired), _) => return,
         };
         self.okur_place = Some(next);
         let _ = self.say_okur_line();
@@ -790,7 +810,9 @@ impl ScreenReaderEngine {
                 let text = self.okur_lines().get(line)?.chars().collect();
                 Some((line, column, text))
             }
-            OkurPlace::Top | OkurPlace::Bottom | OkurPlace::AboveBottom => None,
+            OkurPlace::Retired | OkurPlace::Top | OkurPlace::Bottom | OkurPlace::AboveBottom => {
+                None
+            }
         }
     }
 
