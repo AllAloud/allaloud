@@ -2562,3 +2562,6 @@ mod tests {
         assert!(consumed(&key(Key::Alpha('t'), insert), laptop));
     }
 }
+
+#[cfg(test)]
+pub(crate) mod committed_reading;

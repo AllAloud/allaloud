@@ -4217,3 +4217,5 @@ fn qualify_nested_wide_regions(role: Role, narrow: bool) -> Result<(), ErrorCode
     eprintln!("nested region fixture: {next} nodes, {high} bytes peak charged");
     Ok(())
 }
+
+mod committed_reading;
