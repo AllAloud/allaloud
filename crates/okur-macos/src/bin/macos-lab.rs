@@ -37,6 +37,18 @@ fn run() -> i32 {
             _ => 2,
         };
     }
+    if command.as_deref() == Some("--fixture-structure-demand") {
+        return match (
+            args.next().and_then(|v| v.parse::<i32>().ok()),
+            args.next().map(std::path::PathBuf::from),
+            args.next(),
+        ) {
+            (Some(pid), Some(directory), None) if pid > 0 => {
+                fixture_structure_demand(pid, &directory)
+            }
+            _ => 2,
+        };
+    }
     if command.as_deref() == Some("--fixture-structural-receipt") {
         return match (
             args.next().and_then(|v| v.parse::<i32>().ok()),
@@ -454,6 +466,156 @@ fn speech_smoke() -> i32 {
 
 // Explicit synthetic provider lifecycle probe. The harness creates the private
 // handshake directory and launches both instances. No user application actions.
+#[cfg(target_os = "macos")]
+fn fixture_structure_demand(pid: i32, directory: &std::path::Path) -> i32 {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    use xa11y_macos::{ReaderSession, ReaderTextError};
+    if !directory.is_dir() || !okur_macos::lab_fixture_allowed(pid) {
+        return 2;
+    }
+    if !xa11y_macos::reader_accessibility_trusted() {
+        println!(r#"{{"status":"permission-blocked","permission":"accessibility"}}"#);
+        return 77;
+    }
+    let basic = || okur_macos::lab_fixture_guard_failure(pid).is_none();
+    let journal = directory.join("structure-revision");
+    let original = format!("{pid}:structure-root:1");
+    let revised = format!("{pid}:structure-root:2");
+    let matches = |path: &std::path::Path, expected: &[u8]| {
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut bytes = [0u8; 64];
+        let Some(prefix) = bytes.get_mut(..expected.len()) else {
+            return false;
+        };
+        if file.read_exact(prefix).is_err() || prefix != expected {
+            return false;
+        }
+        let mut eof = [0u8; 1];
+        file.read(&mut eof).is_ok_and(|n| n == 0)
+    };
+    let authority = || basic() && matches(&journal, original.as_bytes());
+    let Ok(mut reader) = ReaderSession::new() else {
+        return 1;
+    };
+    let started = Instant::now();
+    let receipt = loop {
+        if started.elapsed() >= Duration::from_secs(5) {
+            eprintln!("Original native structural demand fixture unavailable");
+            return 1;
+        }
+        if authority() {
+            match reader.structure_observation_for_pid_guarded(pid, authority) {
+                Ok(receipt) => break receipt,
+                Err(ReaderTextError::Unsupported) => {
+                    eprintln!("Required structural notification registration unavailable");
+                    return 1;
+                }
+                Err(_) => {}
+            }
+        }
+        reader.wait(Duration::from_millis(25));
+    };
+    let mut destination = [usize::MAX; 8];
+    let mut first = [usize::MAX; 8];
+    // Demand middle FIRST. Direct native ordinals, not a sequential scan,
+    // a W3 directory, or an invented provider occurrence/token registry.
+    for (index, offset) in [50000usize, 99993, 0, 50000, 100001]
+        .into_iter()
+        .enumerate()
+    {
+        destination.fill(usize::MAX);
+        let began = Instant::now();
+        let result =
+            reader.fixture_structure_window_into(&receipt, 2, offset, &mut destination, authority);
+        let count = (100001 - offset).min(destination.len());
+        if result != Ok((100001, count)) {
+            eprintln!("Native structural demand failed at ordinal={offset}: {result:?}");
+            return 1;
+        }
+        if !destination
+            .iter()
+            .take(count)
+            .copied()
+            .eq(offset..offset + count)
+            || destination
+                .iter()
+                .skip(count)
+                .any(|value| *value != usize::MAX)
+        {
+            return 1;
+        }
+        if index == 0 {
+            first = destination;
+        }
+        if index == 3 && first != destination {
+            return 1;
+        }
+        println!(
+            r#"{{"event":"native_structure_requested_window","offset":{offset},"count":{count},"elapsed_us":{},"same_original_receipt":true,"published":false}}"#,
+            began.elapsed().as_micros()
+        );
+        reader.wait(Duration::from_millis(1));
+    }
+    let mut oversized = [usize::MAX; 65];
+    if reader.fixture_structure_window_into(&receipt, 2, 0, &mut oversized, authority)
+        != Err(ReaderTextError::Oversize)
+        || oversized.iter().any(|value| *value != usize::MAX)
+    {
+        return 1;
+    }
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(directory.join("structure-revise"))
+        .is_err()
+    {
+        return 1;
+    }
+    let transition = Instant::now();
+    // No native content calls or authority refresh while awaiting witness
+    // loss. Stop the old receipt at the first independently observed loss.
+    while matches(&journal, original.as_bytes()) {
+        if transition.elapsed() >= Duration::from_secs(2) || !basic() {
+            return 1;
+        }
+        reader.wait(Duration::from_millis(5));
+    }
+    destination.fill(usize::MAX);
+    let retirement = Instant::now();
+    if reader.fixture_structure_window_into(&receipt, 2, 50000, &mut destination, authority)
+        != Err(ReaderTextError::Stale)
+        || reader.observation_unrevoked(&receipt)
+        || destination.iter().any(|value| *value != usize::MAX)
+    {
+        return 1;
+    }
+    let retirement_us = retirement.elapsed().as_micros();
+    let pid_bytes = pid.to_string();
+    while !matches(&journal, revised.as_bytes())
+        || !matches(&directory.join("structure-revised"), pid_bytes.as_bytes())
+    {
+        if transition.elapsed() >= Duration::from_secs(2) || !basic() {
+            return 1;
+        }
+        reader.wait(Duration::from_millis(5));
+    }
+    // Even if a caller's predicate becomes permissive, the original
+    // receipt was retired. Never acquire the replacement as the old one.
+    if reader.fixture_structure_window_into(&receipt, 2, 50000, &mut destination, basic)
+        != Err(ReaderTextError::Stale)
+        || destination.iter().any(|value| *value != usize::MAX)
+    {
+        return 1;
+    }
+    println!(
+        r#"{{"event":"native_structure_demand","status":"PASS","extent":100001,"requested_windows":5,"verified_children":32,"max_requested_children":8,"middle_first":true,"refetch_exact":true,"same_count_reorder":true,"old_receipt_retired":true,"unchanged_rejected_destination":true,"retirement_us":{retirement_us},"shared_credit":false,"published":false}}"#
+    );
+    0
+}
+
 #[cfg(target_os = "macos")]
 fn fixture_structural_receipt(pid: i32, directory: &std::path::Path) -> i32 {
     use std::io::Read;

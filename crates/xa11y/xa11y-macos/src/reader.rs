@@ -2066,6 +2066,32 @@ impl ReaderSession {
         if destination.is_empty() || destination.len() > 64 || offset > extent {
             return Err(Oversize);
         }
+        let result = self.acquire_fixture_structure_window(
+            receipt,
+            group_index,
+            extent,
+            offset,
+            destination,
+            &allowed,
+        );
+        if result.is_err() {
+            // Original observed acquisition failure is terminal for this
+            // receipt. No partial output, retry or successor revocation.
+            self.observations.revoke_if_original(&receipt.stamp);
+        }
+        result
+    }
+
+    fn acquire_fixture_structure_window(
+        &self,
+        receipt: &ReaderObservationReceipt,
+        group_index: usize,
+        extent: usize,
+        offset: usize,
+        destination: &mut [usize],
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<(usize, usize), ReaderTextError> {
+        use ReaderTextError::*;
         let guard = || allowed() && self.observation_unrevoked(receipt);
         if !guard() || !self.revalidate_observation(receipt, &guard) {
             return Err(Stale);
@@ -2085,11 +2111,15 @@ impl ReaderSession {
             if !guard() {
                 return Err(Protected);
             }
-            if fixture_identifier(&candidate).as_deref() == Ok("allaloud.doc.structure") {
-                if root.is_some() {
-                    return Err(Malformed);
+            match fixture_identifier(&candidate) {
+                Ok(identifier) if identifier == "allaloud.doc.structure" => {
+                    if root.is_some() {
+                        return Err(Malformed);
+                    }
+                    root = Some(candidate);
                 }
-                root = Some(candidate);
+                Ok(_) | Err(Missing | Unsupported) => {}
+                Err(error) => return Err(error),
             }
         }
         let root = root.ok_or(Unsupported)?;
