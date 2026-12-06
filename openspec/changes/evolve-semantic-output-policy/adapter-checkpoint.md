@@ -1236,3 +1236,228 @@ Rollback: retain original legacy path and previously qualified
 848b6724 for W2 review; D0 controls common baseline. Do not activate,
 merge independently, archive acceptance, or mark blocked/manual cases
 as passed.
+
+## Charged detached rendering and exact native stop
+
+D0 e97c6eb5 accepted b6657e3b and published cc052a64 for combined
+review. Prior b6657e3b CI 47602540500 all eight enabled jobs passed.
+W2 commits 248daa53, b978935f, bdf2d7cf, b036761c, 1738a5c3 implement
+the following. No merge of cc052a64 into W2.
+
+Expensive bounded pronunciation runs outside the short ledger lock.
+Three fixed class slots (ordinary/interactive/critical) reserve the
+whole peak from the same existing 64-entry/256KiB ledger before
+allocation. Count scratch against its actual class and preserve unused
+essential reserve of other classes. Same-class preparation returns
+Busy; no extra capacity. The single-use token keeps its charge across
+stop, mode/route retirement and worker contention until actual release.
+Final commitment validates the original origin, route, manager revision,
+generation and exact token. The entry is invisible until then, and
+scratch releases only as the actual payload commits or the worker
+drops its resources. Busy at final publication discards the uncommitted
+result and leaves the original producer position for explicit retry.
+No implicit native retry or retained secondary output queue. Logical
+scratch estimate remains provisional, not allocator/RSS measurement.
+
+FencedSpeechPreparation/FencedPagePreparation let the actual selected
+TTS manager reserve a job briefly and release the engine borrow. The
+job borrows original source data, shares the bounded existing dictionary
+Arc only after reserve (capacity and metadata validated), and has a weak
+reference to the actual manager configuration generation. Dictionary
+ownership drops before charge; changing/dropping the manager invalidates
+old jobs. No unbounded snapshot copies. The page job reselects the
+original logical Line/Paragraph/Sentence piece under the exclusive
+fixture cursor borrow; drop/Busy/failure cannot advance the producer,
+and cursor movement still requires exact native start mark. The fixture
+exclusive borrow prevents simultaneous mutation of that cursor during
+a worker job. W3 real immutable pin/reducer integration must remove this
+fixture limitation and retain actual pending callback identities.
+
+Native manager's actual invocation identity survives logical route
+retirement. cancel_fenced_speech uses the original invoked dispatch,
+actual manager revision and exact independent cancellation request,
+without acquiring the ledger. Once attempted, no automatic repeat even
+on unknown native stop effect. No release or physical silence inferred;
+actual scoped native engine/client and callback/handle lifetime are
+platform owner obligations. Route reconfiguration waits actual drain.
+
+Exact local runtime suite 232 passed, 0 failures, 2 optional ignored;
+strict Clippy all targets/features, fmt, reference separation, diff,
+OpenSpec 29/29 pass. Core unchanged from previously verified 789.
+New deterministic tests cover stalled actual rendering with concurrent
+native-ready urgent and interactive feedback, charge retention across
+stop, renderer error/Busy/success, detached dictionary/generation/drop,
+and exact single-use native stop under held ledger. Extended recording
+TtsEngine fixture exercises all three detached reading modes, essential
+feedback with an outstanding reading job on the same actual manager,
+worker execution, unchanged producer on drop, wrong manager and stale
+job rejection, and exact scoped stop on uncertain invocation. No
+physical timing or allocator proof; real latency/long logical unit
+fragmentation and native provider acceptance remain open.
+
+W3 integration needs exact original transfer->command binding and
+transfer-terminal revocation independent of document epoch. See issue
+https://github.com/AllAloud/allaloud/issues/3#issuecomment-7450890759
+(posted with authorized aiserver itshak account). cc052a64 closed_line
+lookup is gap-aware but does not itself grant output. D0/W3 must
+approve common seam and pin. Resident borrow, Demand original refetch,
+Unknown never end, ClosedEndReceipt only for end. Do not independently
+merge or substitute another semantic cursor. At inspection 47603125973
+has three failing jobs (Windows, Linux/macOS platform-neutral) and
+ingress soak unfinished; Windows owner identified inherited grid/true
+catalog failure in its isolated 3cb47061 pin and W3 fix 259aaee0.
+Do not qualify combined source from partial CI or assume every failure
+has that cause until logs complete. LAB-P02 native case remains open.
+No production activation or native/tactile delivery claim.
+
+## Original W3 transfer fence and portable preparation timing
+
+W2 8c1962ce8b52ae19274cffca8537e13ac30f3f40 and
+8c63265452f187c86ac7e1109aea39da9d0fb39c. Prior W2 4281c20e
+CI 47605388466 all eight enabled jobs PASS; OpenSpec 47605390940
+PASS. Prior b978935f also green. D0 cc052a64 run 47603125973
+completed with three platform-neutral/Windows failures and successful
+ingress soak. D0 corrected the combined branch to cc742fd2 using
+qualified W3 259aaee0, as recorded in 37d103f4. No common merge into W2.
+
+W3 94a31455 supplies actual DocumentReadingBinding: exact registered
+runtime lane, original root/scope/generation/epoch, cache lease,
+same-transfer validation, terminal and independent revoked future.
+W2 now has one optional original document fence attached to an actual
+W1-committed ReadingSession BEFORE the first output unit; attachment
+after any commitment or during a preparation is rejected. This seam
+is crate-private. The common source must implement it with the actual
+W3 charged binding. Every existing presentation_current check
+(admission/final publication/prepared/native invocation/progress)
+requires it in addition to W1/C1 authority. Busy is retained rather
+than interpreted as current or stale. Definite transfer retirement
+revokes only the exact reading session, not independent feedback,
+and its retained native inventory remains until actual terminal.
+A weak ReadingRevocation handle lets the existing independent
+supervisor cancel the same session without ledger/engine acquisition;
+old handle cannot revoke replacement. No new cursor, document model,
+scheduler, cache or capacity. Fixture-only unbound reading remains
+for historical tests, not production authorization.
+
+A real W1 reading fixture exercises attached fence contention at
+cursor mutation, final retirement, stale progress, independent alert,
+unchanged epoch, exact release, post-hoc bind rejection, replacement
+and independent revocation under held C1 write. Portable runtime
+233 PASS / 0 failed / 3 optional ignored (2.16s). New ignored timing
+fixture run explicitly and PASS, 512 total samples. Strict all-target
+all-feature runtime Clippy, format and diff pass. Core unchanged.
+
+Actual source proposal w3-reading-binding-common.patch attaches the
+existing W3 DocumentReadingBinding via original W1 origin to the W2
+fence, with actual line lookup, exact demand request, and transfer
+revocation await. Rustfmt parsed the proposed module and git apply
+--check passed on exact W2 source. It is deliberately NOT applied or
+compile-qualified in W2: this branch lacks W3 and D0 owns the common
+merge. The patch requires reviewed W3 94a31455 or successor. No
+arbitrary fabricated binding or full-buffer clone. D0 must compile
+and test same-transfer cancellation on the reconciled source.
+
+Remaining semantic cursor integration requires an existing reducer
+seam to adopt/borrow W3's immutable PublishedDocumentSegment (whose
+buffer() returns &VirtualBuffer). The current VirtualCursor owns a
+VirtualBuffer by value. Copying the whole segment or making a new
+cursor representation would violate the accepted architecture.
+Coordinate D0/W3 shared borrowed/pinned cursor ownership, exact
+native marker commitment, continuity across eviction/refetch, and
+verified end receipt. W3's current closed_text_unit supports line,
+word, paragraph, not sentence; preserve actual complete logical
+coverage rather than slicing guessed sentence/long unit. No claim
+of live cursor continuation or independent modality delivery.
+
+Portable timing test bounded_pronunciation_timing_fixture, aiserver
+optimized dev/test profile, 128 fresh C1 observation fixtures per
+case, total 512 samples. Wall time preparation includes reservation,
+accounting snapshot, actual existing bounded pronunciation and final
+commit; dispatch includes prepared token, begin_native_call and
+single-use controlled invoke, not real TTS or audio. Setup excluded.
+Synthetic data only. Nanoseconds, nearest-rank percentiles:
+
+case       in/out B    logical peak B  prepare p50/p95/p99  dispatch p50/p95/p99
+short       27/41          27800          7587/7848/8716      1164/1209/1305
+Unicode    768/1343       144280         97138/101510/106823 1241/1284/1385
+dictionary 704/1375       144280        190522/211339/217753 1213/1402/2075
+numeric    512/1119       144280        112754/114002/122842 1234/1270/1351
+
+All outputs equal legacy spoken_in, exact release to zero. Initial
+dictionary fixture 21 entries was rejected by existing metadata
+allowance; final case uses 13 entries. No budget relaxation. These
+are supported-workload measurements, not exhaustive worst-case
+bounds, allocator/RSS evidence, physical stop or audible latency.
+Earlier deterministic stalled conversion test covers urgent native-
+ready feedback and cancellation with original reserves. Actual
+platform owner contention/acoustic and long logical units remain
+unqualified. No activation, main merge, new native owner or
+C6 tactile claim.
+
+## Native progress retention, playback control and auxiliary lifetime
+
+Exact code 744314c5fda98d9fbefd9611dd05651c92277afd. Prior W2
+b874ffe3 CI 47606690393 all eight enabled jobs PASS; controlled
+ingress soak skipped. No D0 common merge.
+
+The existing native-ready operation now retains at most one nonterminal
+NativeProgressReceipt at a time (fixed content-free control metadata,
+no extra payload allowance or callback queue). It must come from an
+actually invoked NativeDispatch, exact registered mark/owner, not
+method return. Busy retains the original event; raw duplicate delivery
+and terminal overtaking are blocked while the receipt is held.
+Wrong port/consumed receipt cannot release or advance the current
+operation. Bound marks use acknowledge_page at the existing final
+cursor fence. Terminal can be received and Rust payload released
+while a progress receipt is outstanding, but exact ledger terminal
+acknowledgement waits for reduction or abandonment. Dropping an
+unconsumed receipt fails closed using the existing exact native
+operation failure claim, unless the operation is already revoked;
+it does not acknowledge release or retry speech. Native owner must
+retain any subsequent actual events within its existing bounded
+resource contract, not coalesce or fabricate order. Generic fixture
+callbacks remain compatible; native-ready nonterminal callbacks
+before the actual invocation are rejected.
+
+Pause/resume use the original invoked TTS manager and tag, actual
+route and current origin. One pending request stored in the existing
+charged Entry, no stage change from method return. Only corresponding
+actual native Paused/Resumed observation confirms the state. Busy
+before invocation performs no effect; unknown native effect revokes
+the exact operation without retry. Independent scoped cancellation
+and actual terminal remain necessary. No new user command route,
+no backend rewrite. Provider-specific evidence of control order
+and actual pause/resume capability is still mandatory; the adapter
+cannot infer it from untagged is_speaking/reached or method success.
+
+Optional cue/tactile owner lifecycle: two fixed independent control
+records (selection revision, exact claimed owner, waker), one
+noncloneable token each. This is not an extra scheduler, native
+allocation budget, or usable alternative modality. Selecting a
+different route/disable wakes and invalidates only the previous
+owner; replacement remains Busy until the original actual owner
+explicitly acknowledges resource drain. Release requires no ledger
+lock. Dropping an owner without release deliberately leaves the
+claim blocked for the session: no fake drain, no automatic
+replacement. Emergency stop wakes both, and their own checks
+also reject dead sessions. Speech mute/route changes are separate;
+discovery remains PresentUnqualified at most, and no W1 eligibility
+or speech authority changes. Real owner registration with the
+existing lifecycle supervisor and native memory/handle accounting
+remain necessary; no Windows PlaySoundW global stop or tactile
+delivery is supplied.
+
+Runtime library 236 passed, 0 failures, 3 optional ignored (2.17s).
+New tests retained_native_progress_prevents_terminal_overtaking_and_rejects_loss,
+playback_control_waits_for_exact_native_observation_and_never_retries_unknown,
+auxiliary_owner_retirement_requires_actual_drain_without_arming_output;
+actual_tts_owner_fixture_uses_bounded_renderer_exact_call_and_cursor_fence
+extended to retain original mark through C1 Busy and terminal arrival.
+Strict runtime all-target/all-feature Clippy passed; format, source
+reliability, OpenSpec and reference separation checked at handoff.
+These are controlled portable owner observations, not native provider
+or acoustic evidence. D0 common integration of W3 94a31455 and
+w3-reading-binding-common.patch still pending; no independent merge.
+Native owners must qualify exact callback handle, control order,
+bounded event retention and actual scoped device stop/release.
+LAB-P02 and C6 delivery remain open. No activation or budget increase.

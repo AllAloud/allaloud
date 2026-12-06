@@ -188,3 +188,71 @@ LAB-P02: W2 comment https://github.com/AllAloud/allaloud/issues/2#issuecomment-7
 records the exact correlation rule and next common-native test.
 W1-WINDOWS, W1-LINUX and W1-MAC should consume these seams only after
 D0's reconciled common pin. No active interception.
+
+## Follow-up: detached preparation and original scoped stop
+
+1738a5c3 and preceding W2 descendants: prefer
+TtsManager::prepare_fenced_speech/prepare_fenced_page_unit followed
+by single-use job.run() on the existing CPU worker. No manager borrow
+during conversion; no second queue. A class permit occupies existing
+entry and byte accounting until actual worker release. Critical and
+interactive preparation can run while ordinary rendering is stalled,
+subject to the same global and class reserves. Drop on obsolete job;
+Busy never authorizes a new native effect or refreshed origin. Use
+actual route/manager identity, original source lifetime, no text copies
+or queued detached jobs outside the ledger. Keep reducer progress
+receipt on contention; page fixture borrow is not W3 pin integration.
+
+For cancellation, after establishing the exact owned native handle,
+call TtsManager::cancel_fenced_speech with the original route and
+NativeDispatch. It checks exact invoked manager/tag and independent
+request without ledger acquisition; one stop attempt only. Do not
+reconfigure old engine until actual terminal release; no generic
+global sound cancellation, no repeated unknown effect, no inferred
+release/silence. All three W1 owners must independently qualify scoped
+stop, callbacks and selected device health. Continue LAB-P02 original
+receipt vs positive same-action pair (issue #2). Coordinate actual
+W3 window transfer binding via issue #3. No production activation.
+
+## Follow-up: actual W3 transfer fence proposal
+
+W2 8c1962ce adds exact ReadingRevocation and runtime-private original
+document fence. W3 94a31455 has the required actual charged
+DocumentReadingBinding. Common source patch w3-reading-binding-common.patch
+is submitted for D0 review; apply only after common W2/W3 reconciliation
+and compile/test exact source. Attach before first reading commitment.
+Use original root/scope/generation/document epoch, not current snapshot.
+Drive bound.revoked() within the existing supervisor's exact session
+lifetime. Preserve Busy; old terminal only cancels its own reading.
+Resident is a borrowed original pin, Demand requests original refetch,
+Unknown is not end. Native callbacks still need actual exact identity.
+Current VirtualCursor owns its buffer; D0/W3 must reconcile zero-copy
+pinned cursor ownership with the existing reducer before enabling
+live W3 progression. No invented cursor, clone or output permission.
+No active interception or production activation.
+
+## Follow-up: retained native progress and optional owner drain
+
+744314c5: after actual invoked handle identity and native observation,
+use NativeDispatch::retain_progress. Keep the exact receipt on Busy.
+For bound reading mark, acknowledge_page performs the actual final
+cursor commitment; do not call raw callback(Mark) first. Terminal
+acknowledge cannot overtake retained progress. Preserve subsequent
+actual events in the existing bounded native owner; no unbounded
+queue or overwrite. An unconsumed dropped receipt fails closed.
+Pause/resume_fenced_speech target exact original invoked manager/route
+and hold one pending request until actual Paused/Resumed observation.
+No inference from native method return, no retry on uncertain effect.
+The platform owner independently qualifies actual callback source,
+handle, ordering and control capability. Legacy fixture APIs are not
+native authorization. Exact stop and terminal release remain separate.
+
+AuxiliaryOwner is a lifecycle-only token for selected Cue/Tactile.
+Owner registration requires actual existing supervisor and scoped
+provider ownership; never infer permission, delivery or readiness
+from discovery or a token. Selection replacement/disable requests
+old owner cancellation, waits actual drain; release is explicit and
+independent of the speech ledger. Lost token blocks replacement.
+No new transport, driver, payload budget, global audio stop or C6
+delivery. Native scope/device qualification and session shutdown
+supervision still required. No production interception activation.
