@@ -970,7 +970,7 @@ impl NativeDispatch {
             _ => return Err(ErrorCode::Unsupported),
         };
         let pitch = {
-            let ledger = port.ledger()?;
+            let mut ledger = port.ledger()?;
             let entry = ledger
                 .entries
                 .iter()
@@ -992,6 +992,11 @@ impl NativeDispatch {
                 .native_manager_owner
                 .store(manager_revision, Ordering::Release);
             self.invoked = true;
+            let history_generation = entry.history_generation;
+            let priority = entry.priority;
+            ledger
+                .history
+                .record(history_generation, self.tag, priority, self.text());
             pitch
         };
         // No native method, recovery retry, direct logging, or implicit
@@ -1957,6 +1962,8 @@ impl OutputControl {
 #[derive(Clone, Copy, Default)]
 struct AdmissionPolicy {
     history_eligible: bool,
+    // Captured before detached rendering, never refreshed on publication.
+    history_generation: Option<u64>,
     interrupt_reading: bool,
     page_line: Option<PageLineBinding>,
     document_window: bool,
@@ -3109,6 +3116,30 @@ impl OutputPort {
         dictionary: &Arc<[okur_core::dictionary::DictionaryEntry]>,
         generation: &Arc<AtomicU64>,
     ) -> Result<FencedSpeechPreparation<'a>, ErrorCode> {
+        self.prepare_detached_with_history(
+            origin,
+            priority,
+            text,
+            marks,
+            preparation,
+            dictionary,
+            generation,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_detached_with_history<'a>(
+        &self,
+        origin: &'a OutputOrigin,
+        priority: Priority,
+        text: &'a str,
+        marks: &'a [SpeechMark],
+        preparation: NativePreparation<'_>,
+        dictionary: &Arc<[okur_core::dictionary::DictionaryEntry]>,
+        generation: &Arc<AtomicU64>,
+        history_eligible: bool,
+    ) -> Result<FencedSpeechPreparation<'a>, ErrorCode> {
         let render = self.reserve_detached(
             origin,
             priority,
@@ -3117,7 +3148,10 @@ impl OutputPort {
             preparation,
             dictionary,
             generation,
-            AdmissionPolicy::default(),
+            AdmissionPolicy {
+                history_eligible,
+                ..AdmissionPolicy::default()
+            },
         )?;
         Ok(FencedSpeechPreparation {
             origin,
@@ -3173,7 +3207,7 @@ impl OutputPort {
         generation: &Arc<AtomicU64>,
         policy: AdmissionPolicy,
     ) -> Result<DetachedRender, ErrorCode> {
-        let policy = Self::pronounced_policy(origin, chunks, marks, preparation, policy)?;
+        let mut policy = Self::pronounced_policy(origin, chunks, marks, preparation, policy)?;
         let expected = preparation.profile.manager_revision;
         if generation.load(Ordering::Acquire) != expected {
             return Err(ErrorCode::Stale);
@@ -3194,6 +3228,8 @@ impl OutputPort {
         }
         let (mut ledger, peak) =
             self.reserve_capacity(origin, priority, preparation.stage_limit, marks, policy)?;
+        policy.history_generation = (policy.history_eligible && ledger.history.enabled)
+            .then_some(ledger.history.generation);
         let permit = self.reserve_render(&mut ledger, origin, priority, peak)?;
         drop(ledger);
         Ok(DetachedRender {
@@ -3357,13 +3393,15 @@ impl OutputPort {
         priority: Priority,
         text_bytes: usize,
         marks: &[SpeechMark],
-        policy: AdmissionPolicy,
+        mut policy: AdmissionPolicy,
         render: impl FnOnce() -> Result<Box<str>, ErrorCode>,
         before_commit: impl FnOnce(),
     ) -> Result<OutputTag, ErrorCode> {
         let (mut ledger, peak) =
             self.reserve_capacity(origin, priority, text_bytes, marks, policy)?;
         if policy.native_plan.is_some() {
+            policy.history_generation = (policy.history_eligible && ledger.history.enabled)
+                .then_some(ledger.history.generation);
             let permit = self.reserve_render(&mut ledger, origin, priority, peak)?;
             drop(ledger);
             let rendered = render()?;
@@ -3638,8 +3676,14 @@ impl OutputPort {
             pending_control: None,
             last_mark: None,
             page_line: policy.page_line,
-            history_generation: (policy.history_eligible && ledger.history.enabled)
-                .then_some(ledger.history.generation),
+            history_generation: if permit.is_some() {
+                policy.history_generation.filter(|generation| {
+                    ledger.history.enabled && *generation == ledger.history.generation
+                })
+            } else {
+                (policy.history_eligible && ledger.history.enabled)
+                    .then_some(ledger.history.generation)
+            },
             native_pitch: policy.native_plan.map(|plan| plan.pitch),
             marks: Arc::from(marks),
             charge,
@@ -3779,9 +3823,11 @@ impl OutputPort {
         };
         let priority = entry.priority;
         let history_generation = entry.history_generation;
-        ledger
-            .history
-            .record(history_generation, dispatch.tag, priority, dispatch.text());
+        if entry.native_pitch.is_none() {
+            ledger
+                .history
+                .record(history_generation, dispatch.tag, priority, dispatch.text());
+        }
         ledger.critical_burst = if priority == Priority::Critical {
             (ledger.critical_burst + 1).min(MAX_CRITICAL_BURST)
         } else {
@@ -4570,6 +4616,7 @@ mod tests {
             backend_revision: 1,
             settings_revision: 1,
         };
+        port.set_history_enabled(true).map_err(map)?;
         let mut sequence = SourceSequence::FIRST;
         let mut tags = Vec::new();
         for paired in [false, false, true] {
@@ -4660,7 +4707,7 @@ mod tests {
             drop(dropped);
             assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
             let tag = presentation
-                .prepare(&port, &manager, route, 128)
+                .prepare_history_eligible(&port, &manager, route, 128)
                 .map_err(map)?
                 .run()
                 .map_err(map)?;
@@ -4673,10 +4720,17 @@ mod tests {
             let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
             assert_eq!(ready.tag(), tag);
             let mut native = port.begin_native_call(&ready).map_err(map)?;
+            assert_eq!(port.history_summaries().map_err(map)?.len(), tags.len() - 1);
             manager
                 .invoke_fenced_speech(&port, route, &mut native)
                 .map_err(map)?;
             assert_eq!(native.text(), "same move");
+            let summaries = port.history_summaries().map_err(map)?;
+            assert_eq!(summaries.len(), tags.len());
+            assert_eq!(
+                summaries.last().map(|s| s.stage),
+                Some(HistoryStage::Attempted)
+            );
             let mut started = native
                 .retain_progress(NativeProgress::Started)
                 .map_err(map)?;
@@ -4693,6 +4747,16 @@ mod tests {
             &*calls.lock().map_err(|_| "calls")?,
             &["same move", "same move", "same move"]
         );
+        let history = port.history_summaries().map_err(map)?;
+        assert_eq!(history.iter().map(|s| s.tag).collect::<Vec<_>>(), tags);
+        for item in history {
+            assert_eq!(item.stage, HistoryStage::Completed);
+            assert!(item.started);
+            assert_eq!(
+                port.history_item_text(item.tag).map_err(map)?.as_str(),
+                "same move"
+            );
+        }
         let accounting = port.accounting().map_err(map)?;
         assert_eq!(
             (
@@ -7883,6 +7947,109 @@ mod tests {
                 0
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn detached_history_snapshot_cannot_reappear_after_clear_or_enable() -> Result<(), String>
+    {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let port = &f.port;
+        let map = |e: ErrorCode| e.to_string();
+        let dictionary: Arc<[okur_core::dictionary::DictionaryEntry]> = Vec::new().into();
+        let generation = Arc::new(AtomicU64::new(1));
+        let route = origin.route;
+        let preparation = NativePreparation {
+            profile: NativePronunciation {
+                route,
+                manager_revision: 1,
+                pitch: 0,
+                level: okur_core::settings::Punctuation::All,
+                processing: okur_core::settings::TextProcessing::default(),
+            },
+            dictionary: &dictionary,
+            stage_limit: 128,
+        };
+        // Disabled at reservation, cleared during rendering, cleared
+        // after commit, default excluded, and genuinely eligible.
+        for case in 0..5 {
+            port.set_history_enabled(case != 0).map_err(map)?;
+            let job = port
+                .prepare_detached_with_history(
+                    &origin,
+                    Priority::Interactive,
+                    "synthetic history",
+                    &[],
+                    preparation,
+                    &dictionary,
+                    &generation,
+                    case != 3,
+                )
+                .map_err(map)?;
+            if case == 0 {
+                port.set_history_enabled(true).map_err(map)?;
+            }
+            if case == 1 {
+                port.clear_history().map_err(map)?;
+            }
+            let tag = job.run().map_err(map)?;
+            if case == 2 {
+                port.clear_history().map_err(map)?;
+            }
+            let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+            let mut native = port.begin_native_call(&ready).map_err(map)?;
+            assert!(port.history_summaries().map_err(map)?.is_empty());
+            native
+                .invoke_prepared(port, route, 1, |_, _, _| Ok(()))
+                .map_err(map)?;
+            assert_eq!(
+                port.history_summaries().map_err(map)?.len(),
+                usize::from(case == 4)
+            );
+            let mut terminal = native.release(NativeTerminal::Completed);
+            assert_eq!(terminal.acknowledge(port), Ok(CallbackDisposition::Current));
+            assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+            if case == 4 {
+                assert_eq!(
+                    port.history_item_text(tag).map_err(map)?.as_str(),
+                    "synthetic history"
+                );
+            }
+        }
+        port.clear_history().map_err(map)?;
+        let job = port
+            .prepare_detached_with_history(
+                &origin,
+                Priority::Interactive,
+                "cancelled before invocation",
+                &[],
+                preparation,
+                &dictionary,
+                &generation,
+                true,
+            )
+            .map_err(map)?;
+        job.run().map_err(map)?;
+        let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+        let mut native = port.begin_native_call(&ready).map_err(map)?;
+        port.control().interrupt().map_err(map)?;
+        assert_eq!(
+            native.invoke_prepared(port, route, 1, |_, _, _| Err(
+                crate::synthesizer::TtsError::Unsupported("unexpected".into())
+            )),
+            Err(ErrorCode::CancelledBeforeDispatch)
+        );
+        let mut terminal = native.release(NativeTerminal::Cancelled);
+        assert_eq!(
+            terminal.acknowledge(port),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert!(port.history_summaries().map_err(map)?.is_empty());
+        assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
         Ok(())
     }
 

@@ -447,6 +447,33 @@ impl TtsManager {
         )
     }
 
+    /// Explicit trusted presentation-owner opt-in, in addition to the
+    /// user's existing history setting. No automatic eligibility from
+    /// text or notification identity. The original generation is
+    /// sampled before rendering and recorded only at native invocation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_fenced_history<'a>(
+        &self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        origin: &'a output_port::OutputOrigin,
+        priority: output_port::Priority,
+        text: &'a str,
+        stage_limit: usize,
+    ) -> Result<output_port::FencedSpeechPreparation<'a>, okur_core::semantic_contract::ErrorCode>
+    {
+        port.prepare_detached_with_history(
+            origin,
+            priority,
+            text,
+            &[],
+            self.fenced_preparation(route, false, stage_limit)?,
+            &self.dictionary,
+            &self.manager_revision,
+            true,
+        )
+    }
+
     /// A charged reading job exclusively borrows the original semantic
     /// cursor, not the TTS manager. Drop/Busy/stale never advances its
     /// producer position. The native mark remains the cursor fence.

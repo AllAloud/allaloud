@@ -139,19 +139,54 @@ impl NotificationPresentation<'_> {
         route: Route,
         stage_limit: usize,
     ) -> Result<NotificationPreparation<'a>, ErrorCode> {
+        self.prepare_with_history(port, manager, route, stage_limit, false)
+    }
+
+    /// Only for an explicitly user-opted-in ordinary notification
+    /// presentation, never history viewing or private/unknown input.
+    /// This isolated fixture does not change production history settings.
+    pub fn prepare_history_eligible<'a>(
+        &'a mut self,
+        port: &OutputPort,
+        manager: &TtsManager,
+        route: Route,
+        stage_limit: usize,
+    ) -> Result<NotificationPreparation<'a>, ErrorCode> {
+        self.prepare_with_history(port, manager, route, stage_limit, true)
+    }
+
+    fn prepare_with_history<'a>(
+        &'a mut self,
+        port: &OutputPort,
+        manager: &TtsManager,
+        route: Route,
+        stage_limit: usize,
+        history_eligible: bool,
+    ) -> Result<NotificationPreparation<'a>, ErrorCode> {
         if self.committed {
             return Err(ErrorCode::Stale);
         }
         let (text, priority) = notification(&self.item.event)?;
-        let job = manager.prepare_fenced_speech(
-            port,
-            route,
-            &self.origin,
-            priority,
-            text,
-            &[],
-            stage_limit,
-        )?;
+        let job = if history_eligible {
+            manager.prepare_fenced_history(
+                port,
+                route,
+                &self.origin,
+                priority,
+                text,
+                stage_limit,
+            )?
+        } else {
+            manager.prepare_fenced_speech(
+                port,
+                route,
+                &self.origin,
+                priority,
+                text,
+                &[],
+                stage_limit,
+            )?
+        };
         Ok(NotificationPreparation {
             job,
             committed: &mut self.committed,
