@@ -323,6 +323,7 @@ impl ScreenReaderEngine {
             }
             self.pending_edit = None;
             self.pending_text_read = None;
+            self.pending_clipboard_stamp = None;
             self.typed_word.clear();
         }
         if focus.role == Role::MenuItem {

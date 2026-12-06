@@ -44,6 +44,20 @@ $form.Add_KeyDown({
         Write-FixtureEvent 'snapshot' $name ($state | ConvertTo-Json -Compress)
     }
 })
+# Independent application delivery evidence for known synthetic clipboard chords.
+# Do not replace the control's native handling or record unrelated typing.
+$form.Add_KeyDown({
+    param($sender,$event)
+    if ($edit.Focused -and $event.Control -and $event.KeyCode -in @('C','X','V')) {
+        Write-FixtureEvent 'clipboard-key-down' 'edit' ([string]$event.KeyCode)
+    }
+})
+$form.Add_KeyUp({
+    param($sender,$event)
+    if ($edit.Focused -and $event.Control -and $event.KeyCode -in @('C','X','V')) {
+        Write-FixtureEvent 'clipboard-key-up' 'edit' ([string]$event.KeyCode)
+    }
+})
 $form.Controls.AddRange(@($edit,$readonly))
 $form.Add_Shown({
     $form.Activate()

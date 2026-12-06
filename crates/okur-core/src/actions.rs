@@ -522,6 +522,21 @@ pub trait ApplicationActions: Send {
         None
     }
 
+    /// Content-free original clipboard change stamp. The live adapter must
+    /// acquire it before passing the application-owned copy/cut key.
+    /// Unknown or unsupported is not a receipt.
+    fn clipboard_change_stamp(&self) -> Option<u64> {
+        None
+    }
+
+    /// Confirm a new, stable clipboard value from the same ordinary native
+    /// target. Implementations must bound acquisition, reject unknown owner
+    /// and never retain/log unrelated clipboard content. This is feedback
+    /// evidence, not C0 typed action completion.
+    fn clipboard_copy_observed(&self, _before: u64, _expected: &str) -> bool {
+        false
+    }
+
     /// An application copied `text` from its field (Ctrl+C, Ctrl+X): the application filled
     /// the system clipboard itself, so nothing is done; a replay, which has no application,
     /// keeps it as its clipboard.
