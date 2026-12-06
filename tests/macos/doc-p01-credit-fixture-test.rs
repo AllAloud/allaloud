@@ -361,11 +361,9 @@ fn doc_p01_ax_native_credit_fixture(
             .map_err(|_| ErrorCode::NativeFailure)?;
         let revision_wait = Instant::now();
         let revised = format!("{pid}:immutable-credit-root:2");
-        while !fixture_journal_matches(&directory.join("revised"), b"same-length-revision-2")
-            || !fixture_journal_matches(&journal, revised.as_bytes())
-        {
-            // Never keep old authority alive while waiting for a new
-            // provider witness; no heartbeat and no content reads.
+        // Stop authorizing r1 as soon as its independently authored witness
+        // disappears or changes. Do not wait for the mutation receipt.
+        while fixture_journal_matches(&journal, witness.as_bytes()) {
             if revision_wait.elapsed() >= Duration::from_millis(500)
                 || !active.load(Ordering::Acquire)
                 || !xa11y_macos::reader_accessibility_trusted()
@@ -376,8 +374,6 @@ fn doc_p01_ax_native_credit_fixture(
             }
             reader.wait(Duration::from_millis(5));
         }
-        // Observed the provider's new revision, so irrevocably retire this
-        // isolated host session. This pinned API intentionally faults closed.
         let retirement = Instant::now();
         sink.invalidate_live(LiveInvalidation::DocumentRetired);
         if !sink.is_closed()
@@ -398,9 +394,20 @@ fn doc_p01_ax_native_credit_fixture(
         {
             return Err(ErrorCode::Fault);
         }
+        let retire_us = retirement.elapsed().as_micros();
+        // Host is retired. Only inspect the bounded synthetic receipt,
+        // never reacquire a native range or renew the old C1 authority.
+        while !fixture_journal_matches(&directory.join("revised"), b"same-length-revision-2")
+            || !fixture_journal_matches(&journal, revised.as_bytes())
+        {
+            if revision_wait.elapsed() >= Duration::from_millis(500) {
+                return Err(ErrorCode::Stale);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         println!(
             r#"{{"event":"doc_p01_ax_demand_revision","status":"PASS","requested_ranges":3,"native_pages_before_revision":4,"first_exact_range_us":{first_range_us},"max_requested_range_us":{max_range_us},"retirement_us":{},"same_length_revision":true,"old_page_rejected":true,"c1_retired":true,"cache_drained":true,"published":false}}"#,
-            retirement.elapsed().as_micros()
+            retire_us
         );
         return Ok(FixtureCompletion::ExpectedRevisionRetirement);
     }
