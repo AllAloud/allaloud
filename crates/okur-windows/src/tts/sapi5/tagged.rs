@@ -123,6 +123,14 @@ impl TaggedSapiFactory {
             return Err(failure("selected SAPI token mismatch"));
         }
         let route = ControlledStream::open(&engine)?;
+        // Register a native event notification source on this original MTA.
+        // The borrowed handle belongs to SAPI and is never closed here.
+        unsafe { engine.voice.SetNotifyWin32Event() }
+            .map_err(|e| stage("ISpVoice::SetNotifyWin32Event", e))?;
+        let notify = unsafe { engine.voice.GetNotifyEventHandle() };
+        if notify.is_invalid() {
+            return Err(failure("SAPI notification event handle unavailable"));
+        }
         unsafe { engine.voice.SetInterest(INTEREST, INTEREST) }
             .map_err(|e| stage("ISpVoice::SetInterest", e))?;
         let last_stream = route.probe(&engine)?;

@@ -177,7 +177,21 @@ impl ControlledStream {
         .map_err(|e| stage("ISpVoice::Speak(route probe)", e))?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let (mut started, mut ended) = (false, false);
+        let notify = unsafe { engine.voice.GetNotifyEventHandle() };
+        if notify.is_invalid() {
+            return Err(failure("route probe notification handle unavailable"));
+        }
         loop {
+            if Instant::now() >= deadline {
+                let mut status = SPVOICESTATUS::default();
+                let query = unsafe { engine.voice.GetStatus(&mut status, std::ptr::null_mut()) };
+                let done = unsafe { WaitForSingleObject(engine.voice.SpeakCompleteEvent(), 0) };
+                let position = self.position();
+                return Err(failure(format!(
+                    "SAPI route probe deadline: started={started} ended={ended} stream={stream} status={query:?} native_result={:?} running={} queued={} done={done:?} before={before} position={position:?}",
+                    status.hrLastResult, status.dwRunningState, status.ulLastStreamQueued
+                )));
+            }
             let mut event = SPEVENT::default();
             let mut fetched = 0;
             unsafe { engine.voice.GetEvents(1, &mut event, &mut fetched) }
@@ -218,12 +232,10 @@ impl ControlledStream {
             } else if done != WAIT_TIMEOUT && done != WAIT_OBJECT_0 {
                 return Err(failure("route probe completion handle failed"));
             }
-            if Instant::now() >= deadline {
-                return Err(failure(format!(
-                    "SAPI route probe deadline: started={started} ended={ended}"
-                )));
+            let signal = unsafe { WaitForSingleObject(notify, 2) };
+            if signal != WAIT_TIMEOUT && signal != WAIT_OBJECT_0 {
+                return Err(failure("SAPI route probe notification wait failed"));
             }
-            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
