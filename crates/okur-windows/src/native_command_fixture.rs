@@ -698,7 +698,6 @@ async fn native_chromium_typed_role_name_through_host() -> Result<(), String> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "isolated owned Chromium typed command fixture, no OS hook"]
 async fn native_chromium_revoked_before_name_dispatch() -> Result<(), String> {
     run_fixture(Scenario::RevokeBeforeName).await
 }
