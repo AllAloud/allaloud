@@ -8,7 +8,10 @@ use okur_core::actions::ApplicationActions;
 use okur_core::settings::{Settings, StartOptions};
 use okur_core::settings_layers::SettingsLayers;
 use okur_core::{input::KeyAction, AccessibilityEvent, AomNode, ScreenReaderEngine, VirtualBuffer};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 use self::committed_reading::HostReading;
 use crate::command_admission::{
@@ -70,7 +73,7 @@ pub trait SharedFocusOutput: Send {
 /// for the shared-reading qualification entry. No access to C1 dequeue,
 /// legacy speech, or a second scheduler. All methods must be bounded and
 /// nonblocking; native operations stay on their existing registered owner.
-pub trait SharedReadingOwner: Send {
+pub trait SharedReadingOwner {
     /// Receive the one host-registered W2 port before the input hook starts.
     fn attach(&mut self, sink: &EventSink, port: &OutputPort) -> Result<(), RuntimeError>;
     /// Supply the actual W3 identity pin for an installed original document.
@@ -82,16 +85,22 @@ pub trait SharedReadingOwner: Send {
     /// This is invoked outside the engine/lifecycle locks. On Busy retain
     /// the exact original operation and do not repeat a native invocation.
     fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode>;
+    /// Independent native-owner drain observation, never a stop request.
+    /// Some identifies the original retired reading only; unrelated
+    /// focus/notification output must not delay its retirement. None is
+    /// the entire owner during shutdown. Retain native acquisition credits
+    /// and backing until actual release. Busy is not evidence of drain.
+    fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode>;
 }
 
-struct ReadingRoute {
-    owner: Box<dyn SharedReadingOwner>,
+struct ReadingRoute<O: SharedReadingOwner + ?Sized> {
+    owner: Box<O>,
     connection: OutputConnection,
     ready: Option<Arc<DocumentReadingBinding>>,
     current: Option<HostReading>,
 }
 
-impl ReadingRoute {
+impl<O: SharedReadingOwner + ?Sized> ReadingRoute<O> {
     fn refresh_ready(
         &mut self,
         admission: &CommandAdmission,
@@ -161,8 +170,23 @@ impl ReadingRoute {
                 sink.fault("shared reading owner service failed");
             }
         }
-        if self.current.as_ref().is_some_and(HostReading::drained) {
-            self.current = None;
+        if let Some(reading) = self.current.as_mut() {
+            if reading.retired() {
+                match reading.reconcile_withdrawn_output() {
+                    Ok(_) | Err(ErrorCode::Busy) => {}
+                    Err(_) => sink.fault("exact retired reading inventory query failed"),
+                }
+            }
+            // The native owner must preserve its exact original acquisition
+            // or backing until independently drained. The host tag/request
+            // fields alone do not prove that native resources are gone.
+            if reading.drained() {
+                match self.owner.native_drained(Some(reading)) {
+                    Ok(true) => self.current = None,
+                    Ok(false) | Err(ErrorCode::Busy) => {}
+                    Err(_) => sink.fault("original native reading drain failed"),
+                }
+            }
         }
     }
 
@@ -661,20 +685,44 @@ enum ActiveNativeCommand {
     Reading(Option<HostReading>),
 }
 
-pub(crate) struct FocusRouteDriver {
+pub(crate) struct FocusRouteDriver<O: SharedReadingOwner + ?Sized = dyn SharedReadingOwner + Send> {
     active: Option<ActiveNativeCommand>,
     output: Box<dyn SharedFocusOutput>,
-    reading: Option<ReadingRoute>,
+    reading: Option<ReadingRoute<O>>,
 }
 
+#[cfg(test)]
 impl FocusRouteDriver {
     pub(crate) fn new(output: Box<dyn SharedFocusOutput>) -> Self {
+        Self::with_reading(output, None)
+    }
+
+    pub(crate) fn new_reading_fixture(
+        output: Box<dyn SharedFocusOutput>,
+        connection: OutputConnection,
+        owner: Box<dyn SharedReadingOwner + Send>,
+    ) -> Self {
+        Self::with_reading(
+            output,
+            Some(ReadingRoute {
+                owner,
+                connection,
+                ready: None,
+                current: None,
+            }),
+        )
+    }
+}
+
+impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
+    fn with_reading(output: Box<dyn SharedFocusOutput>, reading: Option<ReadingRoute<O>>) -> Self {
         Self {
             active: None,
             output,
-            reading: None,
+            reading,
         }
     }
+
     fn pending(&self) -> bool {
         self.active.is_some() || self.reading.is_some()
     }
@@ -704,7 +752,8 @@ impl FocusRouteDriver {
                         && counts.native_backing_bytes == 0
                 })
             });
-            if route.current.is_none() && output_drained {
+            let native_drained = route.owner.native_drained(None).unwrap_or(false);
+            if route.current.is_none() && output_drained && native_drained {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -713,25 +762,6 @@ impl FocusRouteDriver {
             }
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
-    }
-
-    fn with_reading(mut self, reading: Option<ReadingRoute>) -> Self {
-        self.reading = reading;
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_reading_fixture(
-        output: Box<dyn SharedFocusOutput>,
-        connection: OutputConnection,
-        owner: Box<dyn SharedReadingOwner>,
-    ) -> Self {
-        Self::new(output).with_reading(Some(ReadingRoute {
-            owner,
-            connection,
-            ready: None,
-            current: None,
-        }))
     }
 
     pub(crate) fn reading_ready(
@@ -1000,7 +1030,7 @@ pub async fn run(
     config: Config,
     exits: Exits,
 ) -> Result<ExitReason, RuntimeError> {
-    run_inner(platform, config, exits, None, None).await
+    run_inner(platform, config, exits, None, None, spawn_worker_event).await
 }
 
 /// Explicit shared pilot entry for the native and W2 integration owners.
@@ -1013,7 +1043,15 @@ pub async fn run_with_shared_focus_output(
     exits: Exits,
     output: Box<dyn SharedFocusOutput>,
 ) -> Result<ExitReason, RuntimeError> {
-    run_inner(platform, config, exits, Some(output), None).await
+    run_inner(
+        platform,
+        config,
+        exits,
+        Some(output),
+        None,
+        spawn_worker_event,
+    )
+    .await
 }
 
 /// Explicit executable qualification entry for the existing registered
@@ -1026,7 +1064,7 @@ pub async fn run_with_shared_reading(
     exits: Exits,
     session: SessionId,
     route: Route,
-    owner: Box<dyn SharedReadingOwner>,
+    owner: Box<dyn SharedReadingOwner + Send>,
 ) -> Result<ExitReason, RuntimeError> {
     let (focus, connection) = FocusOutput::new(session, route);
     let reading = ReadingRoute {
@@ -1041,17 +1079,708 @@ pub async fn run_with_shared_reading(
         exits,
         Some(Box::new(focus)),
         Some(reading),
+        spawn_worker_event,
     )
     .await
 }
 
-async fn run_inner(
+/// Explicit thread-affine qualification entry. The original owner may
+/// borrow non-Send native handles from the actual calling thread. The
+/// same host event future is polled in the existing supervisor select,
+/// not spawned on a worker, LocalSet, or additional runtime. The caller
+/// must run this future on the original OS owner thread and service its
+/// native callback loop in bounded owner polls. No default activation.
+pub async fn run_with_shared_reading_on_current_thread<'a>(
+    platform: Platform,
+    config: Config,
+    exits: Exits,
+    session: SessionId,
+    route: Route,
+    owner: Box<dyn SharedReadingOwner + 'a>,
+) -> Result<ExitReason, RuntimeError> {
+    let (focus, connection) = FocusOutput::new(session, route);
+    let reading = ReadingRoute {
+        owner,
+        connection,
+        ready: None,
+        current: None,
+    };
+    run_inner(
+        platform,
+        config,
+        exits,
+        Some(Box::new(focus)),
+        Some(reading),
+        |mut event| {
+            event.local_placement = true;
+            EventTask::Local(Box::pin(event.run()))
+        },
+    )
+    .await
+}
+
+/// One existing host event future, with either the established worker
+/// placement or a scoped local placement. No new command/output queue.
+enum EventTask<F> {
+    Worker(tokio::task::JoinHandle<()>),
+    Local(Pin<Box<F>>),
+    Finished,
+}
+
+impl<F> EventTask<F> {
+    fn is_local(&self) -> bool {
+        matches!(self, Self::Local(_))
+    }
+
+    fn is_finished(&self) -> bool {
+        match self {
+            Self::Worker(task) => task.is_finished(),
+            Self::Local(_) => false,
+            Self::Finished => true,
+        }
+    }
+
+    fn abort(&mut self) {
+        match self {
+            Self::Worker(task) => task.abort(),
+            Self::Local(_) => *self = Self::Finished,
+            Self::Finished => {}
+        }
+    }
+}
+
+impl<F: Future<Output = ()>> Future for EventTask<F> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let task = self.get_mut();
+        let result = match task {
+            Self::Worker(worker) => Pin::new(worker).poll(cx).map(|_| ()),
+            Self::Local(local) => {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    local.as_mut().poll(cx)
+                })) {
+                    Ok(result) => result,
+                    Err(_) => {
+                        // The worker placement already catches a task panic.
+                        // Preserve fail-closed outer shutdown for a scoped
+                        // local task, rather than unwinding across the hook.
+                        tracing::error!("thread-affine host event task panicked");
+                        Poll::Ready(())
+                    }
+                }
+            }
+            Self::Finished => Poll::Ready(()),
+        };
+        if result.is_ready() {
+            *task = Self::Finished;
+        }
+        result
+    }
+}
+
+fn spawn_worker_event(
+    event: EventLoop<dyn SharedReadingOwner + Send>,
+) -> EventTask<std::future::Ready<()>> {
+    EventTask::Worker(tokio::spawn(event.run()))
+}
+
+/// State already owned by the single existing runtime event loop.
+/// Extraction only changes placement, not the reducer, queues or policy.
+struct EventLoop<O: SharedReadingOwner + ?Sized> {
+    engine_events: Arc<Mutex<ScreenReaderEngine>>,
+    commands: Option<CommandAdmission>,
+    command_reducer: Option<CommandReducer>,
+    focus_route: Option<FocusRouteDriver<O>>,
+    console_lines: Option<std::sync::mpsc::SyncSender<String>>,
+    event_health: Arc<std::sync::atomic::AtomicBool>,
+    event_fault: EventSink,
+    engine_watch: Option<crate::watchdog::WorkerWatch>,
+    source_document: crate::events::DocumentEpoch,
+    event_rx: crate::events::EventReceiver,
+    marks_rx: tokio::sync::mpsc::Receiver<u64>,
+    reading_pilot: bool,
+    local_placement: bool,
+}
+
+impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
+    async fn run(self) {
+        let Self {
+            engine_events,
+            commands,
+            mut command_reducer,
+            mut focus_route,
+            console_lines,
+            event_health,
+            event_fault,
+            engine_watch,
+            source_document,
+            mut event_rx,
+            mut marks_rx,
+            reading_pilot,
+            local_placement,
+        } = self;
+        let build_budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
+        let overload = || event_fault.fault("page build budget exhausted");
+        let idle = std::time::Duration::from_millis(150);
+        // Since when no event but the mouse's has come: the mouse moving, up to 20 times
+        // a second, put off the idle work (speech deferred until no event supersedes it,
+        // a page to apply, live regions gone quiet) for as long as it moved (performance
+        // review 2026-10-23, T6).
+        let mut quiet_since = tokio::time::Instant::now();
+        // Captures of the page already read are built on threads of their own
+        // (an IA2 capture after the quick one, a refresh after changes: 69-275 ms
+        // on a page of 25,000 nodes, during which typing echo and focus events
+        // waited; responsiveness review, 2026-10-19). They come back numbered, and
+        // one finished after a newer one is dropped.
+        let (built_tx, mut built_rx) = tokio::sync::mpsc::channel::<(
+            u64,
+            Option<u64>,
+            Option<u64>,
+            String,
+            VirtualBuffer,
+            BuildPermit,
+        )>(MAX_PAGE_BUILDS);
+        let mut document = 0_u64;
+        let mut document_scope = None;
+        let mut document_live_generation = None;
+        let mut last_reduced_live: Option<(u64, Option<u64>)> = None;
+        // Page parts read again are spliced into the page and built on a thread of
+        // their own too (135-175 ms on a page of 25,000 nodes, during which every
+        // event waited; performance review, 2026-10-20, P8).
+        let (parts_tx, mut parts_rx) = tokio::sync::mpsc::channel::<BuiltParts>(MAX_PAGE_BUILDS);
+        // A page built again after one of its controls changed, with the change's
+        // generation: installed unless another change came meanwhile.
+        let (rebuilt_tx, mut rebuilt_rx) = tokio::sync::mpsc::channel::<(
+            u64,
+            Option<u64>,
+            Option<u64>,
+            u64,
+            VirtualBuffer,
+            BuildPermit,
+        )>(MAX_PAGE_BUILDS);
+        // Every engine call is guarded: a panic releases the keyboard and
+        // ends this session, rather than continuing with inconsistent state.
+        while event_health.load(std::sync::atomic::Ordering::Acquire) {
+            let _work = engine_watch.as_ref().map(|watch| watch.begin());
+            let serviced = if let (Some(admission), Some(reducer)) =
+                (commands.as_ref(), command_reducer.as_mut())
+            {
+                // Reducer readiness is a separate gate from native
+                // authority and W2 output. No unscoped cached focus.
+                if let Some(driver) = focus_route.as_mut() {
+                    let (ready_generation, browse) = match last_reduced_live {
+                        Some((generation, scope))
+                            if source_document.accepts(scope)
+                                && event_fault.live_is_current(Some(generation)) =>
+                        {
+                            let browse = driver.reading_ready(admission, generation, scope);
+                            let focus = lock_engine(&engine_events).shared_native_focus_ready();
+                            (if focus || browse { generation } else { 0 }, browse)
+                        }
+                        _ => (0, false),
+                    };
+                    if reading_pilot {
+                        admission.publish_fixture_readiness(ready_generation, browse);
+                    } else {
+                        admission.fixture_ready(ready_generation);
+                    }
+                    driver.service(
+                        reducer,
+                        &event_fault,
+                        &engine_events,
+                        (ready_generation != 0).then_some(ready_generation),
+                        log_command_terminal,
+                    )
+                } else {
+                    let (ready_generation, browse) = match last_reduced_live {
+                        Some((generation, Some(epoch)))
+                            if document_live_generation == Some(generation)
+                                && source_document.accepts(Some(epoch)) =>
+                        {
+                            let eng = lock_engine(&engine_events);
+                            if eng.shared_detached_controls_ready() {
+                                (generation, eng.shared_detached_browse_ready())
+                            } else {
+                                (0, false)
+                            }
+                        }
+                        _ => (0, false),
+                    };
+                    admission.publish_fixture_readiness(ready_generation, browse);
+                    service_fixture_commands(
+                        reducer,
+                        &event_fault,
+                        &engine_events,
+                        last_reduced_live,
+                    )
+                }
+            } else {
+                0
+            };
+            // The scoped local future shares its supervisor task. Yield
+            // after the same bounded service batch even under continuous
+            // ready ingress so independent stop/health branches are polled.
+            if local_placement {
+                tokio::task::yield_now().await;
+            }
+            // Force an ordinary observation poll after at most eight
+            // commands, even if another async result or timer is ready.
+            let ordinary = poll_ordinary_after_batch(serviced, &mut event_rx)
+                .await
+                .map(Ok);
+            let received = if let Some(ordinary) = ordinary {
+                ordinary
+            } else {
+                tokio::select! {
+                    biased;
+                    Some(mark) = marks_rx.recv() => {
+                        // W2 must carry original output/utterance and scope
+                        // tickets. An untagged legacy mark cannot safely move
+                        // a cursor once typed authority has been published.
+                        if event_fault.live_generation() != Some(0) {
+                            continue;
+                        }
+                        give_way_to_keys();
+                        let mut eng = lock_engine(&engine_events);
+                        guard_live(&event_fault, "speech mark", || {
+                            if event_fault.live_generation() != Some(0) { return; }
+                            eng.sync_source_document_epoch(source_document.current());
+                            eng.speech_reached(mark);
+                        });
+                        continue;
+                    }
+                    Some((number, scope, live_generation, title, buffer, _permit)) = built_rx.recv() => {
+                        if number == document && source_document.accepts(scope) {
+                            if let Some(admission) = commands.as_ref() { admission.fixture_ready(0); }
+                            give_way_to_keys();
+                            let mut eng = lock_engine(&engine_events);
+                            if !source_document.accepts(scope) { continue; }
+                            let installed = guard_reduction(&event_fault, live_generation, scope, "page refreshed", || {
+                                eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
+                                if source_document.accepts(scope) {
+                                    eng.handle_page_refreshed(&title, buffer);
+                                }
+                            });
+                            if installed.is_some() {
+                                document_scope = scope;
+                                document_live_generation = live_generation;
+                                if let Some(generation) = live_generation {
+                                    last_reduced_live = Some((generation, scope));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    Some((number, scope, live_generation, generation, buffer, _permit)) = rebuilt_rx.recv() => {
+                        if number != document || !source_document.accepts(scope) {
+                            continue;
+                        }
+                        if let Some(admission) = commands.as_ref() { admission.fixture_ready(0); }
+                        give_way_to_keys();
+                        let mut eng = lock_engine(&engine_events);
+                        if !source_document.accepts(scope) { continue; }
+                        guard_reduction(&event_fault, live_generation, scope, "page rebuilt", || {
+                            eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
+                            if source_document.accepts(scope) {
+                                eng.install_page_build(generation, buffer);
+                            }
+                        });
+                        continue;
+                    }
+                    // Installed if the page is still the one they were spliced into;
+                    // else the parts go into the page as it is now, under the lock.
+                    Some(BuiltParts { base, buffer, parts, attempt, document: number, scope, live_generation, _permit }) = parts_rx.recv() => {
+                        if number != document || !source_document.accepts(scope) {
+                            continue;
+                        }
+                        if let Some(admission) = commands.as_ref() { admission.fixture_ready(0); }
+                        give_way_to_keys();
+                        let mut eng = lock_engine(&engine_events);
+                        if !source_document.accepts(scope) { continue; }
+                        let taken = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                            eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
+                            if !source_document.accepts(scope) {
+                                return true;
+                            }
+                            match buffer {
+                                Some(buffer) => eng.install_page_parts(&base, buffer),
+                                None => eng.page_parts_not_found(&base),
+                            }
+                        })
+                        .unwrap_or(true);
+                        if taken {
+                            continue;
+                        }
+                        // The page is another by now: the parts go into it as it is, off
+                        // the engine again (performance review P3 step 3); after a few
+                        // tries, under it.
+                        if attempt >= PARTS_ATTEMPTS {
+                            guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                                eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
+                                if !source_document.accepts(scope) { return None; }
+                                eng.handle_accessibility_event(
+                                    &AccessibilityEvent::PagePartsLoaded(parts),
+                                )
+                            });
+                            continue;
+                        }
+                        let base = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                            eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
+                            source_document.accepts(scope).then(|| eng.page_for_parts()).flatten()
+                        }).flatten();
+                        drop(eng);
+                        if let Some(base) = base {
+                            splice_off_engine(base, parts, attempt + 1, (document, scope, live_generation), _permit, parts_tx.clone(), event_fault.clone());
+                        }
+                        continue;
+                    }
+                    received = tokio::time::timeout_at(quiet_since + idle, event_rx.recv_scoped()) => {
+                        received
+                    }
+                    _ = std::future::ready(()), if serviced == COMMAND_BATCH_LIMIT => { continue; }
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(2)),
+                        if focus_route.as_ref().is_some_and(FocusRouteDriver::pending) => { continue; }
+                    _ = async {
+                        if let Some(admission) = commands.as_ref() {
+                            admission.wait_for_commands().await;
+                        }
+                    }, if commands.is_some() => { continue; }
+                }
+            };
+            let (event, scope, live_generation, paired_region) = match received {
+                Ok(Some(item)) => (
+                    Some(item.event),
+                    item.scope,
+                    item.live_generation,
+                    item.paired_region,
+                ),
+                Ok(None) => break,
+                // Quiet for a moment: speech JAWS defers until no event supersedes it.
+                Err(_) => match event_fault.live_generation() {
+                    Some(0) => (None, None, None, None),
+                    Some(current) => {
+                        let Some((generation, scope)) = last_reduced_live else {
+                            quiet_since = tokio::time::Instant::now();
+                            continue;
+                        };
+                        if generation != current {
+                            quiet_since = tokio::time::Instant::now();
+                            continue;
+                        }
+                        (None, scope, Some(generation), None)
+                    }
+                    None => {
+                        quiet_since = tokio::time::Instant::now();
+                        continue;
+                    }
+                },
+            };
+            if !source_document.accepts(scope) || event_fault.is_closed() {
+                continue;
+            }
+            if reading_pilot
+                && matches!(
+                    event,
+                    Some(
+                        AccessibilityEvent::DocumentLoaded { .. }
+                            | AccessibilityEvent::PagePartsLoaded(_)
+                            | AccessibilityEvent::PageElements(_)
+                    )
+                )
+            {
+                // A shared-reading owner must publish through original
+                // W3 bounded acquisition/install. A legacy whole-page
+                // tree cannot become a second buffer/cursor or silently
+                // stand in for failed W3 qualification.
+                event_fault.fault("legacy document payload in shared reading pilot");
+                break;
+            }
+            if !matches!(event, Some(AccessibilityEvent::MouseMoved { .. })) {
+                quiet_since = tokio::time::Instant::now();
+            }
+            // A page's buffer is built before the engine is taken: on a big page
+            // that takes long, and the keyboard hook waits on the engine. The
+            // buffer keeps the page the event brought, without a copy.
+            let mut event = event;
+            let page = match &mut event {
+                Some(AccessibilityEvent::DocumentLoaded { title, root }) => {
+                    // Even a new load of the same URL invalidates older asynchronous builds.
+                    let url = root.attributes.get("url").cloned();
+                    // A page the platform read again, unloaded, is the held one's refresh
+                    // wherever the focus is (okur_core::aom::READ_AGAIN_ATTR).
+                    let read_again = root
+                        .attributes
+                        .contains_key(okur_core::aom::READ_AGAIN_ATTR);
+                    let refresh_only = root
+                        .attributes
+                        .contains_key(okur_core::aom::REFRESH_ONLY_ATTR);
+                    give_way_to_keys();
+                    let read = {
+                        let eng = lock_engine(&engine_events);
+                        guard_live(&event_fault, "page loaded", || {
+                            (
+                                eng.is_refresh(title, url.as_deref(), read_again || refresh_only),
+                                eng.reading_marks(),
+                            )
+                        })
+                    };
+                    let Some((refresh, marks)) = read else {
+                        continue;
+                    };
+                    if refresh_only && !refresh {
+                        tracing::debug!("background refresh does not match the held page");
+                        continue;
+                    }
+                    let Some(next_document) = document.checked_add(1) else {
+                        event_fault.fault("document build generation exhausted");
+                        break;
+                    };
+                    document = next_document;
+                    let mut root = std::mem::replace(
+                        root,
+                        okur_core::AomNode::new(0, okur_core::Role::Document),
+                    );
+                    // Built as the reading choices read it, so the engine need not build
+                    // it again.
+                    if guard_live(&event_fault, "page marked", || marks.mark(&mut root)).is_none() {
+                        continue;
+                    }
+                    if refresh {
+                        let Some(permit) = build_permit(&build_budget) else {
+                            overload();
+                            break;
+                        };
+                        let (number, title) = (document, std::mem::take(title));
+                        let built = built_tx.clone();
+                        build_off_engine(event_fault.clone(), scope, move |sink| {
+                            let started = std::time::Instant::now();
+                            let buffer = VirtualBuffer::from_aom_owned(root);
+                            tracing::debug!(
+                                lines = buffer.lines.len(),
+                                ms = started.elapsed().as_millis(),
+                                "page refresh built"
+                            );
+                            publish_build(
+                                sink,
+                                scope,
+                                &built,
+                                (number, scope, live_generation, title, buffer, permit),
+                            );
+                        });
+                        continue;
+                    }
+                    let started = std::time::Instant::now();
+                    let Some(buffer) = guard_live(&event_fault, "page built", || {
+                        VirtualBuffer::from_aom_owned(root)
+                    }) else {
+                        continue;
+                    };
+                    tracing::debug!(
+                        lines = buffer.lines.len(),
+                        ms = started.elapsed().as_millis(),
+                        "page buffer built"
+                    );
+                    Some((std::mem::take(title), buffer))
+                }
+                _ => None,
+            };
+            // Page parts read again are spliced into the page and built on the
+            // blocking pool, the engine taken only a moment to share its page.
+            if let Some(AccessibilityEvent::PagePartsLoaded(parts)) = &mut event {
+                if scope.is_some() && scope != document_scope {
+                    tracing::debug!("page parts not for the installed document");
+                    continue;
+                }
+                give_way_to_keys();
+                let base = {
+                    let mut eng = lock_engine(&engine_events);
+                    guard_reduction(&event_fault, live_generation, scope, "page parts", || {
+                        eng.sync_source_document_epoch(
+                            scope.unwrap_or_else(|| source_document.current()),
+                        );
+                        source_document
+                            .accepts(scope)
+                            .then(|| eng.page_for_parts())
+                            .flatten()
+                    })
+                    .flatten()
+                };
+                if let Some(base) = base {
+                    let Some(permit) = build_permit(&build_budget) else {
+                        overload();
+                        break;
+                    };
+                    splice_off_engine(
+                        base,
+                        std::mem::take(parts),
+                        1,
+                        (
+                            document,
+                            scope.or(document_scope),
+                            live_generation.or(document_live_generation),
+                        ),
+                        permit,
+                        parts_tx.clone(),
+                        event_fault.clone(),
+                    );
+                    continue;
+                }
+            }
+            let spoken = {
+                let _pause = commands.as_ref().map(CommandAdmission::pause_reduction);
+                give_way_to_keys();
+                let mut eng = lock_engine(&engine_events);
+                let started = std::time::Instant::now();
+                let reduced = guard_reduction(
+                    &event_fault,
+                    live_generation,
+                    scope,
+                    event_kind(event.as_ref()),
+                    || {
+                        // The original epoch, rather than a newly observed
+                        // one, belongs to a scoped transaction.
+                        eng.sync_source_document_epoch(
+                            scope.unwrap_or_else(|| source_document.current()),
+                        );
+                        match (&event, page) {
+                            (_, Some((title, buffer))) => {
+                                document_scope = scope;
+                                document_live_generation = live_generation;
+                                eng.handle_document_loaded(&title, buffer)
+                            }
+                            (Some(event), None) => reduce_observation(
+                                &mut eng,
+                                event,
+                                paired_region.as_deref(),
+                                live_generation.is_some(),
+                            ),
+                            (None, None) => eng.on_idle(),
+                        }
+                    },
+                );
+                if reduced.is_some() && event.is_some() {
+                    if let Some(generation) = live_generation {
+                        last_reduced_live = Some((generation, scope));
+                    }
+                }
+                if let Some(admission) = commands.as_ref() {
+                    let ready = if focus_route.is_some() {
+                        eng.shared_native_focus_ready()
+                    } else {
+                        eng.shared_detached_controls_ready()
+                    };
+                    if !ready && !reading_pilot {
+                        admission.fixture_ready(0);
+                    } else if focus_route.is_none() {
+                        let generation = last_reduced_live
+                            .and_then(|(generation, epoch)| {
+                                (document_live_generation == Some(generation)
+                                    && source_document.accepts(epoch))
+                                .then_some(generation)
+                            })
+                            .unwrap_or(0);
+                        admission.publish_fixture_readiness(
+                            generation,
+                            generation != 0 && eng.shared_detached_browse_ready(),
+                        );
+                    }
+                }
+                let spoken = reduced.flatten();
+                let held = started.elapsed();
+                if held > SLOW_ENGINE {
+                    tracing::warn!(
+                        event = event_kind(event.as_ref()),
+                        ms = held.as_millis(),
+                        "slow event handling"
+                    );
+                }
+                // Idle ticks come every 150 ms of quiet; only events are timed, the
+                // mouse's many moves aside.
+                if event.is_some() && !matches!(event, Some(AccessibilityEvent::MouseMoved { .. }))
+                {
+                    tracing::debug!(
+                        event = event_kind(event.as_ref()),
+                        us = held.as_micros(),
+                        "event handled"
+                    );
+                }
+                // A control the event changed: its page is built again off the engine.
+                // The page is copied first and let go, so that a change meanwhile does
+                // not copy it under the lock.
+                if event_fault.is_closed() {
+                    break;
+                }
+                if let Some((generation, page)) =
+                    guard_reduction(&event_fault, live_generation, scope, "page build", || {
+                        eng.take_page_build()
+                    })
+                    .flatten()
+                {
+                    let Some(permit) = build_permit(&build_budget) else {
+                        overload();
+                        break;
+                    };
+                    let rebuilt = rebuilt_tx.clone();
+                    let number = document;
+                    let scope = document_scope;
+                    let live_generation = document_live_generation;
+                    build_off_engine(event_fault.clone(), scope, move |sink| {
+                        let started = std::time::Instant::now();
+                        let root = okur_core::AomNode::clone(&page);
+                        drop(page);
+                        let buffer = VirtualBuffer::from_aom_owned(root);
+                        tracing::debug!(
+                            generation,
+                            lines = buffer.lines.len(),
+                            ms = started.elapsed().as_millis(),
+                            "page built after a change"
+                        );
+                        publish_build(
+                            sink,
+                            scope,
+                            &rebuilt,
+                            (number, scope, live_generation, generation, buffer, permit),
+                        );
+                    });
+                }
+                spoken
+            };
+            // Copied for the log and the console only when one of them takes it
+            // (performance review 2026-10-23, T19).
+            let shown = live_generation.is_none()
+                && (console_lines.is_some() || tracing::enabled!(tracing::Level::DEBUG));
+            if let Some(msg) = spoken.filter(|_| shown) {
+                // One line per utterance, so the debug log stays line-oriented.
+                let msg = msg
+                    .replace(['\u{001d}', '\u{001e}'], "")
+                    .replace('\n', " | ");
+                tracing::debug!(%msg, "spoken for event");
+                if let Some(console) = &console_lines {
+                    let _ = console.try_send(format!("[Event Spoken] {msg}"));
+                }
+            }
+        }
+        if reading_pilot {
+            if let Some(driver) = focus_route.as_mut() {
+                driver.retire_reading(&event_fault).await;
+            }
+        }
+    }
+}
+
+async fn run_inner<O, F>(
     platform: Platform,
     config: Config,
     exits: Exits,
     mut shared_output: Option<Box<dyn SharedFocusOutput>>,
-    mut shared_reading: Option<ReadingRoute>,
-) -> Result<ExitReason, RuntimeError> {
+    mut shared_reading: Option<ReadingRoute<O>>,
+    launch: impl FnOnce(EventLoop<O>) -> EventTask<F>,
+) -> Result<ExitReason, RuntimeError>
+where
+    O: SharedReadingOwner + ?Sized,
+    F: Future<Output = ()>,
+{
     let Platform {
         keyboard_hook: mut hook,
         event_source: mut event_listener,
@@ -1114,7 +1843,7 @@ async fn run_inner(
     let healthy = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let fault_health = healthy.clone();
     let fault_exit = exit_tx.clone();
-    let (event_tx, mut event_rx) = EventSink::bounded(256, move || {
+    let (event_tx, event_rx) = EventSink::bounded(256, move || {
         fault_health.store(false, std::sync::atomic::Ordering::Release);
         fault_exit.send(ExitReason::RuntimeFault);
     });
@@ -1195,7 +1924,7 @@ async fn run_inner(
     );
     // Say All's progress: the mark of each part the synthesizer starts comes back to
     // the event loop, which moves the virtual cursor to its line.
-    let (marks_tx, mut marks_rx) = tokio::sync::mpsc::channel::<u64>(64);
+    let (marks_tx, marks_rx) = tokio::sync::mpsc::channel::<u64>(64);
     let marks_health = healthy.clone();
     let marks_exit = exit_tx.clone();
     speech.report_marks(Box::new(move |mark| {
@@ -1399,549 +2128,22 @@ async fn run_inner(
         return Err(error);
     }
 
-    let event_health = healthy.clone();
-    let event_fault = event_tx.clone();
-    let mut event_task = {
-        let engine_events = Arc::clone(&engine);
-        let commands = shared_admission.clone();
-        let mut command_reducer = command_reducer;
-        let mut focus_route =
-            shared_output.map(|output| FocusRouteDriver::new(output).with_reading(shared_reading));
-        let console_lines = console.then(spawn_console);
-        tokio::spawn(async move {
-            let build_budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
-            let overload = || event_fault.fault("page build budget exhausted");
-            let idle = std::time::Duration::from_millis(150);
-            // Since when no event but the mouse's has come: the mouse moving, up to 20 times
-            // a second, put off the idle work (speech deferred until no event supersedes it,
-            // a page to apply, live regions gone quiet) for as long as it moved (performance
-            // review 2026-10-23, T6).
-            let mut quiet_since = tokio::time::Instant::now();
-            // Captures of the page already read are built on threads of their own
-            // (an IA2 capture after the quick one, a refresh after changes: 69-275 ms
-            // on a page of 25,000 nodes, during which typing echo and focus events
-            // waited; responsiveness review, 2026-10-19). They come back numbered, and
-            // one finished after a newer one is dropped.
-            let (built_tx, mut built_rx) = tokio::sync::mpsc::channel::<(
-                u64,
-                Option<u64>,
-                Option<u64>,
-                String,
-                VirtualBuffer,
-                BuildPermit,
-            )>(MAX_PAGE_BUILDS);
-            let mut document = 0_u64;
-            let mut document_scope = None;
-            let mut document_live_generation = None;
-            let mut last_reduced_live: Option<(u64, Option<u64>)> = None;
-            // Page parts read again are spliced into the page and built on a thread of
-            // their own too (135-175 ms on a page of 25,000 nodes, during which every
-            // event waited; performance review, 2026-10-20, P8).
-            let (parts_tx, mut parts_rx) =
-                tokio::sync::mpsc::channel::<BuiltParts>(MAX_PAGE_BUILDS);
-            // A page built again after one of its controls changed, with the change's
-            // generation: installed unless another change came meanwhile.
-            let (rebuilt_tx, mut rebuilt_rx) = tokio::sync::mpsc::channel::<(
-                u64,
-                Option<u64>,
-                Option<u64>,
-                u64,
-                VirtualBuffer,
-                BuildPermit,
-            )>(MAX_PAGE_BUILDS);
-            // Every engine call is guarded: a panic releases the keyboard and
-            // ends this session, rather than continuing with inconsistent state.
-            while event_health.load(std::sync::atomic::Ordering::Acquire) {
-                let _work = engine_watch.as_ref().map(|watch| watch.begin());
-                let serviced = if let (Some(admission), Some(reducer)) =
-                    (commands.as_ref(), command_reducer.as_mut())
-                {
-                    // Reducer readiness is a separate gate from native
-                    // authority and W2 output. No unscoped cached focus.
-                    if let Some(driver) = focus_route.as_mut() {
-                        let (ready_generation, browse) = match last_reduced_live {
-                            Some((generation, scope))
-                                if source_document.accepts(scope)
-                                    && event_fault.live_is_current(Some(generation)) =>
-                            {
-                                let browse = driver.reading_ready(admission, generation, scope);
-                                let focus = lock_engine(&engine_events).shared_native_focus_ready();
-                                (if focus || browse { generation } else { 0 }, browse)
-                            }
-                            _ => (0, false),
-                        };
-                        if reading_pilot {
-                            admission.publish_fixture_readiness(ready_generation, browse);
-                        } else {
-                            admission.fixture_ready(ready_generation);
-                        }
-                        driver.service(
-                            reducer,
-                            &event_fault,
-                            &engine_events,
-                            (ready_generation != 0).then_some(ready_generation),
-                            log_command_terminal,
-                        )
-                    } else {
-                        let (ready_generation, browse) = match last_reduced_live {
-                            Some((generation, Some(epoch)))
-                                if document_live_generation == Some(generation)
-                                    && source_document.accepts(Some(epoch)) =>
-                            {
-                                let eng = lock_engine(&engine_events);
-                                if eng.shared_detached_controls_ready() {
-                                    (generation, eng.shared_detached_browse_ready())
-                                } else {
-                                    (0, false)
-                                }
-                            }
-                            _ => (0, false),
-                        };
-                        admission.publish_fixture_readiness(ready_generation, browse);
-                        service_fixture_commands(
-                            reducer,
-                            &event_fault,
-                            &engine_events,
-                            last_reduced_live,
-                        )
-                    }
-                } else {
-                    0
-                };
-                // Force an ordinary observation poll after at most eight
-                // commands, even if another async result or timer is ready.
-                let ordinary = poll_ordinary_after_batch(serviced, &mut event_rx)
-                    .await
-                    .map(Ok);
-                let received = if let Some(ordinary) = ordinary {
-                    ordinary
-                } else {
-                    tokio::select! {
-                        biased;
-                        Some(mark) = marks_rx.recv() => {
-                            // W2 must carry original output/utterance and scope
-                            // tickets. An untagged legacy mark cannot safely move
-                            // a cursor once typed authority has been published.
-                            if event_fault.live_generation() != Some(0) {
-                                continue;
-                            }
-                            give_way_to_keys();
-                            let mut eng = lock_engine(&engine_events);
-                            guard_live(&event_fault, "speech mark", || {
-                                if event_fault.live_generation() != Some(0) { return; }
-                                eng.sync_source_document_epoch(source_document.current());
-                                eng.speech_reached(mark);
-                            });
-                            continue;
-                        }
-                        Some((number, scope, live_generation, title, buffer, _permit)) = built_rx.recv() => {
-                            if number == document && source_document.accepts(scope) {
-                                if let Some(admission) = commands.as_ref() { admission.fixture_ready(0); }
-                                give_way_to_keys();
-                                let mut eng = lock_engine(&engine_events);
-                                if !source_document.accepts(scope) { continue; }
-                                let installed = guard_reduction(&event_fault, live_generation, scope, "page refreshed", || {
-                                    eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
-                                    if source_document.accepts(scope) {
-                                        eng.handle_page_refreshed(&title, buffer);
-                                    }
-                                });
-                                if installed.is_some() {
-                                    document_scope = scope;
-                                    document_live_generation = live_generation;
-                                    if let Some(generation) = live_generation {
-                                        last_reduced_live = Some((generation, scope));
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                        Some((number, scope, live_generation, generation, buffer, _permit)) = rebuilt_rx.recv() => {
-                            if number != document || !source_document.accepts(scope) {
-                                continue;
-                            }
-                            if let Some(admission) = commands.as_ref() { admission.fixture_ready(0); }
-                            give_way_to_keys();
-                            let mut eng = lock_engine(&engine_events);
-                            if !source_document.accepts(scope) { continue; }
-                            guard_reduction(&event_fault, live_generation, scope, "page rebuilt", || {
-                                eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
-                                if source_document.accepts(scope) {
-                                    eng.install_page_build(generation, buffer);
-                                }
-                            });
-                            continue;
-                        }
-                        // Installed if the page is still the one they were spliced into;
-                        // else the parts go into the page as it is now, under the lock.
-                        Some(BuiltParts { base, buffer, parts, attempt, document: number, scope, live_generation, _permit }) = parts_rx.recv() => {
-                            if number != document || !source_document.accepts(scope) {
-                                continue;
-                            }
-                            if let Some(admission) = commands.as_ref() { admission.fixture_ready(0); }
-                            give_way_to_keys();
-                            let mut eng = lock_engine(&engine_events);
-                            if !source_document.accepts(scope) { continue; }
-                            let taken = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
-                                eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
-                                if !source_document.accepts(scope) {
-                                    return true;
-                                }
-                                match buffer {
-                                    Some(buffer) => eng.install_page_parts(&base, buffer),
-                                    None => eng.page_parts_not_found(&base),
-                                }
-                            })
-                            .unwrap_or(true);
-                            if taken {
-                                continue;
-                            }
-                            // The page is another by now: the parts go into it as it is, off
-                            // the engine again (performance review P3 step 3); after a few
-                            // tries, under it.
-                            if attempt >= PARTS_ATTEMPTS {
-                                guard_reduction(&event_fault, live_generation, scope, "page parts", || {
-                                    eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
-                                    if !source_document.accepts(scope) { return None; }
-                                    eng.handle_accessibility_event(
-                                        &AccessibilityEvent::PagePartsLoaded(parts),
-                                    )
-                                });
-                                continue;
-                            }
-                            let base = guard_reduction(&event_fault, live_generation, scope, "page parts", || {
-                                eng.sync_source_document_epoch(scope.unwrap_or_else(|| source_document.current()));
-                                source_document.accepts(scope).then(|| eng.page_for_parts()).flatten()
-                            }).flatten();
-                            drop(eng);
-                            if let Some(base) = base {
-                                splice_off_engine(base, parts, attempt + 1, (document, scope, live_generation), _permit, parts_tx.clone(), event_fault.clone());
-                            }
-                            continue;
-                        }
-                        received = tokio::time::timeout_at(quiet_since + idle, event_rx.recv_scoped()) => {
-                            received
-                        }
-                        _ = std::future::ready(()), if serviced == COMMAND_BATCH_LIMIT => { continue; }
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(2)),
-                            if focus_route.as_ref().is_some_and(FocusRouteDriver::pending) => { continue; }
-                        _ = async {
-                            if let Some(admission) = commands.as_ref() {
-                                admission.wait_for_commands().await;
-                            }
-                        }, if commands.is_some() => { continue; }
-                    }
-                };
-                let (event, scope, live_generation, paired_region) = match received {
-                    Ok(Some(item)) => (
-                        Some(item.event),
-                        item.scope,
-                        item.live_generation,
-                        item.paired_region,
-                    ),
-                    Ok(None) => break,
-                    // Quiet for a moment: speech JAWS defers until no event supersedes it.
-                    Err(_) => match event_fault.live_generation() {
-                        Some(0) => (None, None, None, None),
-                        Some(current) => {
-                            let Some((generation, scope)) = last_reduced_live else {
-                                quiet_since = tokio::time::Instant::now();
-                                continue;
-                            };
-                            if generation != current {
-                                quiet_since = tokio::time::Instant::now();
-                                continue;
-                            }
-                            (None, scope, Some(generation), None)
-                        }
-                        None => {
-                            quiet_since = tokio::time::Instant::now();
-                            continue;
-                        }
-                    },
-                };
-                if !source_document.accepts(scope) || event_fault.is_closed() {
-                    continue;
-                }
-                if !matches!(event, Some(AccessibilityEvent::MouseMoved { .. })) {
-                    quiet_since = tokio::time::Instant::now();
-                }
-                // A page's buffer is built before the engine is taken: on a big page
-                // that takes long, and the keyboard hook waits on the engine. The
-                // buffer keeps the page the event brought, without a copy.
-                let mut event = event;
-                let page = match &mut event {
-                    Some(AccessibilityEvent::DocumentLoaded { title, root }) => {
-                        // Even a new load of the same URL invalidates older asynchronous builds.
-                        let url = root.attributes.get("url").cloned();
-                        // A page the platform read again, unloaded, is the held one's refresh
-                        // wherever the focus is (okur_core::aom::READ_AGAIN_ATTR).
-                        let read_again = root
-                            .attributes
-                            .contains_key(okur_core::aom::READ_AGAIN_ATTR);
-                        let refresh_only = root
-                            .attributes
-                            .contains_key(okur_core::aom::REFRESH_ONLY_ATTR);
-                        give_way_to_keys();
-                        let read = {
-                            let eng = lock_engine(&engine_events);
-                            guard_live(&event_fault, "page loaded", || {
-                                (
-                                    eng.is_refresh(
-                                        title,
-                                        url.as_deref(),
-                                        read_again || refresh_only,
-                                    ),
-                                    eng.reading_marks(),
-                                )
-                            })
-                        };
-                        let Some((refresh, marks)) = read else {
-                            continue;
-                        };
-                        if refresh_only && !refresh {
-                            tracing::debug!("background refresh does not match the held page");
-                            continue;
-                        }
-                        let Some(next_document) = document.checked_add(1) else {
-                            event_fault.fault("document build generation exhausted");
-                            break;
-                        };
-                        document = next_document;
-                        let mut root = std::mem::replace(
-                            root,
-                            okur_core::AomNode::new(0, okur_core::Role::Document),
-                        );
-                        // Built as the reading choices read it, so the engine need not build
-                        // it again.
-                        if guard_live(&event_fault, "page marked", || marks.mark(&mut root))
-                            .is_none()
-                        {
-                            continue;
-                        }
-                        if refresh {
-                            let Some(permit) = build_permit(&build_budget) else {
-                                overload();
-                                break;
-                            };
-                            let (number, title) = (document, std::mem::take(title));
-                            let built = built_tx.clone();
-                            build_off_engine(event_fault.clone(), scope, move |sink| {
-                                let started = std::time::Instant::now();
-                                let buffer = VirtualBuffer::from_aom_owned(root);
-                                tracing::debug!(
-                                    lines = buffer.lines.len(),
-                                    ms = started.elapsed().as_millis(),
-                                    "page refresh built"
-                                );
-                                publish_build(
-                                    sink,
-                                    scope,
-                                    &built,
-                                    (number, scope, live_generation, title, buffer, permit),
-                                );
-                            });
-                            continue;
-                        }
-                        let started = std::time::Instant::now();
-                        let Some(buffer) = guard_live(&event_fault, "page built", || {
-                            VirtualBuffer::from_aom_owned(root)
-                        }) else {
-                            continue;
-                        };
-                        tracing::debug!(
-                            lines = buffer.lines.len(),
-                            ms = started.elapsed().as_millis(),
-                            "page buffer built"
-                        );
-                        Some((std::mem::take(title), buffer))
-                    }
-                    _ => None,
-                };
-                // Page parts read again are spliced into the page and built on the
-                // blocking pool, the engine taken only a moment to share its page.
-                if let Some(AccessibilityEvent::PagePartsLoaded(parts)) = &mut event {
-                    if scope.is_some() && scope != document_scope {
-                        tracing::debug!("page parts not for the installed document");
-                        continue;
-                    }
-                    give_way_to_keys();
-                    let base = {
-                        let mut eng = lock_engine(&engine_events);
-                        guard_reduction(&event_fault, live_generation, scope, "page parts", || {
-                            eng.sync_source_document_epoch(
-                                scope.unwrap_or_else(|| source_document.current()),
-                            );
-                            source_document
-                                .accepts(scope)
-                                .then(|| eng.page_for_parts())
-                                .flatten()
-                        })
-                        .flatten()
-                    };
-                    if let Some(base) = base {
-                        let Some(permit) = build_permit(&build_budget) else {
-                            overload();
-                            break;
-                        };
-                        splice_off_engine(
-                            base,
-                            std::mem::take(parts),
-                            1,
-                            (
-                                document,
-                                scope.or(document_scope),
-                                live_generation.or(document_live_generation),
-                            ),
-                            permit,
-                            parts_tx.clone(),
-                            event_fault.clone(),
-                        );
-                        continue;
-                    }
-                }
-                let spoken = {
-                    let _pause = commands.as_ref().map(CommandAdmission::pause_reduction);
-                    give_way_to_keys();
-                    let mut eng = lock_engine(&engine_events);
-                    let started = std::time::Instant::now();
-                    let reduced = guard_reduction(
-                        &event_fault,
-                        live_generation,
-                        scope,
-                        event_kind(event.as_ref()),
-                        || {
-                            // The original epoch, rather than a newly observed
-                            // one, belongs to a scoped transaction.
-                            eng.sync_source_document_epoch(
-                                scope.unwrap_or_else(|| source_document.current()),
-                            );
-                            match (&event, page) {
-                                (_, Some((title, buffer))) => {
-                                    document_scope = scope;
-                                    document_live_generation = live_generation;
-                                    eng.handle_document_loaded(&title, buffer)
-                                }
-                                (Some(event), None) => reduce_observation(
-                                    &mut eng,
-                                    event,
-                                    paired_region.as_deref(),
-                                    live_generation.is_some(),
-                                ),
-                                (None, None) => eng.on_idle(),
-                            }
-                        },
-                    );
-                    if reduced.is_some() && event.is_some() {
-                        if let Some(generation) = live_generation {
-                            last_reduced_live = Some((generation, scope));
-                        }
-                    }
-                    if let Some(admission) = commands.as_ref() {
-                        let ready = if focus_route.is_some() {
-                            eng.shared_native_focus_ready()
-                        } else {
-                            eng.shared_detached_controls_ready()
-                        };
-                        if !ready && !reading_pilot {
-                            admission.fixture_ready(0);
-                        } else if focus_route.is_none() {
-                            let generation = last_reduced_live
-                                .and_then(|(generation, epoch)| {
-                                    (document_live_generation == Some(generation)
-                                        && source_document.accepts(epoch))
-                                    .then_some(generation)
-                                })
-                                .unwrap_or(0);
-                            admission.publish_fixture_readiness(
-                                generation,
-                                generation != 0 && eng.shared_detached_browse_ready(),
-                            );
-                        }
-                    }
-                    let spoken = reduced.flatten();
-                    let held = started.elapsed();
-                    if held > SLOW_ENGINE {
-                        tracing::warn!(
-                            event = event_kind(event.as_ref()),
-                            ms = held.as_millis(),
-                            "slow event handling"
-                        );
-                    }
-                    // Idle ticks come every 150 ms of quiet; only events are timed, the
-                    // mouse's many moves aside.
-                    if event.is_some()
-                        && !matches!(event, Some(AccessibilityEvent::MouseMoved { .. }))
-                    {
-                        tracing::debug!(
-                            event = event_kind(event.as_ref()),
-                            us = held.as_micros(),
-                            "event handled"
-                        );
-                    }
-                    // A control the event changed: its page is built again off the engine.
-                    // The page is copied first and let go, so that a change meanwhile does
-                    // not copy it under the lock.
-                    if event_fault.is_closed() {
-                        break;
-                    }
-                    if let Some((generation, page)) =
-                        guard_reduction(&event_fault, live_generation, scope, "page build", || {
-                            eng.take_page_build()
-                        })
-                        .flatten()
-                    {
-                        let Some(permit) = build_permit(&build_budget) else {
-                            overload();
-                            break;
-                        };
-                        let rebuilt = rebuilt_tx.clone();
-                        let number = document;
-                        let scope = document_scope;
-                        let live_generation = document_live_generation;
-                        build_off_engine(event_fault.clone(), scope, move |sink| {
-                            let started = std::time::Instant::now();
-                            let root = okur_core::AomNode::clone(&page);
-                            drop(page);
-                            let buffer = VirtualBuffer::from_aom_owned(root);
-                            tracing::debug!(
-                                generation,
-                                lines = buffer.lines.len(),
-                                ms = started.elapsed().as_millis(),
-                                "page built after a change"
-                            );
-                            publish_build(
-                                sink,
-                                scope,
-                                &rebuilt,
-                                (number, scope, live_generation, generation, buffer, permit),
-                            );
-                        });
-                    }
-                    spoken
-                };
-                // Copied for the log and the console only when one of them takes it
-                // (performance review 2026-10-23, T19).
-                let shown = live_generation.is_none()
-                    && (console_lines.is_some() || tracing::enabled!(tracing::Level::DEBUG));
-                if let Some(msg) = spoken.filter(|_| shown) {
-                    // One line per utterance, so the debug log stays line-oriented.
-                    let msg = msg
-                        .replace(['\u{001d}', '\u{001e}'], "")
-                        .replace('\n', " | ");
-                    tracing::debug!(%msg, "spoken for event");
-                    if let Some(console) = &console_lines {
-                        let _ = console.try_send(format!("[Event Spoken] {msg}"));
-                    }
-                }
-            }
-            if reading_pilot {
-                if let Some(driver) = focus_route.as_mut() {
-                    driver.retire_reading(&event_fault).await;
-                }
-            }
-        })
-    };
+    let mut event_task = launch(EventLoop {
+        engine_events: engine.clone(),
+        commands: shared_admission.clone(),
+        command_reducer,
+        focus_route: shared_output
+            .map(|output| FocusRouteDriver::with_reading(output, shared_reading)),
+        console_lines: console.then(spawn_console),
+        event_health: healthy.clone(),
+        event_fault: event_tx.clone(),
+        engine_watch,
+        source_document,
+        event_rx,
+        marks_rx,
+        reading_pilot,
+        local_placement: false,
+    });
 
     if !is_fixture {
         say_to_console(console, "[Okur] Ready in live native navigation mode.");
@@ -1978,6 +2180,9 @@ async fn run_inner(
             biased;
             () = &mut interrupted => break ExitReason::Interrupted,
             Some(reason) = exit_rx.recv() => break reason,
+            // Only the local placement needs polling here. The worker
+            // continues on its existing Tokio task exactly as before.
+            () = &mut event_task, if event_task.is_local() => break ExitReason::RuntimeFault,
             _ = health_tick.tick() => {
                 if !hook.is_active() || !event_listener.is_active() || !speech_idle.is_healthy()
                     || event_task.is_finished()
@@ -2622,6 +2827,142 @@ mod tests {
             is_fixture: false,
             console: false,
         }
+    }
+
+    struct LocalPlacementHook {
+        active: Arc<std::sync::atomic::AtomicBool>,
+        owner: Mutex<Option<crate::command_admission::InputOwner>>,
+    }
+
+    impl KeyboardHook for LocalPlacementHook {
+        fn start(&mut self, _: crate::HookCallback) -> Result<(), RuntimeError> {
+            Err(RuntimeError::Hook(
+                "legacy route forbidden in local qualification".into(),
+            ))
+        }
+
+        fn shared_hook_mode(&self) -> crate::hook::SharedHookMode {
+            crate::hook::SharedHookMode::TypedFocus
+        }
+
+        fn start_shared(
+            &mut self,
+            owner: crate::command_admission::InputOwner,
+        ) -> Result<(), RuntimeError> {
+            *self
+                .owner
+                .get_mut()
+                .map_err(|_| RuntimeError::Hook("local fixture owner".into()))? = Some(owner);
+            self.active
+                .store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), RuntimeError> {
+            self.active
+                .store(false, std::sync::atomic::Ordering::Release);
+            drop(
+                self.owner
+                    .get_mut()
+                    .map_err(|_| RuntimeError::Hook("local fixture owner".into()))?
+                    .take(),
+            );
+            Ok(())
+        }
+
+        fn is_active(&self) -> bool {
+            self.active.load(std::sync::atomic::Ordering::Acquire)
+        }
+    }
+
+    /// Cell borrows deliberately make this owner non-Send and non-static.
+    /// It exercises the actual runtime entry, not a separate local executor.
+    struct LocalPlacementOwner<'a> {
+        thread: std::thread::ThreadId,
+        polls: &'a std::cell::Cell<usize>,
+        drained: &'a std::cell::Cell<bool>,
+        hook_active: Arc<std::sync::atomic::AtomicBool>,
+        exit: ExitSender,
+        sink: Option<EventSink>,
+    }
+
+    impl SharedReadingOwner for LocalPlacementOwner<'_> {
+        fn attach(&mut self, sink: &EventSink, _: &OutputPort) -> Result<(), RuntimeError> {
+            assert_eq!(std::thread::current().id(), self.thread);
+            assert!(!self.hook_active.load(std::sync::atomic::Ordering::Acquire));
+            self.sink = Some(sink.clone());
+            Ok(())
+        }
+
+        fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode> {
+            assert_eq!(std::thread::current().id(), self.thread);
+            Ok(None)
+        }
+
+        fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode> {
+            assert_eq!(std::thread::current().id(), self.thread);
+            assert!(reading.is_none());
+            self.polls.set(self.polls.get() + 1);
+            if !self.sink.as_ref().ok_or(ErrorCode::Fault)?.is_closed() {
+                assert!(self.hook_active.load(std::sync::atomic::Ordering::Acquire));
+                self.exit.send(ExitReason::EmergencyStop);
+            }
+            Ok(())
+        }
+
+        fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
+            assert_eq!(std::thread::current().id(), self.thread);
+            assert!(reading.is_none());
+            assert!(!self.hook_active.load(std::sync::atomic::Ordering::Acquire));
+            assert!(self.sink.as_ref().ok_or(ErrorCode::Fault)?.is_closed());
+            self.drained.set(true);
+            Ok(true)
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn actual_host_local_entry_retains_borrowed_owner_and_drains_on_calling_thread() {
+        let polls = std::cell::Cell::new(0);
+        let drained = std::cell::Cell::new(false);
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exits = Exits::new();
+        let source = crate::MockEventSource::new();
+        let mut platform = synthetic_platform(TestHook::default(), Box::new(source.clone()));
+        platform.keyboard_hook = Box::new(LocalPlacementHook {
+            active: active.clone(),
+            owner: Mutex::new(None),
+        });
+        let owner = LocalPlacementOwner {
+            thread: std::thread::current().id(),
+            polls: &polls,
+            drained: &drained,
+            hook_active: active.clone(),
+            exit: exits.sender(),
+            sink: None,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            run_with_shared_reading_on_current_thread(
+                platform,
+                synthetic_config(),
+                exits,
+                SessionId::FIRST,
+                Route {
+                    backend_revision: 1,
+                    settings_revision: 1,
+                },
+                Box::new(owner),
+            ),
+        )
+        .await;
+        assert!(
+            matches!(result, Ok(Ok(ExitReason::EmergencyStop))),
+            "{result:?}"
+        );
+        assert!(polls.get() >= 2);
+        assert!(drained.get());
+        assert!(!active.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!source.is_active());
     }
 
     #[tokio::test]

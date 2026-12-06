@@ -5,9 +5,9 @@
 //! mapping for field-local coordinates. No guessed global cursor.
 use super::*;
 use crate::events::document_publication::{
-    DocumentCredit, DocumentPlainFieldBuilder, PendingPlainRefetch, PlainLogicalUnit,
-    PlainPieceDescriptor, PlainRefetchCredit, PlainRefetchObservation, PlainRefetchRequest,
-    PlainUnitExtent, PlainUnitInput, PlainUnitOpen, PlainUnitReader,
+    DocumentCredit, DocumentPlainFieldBuilder, PendingPlainRefetch, PlainGlobalUnit,
+    PlainLogicalUnit, PlainPieceDescriptor, PlainRefetchCredit, PlainRefetchObservation,
+    PlainRefetchRequest, PlainUnitExtent, PlainUnitInput, PlainUnitOpen, PlainUnitReader,
 };
 use okur_core::pronounce::WholeUnitBarrier;
 use okur_core::semantic_contract::DocumentPageAllowance;
@@ -71,6 +71,7 @@ pub struct BoundPlainUnitReading<'a> {
     phase: Phase,
     scan: u64,
     completed: u64,
+    completed_global: Option<PlainGlobalUnit>,
     audible_count: u64,
     audible_seen: u64,
     next_mark: u64,
@@ -147,6 +148,7 @@ impl BoundDocumentReading {
             phase: Phase::Preflight,
             scan: extent.start,
             completed: extent.start,
+            completed_global: None,
             audible_count: 0,
             audible_seen: 0,
             next_mark: 1,
@@ -177,6 +179,17 @@ impl BoundPlainUnitReading<'_> {
     /// Actual native terminal checkpoint, not input traversal position.
     pub fn completed_through(&self) -> u64 {
         self.completed
+    }
+
+    /// Exact original global unit only after the final genuine native
+    /// completion. Never infer coordinates from transport progress.
+    pub fn completed_global_unit(
+        &self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+    ) -> Result<Option<PlainGlobalUnit>, ErrorCode> {
+        self.owner.check(port, self.session, transaction)?;
+        Ok(self.completed_global)
     }
 
     fn fail(&mut self) {
@@ -498,8 +511,10 @@ impl BoundPlainUnitReading<'_> {
 /// exact active W2 reader. No independent cache, query queue or
 /// document authority. A native owner must validate its own provider
 /// observation and keep actual acquisition within the borrowed reply.
+#[must_use = "retain the original acquisition until installation or explicit retirement"]
 pub struct FencedPlainRefetch<'a, 'session> {
-    reading: &'a mut BoundPlainUnitReading<'session>,
+    owner: &'a mut BoundDocumentReading,
+    session: &'session ReadingSession,
     port: &'a OutputPort,
     transaction: &'a DocumentTransaction,
     builder: &'a mut DocumentPlainFieldBuilder,
@@ -510,6 +525,51 @@ pub struct FencedPlainRefetch<'a, 'session> {
     acquisition_started: bool,
     reported_len: Option<usize>,
     installed: bool,
+    validated: bool,
+}
+
+impl BoundDocumentReading {
+    /// Recover the original missing logical line closure before opening
+    /// a unit. This is the same single-use recovery owner used for
+    /// interior input, not a new source query or output authority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reserve_plain_line_refetch<'a, 'session>(
+        &'a mut self,
+        port: &'a OutputPort,
+        session: &'session ReadingSession,
+        transaction: &'a DocumentTransaction,
+        builder: &'a mut DocumentPlainFieldBuilder,
+        line: u64,
+        descriptor: PlainPieceDescriptor,
+        allowance: DocumentPageAllowance,
+        scratch_bytes: usize,
+    ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
+        self.check(port, session, transaction)?;
+        if self.plain_selected
+            || self.next_line.is_some()
+            || self.pending.is_some()
+            || self.whole.is_some()
+            || self.has_progress
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        if !matches!(self.binding.open_plain_unit(&port.0.admission, transaction,
+            builder, PlainLogicalUnit::Line(line)).map_err(rejection)?,
+            PlainUnitOpen::Demand(expected) if expected == descriptor)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        FencedPlainRefetch::reserve(
+            self,
+            session,
+            port,
+            transaction,
+            builder,
+            descriptor,
+            allowance,
+            scratch_bytes,
+        )
+    }
 }
 
 impl<'session> BoundPlainUnitReading<'session> {
@@ -537,12 +597,39 @@ impl<'session> BoundPlainUnitReading<'session> {
         {
             return Err(ErrorCode::Stale);
         }
+        FencedPlainRefetch::reserve(
+            self.owner,
+            self.session,
+            port,
+            transaction,
+            builder,
+            descriptor,
+            allowance,
+            scratch_bytes,
+        )
+    }
+}
+
+impl<'a, 'session> FencedPlainRefetch<'a, 'session> {
+    #[allow(clippy::too_many_arguments)]
+    fn reserve(
+        owner: &'a mut BoundDocumentReading,
+        session: &'session ReadingSession,
+        port: &'a OutputPort,
+        transaction: &'a DocumentTransaction,
+        builder: &'a mut DocumentPlainFieldBuilder,
+        descriptor: PlainPieceDescriptor,
+        allowance: DocumentPageAllowance,
+        scratch_bytes: usize,
+    ) -> Result<Self, ErrorCode> {
+        owner.check(port, session, transaction)?;
         let credit = builder
             .reserve_plain_refetch(transaction, descriptor, allowance, scratch_bytes)
             .map_err(rejection)?;
         let request = credit.request();
-        Ok(FencedPlainRefetch {
-            reading: self,
+        Ok(Self {
+            owner,
+            session,
             port,
             transaction,
             builder,
@@ -553,6 +640,7 @@ impl<'session> BoundPlainUnitReading<'session> {
             acquisition_started: false,
             reported_len: None,
             installed: false,
+            validated: false,
         })
     }
 }
@@ -563,9 +651,7 @@ impl FencedPlainRefetch<'_, '_> {
     }
 
     fn check(&self) -> Result<(), ErrorCode> {
-        self.reading
-            .owner
-            .check(self.port, self.reading.session, self.transaction)
+        self.owner.check(self.port, self.session, self.transaction)
     }
 
     /// Advisory original authority check immediately before the
@@ -653,6 +739,18 @@ impl FencedPlainRefetch<'_, '_> {
         Ok(())
     }
 
+    /// The original cache owner chooses a resident piece to evict
+    /// when installation is blocked by its unchanged resident limit.
+    /// Retained closure/input pins remain charged by W3 independently.
+    /// No forgetting metadata, eviction of the demand, or new query.
+    pub fn evict_resident_piece(&mut self, ordinal: u64) -> Result<bool, ErrorCode> {
+        self.check()?;
+        if self.installed || ordinal == self.request.descriptor().ordinal {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(self.builder.evict_published_piece(ordinal).is_some())
+    }
+
     /// Only the original W3 request can install the recovered piece.
     /// Post-install contention retains the installed state for retry,
     /// never reinstalls or converts cache admission to reading progress.
@@ -666,7 +764,9 @@ impl FencedPlainRefetch<'_, '_> {
             self.installed = true;
             drop(self.pending.take());
         }
-        self.check()
+        self.check()?;
+        self.validated = true;
+        Ok(())
     }
 }
 
@@ -674,6 +774,12 @@ impl Drop for FencedPlainRefetch<'_, '_> {
     fn drop(&mut self) {
         if !self.installed {
             self.builder.abandon_plain_refetch(self.request);
+        }
+        // Withdrawing an unused request is harmless. Abandoning an
+        // acquired reply, or an unvalidated installation, retires only
+        // the original reading instead of silently reopening acquisition.
+        if self.acquisition_started && !self.validated {
+            self.owner.revocation.cancel();
         }
     }
 }
@@ -688,8 +794,8 @@ impl Drop for BoundPlainUnitReading<'_> {
 
 impl ReleasedNativeDispatch {
     /// Exact terminal receipt for a closed nonresident line. This
-    /// commits source completion only; a host must not infer a global
-    /// cursor from the field-local extent. Wrong routing retains the
+    /// commits source completion and exact W3 global extent at the final
+    /// terminal; a host must not infer its cursor from transport offsets. Wrong routing retains the
     /// receipt, and the same native/backing drain gates apply.
     pub fn acknowledge_plain_completion(
         &mut self,
@@ -718,6 +824,7 @@ impl ReleasedNativeDispatch {
             self.tag,
             self.terminal.event(),
             false,
+            false,
             || {},
             |entry| {
                 if entry.plain_fragment.as_deref() != Some(&pending.binding)
@@ -727,10 +834,16 @@ impl ReleasedNativeDispatch {
                 {
                     return Err(ErrorCode::Stale);
                 }
-                reading.completed = pending.binding.to;
-                if reading.completed == reading.extent().end {
+                if pending.binding.to == reading.extent().end {
+                    let global = reading
+                        .owner
+                        .binding
+                        .plain_global_unit(&port.0.admission, transaction, &reading.reader)
+                        .map_err(rejection)?;
+                    reading.completed_global = Some(global);
                     reading.phase = Phase::Complete;
                 }
+                reading.completed = pending.binding.to;
                 committed = true;
                 Ok(())
             },

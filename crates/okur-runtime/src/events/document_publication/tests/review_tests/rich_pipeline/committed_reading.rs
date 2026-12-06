@@ -16,7 +16,7 @@ use crate::host::committed_reading::{
 use crate::host::{FocusRouteDriver, SharedReadingOwner};
 use crate::speech::output_port::{
     CallbackDisposition, NativeDispatch, NativeProgress, NativeProgressReceipt, NativeTerminal,
-    OutputPort, ReleasedNativeDispatch, Route,
+    OutputPort, OutputTag, PreparedDispatch, ReleasedNativeDispatch, Route,
 };
 use crate::speech::{SilentSynthesizers, TtsManager};
 use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
@@ -29,9 +29,15 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
     let map = |e: ErrorCode| format!("semantic: {e:?}");
     let reject = |e: Rejection| format!("document: {e:?}");
     for mode in [
-        "install", "withdraw", "revision", "resident", "refuse", "host",
+        "install",
+        "withdraw",
+        "revision",
+        "resident",
+        "refuse",
+        "host",
+        "host-prepared",
     ] {
-        let (mut f, port, typed) = if mode == "host" {
+        let (mut f, port, typed) = if matches!(mode, "host" | "host-prepared") {
             let (f, focus, connection, native) = typed_reading_fixture()?;
             let port = connection.port().ok_or("attached W2 port")?;
             (f, port, Some((focus, connection, native)))
@@ -130,7 +136,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             .closed_descriptor(tx, descriptor.anchor.range.logical_end)
             .map_err(reject)?
             .ok_or("other window")?;
-        let original = if matches!(mode, "resident" | "host") {
+        let original = if matches!(mode, "resident" | "host" | "host-prepared") {
             match directory.lookup(tx, 0).map_err(reject)? {
                 DocumentWindowLookup::Resident(pin) => pin,
                 _ => return Err("original resident".into()),
@@ -168,6 +174,9 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             let calls = Arc::new(Mutex::new(None));
             let invoked = Arc::new(AtomicUsize::new(0));
             let stopped = Arc::new(AtomicUsize::new(0));
+            let selected = Arc::new(AtomicUsize::new(0));
+            let drained = Arc::new(AtomicUsize::new(0));
+            let prepared_only = mode == "host-prepared";
             let owner = ControlledHostOwner {
                 binding,
                 transaction,
@@ -176,9 +185,14 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 calls,
                 invoked: invoked.clone(),
                 stopped: stopped.clone(),
+                selected: selected.clone(),
+                drained: drained.clone(),
+                prepared_only,
+                prepared: None,
                 native: None,
                 progress: None,
                 terminal: None,
+                completed: None,
             };
             let mut driver =
                 FocusRouteDriver::new_reading_fixture(Box::new(focus), connection, Box::new(owner));
@@ -210,24 +224,39 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
                     records.push(r)
                 });
-                if invoked.load(Ordering::Relaxed) == 2 {
+                if (prepared_only && selected.load(Ordering::Relaxed) == 1)
+                    || (!prepared_only && invoked.load(Ordering::Relaxed) == 2)
+                {
                     break;
                 }
             }
-            assert_eq!(invoked.load(Ordering::Relaxed), 2);
+            let expected_invocations = if prepared_only { 0 } else { 2 };
+            let expected_completed = if prepared_only { 0 } else { 1 };
+            assert_eq!(
+                selected.load(Ordering::Relaxed),
+                if prepared_only { 1 } else { 2 }
+            );
+            assert_eq!(invoked.load(Ordering::Relaxed), expected_invocations);
             assert_eq!(records.len(), 1);
             assert!(records
                 .iter()
                 .any(|r| r.id == id && r.outcome == TerminalOutcome::Completed));
-            assert_eq!(port.accounting().map_err(map)?.completed, 1);
-            // The second controlled native operation is still owned by
-            // the same manager when independent emergency stop wins.
+            assert_eq!(
+                port.accounting().map_err(map)?.completed,
+                expected_completed
+            );
+            // Stop either the exact prepared tag before any native call,
+            // or the second active controlled operation. No new dispatch.
             admission.emergency_stop();
             for _ in 0..8 {
                 driver.service(&mut f.reducer, &f.sink, &engine, None, |r| records.push(r));
             }
-            assert_eq!(stopped.load(Ordering::Relaxed), 1);
-            assert_eq!(invoked.load(Ordering::Relaxed), 2);
+            assert_eq!(
+                stopped.load(Ordering::Relaxed),
+                if prepared_only { 0 } else { 1 }
+            );
+            assert_eq!(invoked.load(Ordering::Relaxed), expected_invocations);
+            assert_eq!(drained.load(Ordering::Relaxed), 1);
             assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
             assert_eq!(records.len(), 1);
             assert!(admission.accounting().balanced());
@@ -368,6 +397,15 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             .validate_native_demand(&port, tx, &directory, request)
             .map_err(map)?;
         assert_eq!(
+            directory.validate_unclaimed_closed_refetch(tx, request),
+            Ok(())
+        );
+        assert_eq!(
+            with_live_writer(&f.sink, || directory
+                .validate_unclaimed_closed_refetch(tx, request))?,
+            Err(Rejection::WouldBlock)
+        );
+        assert_eq!(
             with_live_writer(&f.sink, || attached
                 .validate_native_demand(&port, tx, &directory, request))?,
             Err(ErrorCode::Busy)
@@ -400,6 +438,16 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         let credit = directory
             .reserve_closed_refetch(tx, request, page_allowance().map_err(map)?, 64 * 1024)
             .map_err(reject)?;
+        // Advisory W3 validation prevents a second acquisition claim,
+        // while the same retained host demand remains valid for stages
+        // on the original credit.
+        assert_eq!(
+            directory.validate_unclaimed_closed_refetch(tx, request),
+            Err(Rejection::WouldBlock)
+        );
+        attached
+            .validate_native_demand(&port, tx, &directory, request)
+            .map_err(map)?;
         let fresh = root_header().with_children(vec![reference
             .children
             .first()
@@ -710,11 +758,48 @@ fn exercise_host_output(
     );
     assert_eq!(
         attached
+            .completed_window_anchor(port, tx, tag)
+            .map_err(map)?,
+        None
+    );
+    assert_eq!(
+        with_live_writer(sink, || attached.acknowledge_terminal(
+            port,
+            tx,
+            &mut terminal
+        ))?,
+        Err(ErrorCode::Busy)
+    );
+    assert_eq!(attached.pending_tag(), Some(tag));
+    assert_eq!(
+        attached
             .acknowledge_terminal(port, tx, &mut terminal)
             .map_err(map)?,
         CallbackDisposition::Current
     );
     assert_eq!(attached.pending_tag(), None);
+    assert_eq!(
+        with_live_writer(sink, || attached.completed_window_anchor(port, tx, tag))?,
+        Err(ErrorCode::Busy)
+    );
+    let anchor = attached
+        .completed_window_anchor(port, tx, tag)
+        .map_err(map)?
+        .ok_or("original mapped completion")?;
+    let ReadingStart::Resident(cursor) = attached.start() else {
+        return Err("missing original cursor".into());
+    };
+    assert_eq!(anchor.local_utf8, cursor.offset);
+    assert_eq!(Some(anchor.original.node_id), cursor.current_node_id);
+    let descriptor = directory
+        .closed_descriptor(tx, anchor.range.logical_start)
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("original window descriptor")?;
+    assert_eq!(anchor.range, descriptor.anchor.range);
+    assert_eq!(
+        anchor.global_utf8,
+        descriptor.start.utf8 + anchor.local_utf8 as u64
+    );
     let after = port.accounting().map_err(map)?;
     assert_eq!(after.attempted, before.attempted + 1);
     assert_eq!(after.completed, before.completed + 1);
@@ -733,9 +818,14 @@ struct ControlledHostOwner {
     calls: Calls,
     invoked: Arc<AtomicUsize>,
     stopped: Arc<AtomicUsize>,
+    selected: Arc<AtomicUsize>,
+    drained: Arc<AtomicUsize>,
+    prepared_only: bool,
+    prepared: Option<PreparedDispatch>,
     native: Option<NativeDispatch>,
     progress: Option<NativeProgressReceipt>,
     terminal: Option<ReleasedNativeDispatch>,
+    completed: Option<OutputTag>,
 }
 
 impl SharedReadingOwner for ControlledHostOwner {
@@ -744,6 +834,17 @@ impl SharedReadingOwner for ControlledHostOwner {
     }
     fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode> {
         Ok(Some(self.binding.clone()))
+    }
+    fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
+        let empty = self.prepared.is_none()
+            && self.native.is_none()
+            && self.progress.is_none()
+            && self.terminal.is_none()
+            && self.completed.is_none();
+        if empty && reading.is_some() {
+            self.drained.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(empty)
     }
     fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode> {
         let Some(reading) = reading else {
@@ -762,11 +863,29 @@ impl SharedReadingOwner for ControlledHostOwner {
             self.progress = None;
         }
         if let Some(receipt) = self.terminal.as_mut() {
+            let tag = receipt.tag();
             let disposition = reading.acknowledge_terminal(&self.transaction, receipt)?;
             if disposition == CallbackDisposition::InvalidOrder {
                 return Err(ErrorCode::Fault);
             }
             self.terminal = None;
+            // This exact terminal-derived observation may be retried on
+            // Busy independently of the already consumed native receipt.
+            if disposition == CallbackDisposition::Current && !reading.retired() {
+                self.completed = Some(tag);
+            }
+            return Ok(());
+        }
+        if let Some(tag) = self.completed {
+            if !reading.retired() {
+                let anchor = reading
+                    .completed_window_anchor(&self.transaction, tag)?
+                    .ok_or(ErrorCode::Fault)?;
+                if anchor.key != self.binding.key() {
+                    return Err(ErrorCode::Stale);
+                }
+            }
+            self.completed = None;
             return Ok(());
         }
         if let Some(native) = self.native.as_mut() {
@@ -786,7 +905,11 @@ impl SharedReadingOwner for ControlledHostOwner {
             return Ok(());
         }
         if reading.retired() {
+            drop(self.prepared.take());
             reading.withdraw(&self.transaction, &mut self.directory);
+            return Ok(());
+        }
+        if self.prepared.is_some() {
             return Ok(());
         }
         match reading.service(
@@ -801,6 +924,11 @@ impl SharedReadingOwner for ControlledHostOwner {
                 let ready = port.take_dispatch()?.ok_or(ErrorCode::Fault)?;
                 if ready.tag() != tag {
                     return Err(ErrorCode::Fault);
+                }
+                self.selected.fetch_add(1, Ordering::Relaxed);
+                if self.prepared_only {
+                    self.prepared = Some(ready);
+                    return Ok(());
                 }
                 let mut native = port.begin_native_call(&ready)?;
                 self.manager
