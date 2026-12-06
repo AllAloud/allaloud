@@ -4065,6 +4065,74 @@ mod tests {
     }
 
     #[test]
+    fn sentence_reading_borrows_existing_units_and_fences_cursor() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent};
+        use okur_core::settings::SayAllUnit;
+        use okur_core::{AomNode, Role, VirtualBuffer, VirtualCursor};
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let page = AomNode::new(1, Role::Document).with_children(vec![
+            AomNode::new(2, Role::Paragraph).with_children(vec![
+                AomNode::new(3, Role::Text).with_text("First sentence. שלום😀 next? Third!")
+            ]),
+            AomNode::new(4, Role::Paragraph).with_children(vec![
+                AomNode::new(5, Role::Text).with_text("Fourth sentence. Last café.")
+            ]),
+        ]);
+        let mut cursor = VirtualCursor::new(VirtualBuffer::from_aom_owned(page));
+        let expected = cursor.say_all_units(SayAllUnit::Sentence).checked()?;
+        let start = expected
+            .iter()
+            .position(|(_, text)| text.contains("שלום"))
+            .checked()?;
+        let initial = expected.get(start).checked()?.0;
+        cursor.move_to(initial);
+        let mut reading = port
+            .bind_page_reading_unit(session, &mut cursor, SayAllUnit::Sentence)
+            .checked()?;
+        let mut prior_mark = 0;
+        for (offset, text) in expected.iter().skip(start) {
+            let tag = port.submit_next_page_line(&mut reading).checked()?;
+            let prepared = port.take_dispatch().checked()?.checked()?;
+            let native = port.begin_native_call(&prepared).checked()?;
+            assert_eq!(native.text(), text);
+            let mark = native.marks().first().checked()?.id;
+            assert!(mark > prior_mark);
+            prior_mark = mark;
+            assert_eq!(
+                port.callback(tag, NativeEvent::Started).checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(
+                port.commit_page_line_progress(&mut reading, tag, mark + 1)
+                    .checked()?,
+                CallbackDisposition::InvalidOrder
+            );
+            assert_eq!(
+                port.commit_page_line_progress(&mut reading, tag, mark)
+                    .checked()?,
+                CallbackDisposition::Current
+            );
+            assert_eq!(reading.cursor_offset(), *offset);
+            drop(native);
+            assert_eq!(
+                port.callback(tag, NativeEvent::Completed).checked()?,
+                CallbackDisposition::Current
+            );
+        }
+        assert_eq!(
+            port.submit_next_page_line(&mut reading),
+            Err(ErrorCode::Partial)
+        );
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
     fn paragraph_reading_borrows_legacy_units_and_fences_exact_progress() -> Result<(), String> {
         use crate::speech::output_port::{CallbackDisposition, NativeEvent};
         use okur_core::settings::SayAllUnit;

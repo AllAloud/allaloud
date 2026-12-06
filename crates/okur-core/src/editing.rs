@@ -1463,27 +1463,31 @@ mod tests {
 /// ".", "!" or "?" before a space or the text's end ("Hello, world." | "Is it done?" | "Yes!"
 /// | "Wait; maybe: no." [obs, 510/s1-s3]).
 pub fn sentences(text: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut start: Option<usize> = None;
+    sentence_ranges(text).collect()
+}
+
+/// The existing sentence rules, lazily yielding UTF-8 byte ranges.
+/// No vector of ranges is required by a bounded reading producer.
+pub(crate) fn sentence_ranges(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if start.is_none() && !c.is_whitespace() {
-            start = Some(i);
-        }
-        let next_is_space = chars.peek().is_none_or(|(_, n)| n.is_whitespace());
-        if matches!(c, '.' | '!' | '?') && next_is_space {
-            if let Some(s) = start.take() {
-                ranges.push((s, i + c.len_utf8()));
+    std::iter::from_fn(move || {
+        let mut start = None;
+        while let Some((i, c)) = chars.next() {
+            if start.is_none() && !c.is_whitespace() {
+                start = Some(i);
+            }
+            let next_is_space = chars.peek().is_none_or(|(_, n)| n.is_whitespace());
+            if matches!(c, '.' | '!' | '?') && next_is_space {
+                if let Some(s) = start.take() {
+                    return Some((s, i + c.len_utf8()));
+                }
             }
         }
-    }
-    if let Some(s) = start {
-        let end = s + text.get(s..).unwrap_or_default().trim_end().len();
-        if end > s {
-            ranges.push((s, end));
-        }
-    }
-    ranges
+        start.and_then(|s| {
+            let end = s + text.get(s..).unwrap_or_default().trim_end().len();
+            (end > s).then_some((s, end))
+        })
+    })
 }
 
 #[cfg(test)]

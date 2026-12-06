@@ -225,6 +225,8 @@ pub struct FencedPageReading<'a> {
     session: ReadingSession,
     cursor: &'a mut okur_core::VirtualCursor,
     next_line: usize,
+    next_sentence: usize,
+    next_sentence_mark: u64,
     unit: okur_core::settings::SayAllUnit,
 }
 
@@ -255,6 +257,7 @@ struct PageLineBinding {
     node: usize,
     mark: u64,
     paragraph: Option<usize>,
+    sentence: Option<usize>,
 }
 
 /// Borrow the exact stored speech selected by the legacy paragraph
@@ -279,6 +282,7 @@ fn page_reading_piece(
         node: line.node_id,
         mark,
         paragraph: None,
+        sentence: None,
     };
     let (next, text) = match unit {
         SayAllUnit::Line => (next, line.speech.as_str()),
@@ -315,6 +319,33 @@ fn page_reading_piece(
         return Err(ErrorCode::InvalidBoundary);
     }
     Ok((binding, next, text))
+}
+
+/// Select the legacy starting sentence without materializing the page.
+fn sentence_start(cursor: &okur_core::VirtualCursor) -> Result<(usize, usize), ErrorCode> {
+    let lines = &cursor.buffer.lines;
+    let index = lines
+        .partition_point(|l| l.start_offset <= cursor.offset)
+        .saturating_sub(1);
+    let pieces = cursor.bounded_sentence_pieces(index, MAX_UTTERANCE_BYTES)?;
+    let within = pieces
+        .enumerate()
+        .filter(|(_, (offset, _))| *offset <= cursor.offset)
+        .map(|(ordinal, _)| ordinal)
+        .last();
+    if let Some(ordinal) = within {
+        return Ok((index, ordinal));
+    }
+    if let Some(previous) = index.checked_sub(1) {
+        let count = cursor
+            .bounded_sentence_pieces(previous, MAX_UTTERANCE_BYTES)?
+            .count();
+        return count
+            .checked_sub(1)
+            .map(|ordinal| (previous, ordinal))
+            .ok_or(ErrorCode::Partial);
+    }
+    Ok((index, 0))
 }
 
 /// Obtained BEFORE independently reading native facts. The original
@@ -1316,7 +1347,8 @@ impl OutputPort {
 
     /// Paragraph mode borrows the existing prelinearized paragraph
     /// speech, never materializing a second list of the page's units.
-    /// Sentence mode is not yet a bounded implementation.
+    /// Sentence mode borrows the existing per-line semantic iterator,
+    /// with bounded source inspection and no full-page unit list.
     pub fn bind_page_reading_unit<'a>(
         &self,
         session: ReadingSession,
@@ -1327,25 +1359,27 @@ impl OutputPort {
         if !self.reading_session_current(&session)? {
             return Err(ErrorCode::Stale);
         }
-        if cursor.forms_mode_active
-            || cursor.virtual_off
-            || cursor.buffer.lines.is_empty()
-            || unit == SayAllUnit::Sentence
-        {
+        if cursor.forms_mode_active || cursor.virtual_off || cursor.buffer.lines.is_empty() {
             return Err(ErrorCode::Unsupported);
         }
-        let next_line = match unit {
-            SayAllUnit::Paragraph => cursor
-                .buffer
-                .lines
-                .partition_point(|line| line.start_offset <= cursor.offset)
-                .saturating_sub(1),
-            _ => cursor.current_line_index(),
+        let (next_line, next_sentence) = match unit {
+            SayAllUnit::Sentence => sentence_start(cursor)?,
+            SayAllUnit::Paragraph => (
+                cursor
+                    .buffer
+                    .lines
+                    .partition_point(|line| line.start_offset <= cursor.offset)
+                    .saturating_sub(1),
+                0,
+            ),
+            _ => (cursor.current_line_index(), 0),
         };
         Ok(FencedPageReading {
             session,
             cursor,
             next_line,
+            next_sentence,
+            next_sentence_mark: 1,
             unit,
         })
     }
@@ -1359,6 +1393,9 @@ impl OutputPort {
     ) -> Result<OutputTag, ErrorCode> {
         if !self.reading_session_current(&reading.session)? {
             return Err(ErrorCode::Stale);
+        }
+        if reading.unit == okur_core::settings::SayAllUnit::Sentence {
+            return self.submit_next_sentence(reading);
         }
         let (binding, next, text) =
             page_reading_piece(reading.cursor, reading.unit, reading.next_line)?;
@@ -1377,6 +1414,87 @@ impl OutputPort {
             || {},
         )?;
         reading.next_line = next;
+        Ok(tag)
+    }
+
+    fn submit_next_sentence(
+        &self,
+        reading: &mut FencedPageReading<'_>,
+    ) -> Result<OutputTag, ErrorCode> {
+        let index = reading.next_line;
+        let line = reading
+            .cursor
+            .buffer
+            .lines
+            .get(index)
+            .ok_or(ErrorCode::Partial)?;
+        if line.line_index != index {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        let mut pieces = reading
+            .cursor
+            .bounded_sentence_pieces(index, MAX_UTTERANCE_BYTES)?
+            .skip(reading.next_sentence)
+            .peekable();
+        let (offset, chunks) = pieces.next().ok_or(ErrorCode::Partial)?;
+        if !reading.cursor.buffer.text.is_char_boundary(offset)
+            || offset < line.start_offset
+            || offset > line.end_offset
+        {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        let bytes = chunks
+            .iter()
+            .try_fold(0usize, |total, chunk| total.checked_add(chunk.len()))
+            .filter(|n| *n != 0 && *n <= MAX_UTTERANCE_BYTES)
+            .ok_or(ErrorCode::InvalidBudget)?;
+        let (next_line, next_sentence) = if pieces.peek().is_some() {
+            (
+                index,
+                reading
+                    .next_sentence
+                    .checked_add(1)
+                    .ok_or(ErrorCode::Fault)?,
+            )
+        } else {
+            (index.checked_add(1).ok_or(ErrorCode::Fault)?, 0)
+        };
+        let mark = reading.next_sentence_mark;
+        let next_mark = mark.checked_add(1).ok_or(ErrorCode::Fault)?;
+        let binding = PageLineBinding {
+            index,
+            offset,
+            node: line.node_id,
+            mark,
+            paragraph: None,
+            sentence: Some(reading.next_sentence),
+        };
+        // All source text is borrowed. Materialize exactly one rendered
+        // utterance only after the existing queue has reserved its charge.
+        let tag = self.submit_payload_at_boundary(
+            &reading.session.origin,
+            Priority::Reading,
+            bytes,
+            &[SpeechMark {
+                id: mark,
+                byte_offset: 0,
+            }],
+            AdmissionPolicy {
+                page_line: Some(binding),
+                ..AdmissionPolicy::default()
+            },
+            || {
+                let mut text = String::with_capacity(bytes);
+                for chunk in chunks {
+                    text.push_str(chunk);
+                }
+                Ok(text.into_boxed_str())
+            },
+            || {},
+        )?;
+        reading.next_line = next_line;
+        reading.next_sentence = next_sentence;
+        reading.next_sentence_mark = next_mark;
         Ok(tag)
     }
 
@@ -1419,9 +1537,32 @@ impl OutputPort {
         if entry.stage != Stage::Started || target.mark != mark || entry.last_mark.is_some() {
             return Ok(CallbackDisposition::InvalidOrder);
         }
-        let (original, _, _) = page_reading_piece(reading.cursor, reading.unit, target.index)?;
-        if original != target {
-            return Ok(CallbackDisposition::Stale);
+        if reading.unit == okur_core::settings::SayAllUnit::Sentence {
+            // The reducer owns an exclusive borrow of the exact source.
+            // The sentence coordinate was derived from the existing
+            // iterator at admission. Recheck the immutable line identity
+            // and range, without rescanning sentence text in the fence.
+            let line = reading
+                .cursor
+                .buffer
+                .lines
+                .get(target.index)
+                .ok_or(ErrorCode::Stale)?;
+            if target.sentence.is_none()
+                || target.paragraph.is_some()
+                || line.line_index != target.index
+                || line.node_id != target.node
+                || target.offset < line.start_offset
+                || target.offset > line.end_offset
+                || !reading.cursor.buffer.text.is_char_boundary(target.offset)
+            {
+                return Ok(CallbackDisposition::Stale);
+            }
+        } else {
+            let (original, _, _) = page_reading_piece(reading.cursor, reading.unit, target.index)?;
+            if original != target {
+                return Ok(CallbackDisposition::Stale);
+            }
         }
         before_commit();
         // Same exclusive ledger as the selective cut; independent
@@ -1437,7 +1578,8 @@ impl OutputPort {
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
         entry.last_mark = Some(mark);
         match reading.unit {
-            okur_core::settings::SayAllUnit::Paragraph => reading.cursor.move_to(target.offset),
+            okur_core::settings::SayAllUnit::Paragraph
+            | okur_core::settings::SayAllUnit::Sentence => reading.cursor.move_to(target.offset),
             _ => reading.cursor.move_to_line(target.index),
         }
         Ok(CallbackDisposition::Current)
