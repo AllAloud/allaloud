@@ -108,3 +108,48 @@ does not publish to C1, and the runtime still uses compatibility events.
 Actual output revocation, live foreground resynchronization, independent
 sensitivity/editability facts and owner request servicing remain open.
 No active keyboard interception or new shared interface changes.
+
+## Checkpoint 4 — passive C1 native focus integration
+
+Native ARM64 run 47585187825 at
+e6f6cbce0849fe8e4070f48af3035f1c79871d38 passed. Diagnostic artifact
+15960970357 was downloaded and inspected: all 11 native synthetic rows
+PASS, including positive shared_focus_scope evidence after independent
+fixture restart; physical acceptance NOT RUN. The scenario reported old
+lease retirement 163 ms and new acquisition 516 ms. Package artifact
+15960611239. OpenSpec 47585189752 passed. Workspace CI 47585187589
+passed its non-Windows jobs; Windows now reached its gate/clippy/tests
+job, still running at inspection. No claim of final workspace pass.
+
+f535e5f85eb2a29082ed410cbab95095faed480d implements a narrow actual
+native C1 ingress route using the existing host and EventSink. Explicit
+ALLALOUD_MAC_TYPED_FIXTURE_PID selects only a running validation fixture.
+The Mac-specific host wiring is isolated for D0 review: shared passive
+hook, no legacy actions, silent-only synthesizer factory, no sounds,
+no compatibility fallback if the selector is present. The normal
+compatibility path is not yet migrated. Do not select this as a
+production configuration.
+
+On the actual AX owner, acquire an original C1 generation before each
+capture, independently revalidate native scope and fixture permission,
+publish initial context or use disarmed cooperative resynchronization
+on a changed context, register the source and actual NativeOwner.
+Context establishment does not publish an observation: reacquire under
+the new ticket on a subsequent owner iteration. Same-context heartbeat
+renewal preserves generation. Publish bounded focus role/name with
+original source sequence and capture time through LiveEnvelope/send_live.
+Fixture-only duplicate replay must be rejected. Editability remains
+unknown, and no object/text revision or activation capability is invented.
+Unexpected pending commands fault rather than entering a legacy queue.
+There is no active command dispatch, output fencing, general application
+sensitivity authority or physical recovery qualification yet.
+
+Native fixture switches its own first responder from button to checkbox
+and independently journals the change. New hosted scenario requires both
+C1 admissions, duplicate rejection, owner registration, silent host
+completion and the independent journal. Classifier distinguishes blocks
+from passes and rejects missing evidence. Acceptance is ingress, not proof
+of reducer output, acoustic delivery or active native action. Portable
+classifier 7/7, OpenSpec 29/29, formatting and shell syntax passed; new
+native build/test and fixture execution pending. No new Cargo dependency
+or shared contract changes. No local development builds.
