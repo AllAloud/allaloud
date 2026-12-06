@@ -1618,3 +1618,31 @@ claim exact prior or new hosted acceptance. D0 b46d5ab3 approves
 isolated Linux provider-wide connection pin, not W2 repin/activation.
 W1 Windows native LAB-P02 fixture pin awaiting D0. Disk ~13 GiB,
 existing target only; no new worktree or unauthorized merge.
+
+## macOS hosted regression: test fixture stack
+
+43e7d488 CI 47616742696 completed with seven enabled jobs green
+and macOS platform-neutral job 145978483661 failed. Exact failed
+log identifies stack overflow/SIGABRT in
+combined_window_reading_refetch_progress_and_retirement; preceding
+core 806/3 ignored, other neutral suites passed. No assertion of
+native parity or pronunciation mismatch from this failure.
+
+182cf32b35a95d15103b281f3ede51eab8b4434e corrects test-only stack
+ownership: fixed InputOwner in shared command test Fixture is boxed
+at construction, not repeatedly moved through large fixture returns.
+Both test Fixture constructors updated. Combined W3 regression runs
+synchronously except the exact original revocation future driven by
+a current-thread Tokio runtime. No change to production InputOwner,
+capacities, global test stack, evidence or assertion coverage.
+Initial sync-only and whole-fixture-box attempts passed normal suite
+but overflowed artificial 512KiB; whole-fixture-box also overflowed
+1MiB. Linux optimized test disassembly identified large nested
+fixture constructor frames. Final test-only inventory boxing passes
+normal full runtime 277 / 0 failed / 3 ignored and targeted combined
+regression at RUST_MIN_STACK=1048576. Strict runtime all-target/all-
+feature Clippy, fmt/diff pass. Final 512KiB not qualified. Actual
+macOS correction still requires exact hosted confirmation.
+No new worktree or production activation. Disk remains above floor
+(~9.4GiB at inspection); no large local builds. No claim of
+native/acoustic or full acceptance.
