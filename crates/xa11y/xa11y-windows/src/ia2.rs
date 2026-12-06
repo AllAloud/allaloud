@@ -1341,28 +1341,6 @@ mod com {
             }
         }
 
-        #[cfg(test)]
-        mod fixture_range_tests {
-            use super::*;
-
-            #[test]
-            fn range_cap_is_independent_of_logical_extent() {
-                assert_eq!(valid_text_range(1_100_000, 1_095_904, 1_100_000), Ok(()));
-                assert_eq!(
-                    valid_text_range(1_100_000, 0, 4097),
-                    Err(Ia2RangeError::InvalidBudget)
-                );
-                assert_eq!(
-                    valid_text_range(1_100_000, 0, -1),
-                    Err(Ia2RangeError::InvalidBoundary)
-                );
-                assert_eq!(
-                    valid_text_range(100, 99, 101),
-                    Err(Ia2RangeError::InvalidBoundary)
-                );
-            }
-        }
-
         /// The focused text object of a Chromium window's page, kept to be read again: while
         /// a key takes effect its caret is polled through it, without finding the focus anew
         /// (a window's accessible object and its focus cost milliseconds; a caret, a call).
@@ -1743,6 +1721,28 @@ mod com {
             }
             // SAFETY: AccessibleObjectFromWindow returned an owned IAccessible pointer.
             Ok(unsafe { IAccessible::from_raw(raw) })
+        }
+
+        #[cfg(test)]
+        mod fixture_range_tests {
+            use super::*;
+
+            #[test]
+            fn range_cap_is_independent_of_logical_extent() {
+                assert_eq!(valid_text_range(1_100_000, 1_095_904, 1_100_000), Ok(()));
+                assert_eq!(
+                    valid_text_range(1_100_000, 0, 4097),
+                    Err(Ia2RangeError::InvalidBudget)
+                );
+                assert_eq!(
+                    valid_text_range(1_100_000, 0, -1),
+                    Err(Ia2RangeError::InvalidBoundary)
+                );
+                assert_eq!(
+                    valid_text_range(100, 99, 101),
+                    Err(Ia2RangeError::InvalidBoundary)
+                );
+            }
         }
     }
 }
