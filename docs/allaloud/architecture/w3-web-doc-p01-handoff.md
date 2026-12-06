@@ -1636,3 +1636,83 @@ remain under native and host owners, not inferred from this test.
 Exact local verification: 218 runtime passed / 2 existing ignored,
 all 50 DOC-P01 regressions, strict scoped runtime Clippy, fmt/diff,
 OpenSpec29/29 green. Core unchanged. Root free ~6.7 GiB.
+
+## Fourth integration: same-page link native effect routing
+
+D0 accepted 469a2510 after exact hosted47686977052 PASS and
+reconciled it in fourth isolated reference
+4a326aa67ef4c3ee65fbed9b04ca7060a760d330. Exact common CI
+47692731057 all eight enabled jobs PASS (soak skipped). No
+changes to approved request/claim lifetime or resource budgets.
+
+Reviewed W3-APP 4f41ee45 and targeted native47686916202.
+Both Windows architectures built successfully; ChromeModes and
+EdgeModes failed independent action effects, and chess failures
+remain separate. Prior independent trace on U then Enter
+announced Silver link and recorded Enter PassThrough, not a
+native effect. The exact fixture uses a same-page href="#end"
+with onclick changing the DOM title to "AllAloud Web CI linked
+meadow". The existing Command::Enter explicitly excluded a
+same_page link from ApplicationActions.activate, then attempted
+VirtualCursor.activate_current_link. That virtual helper can
+only move a buffer cursor to a local fragment target; it cannot
+invoke a DOM handler, and the provider may supply an absolute
+same-page href which the local fragment helper cannot resolve.
+This is a concrete routing omission; it does not prove that
+the subsequent native operation or browser will succeed.
+
+Narrow core correction: all links now use the existing original
+ApplicationActions.activate branch on Enter, including same-page
+links. A successful request is handled by the existing async
+adapter and does not also jump the cursor or focus an invented
+target. WindowsActions::act already extracts the captured IA2
+uniqueID or UIA runtime ID, queues its existing default action,
+and the existing worker resolves original identity and rechecks
+page origin before performing it. No changes to native action
+authority, adapters, provider identity, interception, or queue.
+Queue acceptance is NOT a DOM effect receipt. If no request is
+accepted, the legacy local fragment fallback remains virtual-only;
+standalone/replay behavior preserved. No changes to checkbox,
+submit, forms-mode, or speech claims.
+
+New portable regressions navigate with U then actual Enter,
+test both fragment-only and absolute same-document hrefs,
+require exactly one original selected link activation and no
+invented local cursor movement on accepted request, and confirm
+the standalone no-adapter fragment jump still reaches its true
+local target. They use existing recording actions, not native
+effect simulation. Exact prior failing fixture is unchanged.
+Initial offline core compile was blocked by cleared registry
+sources (missing locked aho-corasick 1.1.5); restored selected
+locked core dependencies via ordinary Cargo path, no new checkout.
+Local targeted 2/2, complete core 806 passed / 3 existing ignored,
+catalog 7/7, scoped strict core Clippy, fmt/diff, OpenSpec29/29
+PASS. Runtime source unchanged; previous accepted218/DOC50
+not re-reported as a new run. Approx 9.9GiB root free.
+
+W3-APP should reconcile this narrow source delta with fourth
+reference and unchanged actual ChromeModes/EdgeModes independent
+title/foreground/handle oracle on both architectures. Keep
+checkbox Space and submit Enter distinct, preserve dependent
+submission's failure meaning and original failed receipts.
+Native owner should inspect existing exact default-action
+failure diagnostics if DOM effect remains red, not bypass with
+injected click or reinterpret queue acceptance. W3 core routing
+fix is local-qualified, actual DOM effect remains unqualified.
+
+W2 owned continuation review: existing PlainUnitReader,
+DocumentPlainFieldBuilder, PlainRefetchCredit and PendingPlainRefetch
+are already owned nonclone values, with short per-call transaction
+and/or binding validation. Move the SAME original builder to the
+outstanding refetch state and return it after exact install or
+explicit withdrawal; do not replace it or reopen its initialized
+native destination. Busy preserves acquired/normalized owners and
+exact serial. Retire original session on nonretryable abandonment;
+builder Drop cancels an incomplete publication. No W3 API change
+needed for the W2 ownership refactor currently specified.
+PlainGlobalUnit is restricted to the qualified original plain
+shape; pinned_cursor_anchor is read-only coordinate evidence
+from original retained installed pin. Both must be checked by
+W2 at genuine native terminal/current-session and host reducer
+fence, not committed on input exhaustion. No duplicate reader,
+native owner, activation, Complete, budget increase or main merge.

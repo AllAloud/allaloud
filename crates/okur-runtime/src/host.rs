@@ -107,32 +107,45 @@ impl<O: SharedReadingOwner + ?Sized> ReadingRoute<O> {
         generation: u64,
         epoch: Option<u64>,
     ) -> bool {
-        match self.owner.ready_binding() {
+        // Busy preserves the previously published exact pin. An explicit
+        // replacement or unavailable binding does not: two transfers can
+        // have identical document revisions and C0 generation.
+        let replacement = match self.owner.ready_binding() {
             Ok(Some(binding)) => match binding.validate(admission) {
-                Ok(()) => {
-                    // A different transfer pin can describe the same
-                    // document revision. Close the old activation before
-                    // publishing it so queued work cannot adopt a new pin.
-                    if self
-                        .ready
-                        .as_ref()
-                        .is_some_and(|old| !Arc::ptr_eq(old, &binding))
-                    {
-                        admission.disarm();
-                    }
-                    self.ready = Some(binding);
-                }
-                Err(DocumentAdmissionError::WouldBlock) => {}
-                Err(_) => self.ready = None,
+                Ok(()) => Some(Some(binding)),
+                Err(DocumentAdmissionError::WouldBlock) => None,
+                Err(_) => Some(None),
             },
-            Err(ErrorCode::Busy) => {}
-            _ => self.ready = None,
+            Err(ErrorCode::Busy) => None,
+            _ => Some(None),
+        };
+        if let Some(next) = replacement {
+            if self
+                .ready
+                .as_ref()
+                .is_some_and(|old| next.as_ref().is_none_or(|new| !Arc::ptr_eq(old, new)))
+            {
+                admission.disarm();
+            }
+            self.ready = next;
         }
         if self.ready.as_ref().is_some_and(|binding| {
             let origin = binding.origin();
             origin.generation != generation || Some(origin.document_epoch) != epoch
         }) {
+            admission.disarm();
             self.ready = None;
+        }
+        if let Some(reading) = self.current.as_mut() {
+            if self
+                .ready
+                .as_ref()
+                .is_none_or(|binding| !reading.matches_binding(binding))
+            {
+                // Retirement is logical only. The original owner retains
+                // its transaction, demand and native receipts until drain.
+                reading.retire();
+            }
         }
         self.ready.is_some()
     }
@@ -727,12 +740,12 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
         self.active.is_some() || self.reading.is_some()
     }
 
-    async fn retire_reading(&mut self, sink: &EventSink) {
+    async fn retire_reading(&mut self, sink: &EventSink) -> bool {
         if let Some(ActiveNativeCommand::Reading(Some(mut pending))) = self.active.take() {
             pending.retire();
         }
         let Some(route) = self.reading.as_mut() else {
-            return;
+            return false;
         };
         if let Some(reading) = route.current.as_mut() {
             reading.retire();
@@ -752,13 +765,15 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
                         && counts.native_backing_bytes == 0
                 })
             });
-            let native_drained = route.owner.native_drained(None).unwrap_or(false);
-            if route.current.is_none() && output_drained && native_drained {
-                break;
+            if route.current.is_none()
+                && output_drained
+                && route.owner.native_drained(None).unwrap_or(false)
+            {
+                return true;
             }
             if tokio::time::Instant::now() >= deadline {
                 tracing::warn!("shared reading native drain unresolved at shutdown");
-                break;
+                return false;
             }
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
@@ -820,6 +835,13 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
                             break;
                         };
                         if let Some(reading) = pending.as_mut() {
+                            if route
+                                .ready
+                                .as_ref()
+                                .is_none_or(|binding| !reading.matches_binding(binding))
+                            {
+                                reading.retire();
+                            }
                             match reading.check_current() {
                                 Ok(()) | Err(ErrorCode::Busy) => {}
                                 Err(
@@ -1201,6 +1223,7 @@ struct EventLoop<O: SharedReadingOwner + ?Sized> {
     marks_rx: tokio::sync::mpsc::Receiver<u64>,
     reading_pilot: bool,
     local_placement: bool,
+    drain_confirmed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
@@ -1219,6 +1242,7 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
             mut marks_rx,
             reading_pilot,
             local_placement,
+            drain_confirmed,
         } = self;
         let build_budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
         let overload = || event_fault.fault("page build budget exhausted");
@@ -1763,7 +1787,8 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
         }
         if reading_pilot {
             if let Some(driver) = focus_route.as_mut() {
-                driver.retire_reading(&event_fault).await;
+                let drained = driver.retire_reading(&event_fault).await;
+                drain_confirmed.store(drained, std::sync::atomic::Ordering::Release);
             }
         }
     }
@@ -2128,6 +2153,7 @@ where
         return Err(error);
     }
 
+    let drain_confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut event_task = launch(EventLoop {
         engine_events: engine.clone(),
         commands: shared_admission.clone(),
@@ -2143,6 +2169,7 @@ where
         marks_rx,
         reading_pilot,
         local_placement: false,
+        drain_confirmed: drain_confirmed.clone(),
     });
 
     if !is_fixture {
@@ -2175,7 +2202,7 @@ where
     };
     tokio::pin!(interrupted);
     let mut health_tick = tokio::time::interval(std::time::Duration::from_millis(250));
-    let reason = loop {
+    let mut reason = loop {
         tokio::select! {
             biased;
             () = &mut interrupted => break ExitReason::Interrupted,
@@ -2211,6 +2238,9 @@ where
     }
     if let Err(error) = hook.stop() {
         tracing::error!(%error, "keyboard hook stop failed");
+        if reading_pilot {
+            reason = ExitReason::RuntimeFault;
+        }
     }
     let mut shared_task_joined = false;
     if reading_pilot {
@@ -2227,6 +2257,17 @@ where
     }
     if let Err(error) = event_listener.stop() {
         tracing::error!(%error, "event listener stop failed");
+        if reading_pilot {
+            reason = ExitReason::RuntimeFault;
+        }
+    }
+    // A completed task or elapsed drain deadline is not a native
+    // release receipt. Fail qualification explicitly on missing proof.
+    if reading_pilot
+        && (!shared_task_joined || !drain_confirmed.load(std::sync::atomic::Ordering::Acquire))
+    {
+        tracing::error!("shared reading ended without independent native drain");
+        reason = ExitReason::RuntimeFault;
     }
     if let Some(admission) = &shared_admission {
         // Native hook removal is deliberately first. Give an aborted reducer
@@ -2881,6 +2922,7 @@ mod tests {
         thread: std::thread::ThreadId,
         polls: &'a std::cell::Cell<usize>,
         drained: &'a std::cell::Cell<bool>,
+        allow_drain: bool,
         hook_active: Arc<std::sync::atomic::AtomicBool>,
         exit: ExitSender,
         sink: Option<EventSink>,
@@ -2915,13 +2957,22 @@ mod tests {
             assert!(reading.is_none());
             assert!(!self.hook_active.load(std::sync::atomic::Ordering::Acquire));
             assert!(self.sink.as_ref().ok_or(ErrorCode::Fault)?.is_closed());
-            self.drained.set(true);
-            Ok(true)
+            self.drained.set(self.allow_drain);
+            Ok(self.allow_drain)
         }
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn actual_host_local_entry_retains_borrowed_owner_and_drains_on_calling_thread() {
+        exercise_local_owner_drain(true).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn actual_host_local_entry_does_not_report_success_without_native_drain() {
+        exercise_local_owner_drain(false).await;
+    }
+
+    async fn exercise_local_owner_drain(allow_drain: bool) {
         let polls = std::cell::Cell::new(0);
         let drained = std::cell::Cell::new(false);
         let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2936,6 +2987,7 @@ mod tests {
             thread: std::thread::current().id(),
             polls: &polls,
             drained: &drained,
+            allow_drain,
             hook_active: active.clone(),
             exit: exits.sender(),
             sink: None,
@@ -2955,12 +3007,17 @@ mod tests {
             ),
         )
         .await;
+        let expected = if allow_drain {
+            ExitReason::EmergencyStop
+        } else {
+            ExitReason::RuntimeFault
+        };
         assert!(
-            matches!(result, Ok(Ok(ExitReason::EmergencyStop))),
+            matches!(result, Ok(Ok(reason)) if reason == expected),
             "{result:?}"
         );
         assert!(polls.get() >= 2);
-        assert!(drained.get());
+        assert_eq!(drained.get(), allow_drain);
         assert!(!active.load(std::sync::atomic::Ordering::Acquire));
         assert!(!source.is_active());
     }
@@ -3236,3 +3293,6 @@ mod tests {
 /// Existing-reducer reading attachment and continuation; explicit owner
 /// integration only. Does not enable live command interception.
 pub mod committed_reading;
+
+/// Explicit modeled input for native executable qualification, never an OS hook.
+pub mod reading_qualification;

@@ -21,7 +21,7 @@ use crate::speech::output_port::{
 use crate::speech::{SilentSynthesizers, TtsManager};
 use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
 use okur_core::settings::{SayAllUnit, Synthesizer};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -36,8 +36,10 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         "refuse",
         "host",
         "host-prepared",
+        "host-replacement",
     ] {
-        let (mut f, port, typed) = if matches!(mode, "host" | "host-prepared") {
+        let (mut f, port, typed) = if matches!(mode, "host" | "host-prepared" | "host-replacement")
+        {
             let (f, focus, connection, native) = typed_reading_fixture()?;
             let port = connection.port().ok_or("attached W2 port")?;
             (f, port, Some((focus, connection, native)))
@@ -136,7 +138,10 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             .closed_descriptor(tx, descriptor.anchor.range.logical_end)
             .map_err(reject)?
             .ok_or("other window")?;
-        let original = if matches!(mode, "resident" | "host" | "host-prepared") {
+        let original = if matches!(
+            mode,
+            "resident" | "host" | "host-prepared" | "host-replacement"
+        ) {
             match directory.lookup(tx, 0).map_err(reject)? {
                 DocumentWindowLookup::Resident(pin) => pin,
                 _ => return Err("original resident".into()),
@@ -171,6 +176,34 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 .map_err(reject)?,
             );
             drop(consumer);
+            let replacement_tx = if mode == "host-replacement" {
+                Some(
+                    begin(
+                        &f.sink,
+                        f.context,
+                        generation,
+                        source.checked_next().ok_or("replacement source")?,
+                    )
+                    .map_err(map)?
+                    .0,
+                )
+            } else {
+                None
+            };
+            let replacement = replacement_tx
+                .as_ref()
+                .map(|replacement| {
+                    replacement
+                        .bind_reading(&admission, binding.origin())
+                        .map(Arc::new)
+                })
+                .transpose()
+                .map_err(reject)?;
+            if let Some(next) = &replacement {
+                assert_eq!(next.origin(), binding.origin());
+                assert_ne!(next.key(), binding.key());
+            }
+            let use_replacement = Arc::new(AtomicBool::new(false));
             let calls = Arc::new(Mutex::new(None));
             let invoked = Arc::new(AtomicUsize::new(0));
             let stopped = Arc::new(AtomicUsize::new(0));
@@ -179,6 +212,8 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             let prepared_only = mode == "host-prepared";
             let owner = ControlledHostOwner {
                 binding,
+                replacement,
+                use_replacement: use_replacement.clone(),
                 transaction,
                 directory,
                 manager: recording_manager(calls.clone()),
@@ -247,7 +282,23 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             );
             // Stop either the exact prepared tag before any native call,
             // or the second active controlled operation. No new dispatch.
-            admission.emergency_stop();
+            if mode == "host-replacement" {
+                // Independent new transfer with equal original scope,
+                // generation and revision must retire the old output,
+                // not permit old command/receipt adoption by the new pin.
+                use_replacement.store(true, Ordering::Release);
+                assert!(driver.reading_ready(
+                    &admission,
+                    generation,
+                    Some(f.eligibility.document_epoch)
+                ));
+                assert_ne!(
+                    admission.activation_state(),
+                    crate::command_admission::ActivationState::Armed
+                );
+            } else {
+                admission.emergency_stop();
+            }
             for _ in 0..8 {
                 driver.service(&mut f.reducer, &f.sink, &engine, None, |r| records.push(r));
             }
@@ -260,7 +311,16 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
             assert_eq!(records.len(), 1);
             assert!(admission.accounting().balanced());
-            drop((driver, port, original, other_pin, native, assembly, storage));
+            drop((
+                driver,
+                port,
+                original,
+                other_pin,
+                native,
+                assembly,
+                storage,
+                replacement_tx,
+            ));
             assert_eq!(f.sink.document_cache_usage().ok_or("charge")?.0, 0);
             continue;
         }
@@ -812,6 +872,8 @@ fn exercise_host_output(
 // no operating-system playback or acquisition qualification is claimed.
 struct ControlledHostOwner {
     binding: Arc<DocumentReadingBinding>,
+    replacement: Option<Arc<DocumentReadingBinding>>,
+    use_replacement: Arc<AtomicBool>,
     transaction: DocumentTransaction,
     directory: DocumentDirectory,
     manager: TtsManager,
@@ -833,7 +895,11 @@ impl SharedReadingOwner for ControlledHostOwner {
         Ok(())
     }
     fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode> {
-        Ok(Some(self.binding.clone()))
+        if self.use_replacement.load(Ordering::Acquire) {
+            Ok(self.replacement.clone())
+        } else {
+            Ok(Some(self.binding.clone()))
+        }
     }
     fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
         let empty = self.prepared.is_none()
