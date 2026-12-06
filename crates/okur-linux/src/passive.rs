@@ -75,8 +75,17 @@ fn capture(
         };
         // Only unique bus names are eligible even for the independent state
         // probe. A path/name does not by itself establish object incarnation.
-        if *kind == EventKind::FocusChanged
-            && bus.starts_with(':')
+        // GTK's focused=true signal is normalized into both FocusChanged
+        // and StateChanged(Focused, true). Both are hints; the latter must
+        // not invalidate the former without retaining its target.
+        if matches!(
+            kind,
+            EventKind::FocusChanged
+                | EventKind::StateChanged {
+                    flag: StateFlag::Focused,
+                    value: true
+                }
+        ) && bus.starts_with(':')
             && path.starts_with('/')
             && bus.len() <= MAX_ADDRESS_BYTES
             && path.len() <= MAX_ADDRESS_BYTES
@@ -446,6 +455,150 @@ mod tests {
         owner.stop()?;
         assert!(owner.thread.is_none());
         assert!(!owner.is_active());
+        Ok(())
+    }
+    #[test]
+    fn normalized_focus_pair_retains_target_until_focus_loss() -> Result<(), &'static str> {
+        let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = EventSink::new(event_tx);
+        let profile =
+            CommandProfile::inherited(1, KeyboardSettings::default()).map_err(|_| "profile")?;
+        let admission = CommandAdmission::new(sink, profile).map_err(|_| "admission")?;
+        let sequence = AtomicU64::new(0);
+        let mailbox = FocusMailbox::default();
+        for kind in [
+            EventKind::FocusChanged,
+            EventKind::StateChanged {
+                flag: StateFlag::Focused,
+                value: true,
+            },
+        ] {
+            assert!(!capture(
+                &admission,
+                &sequence,
+                &mailbox,
+                &kind,
+                ":1.8",
+                "/fixture/a"
+            ));
+        }
+        let hint = mailbox
+            .lock()
+            .map_err(|_| "mailbox")?
+            .take()
+            .ok_or("missing hint")?;
+        assert_eq!(hint.sequence, sequence.load(Ordering::Acquire));
+        assert_eq!(hint.path, "/fixture/a");
+        assert!(!capture(
+            &admission,
+            &sequence,
+            &mailbox,
+            &EventKind::StateChanged {
+                flag: StateFlag::Focused,
+                value: false
+            },
+            ":1.8",
+            "/fixture/a"
+        ));
+        assert_ne!(hint.sequence, sequence.load(Ordering::Acquire));
+        assert_eq!(admission.accounting().committed, 0);
+        Ok(())
+    }
+
+    /// Real D-Bus transport, synthetic sender; not a provider incarnation or
+    /// application-state oracle. No content properties are queried here.
+    #[test]
+    #[ignore = "requires isolated session and gdbus fixture emitter"]
+    fn native_focus_signal_prefilter() -> Result<(), Box<dyn std::error::Error>> {
+        use std::process::Command;
+        if std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref() != Ok("1")
+            || std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some()
+        {
+            return Err("isolated AT-SPI test not explicitly enabled".into());
+        }
+        let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = EventSink::new(event_tx);
+        let profile =
+            CommandProfile::inherited(1, KeyboardSettings::default()).map_err(|_| "profile")?;
+        let admission = CommandAdmission::new(sink, profile).map_err(|_| "admission")?;
+        let sequence = Arc::new(AtomicU64::new(0));
+        let mailbox = Arc::new(FocusMailbox::default());
+        let provider = LinuxProvider::new()?;
+        let subscription = {
+            let sequence = Arc::clone(&sequence);
+            let mailbox = Arc::clone(&mailbox);
+            let admission = admission.clone();
+            provider.subscribe_desktop_kinds(Box::new(move |kind, bus, path| {
+                if path == "/org/allaloud/fixture/focus" {
+                    capture(&admission, &sequence, &mailbox, kind, bus, path)
+                } else {
+                    false
+                }
+            }))?
+        };
+        let output = Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply=literal",
+                "--dest=org.a11y.Bus",
+                "/org/a11y/bus",
+                "org.a11y.Bus.GetAddress",
+            ])
+            .output()?;
+        if !output.status.success() {
+            return Err("fixture could not resolve accessibility bus".into());
+        }
+        let address = String::from_utf8(output.stdout)?;
+        let emit = |focused: &str| -> Result<(), Box<dyn std::error::Error>> {
+            let status = Command::new("gdbus")
+                .env("DBUS_SESSION_BUS_ADDRESS", address.trim())
+                .args([
+                    "emit",
+                    "--session",
+                    "--object-path",
+                    "/org/allaloud/fixture/focus",
+                    "--signal",
+                    "org.a11y.atspi.Event.Object.StateChanged",
+                    "focused",
+                    focused,
+                    "0",
+                    "<0>",
+                    "@a{sv} {}",
+                ])
+                .status()?;
+            if !status.success() {
+                return Err("synthetic focus signal emission failed".into());
+            }
+            Ok(())
+        };
+        let wait_for = |expected| {
+            let start = Instant::now();
+            while sequence.load(Ordering::Acquire) < expected
+                && start.elapsed() < Duration::from_secs(2)
+            {
+                thread::sleep(POLL);
+            }
+        };
+        emit("1")?;
+        wait_for(2);
+        let hint = mailbox
+            .lock()
+            .map_err(|_| "mailbox")?
+            .take()
+            .ok_or("missing native focus hint")?;
+        assert_eq!(hint.sequence, 2);
+        assert_eq!(hint.sequence, sequence.load(Ordering::Acquire));
+        assert!(hint.bus.starts_with(':'));
+        assert_eq!(hint.path, "/org/allaloud/fixture/focus");
+        emit("0")?;
+        wait_for(3);
+        assert_eq!(sequence.load(Ordering::Acquire), 3);
+        assert!(matches!(
+            subscription.recv_status(POLL),
+            RecvStatus::Timeout
+        ));
+        assert_eq!(admission.accounting().committed, 0);
         Ok(())
     }
 }

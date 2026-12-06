@@ -123,3 +123,31 @@ No main merge, shared spec task changes, or reference fixture changes.
 - D0 dependency unchanged: native lifetime/role/security seam and W2
   publication fencing are required for authoritative typed dispatch.
   Passive mode does not capture keyboard input or read private content.
+
+## 2026-12-06 native focus signal checkpoint
+
+- Found and corrected a real normalization mismatch: a single native
+  StateChanged(focused, true) maps to FocusChanged and StateChanged(Focused,
+  true). Both now retain the original target as an untrusted focus hint;
+  focus loss still invalidates earlier observations. No identity inferred.
+- New independent synthetic D-Bus emitter exercises the actual xa11y
+  subscription and pre-snapshot filter. Real bus sender is assigned by the
+  daemon; the fixture uses no real user UI and no accessible content.
+  Observed two normalized gain notifications and one loss notification;
+  no legacy event delivered and zero admitted commands. This is a transport
+  and normalization test, not a real application effect or provider query
+  qualification. Sender processes are short-lived and may differ.
+- The first emitter attempt used gdbus peer-address mode and did not
+  produce an established unique bus sender; corrected to session-bus mode
+  scoped solely to the disposable accessibility bus. Test passed (0.05 s).
+- Run native opt-in tests in separate dbus-run-session invocations with
+  DISPLAY, WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS and AT_SPI_BUS_ADDRESS
+  removed, private temporary XDG_RUNTIME_DIR and XDG_CACHE_HOME, and
+  ALLALOUD_ISOLATED_ATSPI_TEST=1. Use the exact test names
+  passive::tests::native_focus_signal_prefilter and
+  passive::tests::native_passive_subscription_lifecycle. No desktop install.
+- Targeted suite: 17 passed, zero failed, two native tests opt-in. Both
+  isolated native tests passed separately. Inotify resource warning remains.
+- D0 seam remains required for provider/object lifetime, actual sensitivity,
+  native query dispatch and independently verified effects. Normalized
+  notification counter is not an original native source sequence.
