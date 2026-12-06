@@ -272,3 +272,55 @@ No W3 transfer implementation, native LargeDocument, Unicode acquisition,
 physical audio, or end-to-end DOC-P01 qualification asserted. D0 must
 review the overlapping integration requirements above and coordinate
 with W3-WEB/W3-TEXT before changing shared interfaces.
+
+### Bounded native progress manifest — 2026-12-06
+
+Candidate acd51e445a829b789fd6804e403b3da6696637b2, following DOC-P01
+coordination commit f74a426d. D0 integration head at inspection remained
+4366c9f0. Only W2-owned output_port.rs and its adapter example changed.
+No frozen C1/W1/host seam changes, no W3 document model changes.
+
+- submit_marked admits an ordered manifest of at most 64 opaque nonzero
+  marker IDs with strictly increasing byte offsets into the exact UTF-8
+  rendered utterance. Offsets must lie within the payload at scalar
+  boundaries; this is NOT native-offset conversion, grapheme segmentation,
+  or document-anchor validation. Those obligations stay with W3-TEXT,
+  W3-WEB and native adapter owners. Never invent semantic markers from
+  byte offsets or synth submission. No speech permission follows from
+  committing document chunks.
+- Manifest storage is shared between the charged ledger entry and the
+  native dispatch, not duplicated. Admission includes manifest size and
+  reserves headroom for maximally marked essential utterances. The same
+  64-entry / 256 KiB / 16 KiB caps and original-origin fence apply.
+  Native owners separately account their own conversions/buffers and
+  acknowledge terminal only after releasing retained resources.
+- Callback markers must match the exact output tag and an admitted
+  marker ID, be strictly advancing, occur after start while not paused,
+  and pass the original authority fence. Unmarked utterances reject
+  progress callbacks. A stale nonterminal callback has no semantic
+  effect regardless of marker validity. Late terminal acknowledges only
+  actual inventory release.
+- Current callback disposition is NOT independently sufficient to mutate
+  a cursor or dispatch continuation: the existing reducer must validate
+  the original revision/anchor at its own final mutation boundary.
+  No physical audible-progress guarantee from callback ordering.
+- The existing example now includes marked admission; W3 owners and
+  native adapter owners should coordinate marker-to-anchor mapping via
+  D0 and retain the pinned original origin. The 64-mark limit is a
+  provisional W2 decision, not a document limit. No automatic long-unit
+  splitting, native SSML conversion, or active playback lifetime change.
+  Direct document-epoch cancellation notification and live host
+  observation carriage remain D0 integration dependencies.
+
+Verified on aiserver with the existing lane-local cache:
+strict runtime Clippy all-targets/all-features (including example),
+workspace formatting, full runtime library tests (185 passed, 0 failed,
+2 preexisting opt-in soaks ignored; 1.49s execution), OpenSpec strict
+29/29, reference separation and diff check all PASS.
+Three new test functions cover UTF-8 marker boundaries, duplicates and
+ordering, unregistered/paused/late marks, oversized/unmarked manifests,
+and 128 bounded saturation-and-drain cycles (>1000 marked submissions).
+Stress includes ordinary/interactive/critical byte reserves, exact
+charged-byte accounting, stop with native inventory retained, stale
+progress rejection and terminal release. No native latency or acoustic
+claims. Target 818 MiB; root free 9.0 GiB. No other worktrees modified.
