@@ -61,3 +61,65 @@ registry and does not implement actual accessible child objects. The samples
 are not full traversal, eviction, revision-pinned refetch, cancellation,
 provider failure, retained-memory or application-effect qualification.
 Real GTK/Qt/browser compatibility and all DOC-P01 gates remain OPEN.
+
+## Extended native evidence — 2026-12-06
+
+Binding clarification: 82742a782dce24757969bc51ea54a3bf929a8944.
+The expanded `check-ranges.sh` uses `range_probe.py` and the same independent
+GIO peer. It checks the complete 600,000-scalar text via streaming hashes,
+not full child traversal. It binds requests to the daemon-issued unique
+sender, changes the fixture's explicit revision while an old request is
+in flight, verifies the late reply's old content, detects a deliberately
+oversized 8,192-byte reply to a one-scalar request, checks a missing
+in-range child, and terminates the fixture peer during an outstanding
+request. The replacement uses the same alias/path and a different unique
+owner; calls to the original unique owner fail. These are fixture oracles,
+not implemented C1 dispatch, actual revision/credit ledgers, or proof of
+pre-decode reply allocation bounds. A real provider need not expose the
+fixture-specific revision property. All results passed; sample operations
+37.5 ms including client subprocess overhead, full fixture about 3–4 s.
+
+`bash crates/okur-linux/tests/doc-p01/check-gtk-ranges.sh gtk` tests GTK
+3.24.49's actual accessibility bridge against an independent synthetic
+application. It uses indexed retrieval, classifies the password role
+before reading any text, and verifies four ranges of a 600,000-scalar
+field. Eight objects visited; sampled range median 5.7 ms, maximum 6.8 ms
+(n=4, includes gdbus startup, not production latency qualification).
+`bash crates/okur-linux/tests/doc-p01/check-gtk-ranges.sh webkit` tests
+WebKitGTK 2.54.0, a real embedded browser engine, with no network content.
+Twenty objects, three headings, three links and three Unicode paragraphs
+verified through native indexed calls. Initial role-name-based checks
+failed: 16 objects returned empty GetRoleName, but GetRole returned correct
+numeric AT-SPI roles (83 heading, 88 link, 73 paragraph, 95 document web).
+Use numeric GetRole for the proposed content-free classification seam.
+Qt5 runtime libraries exist but no Qt development headers or bindings;
+standalone Firefox/Chromium executables absent. Those gates remain blocked.
+No packages installed. These are bounded request samples, not complete
+real-provider document transfer, allocation/RSS, revision or action tests.
+
+The real-provider lab owns a private authenticated Xvnc display, disables
+TCP listeners, uses a private Unix VNC socket and a private session daemon
+as the accessibility bus, explicitly starts and stops the real registry.
+`check-passive.sh <exact-test-binary>` runs the two opt-in Rust subscription
+tests with a private address-only org.a11y.Bus fixture and real registry,
+without starting an extra accessibility bus daemon. Both passed. No
+production substitution of the launcher or authorization path.
+
+Inotify investigation (aiserver, debian UID 1000): direct inotify_init1
+returned errno 24 (EMFILE) with only four open descriptors and soft
+RLIMIT_NOFILE 1024; kernel max_user_instances=128, max_user_watches=252375,
+max_queued_events=16384. Observed 126 visible inotify FD references, 117
+attributed to dbus-daemon, two inaccessible process FD directories; 128
+D-Bus daemons had parent PID 1 (one non-orphan). Counts are FD references,
+not an exact unique-instance census; process count is not proof every
+orphan is safe to terminate. Evidence strongly supports per-UID instance
+exhaustion rather than per-process FD limit. No sysctl/ulimit change or
+existing process termination. Recommend D0/host owner audit ownership
+and active session use before targeted cleanup; new fixtures own and
+tear down their daemon/process lifetimes explicitly. Warning persists.
+
+Outstanding: production provider identity/role/permission, revision
+and transport allocation boundaries through D0-approved seam, shared
+credit admission, real provider stall and cancellation, full large/deep
+child traversal, refetch, actual memory/latency qualification. No shared
+ABI or document queue changes; DOC-P01 remains open.

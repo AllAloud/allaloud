@@ -30,7 +30,7 @@ struct FocusHint {
 
 type FocusMailbox = Mutex<Option<FocusHint>>;
 
-fn focus_boundary(kind: &EventKind) -> bool {
+fn authority_boundary(kind: &EventKind) -> bool {
     matches!(
         kind,
         EventKind::FocusChanged
@@ -51,6 +51,13 @@ fn focus_boundary(kind: &EventKind) -> bool {
                     | StateFlag::Minimized,
                 ..
             }
+            // A same-root content mutation can invalidate an outstanding
+            // observation just as a foreground transition can. This local
+            // witness is not a native document revision or a C1 ticket.
+            | EventKind::NameChanged
+            | EventKind::ValueChanged
+            | EventKind::TextChanged
+            | EventKind::SelectionChanged
             | EventKind::StructureChanged
             | EventKind::DocumentLoaded
     )
@@ -64,7 +71,7 @@ fn capture(
     bus: &str,
     path: &str,
 ) -> bool {
-    if focus_boundary(kind) {
+    if authority_boundary(kind) {
         // Content-free revocation precedes the bounded observation mailbox.
         admission.disarm();
         let Ok(old) = sequence.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
@@ -550,28 +557,29 @@ mod tests {
             return Err("fixture could not resolve accessibility bus".into());
         }
         let address = String::from_utf8(output.stdout)?;
-        let emit = |focused: &str| -> Result<(), Box<dyn std::error::Error>> {
-            let status = Command::new("gdbus")
-                .env("DBUS_SESSION_BUS_ADDRESS", address.trim())
-                .args([
-                    "emit",
-                    "--session",
-                    "--object-path",
-                    "/org/allaloud/fixture/focus",
-                    "--signal",
-                    "org.a11y.atspi.Event.Object.StateChanged",
-                    "focused",
-                    focused,
-                    "0",
-                    "<0>",
-                    "@a{sv} {}",
-                ])
-                .status()?;
-            if !status.success() {
-                return Err("synthetic focus signal emission failed".into());
-            }
-            Ok(())
-        };
+        let emit =
+            |signal: &str, detail: &str, value: &str| -> Result<(), Box<dyn std::error::Error>> {
+                let status = Command::new("gdbus")
+                    .env("DBUS_SESSION_BUS_ADDRESS", address.trim())
+                    .args([
+                        "emit",
+                        "--session",
+                        "--object-path",
+                        "/org/allaloud/fixture/focus",
+                        "--signal",
+                        signal,
+                        detail,
+                        value,
+                        "0",
+                        "<0>",
+                        "@a{sv} {}",
+                    ])
+                    .status()?;
+                if !status.success() {
+                    return Err("synthetic focus signal emission failed".into());
+                }
+                Ok(())
+            };
         let wait_for = |expected| {
             let start = Instant::now();
             while sequence.load(Ordering::Acquire) < expected
@@ -580,7 +588,7 @@ mod tests {
                 thread::sleep(POLL);
             }
         };
-        emit("1")?;
+        emit("org.a11y.atspi.Event.Object.StateChanged", "focused", "1")?;
         wait_for(2);
         let hint = mailbox
             .lock()
@@ -591,13 +599,60 @@ mod tests {
         assert_eq!(hint.sequence, sequence.load(Ordering::Acquire));
         assert!(hint.bus.starts_with(':'));
         assert_eq!(hint.path, "/org/allaloud/fixture/focus");
-        emit("0")?;
+        emit("org.a11y.atspi.Event.Object.TextChanged", "insert", "0")?;
         wait_for(3);
         assert_eq!(sequence.load(Ordering::Acquire), 3);
+        assert_ne!(hint.sequence, sequence.load(Ordering::Acquire));
+        emit("org.a11y.atspi.Event.Object.StateChanged", "focused", "0")?;
+        wait_for(4);
+        assert_eq!(sequence.load(Ordering::Acquire), 4);
         assert!(matches!(
             subscription.recv_status(POLL),
             RecvStatus::Timeout
         ));
+        assert_eq!(admission.accounting().committed, 0);
+        Ok(())
+    }
+    #[test]
+    fn same_root_mutation_invalidates_inflight_observation() -> Result<(), &'static str> {
+        let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = EventSink::new(event_tx);
+        let profile =
+            CommandProfile::inherited(1, KeyboardSettings::default()).map_err(|_| "profile")?;
+        let admission = CommandAdmission::new(sink, profile).map_err(|_| "admission")?;
+        let sequence = AtomicU64::new(0);
+        let mailbox = FocusMailbox::default();
+        for mutation in [
+            EventKind::NameChanged,
+            EventKind::ValueChanged,
+            EventKind::TextChanged,
+            EventKind::SelectionChanged,
+            EventKind::StructureChanged,
+        ] {
+            assert!(!capture(
+                &admission,
+                &sequence,
+                &mailbox,
+                &EventKind::FocusChanged,
+                ":1.8",
+                "/fixture/a"
+            ));
+            let original = mailbox
+                .lock()
+                .map_err(|_| "mailbox")?
+                .take()
+                .ok_or("hint")?;
+            assert!(!capture(
+                &admission,
+                &sequence,
+                &mailbox,
+                &mutation,
+                ":1.8",
+                "/fixture/a"
+            ));
+            assert_ne!(original.sequence, sequence.load(Ordering::Acquire));
+            assert!(mailbox.lock().map_err(|_| "mailbox")?.is_none());
+        }
         assert_eq!(admission.accounting().committed, 0);
         Ok(())
     }

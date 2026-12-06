@@ -9,6 +9,26 @@
 #define CHILDREN 100001
 #define TEXT_CHARS 600000
 #define MAX_RANGE 1024
+#define CONTROL "org.allaloud.FixtureControl"
+
+static guint revision = 1;
+static guint pending = 0;
+static guint mode = 0;
+
+typedef struct {
+    GDBusMethodInvocation *invocation;
+    gchar *text;
+} Delayed;
+
+static gboolean deliver(gpointer data) {
+    Delayed *reply = data;
+    g_dbus_method_invocation_return_value(reply->invocation, g_variant_new("(s)", reply->text));
+    g_object_unref(reply->invocation);
+    g_free(reply->text);
+    g_free(reply);
+    --pending;
+    return G_SOURCE_REMOVE;
+}
 
 static const char xml[] =
     "<node><interface name='org.a11y.atspi.Accessible'>"
@@ -19,7 +39,13 @@ static const char xml[] =
     "<property name='CharacterCount' type='i' access='read'/>"
     "<method name='GetText'><arg type='i' direction='in'/>"
     "<arg type='i' direction='in'/><arg type='s' direction='out'/>"
-    "</method></interface></node>";
+    "</method></interface>"
+    "<interface name='org.allaloud.FixtureControl'>"
+    "<property name='Revision' type='u' access='read'/>"
+    "<property name='Pending' type='u' access='read'/>"
+    "<method name='Advance'/>"
+    "<method name='SetMode'><arg type='u' direction='in'/></method>"
+    "</interface></node>";
 
 static void method(GDBusConnection *connection, const gchar *sender,
                    const gchar *path, const gchar *interface,
@@ -27,8 +53,24 @@ static void method(GDBusConnection *connection, const gchar *sender,
                    GDBusMethodInvocation *invocation, gpointer data) {
     (void)sender; (void)path; (void)interface; (void)data;
     gint start, end;
-    if (!strcmp(name, "GetChildAtIndex")) {
+    if (!strcmp(interface, CONTROL)) {
+        if (!strcmp(name, "Advance")) {
+            ++revision;
+            g_dbus_method_invocation_return_value(invocation, NULL);
+            return;
+        }
+        if (!strcmp(name, "SetMode")) {
+            g_variant_get(args, "(u)", &mode);
+            g_dbus_method_invocation_return_value(invocation, NULL);
+            return;
+        }
+    } else if (!strcmp(name, "GetChildAtIndex")) {
         g_variant_get(args, "(i)", &start);
+        if (mode == 3 && start == 50000) {
+            g_dbus_method_invocation_return_dbus_error(invocation,
+                "org.freedesktop.DBus.Error.UnknownObject", "Fixture child disappeared");
+            return;
+        }
         if (start >= 0 && start < CHILDREN) {
             gchar *child = g_strdup_printf(ROOT "/child_%d", start);
             g_dbus_method_invocation_return_value(invocation,
@@ -41,12 +83,32 @@ static void method(GDBusConnection *connection, const gchar *sender,
         if (start >= 0 && end >= start && end <= TEXT_CHARS && end - start <= MAX_RANGE) {
             /* Repeating four scalar values, including combining and RTL.
              * Generate only the requested range, not the logical string. */
-            const gunichar pattern[] = {0x05d0, 0x1f642, 0x0061, 0x0301};
+            if (mode == 2) {
+                gchar *oversized = g_strnfill(8192, 'x');
+                g_dbus_method_invocation_return_value(invocation, g_variant_new("(s)", oversized));
+                g_free(oversized);
+                return;
+            }
+            const gunichar pattern[] = {0x05d0, 0x1f642, revision % 2 ? 0x0061 : 0x0062, 0x0301};
             GString *text = g_string_sized_new((gsize)(end - start) * 4);
             for (gint i = start; i < end; ++i)
                 g_string_append_unichar(text, pattern[i % 4]);
-            g_dbus_method_invocation_return_value(invocation, g_variant_new("(s)", text->str));
-            g_string_free(text, TRUE);
+            if (mode == 1 && pending != 0) {
+                g_string_free(text, TRUE);
+                g_dbus_method_invocation_return_dbus_error(invocation,
+                    "org.freedesktop.DBus.Error.LimitsExceeded", "Fixture already has a pending reply");
+                return;
+            }
+            if (mode == 1) {
+                Delayed *reply = g_new(Delayed, 1);
+                reply->invocation = g_object_ref(invocation);
+                reply->text = g_string_free(text, FALSE);
+                ++pending;
+                g_timeout_add(500, deliver, reply);
+            } else {
+                g_dbus_method_invocation_return_value(invocation, g_variant_new("(s)", text->str));
+                g_string_free(text, TRUE);
+            }
             return;
         }
     }
@@ -58,6 +120,8 @@ static GVariant *property(GDBusConnection *connection, const gchar *sender,
                           const gchar *path, const gchar *interface,
                           const gchar *name, GError **error, gpointer data) {
     (void)connection; (void)sender; (void)path; (void)interface; (void)error; (void)data;
+    if (!strcmp(name, "Revision")) return g_variant_new_uint32(revision);
+    if (!strcmp(name, "Pending")) return g_variant_new_uint32(pending);
     if (!strcmp(name, "ChildCount")) return g_variant_new_int32(CHILDREN);
     if (!strcmp(name, "CharacterCount")) return g_variant_new_int32(TEXT_CHARS);
     return NULL;

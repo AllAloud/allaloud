@@ -161,3 +161,27 @@ synthetic D-Bus fixture. Initial range samples passed; no shared pipeline
 or production document acquisition is implemented by this checkpoint.
 W3-WEB/D0 shared producer/credit checkpoint and provider seam are required
 before authoritative integration. Existing budgets and legacy replay unchanged.
+
+## DOC-P01 native lifecycle and actual provider checkpoint
+
+- Passive acquisition now invalidates outstanding observation witnesses
+  on normalized name, value, text and selection changes, as well as
+  structural changes. The synthetic native signal test exercises a text
+  mutation in addition to gain/loss. These are conservative invalidation
+  hints, not actual revision or registered authority. The inherited
+  normalization still drops raw role/parent/defunct and other changes;
+  D0's approved native seam is required before any positive publication.
+- Expanded independent synthetic D-Bus fixture, full streaming text hash,
+  late reply, oversize, missing child, provider disappearance and restart
+  all passed. Real GTK3 and WebKitGTK range/structure samples passed.
+  WebKitGTK empty role names require numeric role acquisition. See
+  tests/doc-p01/README.md for exact commands, observed limitations and
+  inotify diagnosis. Qt/standalone browser tests remain blocked.
+- Inotify exhaustion independently reproduced; host policy unchanged.
+  New fixture runner uses explicitly owned private bus/registry and
+  address-only test shim to avoid unnecessary accessibility daemon creation.
+- Local suite 18 passed, 2 opt-in native tests passed separately, strict
+  OpenSpec 29 passed, formatting/diff passed. No active X11 input,
+  Wayland interception, shared document pipeline, or C1 native dispatch
+  qualification. W3-WEB owns document-specific offset/fragment semantics;
+  no waiting on a W3-TEXT agent.
