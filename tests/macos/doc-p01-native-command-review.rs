@@ -184,7 +184,28 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         FocusReadPoll::Progress
     );
     let role_us = began.elapsed().as_micros();
-    let second = owner.pending_command_request().checked()?.checked()?;
+    let second = match owner.pending_command_request().checked()? {
+        Some(request) => request,
+        None => {
+            let now = broker.now();
+            let deadline_current = now.before(first.request.deadline);
+            println!(
+                r#"{{"event":"native_macos_command_missing_name","status":"FAIL","role_us":{role_us},"deadline_current":{deadline_current},"lease_current":{},"original_observation_current":{},"notice_current":{},"revision_current":{},"sink_closed":{}}}"#,
+                f.sink
+                    .live_lease(ProviderInstanceId::FIRST)
+                    .is_some_and(|lease| lease.generation == generation),
+                reader.observation_unrevoked(&observation),
+                fence.is_unrevoked_for(&reader, anchor),
+                witness(),
+                f.sink.is_closed()
+            );
+            // Observe the original terminal, if available; never retry,
+            // renew the deadline, or submit a replacement name query.
+            let terminal = route.poll(|_, _| Err(ErrorCode::Fault));
+            println!("Original command missing name terminal: {terminal:?}");
+            return Err("Original name request no longer pending".into());
+        }
+    };
     assert!(second.typed_query && second.request.capability == Capability::Name);
     assert_eq!(second.request.target, first.request.target);
     assert_eq!(second.request.revision, first.request.revision);

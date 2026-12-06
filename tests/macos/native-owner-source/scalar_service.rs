@@ -115,15 +115,29 @@ impl FixtureScalarService<'_> {
         valid
     }
 
-    fn current(&self) -> bool {
+    // Local original-scope, permission, shared lease and independent
+    // revision checks. No repeated AX structural IPC before dispatch.
+    // The actual scalar acquisition independently verifies the original
+    // native target before and after reading it.
+    fn authority_current(&self) -> bool {
         let structural = ScopeState {
             object: None,
             revision: None,
             text_revision: None,
             ..self.context.resolved
         };
-        let valid = self.policy_current()
-            && self.scopes.matches_original(self.anchor.into(), structural)
+        let valid =
+            self.policy_current() && self.scopes.matches_original(self.anchor.into(), structural);
+        if let Some(observation) = self.observation.filter(|_| !valid) {
+            self.session.retire_observation(observation);
+        }
+        valid
+    }
+
+    // Independent final acceptance fence. Keep the original owner/receipt
+    // and positive native revalidation before handing a fact to the broker.
+    fn current(&self) -> bool {
+        let valid = self.authority_current()
             && match self.observation {
                 Some(observation) => self
                     .session
@@ -156,7 +170,7 @@ impl FixtureScalarService<'_> {
         {
             return Err(ErrorCode::Stale);
         }
-        if !self.current() {
+        if !self.authority_current() {
             self.sink.invalidate_live(invalidation());
             return Err(ErrorCode::Stale);
         }
@@ -198,7 +212,9 @@ impl FixtureScalarService<'_> {
     ) -> (LiveContext, Usage, QueryResult<CommandQueryFacts>) {
         let broker = self.sink.native_broker();
         let capability = permit.request().capability;
-        if !permit.result_is_current(&self.context.resolved, broker.now()) || !self.current() {
+        if !permit.result_is_current(&self.context.resolved, broker.now())
+            || !self.authority_current()
+        {
             return (
                 self.context,
                 Usage {
