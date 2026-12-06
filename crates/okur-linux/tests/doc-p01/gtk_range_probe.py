@@ -69,11 +69,16 @@ assert ordinary and short and protected, (bool(ordinary),bool(short),bool(protec
 dest,path=ordinary
 assert count(dest,path,TEXT,"CharacterCount")==600000
 pattern="\u05d0\U0001f642a\u0301"
+paragraphs=bool(os.environ.get("ALLALOUD_FIXTURE_PARAGRAPHS"))
+def expected_scalar(index):
+    if paragraphs and index % 256 == 255:
+        return "\n"
+    return pattern[index % 4]
 range_times=[]
 for begin,end in ((0,1024),(299999,301023),(599000,600000),(600000,600000)):
     text,=ast.literal_eval(call(dest,path,TEXT+".GetText",begin,end))
     range_times.append(times[-1])
-    assert text=="".join(pattern[i%4] for i in range(begin,end))
+    assert text=="".join(expected_scalar(i) for i in range(begin,end))
     assert len(text.encode("utf-8"))<=4096
 print(f"PASS: actual GTK3 provider indexed navigation ({len(seen)} fixture objects), protected role recognized before text, 600000 scalars; four sampled ranges, median {statistics.median(range_times):.1f} ms, max {max(range_times):.1f} ms including gdbus subprocess")
 
@@ -94,7 +99,8 @@ assert journal.read_text().strip()=="2"
 try:
     assert count(dest,path,TEXT,"CharacterCount")==expected_count
 except subprocess.CalledProcessError as exc:
-    print("FAIL: fixture mutation committed, subsequent provider count query failed:", exc.stderr.strip(), file=sys.stderr)
+    idle=Path(os.environ["ALLALOUD_FIXTURE_IDLE_JOURNAL"]).exists()
+    print("FAIL: fixture mutation committed, subsequent provider count query failed:", exc.stderr.strip(), "post-mutation main-loop idle observed:", idle, file=sys.stderr)
     raise
 after,=ast.literal_eval(call(dest,path,TEXT+".GetText",0,4))
 assert after=="\u05d0\U0001f642b\u0301" and after!=before

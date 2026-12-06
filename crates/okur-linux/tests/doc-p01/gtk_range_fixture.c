@@ -4,6 +4,13 @@
 #include <glib-unix.h>
 #include <signal.h>
 
+static gboolean mutation_idle(gpointer data) {
+    (void)data;
+    const gchar *path = g_getenv("ALLALOUD_FIXTURE_IDLE_JOURNAL");
+    if (path) g_file_set_contents(path, "idle\n", -1, NULL);
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean mutate(gpointer data) {
     GtkTextBuffer *buffer = GTK_TEXT_BUFFER(data);
     GtkTextIter begin, end;
@@ -14,6 +21,7 @@ static gboolean mutate(gpointer data) {
     const gchar *journal = g_getenv("ALLALOUD_FIXTURE_JOURNAL");
     if (!journal || !g_file_set_contents(journal, "2\n", -1, NULL))
         g_error("could not record fixture mutation");
+    g_idle_add(mutation_idle, NULL);
     return G_SOURCE_REMOVE;
 }
 
@@ -27,8 +35,13 @@ int main(int argc, char **argv) {
     atk_object_set_name(gtk_widget_get_accessible(text), "Fixture ordinary text");
     /* Generate content only inside the independent application provider. */
     GString *contents = g_string_sized_new(1350000);
-    for (int i = 0; i < 150000; ++i)
-        g_string_append(contents, "\327\220\360\237\231\202a\314\201");
+    gboolean paragraphs = g_getenv("ALLALOUD_FIXTURE_PARAGRAPHS") != NULL;
+    for (int i = 0; i < 150000; ++i) {
+        if (paragraphs && i % 64 == 63)
+            g_string_append(contents, "\327\220\360\237\231\202a\n");
+        else
+            g_string_append(contents, "\327\220\360\237\231\202a\314\201");
+    }
     gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(text)), contents->str, -1);
     g_string_free(contents, TRUE);
     GtkWidget *scroll = gtk_scrolled_window_new(NULL,NULL);

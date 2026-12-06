@@ -272,3 +272,31 @@ source-only local test build timed out after 180 s; no test pass inferred.
 No further heavy local build under D0's current server policy. The
 combined qualification is intended for a dedicated hosted review-only
 job using this runner; common CI is unchanged.
+
+## GTK large-field mutation diagnosis / inotify follow-up
+
+`check-gtk-ranges.sh gtk-large-paragraph-mutation` now exercises the same
+600000-scalar extent with a paragraph separator every 256 scalars. Actual
+GTK3 indexed acquisition, all range samples and same-length mutation
+passed at the original 2 s native call deadline. Sample range median
+4.8 ms, maximum 4.9 ms (n=4, includes subprocess startup). Original
+`gtk-large-mutation` single unbroken line still failed (median 4.9 ms,
+max 5.9 ms before mutation; next CharacterCount timeout). Application
+journal had committed but a post-mutation main-loop idle callback had
+not run. Evidence isolates the workload shape and provider main-loop
+responsiveness, not the exact GTK/Pango internal root cause. No timeout
+increase or document truncation; original failure remains OPEN.
+
+Independent read-only inotify recheck: EMFILE, 128 per-user instances,
+115 parent-PID-1 session daemons each holding one inotify FD and five
+socket FDs; 12 similar orphans without inotify. 127 orphaned daemons
+have four established socket endpoints plus one listener; one daemon
+has 21 established endpoints and a listener, associated with the actual
+XFCE desktop. Aggregate peer process attribution found 127 gnome-keyring
+endpoints, 256 D-Bus endpoints, 128 unidentified and the active desktop
+services. These are not proven abandoned lab processes. No payloads or
+credentials inspected, no process termination or kernel-limit changes.
+Escalate to host owner/D0 for coordinated cleanup of identified leaked
+sessions/keyrings or explicit temporary host limit mitigation. Cannot
+safely fix host-global exhaustion from a single allocated lane by killing
+all orphaned buses. Owned fixture launchers continue explicit cleanup.

@@ -301,3 +301,12 @@ and independent peer retirement tests passed; combined fixture pending
 compilation/execution on hosted review ref. No production API/manifest,
 transport adoption or budget change. Actual metadata/allocator bound,
 C1 registration, GTK timeout and inotify still open.
+
+GTK diagnostic comparison: real 600000-scalar paragraph-delimited field
+same-length mutation passed at unchanged 2 s call deadline; original
+unbroken line failed again and independent application main-loop idle
+journal was absent. Original regression remains open. Inotify exhaustion
+attributed further to orphaned session daemons with established peers,
+including 127 keyring endpoints and one live XFCE-associated daemon;
+no safe proof of ownership for host-global cleanup. Host-owner/D0 action
+required. Details in tests/doc-p01/README.md.
