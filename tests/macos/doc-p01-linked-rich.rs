@@ -569,7 +569,7 @@ pub(super) fn run(
                 .map_err(|_| ErrorCode::Fault)?;
             let transition = Instant::now();
             while fixture_journal_matches(&journal, witness.as_bytes()) {
-                if transition.elapsed() >= Duration::from_secs(2)
+                if transition.elapsed() >= Duration::from_millis(500)
                     || !active.load(Ordering::Acquire)
                     || !xa11y_macos::reader_accessibility_trusted()
                     || secure_input()
@@ -609,10 +609,10 @@ pub(super) fn run(
             while !fixture_journal_matches(&journal, revised.as_bytes())
                 || !fixture_journal_matches(&directory.join("rich-revised"), pid_text.as_bytes())
             {
-                if transition.elapsed() >= Duration::from_secs(2) {
+                if transition.elapsed() >= Duration::from_millis(500) {
                     return Err(ErrorCode::Deadline);
                 }
-                reader.wait(Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
             drop((old, end));
             drop(consumer);
@@ -690,8 +690,12 @@ pub(super) fn run(
         }
     };
     if revision_control {
-        // Shared invalidation already owns the unique terminal. Do not
-        // manufacture a second cancellation or healthy completion.
+        // Invalidation retires live authority but need not itself set
+        // the transaction terminal at this pin. Cancel once if necessary,
+        // preserve any prior non-complete terminal, reject duplicates.
+        if t.terminal().is_none() && !t.terminate(DocumentTerminal::Cancelled) {
+            return Err(ErrorCode::Fault);
+        }
         if t.terminal()
             .is_none_or(|terminal| terminal == DocumentTerminal::Complete)
             || t.terminate(DocumentTerminal::Complete)
