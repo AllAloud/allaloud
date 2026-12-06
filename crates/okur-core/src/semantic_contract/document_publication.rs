@@ -1,6 +1,9 @@
 //! DOC-P01 additive transfer vocabulary. The registered native owner supplies
 //! identities; this module cannot establish authority or authorize output.
 //! Payloads are borrowed so validation does not require another document copy.
+mod coverage;
+pub use coverage::*;
+
 use super::*;
 
 pub const DOCUMENT_PAGE_NODES: usize = 1_000;

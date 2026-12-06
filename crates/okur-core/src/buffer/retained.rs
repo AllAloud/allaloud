@@ -141,6 +141,18 @@ impl Charge {
 }
 
 impl VirtualBuffer {
+    /// Materialize the existing lazy indexes before an immutable segment can
+    /// be measured and shared. Must run off-engine with real build credit.
+    /// The legacy linearizer/index builders are not yet allocation-bounded.
+    pub fn prepare_segment_indices(&self) {
+        let _ = self.page_index();
+        let _ = self.node_with_role_and_name(&Role::Generic, "");
+    }
+
+    pub fn segment_indices_ready(&self) -> bool {
+        self.page_index.get().is_some() && self.name_index.get().is_some()
+    }
+
     /// Retained inline buffer and derived allocations, excluding the shared
     /// AOM Arc allocation/tree. Checked capacity accounting, no traversal
     /// scratch and no initialization of lazy indices. A caller must charge

@@ -31,11 +31,21 @@ enum MeasureFailure {
     ArithmeticOverflow,
 }
 
-#[derive(Default)]
 struct Counter {
     bytes: usize,
     depth: usize,
     failure: Option<MeasureFailure>,
+    limit: usize,
+}
+impl Default for Counter {
+    fn default() -> Self {
+        Self {
+            bytes: 0,
+            depth: 0,
+            failure: None,
+            limit: MAX_EVENT_BYTES,
+        }
+    }
 }
 impl Counter {
     fn add(&mut self, bytes: usize) -> Option<()> {
@@ -43,7 +53,7 @@ impl Counter {
             self.failure = Some(MeasureFailure::ArithmeticOverflow);
             return None;
         };
-        if next > MAX_EVENT_BYTES {
+        if next > self.limit {
             self.failure = Some(MeasureFailure::Bytes {
                 retained_before: self.bytes,
                 requested: bytes,
@@ -817,6 +827,20 @@ pub(crate) fn event_bytes(event: &AccessibilityEvent, inline_bytes: usize) -> Op
         }
     }
     result.map(|()| counter.bytes)
+}
+
+/// Measure an exclusively owned existing AOM tree within a previously
+/// reserved cache limit. This does not authorize a legacy event or a build;
+/// the original ingress Counter::default remains capped at MAX_EVENT_BYTES.
+pub(crate) fn retained_aom_bytes(root: &AomNode, reserved: usize) -> Option<usize> {
+    let mut counter = Counter {
+        limit: reserved.min(okur_core::semantic_contract::DOCUMENT_CACHE_BYTES),
+        ..Counter::default()
+    };
+    // The AOM root is in an Arc, including conservative allocation overhead.
+    counter.allocation(size_of::<AomNode>().checked_add(2 * size_of::<usize>())?)?;
+    root.retained(&mut counter)?;
+    Some(counter.bytes)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

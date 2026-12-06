@@ -2,6 +2,11 @@
 //! Bulk acquisition occupies real ingress permits and the existing byte
 //! ledger; no independent channel. The document cache ledger covers retained
 //! pages, including active workers, across all transfers on the sink.
+mod coverage;
+mod segments;
+pub use coverage::*;
+pub use segments::*;
+
 use super::*;
 use crate::event_budget::MAX_EVENT_BYTES;
 use okur_core::semantic_contract::{
@@ -24,6 +29,7 @@ pub(crate) struct CacheBudget {
     bytes: AtomicUsize,
     high_water: AtomicUsize,
     transactions: AtomicUsize,
+    builds: AtomicUsize,
 }
 
 impl CacheBudget {
@@ -137,6 +143,7 @@ fn validate_locked(
 pub struct DocumentTransaction {
     sink: EventSink,
     state: Arc<TransferState>,
+    begin: DocumentBegin,
     order: DocumentPageOrder,
 }
 
@@ -186,6 +193,7 @@ impl EventSink {
         Ok(DocumentTransaction {
             sink: self.clone(),
             state: transfer,
+            begin,
             order: DocumentPageOrder::new(begin.key),
         })
     }
@@ -299,6 +307,19 @@ pub struct AcquiredDocumentBytes {
 impl AcquiredDocumentBytes {
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
+    }
+
+    /// Mark the actual initialized reply length in already-reserved storage.
+    /// The provider must attest this is the complete returned range, not a
+    /// clipped logical response. An oversized reply is rejected, never
+    /// silently truncated. Unused allocation capacity remains charged.
+    pub fn set_reply_len(&mut self, initialized: usize) -> Result<(), Rejection> {
+        self.validate()?;
+        if initialized > self.bytes.len() {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.bytes.truncate(initialized);
+        Ok(())
     }
     pub fn validate(&self) -> Result<(), Rejection> {
         self.credit.validate()
@@ -825,9 +846,20 @@ mod tests {
             let request = credit.request();
             assert_eq!(request.key, key);
             let mut acquired = credit
-                .allocate_bytes(piece.len())
+                .allocate_bytes(piece.len() + 64)
                 .map_err(|_| ErrorCode::Fault)?;
-            acquired.bytes_mut().copy_from_slice(piece.as_bytes());
+            assert_eq!(
+                acquired.set_reply_len(piece.len() + 65),
+                Err(Rejection::InvalidChunk)
+            );
+            acquired
+                .bytes_mut()
+                .get_mut(..piece.len())
+                .ok_or(ErrorCode::InvalidBoundary)?
+                .copy_from_slice(piece.as_bytes());
+            acquired
+                .set_reply_len(piece.len())
+                .map_err(|_| ErrorCode::Fault)?;
             let text = acquired.text().map_err(|_| ErrorCode::InvalidBoundary)?;
             let end = native_offset
                 .checked_add(document_fragment_units(text, OffsetUnit::Utf16)?)
@@ -878,6 +910,182 @@ mod tests {
         assert!(t.declared_end());
         assert!(!t.terminate(DocumentTerminal::Complete)); // field coverage is not document coverage
         drop(t);
+        assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn immutable_existing_buffer_window_replacement_and_late_install() -> Result<(), ErrorCode> {
+        use okur_core::{AomNode, Role, VirtualBuffer};
+        let (sink, _rx, context, generation) = fixture()?;
+        let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+        let build = |start: u64| -> Result<PendingDocumentSegment, ErrorCode> {
+            let credit = transaction
+                .reserve_segment_build(512 * 1024, 512 * 1024)
+                .map_err(|_| ErrorCode::Fault)?;
+            // Fixed synthetic fixture only. Existing linearizer has not yet
+            // been made allocation-bounded for arbitrary live AOM content.
+            let node = AomNode::new(0, Role::Document).with_children(vec![
+                AomNode::new(1, Role::Heading { level: 2 }).with_text(format!("section {start}")),
+                AomNode::new(
+                    2,
+                    Role::Link {
+                        href: Some("https://example.invalid/".into()),
+                    },
+                )
+                .with_text("link"),
+            ]);
+            let buffer = VirtualBuffer::from_aom_owned(node);
+            buffer.prepare_segment_indices();
+            credit
+                .finish(
+                    DocumentSegmentRange {
+                        first: key.root.object,
+                        logical_start: start,
+                        logical_end: start + 2,
+                    },
+                    buffer,
+                )
+                .map_err(|_| ErrorCode::Fault)
+        };
+        let mut slot = DocumentPublicationSlot::default();
+        let first = build(0)?;
+        assert!(matches!(
+            transaction.install_segment(&mut slot, first),
+            SegmentInstallation::Installed { .. }
+        ));
+        let pin = transaction
+            .pin_segment(&slot)
+            .map_err(|_| ErrorCode::Fault)?
+            .ok_or(ErrorCode::Fault)?;
+        assert_eq!(pin.buffer().headings.len(), 1);
+        assert_eq!(pin.buffer().links.len(), 1);
+        assert!(pin.buffer().text.contains("section 0"));
+        let second = build(2)?;
+        assert!(matches!(
+            transaction.install_segment(&mut slot, second),
+            SegmentInstallation::Installed { .. }
+        ));
+        let current = transaction
+            .pin_segment(&slot)
+            .map_err(|_| ErrorCode::Fault)?
+            .ok_or(ErrorCode::Fault)?;
+        assert!(current.buffer().text.contains("section 2"));
+        assert!(pin.buffer().text.contains("section 0"));
+        let before = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        drop(pin);
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            before - 512 * 1024
+        );
+        let late = build(4)?;
+        let mut changed = context;
+        let revision = changed.resolved.revision.as_mut().ok_or(ErrorCode::Fault)?;
+        revision.revision = revision.revision.checked_next().ok_or(ErrorCode::Fault)?;
+        assert_ne!(
+            sink.publish_live_contexts(generation, &[changed])?,
+            generation
+        );
+        assert!(matches!(
+            transaction.install_segment(&mut slot, late),
+            SegmentInstallation::Rejected(Rejection::Stale)
+        ));
+        assert_eq!(transaction.pin_segment(&slot).err(), Some(Rejection::Stale));
+        assert!(!transaction.terminate(DocumentTerminal::Complete));
+        assert!(transaction.terminate(DocumentTerminal::Superseded));
+        drop(slot.clear());
+        drop(transaction);
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            512 * 1024
+        );
+        drop(current);
+        assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn structural_coverage_storage_is_charged_and_single_use() -> Result<(), ErrorCode> {
+        let (sink, _rx, context, generation) = fixture()?;
+        let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+        let baseline = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        let mut storage = transaction
+            .reserve_coverage_storage(128)
+            .map_err(|_| ErrorCode::Fault)?;
+        let charged = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        assert!(charged >= baseline + 128 * std::mem::size_of::<DocumentCoverageFrame>());
+        {
+            let mut verifier = storage.start().map_err(|_| ErrorCode::Fault)?;
+            let fields = DocumentFieldDeclarations {
+                name: DocumentFieldPresence::Absent,
+                text: DocumentFieldPresence::Absent,
+                value: DocumentFieldPresence::Absent,
+            };
+            verifier.enter(DocumentNodeEnter {
+                position: DocumentNodePosition {
+                    object: key.root.object,
+                    parent: None,
+                    ordinal: 0,
+                },
+                occurrence: 0,
+                parent_occurrence: None,
+                known_children: Some(0),
+                fields,
+            })?;
+            verifier.leave(key.root.object, 0)?;
+            assert_eq!(verifier.proof()?.nodes(), 1);
+        }
+        assert_eq!(storage.start().err(), Some(Rejection::InvalidChunk));
+        assert!(transaction.terminate(DocumentTerminal::Cancelled));
+        drop(transaction);
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            charged
+        );
+        drop(storage);
+        assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn completed_uninstalled_segments_hold_build_permits() -> Result<(), ErrorCode> {
+        use okur_core::{AomNode, Role, VirtualBuffer};
+        let (sink, _rx, context, generation) = fixture()?;
+        let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+        let mut pending = Vec::new();
+        for index in 0..4 {
+            let credit = transaction
+                .reserve_segment_build(256 * 1024, 256 * 1024)
+                .map_err(|_| ErrorCode::Fault)?;
+            let buffer =
+                VirtualBuffer::from_aom_owned(AomNode::new(0, Role::Document).with_text("fixture"));
+            buffer.prepare_segment_indices();
+            pending.push(
+                credit
+                    .finish(
+                        DocumentSegmentRange {
+                            first: key.root.object,
+                            logical_start: index,
+                            logical_end: index + 1,
+                        },
+                        buffer,
+                    )
+                    .map_err(|_| ErrorCode::Fault)?,
+            );
+        }
+        assert_eq!(
+            transaction.reserve_segment_build(256 * 1024, 0).err(),
+            Some(Rejection::WouldBlock)
+        );
+        drop(pending.pop());
+        let next = transaction
+            .reserve_segment_build(256 * 1024, 0)
+            .map_err(|_| ErrorCode::Fault)?;
+        assert!(transaction.terminate(DocumentTerminal::Cancelled));
+        drop(transaction);
+        assert_eq!(next.validate(), Err(Rejection::Stale));
+        drop(next);
+        drop(pending);
         assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
         Ok(())
     }
