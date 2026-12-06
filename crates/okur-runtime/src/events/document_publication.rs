@@ -79,6 +79,22 @@ struct CacheLease {
     bytes: usize,
 }
 
+impl CacheLease {
+    // Only release unused reservation, never allocate or transfer ownership.
+    fn reduce_to(&mut self, bytes: usize) {
+        if let Some(released) = self.bytes.checked_sub(bytes) {
+            if released != 0 {
+                self.bytes = bytes;
+                self.owner
+                    .document_cache
+                    .bytes
+                    .fetch_sub(released, Ordering::AcqRel);
+                self.owner.document_wake.notify_waiters();
+            }
+        }
+    }
+}
+
 impl Drop for CacheLease {
     fn drop(&mut self) {
         self.owner

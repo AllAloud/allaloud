@@ -415,6 +415,7 @@ impl ClosedRefetchCredit {
         sealed.table_closed = request.descriptor.table_closed;
         sealed.region_request = request.descriptor.region_request;
         sealed.region_closed = request.descriptor.region_closed;
+        sealed.compact_closed_charge();
         drop(acquisition);
         Ok(PendingClosedRefetch { request, segment })
     }

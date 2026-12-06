@@ -228,6 +228,27 @@ impl PublishedDocumentSegment {
     pub fn range(&self) -> DocumentSegmentRange {
         self.range
     }
+    /// Remaining conservative cache reservation, not allocator telemetry.
+    pub fn charged_bytes(&self) -> usize {
+        self._lease.bytes
+    }
+
+    /// Experimental closed-window accounting only. Construction retained
+    /// and scratch reservations are unchanged; only a unique sealed window
+    /// with eager indexes and its exact metadata can release unused charge.
+    /// The twice-capacity estimate and 64 KiB floor are conservative
+    /// provisional requested-layout margins, NOT an allocator/RSS proof.
+    fn compact_closed_charge(&mut self) {
+        if self.closed_extent.is_some()
+            && self.closed_end.is_some()
+            && self.closed_digest.is_some()
+            && self.buffer.segment_indices_ready()
+        {
+            let charge = self.retained.saturating_mul(2).max(64 * 1024);
+            self._lease.reduce_to(charge);
+        }
+    }
+
     pub fn retained_estimate(&self) -> usize {
         self.retained
     }

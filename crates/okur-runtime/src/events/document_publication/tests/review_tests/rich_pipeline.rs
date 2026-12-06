@@ -288,11 +288,24 @@ impl Oracle {
 
 #[test]
 fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result<(), ErrorCode> {
-    const BLOCKS: u64 = 1000;
+    qualify_rich_document(1000)
+}
+
+#[test]
+fn admitted_rich_document_25009_nodes_exact_publication_and_eviction() -> Result<(), ErrorCode> {
+    qualify_rich_document(2084)
+}
+
+#[test]
+fn admitted_rich_document_100009_nodes_exact_publication_and_eviction() -> Result<(), ErrorCode> {
+    qualify_rich_document(8334)
+}
+
+fn qualify_rich_document(blocks: u64) -> Result<(), ErrorCode> {
     let started = std::time::Instant::now();
     let (sink, _rx, context, generation) = fixture()?;
     let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
-    let mut directory = t.reserve_directory(2).map_err(|_| ErrorCode::Fault)?;
+    let mut directory = t.reserve_directory(128).map_err(|_| ErrorCode::Fault)?;
     let mut assembly = directory
         .reserve_closed_assembly(&t)
         .map_err(|_| ErrorCode::Fault)?;
@@ -317,13 +330,15 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
     let mut old_pin = None;
     let mut final_receipt = None;
     let mut max_retained = 0usize;
-    for ordinal in 0..BLOCKS {
+    let mut max_charge = 0usize;
+    let mut max_resident = 0usize;
+    for ordinal in 0..blocks {
         assert_eq!(
             sink.publish_live_contexts(generation, &[context])?,
             generation
         );
         let first = ordinal == 0;
-        let last = ordinal + 1 == BLOCKS;
+        let last = ordinal + 1 == blocks;
         let start = if first { 0 } else { producer.next_occurrence };
         let credit = consumer
             .reserve_page(page_allowance()?, 256 * 1024)
@@ -356,7 +371,7 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
                 },
                 0,
                 None,
-                BLOCKS,
+                blocks,
             )?;
             assert!(children.is_empty());
         }
@@ -421,8 +436,11 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
         assert_eq!(pin.range().logical_end, producer.next_occurrence);
         assert_eq!(pin.closed_sequence(), Some(header.sequence));
         max_retained = max_retained.max(pin.retained_estimate());
+        max_charge = max_charge.max(pin.charged_bytes());
+        assert!(pin.charged_bytes() >= pin.retained_estimate());
         oracle.push(pin.buffer(), pin.closed_position().ok_or(ErrorCode::Fault)?)?;
         resident.push_back(pin.range());
+        max_resident = max_resident.max(resident.len());
         if first {
             old_pin = Some(pin);
         }
@@ -432,18 +450,19 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
     let receipt = assembly
         .coverage(consumer.transaction(), structural)
         .map_err(|_| ErrorCode::Fault)?;
-    assert_eq!(receipt.nodes(), 12_001);
+    assert_eq!(receipt.nodes(), 12 * blocks + 1);
     assert_eq!(receipt.nodes(), producer.next_occurrence);
     assert_eq!(receipt.position(), oracle.position);
     assert_eq!(receipt.final_sequence(), structural.final_sequence());
-    let full = VirtualBuffer::from_aom_owned(reference);
-    oracle.compare(&full);
     assert!(matches!(
         directory.lookup(consumer.transaction(), 0),
         Ok(DocumentWindowLookup::Unknown)
     ));
     let (_, high) = sink.document_cache_usage().ok_or(ErrorCode::Fault)?;
     assert!(high <= DOCUMENT_CACHE_BYTES);
+    assert_eq!(max_resident, 128);
+    assert!(max_charge <= 128 * 1024);
+    eprintln!("sealed reservation: {max_resident} resident windows, max charge {max_charge} B, peak {high} B");
     drop(consumer);
     assert!(!t.terminate(DocumentTerminal::Complete));
     assert!(t.cancellation().cancel());
@@ -453,12 +472,17 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
     drop(t);
     assert_eq!(
         sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        okur_core::linearize::CLOSED_BLOCK_RETAINED_RESERVATION
+        old_pin.as_ref().ok_or(ErrorCode::Fault)?.charged_bytes()
     );
     drop(old_pin);
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    // Offline reference construction is intentionally after all original
+    // live authority checks and lease drain. It cannot extend the provider's
+    // 250 ms health lease merely because the test oracle is expensive.
+    let full = VirtualBuffer::from_aom_owned(reference);
+    oracle.compare(&full);
     eprintln!("rich closed units: {} nodes, {} pages, {} source bytes, {} normalized bytes, {} cache high-water, {} max retained estimate, {:?} elapsed including oracle",
-        receipt.nodes(), BLOCKS, receipt.source_utf8_bytes(), receipt.position().utf8, high, max_retained, started.elapsed());
+        receipt.nodes(), blocks, receipt.source_utf8_bytes(), receipt.position().utf8, high, max_retained, started.elapsed());
     Ok(())
 }
 
@@ -1079,6 +1103,21 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         ),
         Ok(None)
     ));
+    for (unit, total) in [
+        (ClosedTextUnit::Line, b.end.lines),
+        (ClosedTextUnit::Word, b.end.words),
+        (ClosedTextUnit::Paragraph, b.end.paragraphs),
+        (ClosedTextUnit::Sentence, b.end.sentences),
+    ] {
+        assert!(matches!(
+            directory.closed_text_unit_to_end(consumer.transaction(), &end, unit, total),
+            Ok(None)
+        ));
+        assert!(matches!(
+            directory.closed_text_unit_to_end(consumer.transaction(), &end, unit, total - 1),
+            Ok(Some(ClosedTextLookup::Resident { .. }))
+        ));
+    }
     let invented = DocumentSegmentRange {
         logical_start: receipt.nodes(),
         logical_end: receipt.nodes() + 1,
@@ -1400,6 +1439,25 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .map_err(|_| ErrorCode::Fault)?;
     assert!(directory.forget(b.anchor.range));
     assert!(matches!(
+        directory.closed_text_unit_to_end(
+            consumer.transaction(),
+            &end,
+            ClosedTextUnit::Sentence,
+            b.start.sentences
+        ),
+        Ok(Some(ClosedTextLookup::Unknown { .. }))
+    ));
+    assert!(matches!(
+        directory.closed_text_unit_to_end(
+            consumer.transaction(),
+            &end,
+            ClosedTextUnit::Sentence,
+            b.end.sentences
+        ),
+        Ok(None)
+    ));
+
+    assert!(matches!(
         directory.closed_text_unit(
             consumer.transaction(),
             ClosedTextUnit::Paragraph,
@@ -1490,7 +1548,7 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
     drop((directory, assembly, storage, t));
     assert_eq!(
         sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        okur_core::linearize::CLOSED_BLOCK_RETAINED_RESERVATION
+        pin.charged_bytes()
     );
     drop(pin);
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);

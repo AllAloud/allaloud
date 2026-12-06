@@ -191,6 +191,17 @@ pub enum ClosedTextUnit {
     Sentence,
 }
 
+impl ClosedTextUnit {
+    pub(super) fn ordinal(self, position: ClosedBlockPosition) -> u64 {
+        match self {
+            Self::Line => position.lines,
+            Self::Word => position.words,
+            Self::Paragraph => position.paragraphs,
+            Self::Sentence => position.sentences,
+        }
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 pub enum ClosedTextLookup {
     Resident {
@@ -216,16 +227,10 @@ impl DocumentDirectory {
         if !self.closed_mode {
             return Err(Rejection::Unsupported);
         }
-        let ordinal = |position: ClosedBlockPosition| match unit {
-            ClosedTextUnit::Line => position.lines,
-            ClosedTextUnit::Word => position.words,
-            ClosedTextUnit::Paragraph => position.paragraphs,
-            ClosedTextUnit::Sentence => position.sentences,
-        };
         for entry in &self.entries {
             let descriptor = entry.descriptor().ok_or(Rejection::InvalidChunk)?;
-            let start = ordinal(descriptor.start);
-            if start <= index && index < ordinal(descriptor.end) {
+            let start = unit.ordinal(descriptor.start);
+            if start <= index && index < unit.ordinal(descriptor.end) {
                 let Some(segment) = &entry.resident else {
                     return Ok(ClosedTextLookup::Demand(descriptor));
                 };

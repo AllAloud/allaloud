@@ -166,6 +166,28 @@ impl DocumentDirectory {
         Ok(ClosedCoverageStatus::Unknown { occurrence })
     }
 
+    /// A verified end permits exact logical unit bounds even after
+    /// eviction. Inside the known total, missing coverage is still Unknown
+    /// or Demand; it is never a false end. A caller must use the original
+    /// end receipt rather than infer completeness from a local window.
+    pub fn closed_text_unit_to_end(
+        &self,
+        transaction: &DocumentTransaction,
+        receipt: &ClosedEndReceipt,
+        unit: ClosedTextUnit,
+        index: u64,
+    ) -> Result<Option<ClosedTextLookup>, Rejection> {
+        self.validate_end(transaction, receipt)?;
+        let total = unit.ordinal(receipt.coverage.position());
+        if index >= total {
+            self.validate_end(transaction, receipt)?;
+            return Ok(None);
+        }
+        let result = self.closed_text_unit(transaction, unit, index)?;
+        self.validate_end(transaction, receipt)?;
+        Ok(Some(result))
+    }
+
     /// A forward structure search may report end only if its existing
     /// gap-aware traversal reached the exact verified logical boundary.
     pub fn next_closed_structure_to_end(

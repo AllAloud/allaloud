@@ -829,6 +829,7 @@ impl ClosedDocumentAssembly {
                 last: header,
                 last_record_exclusive: stage.last_record,
             });
+            sealed.compact_closed_charge();
             let source_bytes = self
                 .source_bytes
                 .checked_add(stage.source_bytes)

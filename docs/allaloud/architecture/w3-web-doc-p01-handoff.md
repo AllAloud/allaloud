@@ -830,3 +830,57 @@ W2 owns the coordinated shared cursor Borrow<VirtualBuffer> work;
 do not independently duplicate it. Native allocator/transport proof,
 actual production host integration and general oversized-unit
 publication remain open. No production activation or new pin.
+
+## Sealed-window reservation and verified unit end — 2026-12-06
+
+0c4a876f / 47614597656 passed all seven standard hosted jobs.
+For the isolated closed-window candidate, the original 4 MiB retained
+and 4 MiB scratch reservations are acquired before build, as before.
+After sealing a unique immutable segment with eager indexes, exact
+extent, global end and digest, return the unused portion of its retained
+reservation to the SAME cache ledger. Keep twice the checked retained
+capacity estimate, with a 64 KiB floor, capped by the original full
+reservation. This provisional margin is a requested-layout accounting
+experiment, NOT an established allocator bound. Generic build finish
+still holds its full reservation. No actual owner is cloned or dropped
+by the reduction; the surviving segment lease remains charged until
+its last pin is released, including pending or retired revisions.
+The same rule applies to exact refetch; releasing unused reservation
+wakes existing waiters. No increased ceiling or separate budget.
+D0 must review the revised charge before any native pin or production
+adoption; actual allocator attribution and opaque native bounds remain
+open.
+
+The 12,001-node / 1,000-window admitted rich reference fixture now
+retains 128 windows concurrently instead of two, with exact legacy
+lines, speech, words, sentences, paragraphs, spans and structural
+indexes. Maximum retained capacity estimate 32,538 B; maximum
+remaining charge 65,536 B; aggregate charged peak 19,233,736 B
+(includes construction, staging and old pinned window). These are
+ledger measurements, not RSS. All 38 DOC-P01 and 206 runtime tests
+passed (2 existing ignored), strict scoped runtime Clippy, formatting,
+diff and OpenSpec 29/29. Added same full-reference tests at the
+25,009-node and 100,009-node tiers.
+
+New closed_text_unit_to_end requires the original verified end
+receipt, provides exact line/word/paragraph/sentence total bounds,
+and preserves Demand/Unknown within that total even after eviction
+or forgetting. No fresh native authority or output policy. W2's
+borrowed cursor implementation remains independent pending D0 common
+integration; no competing cursor or new scheduler.
+
+Final tier qualification: 12,001 / 25,009 / 100,009 nodes, respectively
+1,000 / 2,084 / 8,334 original admitted windows, all exact reference
+comparisons passed. All retained 128 resident windows, maximum charge
+65,536 B, peak ledger 19,233,736 B. Maximum capacity estimate at 100k
+32,553 B. Source bytes 594,778; normalized bytes 1,169,824 at 100k.
+Elapsed 0.305/0.958/2.811s including independent offline oracle in
+one local optimized test run (not native latency or percentile data).
+The initial 100k fixture's offline oracle expired the original 250ms
+health lease before the last live lookup; fixed fixture ordering to
+complete live checks and drain before offline comparison. No production
+lease extension or health rule change. Final runtime 208 passed,
+2 ignored (40 DOC-P01 cases), scoped strict Clippy, fmt, diff,
+OpenSpec 29/29. Server ~14 GiB available. D0 independently accepted
+restricted Mac native traversal/refetch at 259aaee0; W2 portable
+combined reference qualified separately. Neither is repinned here.
