@@ -1276,30 +1276,81 @@ public static class AllAloudTextReviewClipboard {
             Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Escape' 'Ctrl+Home'
             Assert-Announcement 'browse-mode-restored' 'Orchard\s+heading|Meadow\s+heading' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'h' }
             # Independent effects: retain a failed link result and continue.
+            # Restore the exact original browser window and prove fresh browse-mode
+            # navigation before each action, especially after a runner popup.
+            $workflowWindow=$front
             foreach ($task in @(
                 @{phase='web-task-link-effect'; nav='u'; name='Silver\s+link'; action='Enter'; expected='linked meadow'},
                 @{phase='web-task-checkbox-effect'; nav='x'; name='Ruby\s+checkbox'; action='Space'; expected='checked true'},
                 @{phase='web-task-submit-effect'; nav='b'; name='Amber\s+button'; action='Enter'; expected='submitted q true'}
             )) {
                 $phase=$task.phase
+                $stage='prerequisite'
+                $observedLoss=$false
+                $beforeAction=$null
                 try {
+                    $f=Get-LabForeground
+                    if ($f.handle -ne $workflowWindow.handle -or $f.pid -ne $workflowWindow.pid) {
+                        $repair=Invoke-LabDesktopPreflight (Join-Path $diag 'foreground.jsonl')
+                        if ($repair -eq 'observe') {throw 'Original browser window displaced; no action sent'}
+                        Wait-Front 'AllAloud Web CI'
+                        Record 'runner-popup-recovery' 'info' "Before independent browser task: $repair"
+                    }
+                    $f=Get-LabForeground
+                    if ($f.handle -ne $workflowWindow.handle -or $f.pid -ne $workflowWindow.pid -or $f.process -ne $browserName) {
+                        throw 'Original browser window not restored; no action sent'
+                    }
+                    $initialTitle=$f.title
+                    # Escape is the existing explicit forms-mode exit. Require a
+                    # fresh heading receipt before issuing the action navigation.
+                    Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Escape' 'Ctrl+Home'
+                    $before=@(Read-Speech).Count
+                    Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'h'
+                    Wait-Condition {
+                        $f=Get-LabForeground
+                        if ($f.handle -ne $workflowWindow.handle -or $f.pid -ne $workflowWindow.pid) {
+                            throw 'Original browser window displaced during browse prerequisite'
+                        }
+                        if ($f.title -cne $initialTitle) {throw 'Document title changed during browse prerequisite; possible unintended input'}
+                        @(Read-Speech | Select-Object -Skip $before | Where-Object { $_.text -match 'Orchard\s+heading|Meadow\s+heading' }).Count -gt 0
+                    } 'fresh heading navigation before independent browser action'
+                    $stage='target-navigation'
                     Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home'
                     $before=@(Read-Speech).Count
                     Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' $task.nav
                     Wait-Condition {
+                        $f=Get-LabForeground
+                        if ($f.handle -ne $workflowWindow.handle -or $f.pid -ne $workflowWindow.pid) {
+                            throw 'Original browser window displaced during target navigation'
+                        }
+                        if ($f.title -cne $initialTitle) {throw 'Document title changed during target navigation; possible unintended input'}
                         @(Read-Speech | Select-Object -Skip $before | Where-Object { $_.text -match $task.name }).Count -gt 0
                     } "fresh virtual navigation to $($task.name)"
                     $beforeAction=Get-LabForeground
-                    if ($beforeAction.process -ne $browserName) {throw 'Unexpected browser foreground before action'}
+                    if ($beforeAction.process -ne $browserName -or $beforeAction.handle -ne $workflowWindow.handle -or $beforeAction.pid -ne $workflowWindow.pid) {
+                        throw 'Original browser window displaced before action'
+                    }
+                    $stage='action-effect'
+                    $repairsBefore=@($results | Where-Object name -eq 'runner-popup-recovery').Count
                     Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' $task.action
+                    if (@($results | Where-Object name -eq 'runner-popup-recovery').Count -gt $repairsBefore) {
+                        throw 'Original browser window displaced during guarded action delivery; no replay'
+                    }
                     $expectedTitle='^AllAloud Web CI ' + [regex]::Escape($task.expected) + '(?:\s+[-—].*)?$'
                     Wait-Condition {
                         $f=Get-LabForeground
-                        $f.process -eq $browserName -and $f.handle -eq $beforeAction.handle -and $f.title -match $expectedTitle
+                        if ($f.handle -ne $beforeAction.handle -or $f.pid -ne $beforeAction.pid) {
+                            throw 'Original browser window displaced during effect observation; no replay'
+                        }
+                        $f.process -eq $browserName -and $f.title -match $expectedTitle
                     } "independent local DOM effect $($task.expected)"
                     Record $phase 'passed' "Independent DOM effect: $($task.expected)"
                 } catch {
-                    Record $phase 'failed' $_.Exception.Message @{foreground=(Get-LabForeground)}
+                    $message=$_.Exception.Message
+                    $f=Get-LabForeground
+                    $observedLoss=$message -match 'Original browser window (displaced|not restored)' -or $f.handle -ne $workflowWindow.handle -or $f.pid -ne $workflowWindow.pid
+                    $status=if ($observedLoss) {'blocked'} else {'failed'}
+                    Record $phase $status $message @{foreground=$f;stage=$stage;original_foreground=$workflowWindow;action_foreground=$beforeAction}
                     $failed=$true
                 }
             }
