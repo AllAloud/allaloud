@@ -174,9 +174,9 @@ pub fn acquire_fixture_range<'a>(
         .ok_or(Rejection::InvalidChunk)?;
     if native.range_utf16.end > native.extent_utf16
         || header.key != native.original_key
-        || !native.current()
+        || !native.policy_current()
     {
-        return Err(annotate("acquire-root", Rejection::Stale));
+        return Err(annotate("acquire-policy", Rejection::Stale));
     }
     // Worst-case UTF-8 bytes per UTF-16 unit, plus shared carrier metadata.
     // Reservation includes actual fixed caller scratch. Opaque AX/CF
@@ -207,16 +207,16 @@ pub fn acquire_fixture_range<'a>(
         .map_err(|error| annotate("native-pre", error))?;
     let actual = native
         .reader
-        .fixture_text_fragment_into(
+        .fixture_credit_text_fragment_into(
             native.pid,
-            native.anchor.focus_generation,
+            native.anchor,
             native.extent_utf16,
             native.range_utf16.clone(),
             (
                 scratch.get_mut(..length).ok_or(Rejection::InvalidChunk)?,
                 acquired.bytes_mut(),
             ),
-            native.native_policy,
+            || native.policy_current(),
         )
         .map_err(|error| {
             eprintln!("DOC-P01 native range result: {error:?}");
@@ -224,7 +224,9 @@ pub fn acquire_fixture_range<'a>(
                 ReaderTextError::Protected | ReaderTextError::PermissionDenied => {
                     Rejection::Protected
                 }
-                ReaderTextError::Stale => Rejection::Stale,
+                ReaderTextError::Stale
+                | ReaderTextError::Unavailable
+                | ReaderTextError::Missing => Rejection::Stale,
                 ReaderTextError::Unsupported => Rejection::Unsupported,
                 _ => Rejection::InvalidChunk,
             }
@@ -232,8 +234,11 @@ pub fn acquire_fixture_range<'a>(
     // If the post-return C1 fence is contended, retain the acquired
     // allocation and original coordinates. Acceptance retries finalize
     // the initialized length without reacquiring the native range.
-    if !native.current() {
-        return Err(annotate("native-post-root", Rejection::Stale));
+    // Native pre/post root attestation was performed inside the same
+    // reserved acquisition. Revalidate the independent witness and
+    // shared credit here, then the native root at final acceptance.
+    if !native.policy_current() {
+        return Err(annotate("native-post-policy", Rejection::Stale));
     }
     match acquired.validate() {
         Ok(()) | Err(Rejection::WouldBlock) => {}
