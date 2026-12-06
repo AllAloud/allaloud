@@ -142,3 +142,16 @@ by serial; these checks do not replace that map or establish
 receive-order continuity, arbitrary delayed-reply correlation or
 complete metadata allocation accounting. Corrected approved-pin
 hosted native compilation still required.
+
+The first approved-pin native compilation 6706d1b5 / 47618106549
+job145982798467 failed with one compiler error. The historical
+runner redirected Cargo JSON diagnostics to its temporary archive,
+so the exact diagnostic was not visible in the hosted job log.
+Missing inherent witness helper was identified separately by
+source inspection and corrected in successor bcc5aecb / 47618778155.
+Do not infer that it was the only cause. Runner now explicitly
+prints actual structured compiler errors/failure notes before
+temporary cleanup. Diagnostic extraction tested independently;
+no previous accepted native milestone rerun. Existing successor
+was dispatched before this runner correction; retain its exact
+evidence and use the improved diagnostics in subsequent runs.

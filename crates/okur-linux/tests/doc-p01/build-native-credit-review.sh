@@ -159,7 +159,25 @@ printf 'Shared pin: %s\n' "$pin"
 sha256sum "$here/shared-credit-review.rs" "$here/native-source-review.rs" "$here/native-credit-review.rs" "$here/native-command-review.rs" "$here/w3-connection-binding-review.rs" "$p/"*.patch
 export CARGO_TARGET_DIR="$target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 # Only this temporary lockfile resolves the exact source-verified patches.
-cargo test --offline --manifest-path "$lab/Cargo.toml" -p okur-runtime --lib -j 1 --no-run --message-format=json > "$lab/build.json"
+if ! cargo test --offline --manifest-path "$lab/Cargo.toml" -p okur-runtime --lib -j 1 --no-run --message-format=json > "$lab/build.json"; then
+    # Cargo's structured compiler diagnostics go to stdout, not stderr.
+    # Print actual errors before the temporary archive is removed.
+    python3 - "$lab/build.json" <<'PYERR'
+import json,sys
+with open(sys.argv[1]) as f:
+    for line in f:
+        try:
+            event=json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("reason")=="compiler-message":
+            message=event.get("message",{})
+            if message.get("level") in ("error","failure-note"):
+                print(message.get("rendered") or message.get("message","compiler error"),
+                      file=sys.stderr,end="\n")
+PYERR
+    exit 101
+fi
 binary=$(python3 - "$lab/build.json" <<'PY'
 import json,sys
 bins=[]
