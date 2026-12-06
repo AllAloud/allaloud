@@ -4,6 +4,11 @@ use super::*;
 use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
 
 extern "C" {
+    fn safe_reader_focus_window(
+        app: AXUIElementRef,
+        focus: *mut CFTypeRef,
+        window: *mut CFTypeRef,
+    ) -> i32;
     fn safe_reader_child_count(element: AXUIElementRef, count: *mut isize) -> i32;
     fn safe_reader_child_page(
         element: AXUIElementRef,
@@ -755,8 +760,7 @@ impl ReaderSession {
         if !allowed() {
             return Err(Protected);
         }
-        let focus = checked_attribute(&app, "AXFocusedUIElement")?;
-        let window = checked_attribute(&app, "AXFocusedWindow")?;
+        let (focus, window) = checked_focus_window(&app)?;
         for native in [&app, &focus, &window] {
             let mut owner = 0;
             if !unsafe { safe_reader_is_element(native.as_ptr()) }
@@ -792,8 +796,7 @@ impl ReaderSession {
         if current_pid != pid || launch_identity(pid) != Some(birth) {
             return Err(Stale);
         }
-        let current_focus = checked_attribute(&current_app, "AXFocusedUIElement")?;
-        let current_window = checked_attribute(&current_app, "AXFocusedWindow")?;
+        let (current_focus, current_window) = checked_focus_window(&current_app)?;
         if !same(Some(&focus), Some(&current_focus))
             || !same(Some(&window), Some(&current_window))
             || crate::reader_frontmost_pid() != Some(pid)
@@ -975,28 +978,30 @@ fn checked_attribute(
     Ok(value)
 }
 
-// Only the fixed focus/window attribute names are used by this fixture
-// diagnostic helper. Do not expose returned values or target content.
-fn checked_fixture_focus_attribute(
-    element: &AXElement,
-    name: &'static str,
-) -> std::result::Result<AXElement, ReaderTextError> {
-    let attribute = CFString::new(name);
-    let mut raw: CFTypeRef = std::ptr::null();
-    let status = ffi_copy_attribute_value(
-        element.as_ptr(),
-        attribute.as_concrete_TypeRef() as CFTypeRef,
-        &mut raw,
-    );
-    let value = AXElement::from_owned(raw);
+// Request exactly two structural attributes in one native call. Both
+// handles must be returned as AX elements by the exception-safe wrapper;
+// failure retires this observation, never retries separate attributes.
+fn checked_focus_window(
+    app: &AXElement,
+) -> std::result::Result<(AXElement, AXElement), ReaderTextError> {
+    let mut raw_focus = std::ptr::null();
+    let mut raw_window = std::ptr::null();
+    let status = unsafe { safe_reader_focus_window(app.as_ptr(), &mut raw_focus, &mut raw_window) };
+    let focus = AXElement::from_owned(raw_focus);
+    let window = AXElement::from_owned(raw_window);
     if status != AX_ERROR_SUCCESS {
-        eprintln!("DOC-P01 fixture focus lookup attribute={name} status={status}");
+        eprintln!("Native AX focused pair status={status}");
         return Err(text_error(status));
     }
-    if value.is_null() {
-        return Err(ReaderTextError::Missing);
+    if focus.is_null()
+        || window.is_null()
+        || !unsafe {
+            safe_reader_is_element(focus.as_ptr()) && safe_reader_is_element(window.as_ptr())
+        }
+    {
+        return Err(ReaderTextError::Malformed);
     }
-    Ok(value)
+    Ok((focus, window))
 }
 
 fn checked_count(element: &AXElement) -> std::result::Result<usize, ReaderTextError> {
@@ -1193,15 +1198,8 @@ impl ReaderSession {
         if current_pid != pid {
             return Err(("focused-pid", Stale));
         }
-        let focus = checked_fixture_focus_attribute(&app, "AXFocusedUIElement")
-            .map_err(|error| ("focus-attribute", error))?;
-        let window = checked_fixture_focus_attribute(&app, "AXFocusedWindow")
-            .map_err(|error| ("window-attribute", error))?;
-        if !unsafe {
-            safe_reader_is_element(focus.as_ptr()) && safe_reader_is_element(window.as_ptr())
-        } {
-            return Err(("element-type", Malformed));
-        }
+        let (focus, window) =
+            checked_focus_window(&app).map_err(|error| ("focus-window-pair", error))?;
         if !same(Some(old), Some(&focus)) {
             return Err(("focus-identity", Stale));
         }
@@ -2321,6 +2319,22 @@ mod tests {
         assert_eq!(serial.get(), None);
         advance_notice_serial(&serial);
         assert_eq!(serial.get(), None);
+    }
+
+    #[test]
+    fn native_structural_pair_rejects_non_element_without_retaining_handles() {
+        let value = CFString::new("not an AX element");
+        let mut focus = std::ptr::null();
+        let mut window = std::ptr::null();
+        let status = unsafe {
+            safe_reader_focus_window(
+                value.as_concrete_TypeRef() as AXUIElementRef,
+                &mut focus,
+                &mut window,
+            )
+        };
+        assert_ne!(status, AX_ERROR_SUCCESS);
+        assert!(focus.is_null() && window.is_null());
     }
 
     #[test]
