@@ -99,14 +99,43 @@ struct Browser {
     process: Option<Child>,
     directory: PathBuf,
 }
+impl Browser {
+    fn close(&mut self) -> Result<(), String> {
+        if let Some(child) = self.process.as_mut() {
+            if child
+                .try_wait()
+                .map_err(|e| format!("fixture process state: {e}"))?
+                .is_none()
+            {
+                child
+                    .kill()
+                    .map_err(|e| format!("owned browser stop: {e}"))?;
+            }
+            child
+                .wait()
+                .map_err(|e| format!("owned browser reap: {e}"))?;
+            self.process = None;
+        }
+        // Only the newly created private profile. Chromium descendants may
+        // still hold files briefly; do not kill any unrelated process.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match std::fs::remove_dir_all(&self.directory) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) if Instant::now() >= deadline => {
+                    return Err(format!("fixture cleanup: {error}"))
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(25)),
+            }
+        }
+    }
+}
 impl Drop for Browser {
     fn drop(&mut self) {
-        if let Some(mut child) = self.process.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Err(error) = self.close() {
+            eprintln!("{error}");
         }
-        // Only the freshly created fixture profile; never a regular profile.
-        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 
@@ -224,12 +253,12 @@ pub(super) fn with_owned_field(
             return Err("owned Chromium exited before readiness".to_owned());
         }
         if let Some(render) = exact_render(pid, &title_units) {
-            if let Ok(root) = FixtureIa2Node::open_render(render) {
-                let current = || {
-                    exact_render(pid, &title_units) == Some(render)
-                        && journal.get() == original
-                        && !cancel.is_cancelled()
-                };
+            let current = || {
+                exact_render(pid, &title_units) == Some(render)
+                    && journal.get() == original
+                    && !cancel.is_cancelled()
+            };
+            if let Ok(root) = FixtureIa2Node::open_render(render, current) {
                 let mut remaining = 64;
                 match find_field(root, extent, 0, &mut remaining, &current) {
                     Ok(Some(field)) => break (render, field),
@@ -248,7 +277,7 @@ pub(super) fn with_owned_field(
             && journal.get() == original
             && !cancel.is_cancelled()
     };
-    exercise(OwnedField {
+    let result = exercise(OwnedField {
         field: &field,
         expected: &expected,
         expected_units: &expected_units,
@@ -256,7 +285,11 @@ pub(super) fn with_owned_field(
         current: &current,
         journal: &journal,
         original,
-    })
+    });
+    drop(field);
+    drop(_apartment);
+    let cleanup = browser.close();
+    result.and(cleanup)
 }
 
 #[test]

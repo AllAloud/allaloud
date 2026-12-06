@@ -1150,15 +1150,58 @@ mod com {
             Ok(())
         }
 
-        fn fixture_identity(acc: &IAccessible) -> Result<(HWND, i32), Ia2RangeError> {
-            let ia2 = ia2_of(acc).ok_or(Ia2RangeError::Unsupported)?;
+        fn fixture_current(current: &impl Fn() -> bool) -> Result<(), Ia2RangeError> {
+            if current() {
+                Ok(())
+            } else {
+                Err(Ia2RangeError::Stale)
+            }
+        }
+
+        // Each native interface acquisition can cross a provider boundary.
+        // Do not start the next call after original authority was revoked.
+        fn fixture_ia2(
+            acc: &IAccessible,
+            current: &impl Fn() -> bool,
+        ) -> Result<IAccessible2, Ia2RangeError> {
+            fixture_current(current)?;
+            let service: IServiceProvider = acc.cast().map_err(|_| Ia2RangeError::Unsupported)?;
+            fixture_current(current)?;
+            // SAFETY: query the exact object's IA2 service, no rediscovery.
+            let ia2 = unsafe { service.QueryService::<IAccessible2>(&IAccessible::IID) }
+                .map_err(|_| Ia2RangeError::Unsupported)?;
+            fixture_current(current)?;
+            Ok(ia2)
+        }
+
+        fn fixture_text(
+            acc: &IAccessible,
+            current: &impl Fn() -> bool,
+        ) -> Result<IAccessibleText, Ia2RangeError> {
+            let ia2 = fixture_ia2(acc, current)?;
+            let text = ia2
+                .cast::<IAccessibleText>()
+                .map_err(|_| Ia2RangeError::Unsupported)?;
+            fixture_current(current)?;
+            Ok(text)
+        }
+
+        fn fixture_identity(
+            acc: &IAccessible,
+            current: &impl Fn() -> bool,
+        ) -> Result<(HWND, i32), Ia2RangeError> {
+            let ia2 = fixture_ia2(acc, current)?;
             let mut hwnd = HWND::default();
             let mut id = 0;
             // SAFETY: valid local COM reference and initialized out-pointers.
             unsafe {
                 ia2.get_windowHandle(&mut hwnd).ok()?;
+            }
+            fixture_current(current)?;
+            unsafe {
                 ia2.get_uniqueID(&mut id).ok()?;
             }
+            fixture_current(current)?;
             if hwnd.is_invalid() || id == 0 {
                 return Err(Ia2RangeError::Stale);
             }
@@ -1167,9 +1210,14 @@ mod com {
 
         /// This fixture API deliberately rejects missing or protected state.
         /// Even an explicit ordinary state is not a C1 permission grant.
-        fn fixture_ordinary(acc: &IAccessible) -> Result<(), Ia2RangeError> {
+        fn fixture_ordinary(
+            acc: &IAccessible,
+            current: &impl Fn() -> bool,
+        ) -> Result<(), Ia2RangeError> {
+            fixture_current(current)?;
             // SAFETY: state-only query on the exact valid object.
             let state = unsafe { acc.get_accState(&self_child()) }?;
+            fixture_current(current)?;
             let state = i32::try_from(&state).map_err(|_| Ia2RangeError::Protected)? as u32;
             if state
                 & (super::super::msaa_states::STATE_SYSTEM_PROTECTED
@@ -1190,9 +1238,12 @@ mod com {
         }
 
         impl FixtureIa2Node {
-            fn from_object(acc: IAccessible) -> Result<Self, Ia2RangeError> {
-                fixture_ordinary(&acc)?;
-                let identity = fixture_identity(&acc)?;
+            fn from_object(
+                acc: IAccessible,
+                current: &impl Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                fixture_ordinary(&acc, current)?;
+                let identity = fixture_identity(&acc, current)?;
                 Ok(Self {
                     acc,
                     identity,
@@ -1203,9 +1254,14 @@ mod com {
             /// Exact caller-owned Chromium render HWND, not a foreground
             /// or top-level window search. The caller supplies an independent
             /// fixture lifetime/revision fence for all subsequent operations.
-            pub fn open_render(render: HWND) -> Result<Self, Ia2RangeError> {
+            pub fn open_render(
+                render: HWND,
+                current: impl Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                fixture_current(&current)?;
                 let acc = render_document(render).map_err(|_| Ia2RangeError::NativeFailure)?;
-                let node = Self::from_object(acc)?;
+                fixture_current(&current)?;
+                let node = Self::from_object(acc, &current)?;
                 if node.identity.0 != render {
                     return Err(Ia2RangeError::Stale);
                 }
@@ -1216,8 +1272,8 @@ mod com {
                 if !current() {
                     return Err(Ia2RangeError::Stale);
                 }
-                fixture_ordinary(&self.acc)?;
-                if fixture_identity(&self.acc)? != self.identity || !current() {
+                fixture_ordinary(&self.acc, current)?;
+                if fixture_identity(&self.acc, current)? != self.identity || !current() {
                     return Err(Ia2RangeError::Stale);
                 }
                 Ok(())
@@ -1262,11 +1318,12 @@ mod com {
                     .first()
                     .and_then(dispatch_child)
                     .ok_or(Ia2RangeError::Unsupported)?;
-                let child = Self::from_object(child)?;
+                fixture_current(&current)?;
+                let child = Self::from_object(child, &current)?;
                 if child.identity.0 != self.identity.0 || child.identity == self.identity {
                     return Err(Ia2RangeError::Stale);
                 }
-                let ia2 = ia2_of(&child.acc).ok_or(Ia2RangeError::Unsupported)?;
+                let ia2 = fixture_ia2(&child.acc, &current)?;
                 let mut ordinal = -1;
                 // SAFETY: initialized out-pointer on the acquired child's interface.
                 unsafe {
@@ -1277,8 +1334,11 @@ mod com {
                 }
                 // Ordinal and count alone do not prove the child's parent.
                 // SAFETY: read-only parent query on the acquired object.
-                let parent: IAccessible = unsafe { child.acc.accParent() }?.cast()?;
-                if fixture_identity(&parent)? != self.identity
+                let parent = unsafe { child.acc.accParent() }?;
+                fixture_current(&current)?;
+                let parent: IAccessible = parent.cast()?;
+                fixture_current(&current)?;
+                if fixture_identity(&parent, &current)? != self.identity
                     || self.child_count(&current)? != before
                 {
                     return Err(Ia2RangeError::Stale);
@@ -1289,9 +1349,7 @@ mod com {
 
             pub fn text_extent(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
                 self.validate(&current)?;
-                let text = ia2_of(&self.acc)
-                    .and_then(|ia2| ia2.cast::<IAccessibleText>().ok())
-                    .ok_or(Ia2RangeError::Unsupported)?;
+                let text = fixture_text(&self.acc, &current)?;
                 let mut length = -1;
                 // SAFETY: initialized out-pointer on a valid text interface.
                 unsafe {
@@ -1335,9 +1393,7 @@ mod com {
                 }
                 let before = self.text_extent(&current)?;
                 valid_text_range(before, start, end)?;
-                let text = ia2_of(&self.acc)
-                    .and_then(|ia2| ia2.cast::<IAccessibleText>().ok())
-                    .ok_or(Ia2RangeError::Unsupported)?;
+                let text = fixture_text(&self.acc, &current)?;
                 self.validate(&current)?;
                 let mut reply = BSTR::default();
                 // SAFETY: bounded nonnegative endpoints, valid interface,
