@@ -4,15 +4,16 @@
 use crate::focus_scope::FocusScope;
 use okur_core::event::{AccessibilityEvent, FocusEvent};
 use okur_core::semantic_contract::{
-    Admission, Budget, CancellationToken, Capability, CapabilityState, ErrorCode, Fact,
-    LiveMetadata, Permission, ProviderFact, ProviderInstanceId, ProviderKind, QueryResult,
-    RequestId, RequestMeta, RequestTarget, ScopeMatch, Sensitivity, SessionId, SourceRef,
-    SourceSequence, Usage, LIVE_VERSION,
+    Admission, Budget, CancellationToken, Capability, CapabilityState, DispatchPermit, ErrorCode,
+    Fact, LiveMetadata, Permission, ProviderFact, ProviderInstanceId, ProviderKind, QueryResult,
+    RequestId, RequestMeta, RequestTarget, ScopeMatch, ScopeState, Sensitivity, SessionId,
+    SourceRef, SourceSequence, Usage, LIVE_VERSION,
 };
 use okur_runtime::events::{LiveContext, LiveEnvelope, LiveInvalidation, ProviderHealth};
 use okur_runtime::host::{ExitReason, ExitSender};
 use okur_runtime::native_requests::{
-    CommandQueryFacts, MeasuredQueryFacts, NativeOperation, NativeOwner, RequestTerminal,
+    CommandQueryFacts, MeasuredQueryFacts, NativeOperation, NativeOwner, PendingCommandRequest,
+    RequestTerminal,
 };
 use okur_runtime::{EventSink, EventSource, RuntimeError};
 use std::sync::{
@@ -63,24 +64,56 @@ fn invalidation() -> LiveInvalidation {
 /// Exercise the actual shared request reservation and dispatch fence on
 /// the registered owner, without arming input or authorizing commands.
 /// Synthetic fixture only; these results are never routed to output.
-struct ScalarProbe<'a> {
-    sink: &'a EventSink,
-    owner: &'a NativeOwner,
-    session: &'a ReaderSession,
-    scopes: &'a FocusScope,
-    pid: i32,
-    anchor: xa11y_macos::ReaderAnchor,
+pub struct FixtureScalarService<'a> {
+    pub sink: &'a EventSink,
+    pub owner: &'a NativeOwner,
+    pub session: &'a ReaderSession,
+    pub scopes: &'a FocusScope,
+    pub pid: i32,
+    pub anchor: xa11y_macos::ReaderAnchor,
+    pub context: LiveContext,
+    pub source: SourceRef,
+    pub ticket: u64,
+    /// Independently established original native object/revision witness.
+    /// Required for object-scoped command queries; never inferred from
+    /// matching role/name, focus, or request metadata.
+    pub revision_current: Option<&'a dyn Fn() -> bool>,
+}
+
+fn original_typed_request_matches(
+    pending: &PendingCommandRequest,
     context: LiveContext,
     source: SourceRef,
     ticket: u64,
+) -> bool {
+    let resolved = context.resolved;
+    let (Some(object), Some(revision)) = (resolved.object, resolved.revision) else {
+        return false;
+    };
+    pending.typed_query
+        && pending.operation == NativeOperation::Query
+        && pending.command == &okur_core::command::Command::SayCurrentFocus
+        && pending.original_generation == ticket
+        && context.permission == Permission::Granted
+        && context.sensitivity == Sensitivity::Ordinary
+        && context.health == ProviderHealth::Healthy
+        && source.session == resolved.scope.session
+        && source.provider == resolved.scope.provider
+        && revision.object == object
+        && pending.request.scope == resolved.scope
+        && pending.request.target == RequestTarget::Object(object)
+        && pending.request.required_match == ScopeMatch::ObjectRevision
+        && pending.request.revision == Some(revision)
+        && pending.request.text_revision.is_none()
+        && matches!(
+            pending.request.capability,
+            Capability::Role | Capability::Name
+        )
 }
 
-impl ScalarProbe<'_> {
-    fn current(&self) -> bool {
+impl FixtureScalarService<'_> {
+    fn policy_current(&self) -> bool {
         allowed(self.pid)
-            && self
-                .scopes
-                .matches_original(self.anchor.into(), self.context.resolved)
             && self
                 .source
                 .provider
@@ -88,18 +121,57 @@ impl ScalarProbe<'_> {
                 .is_some_and(|lease| {
                     lease.generation == self.ticket && lease.context == self.context
                 })
+            && match (
+                self.context.resolved.object,
+                self.context.resolved.revision,
+                self.revision_current,
+            ) {
+                (None, None, None) => true,
+                (Some(object), Some(revision), Some(witness)) => {
+                    revision.object == object && witness()
+                }
+                _ => false,
+            }
+    }
+
+    fn current(&self) -> bool {
+        let structural = ScopeState {
+            object: None,
+            revision: None,
+            text_revision: None,
+            ..self.context.resolved
+        };
+        self.policy_current()
+            && self.scopes.matches_original(self.anchor.into(), structural)
             && self
                 .session
                 .verified_anchor(self.anchor.focus_generation, self.anchor.window_generation)
                 == Some(self.anchor)
-            && allowed(self.pid)
-            && self
-                .source
-                .provider
-                .and_then(|provider| self.sink.live_lease(provider))
-                .is_some_and(|lease| {
-                    lease.generation == self.ticket && lease.context == self.context
-                })
+            && self.policy_current()
+    }
+
+    /// Owner-side adapter for an already admitted, original object-scoped
+    /// SayCurrentFocus scalar request. This does not admit a command or
+    /// arm input. Only the independently witnessed synthetic fixture is
+    /// supported; ordinary production AX revision evidence is still open.
+    /// The passive fixture loop deliberately does not invoke this method.
+    pub fn serve_pending_fixture_query(&self) -> Result<bool, ErrorCode> {
+        let Some(pending) = self.owner.pending_command_request()? else {
+            return Ok(false);
+        };
+        if self.revision_current.is_none()
+            || !original_typed_request_matches(&pending, self.context, self.source, self.ticket)
+            || !self.current()
+        {
+            return Err(ErrorCode::Stale);
+        }
+        self.owner.query_command(
+            pending.request.id,
+            self.context,
+            CapabilityState::Supported,
+            |permit| self.acquire(permit),
+        )?;
+        Ok(true)
     }
 
     fn request(&self, id: RequestId, capability: Capability) -> Result<RequestMeta, ErrorCode> {
@@ -125,6 +197,111 @@ impl ScalarProbe<'_> {
         })
     }
 
+    fn acquire(
+        &self,
+        permit: &DispatchPermit,
+    ) -> (LiveContext, Usage, QueryResult<CommandQueryFacts>) {
+        let broker = self.sink.native_broker();
+        let capability = permit.request().capability;
+        if !permit.result_is_current(&self.context.resolved, broker.now()) || !self.current() {
+            return (
+                self.context,
+                Usage {
+                    items: 0,
+                    bytes: 0,
+                    depth: 0,
+                },
+                QueryResult::Error {
+                    code: ErrorCode::Stale,
+                },
+            );
+        }
+        let guard = || {
+            self.policy_current()
+                && !permit.request().cancellation.is_cancelled()
+                && broker.now().before(permit.request().deadline)
+        };
+        let acquired = match capability {
+            Capability::Role => self
+                .session
+                .fixture_scalar_role(self.pid, self.anchor.focus_generation, guard)
+                .map(|role| {
+                    CommandQueryFacts::Role(ProviderFact {
+                        source: self.source,
+                        provider_kind: ProviderKind::Ax,
+                        capability,
+                        fact: Fact::Known(okur_model::element::role(role, None)),
+                    })
+                }),
+            Capability::Name => self
+                .session
+                .fixture_scalar_name(self.pid, self.anchor.focus_generation, guard)
+                .map(|name| {
+                    CommandQueryFacts::Name(ProviderFact {
+                        source: self.source,
+                        provider_kind: ProviderKind::Ax,
+                        capability,
+                        fact: Fact::Known(name),
+                    })
+                }),
+            _ => Err(xa11y_macos::ReaderTextError::Unsupported),
+        };
+        let mut after = self.context;
+        if !self.current() {
+            after.health = ProviderHealth::Unknown;
+            after.sensitivity = Sensitivity::Unknown;
+            self.sink.invalidate_live(invalidation());
+        }
+        let (usage, result) = match acquired {
+            Ok(facts) => {
+                let bytes = facts.retained_bytes().and_then(|n| u32::try_from(n).ok());
+                match bytes {
+                    Some(bytes) => (
+                        Usage {
+                            items: 1,
+                            bytes,
+                            depth: 1,
+                        },
+                        QueryResult::Complete {
+                            facts,
+                            revision: self.context.resolved.revision,
+                        },
+                    ),
+                    None => (
+                        Usage {
+                            items: 0,
+                            bytes: 0,
+                            depth: 0,
+                        },
+                        QueryResult::Error {
+                            code: ErrorCode::InvalidBudget,
+                        },
+                    ),
+                }
+            }
+            Err(error) => (
+                Usage {
+                    items: 0,
+                    bytes: 0,
+                    depth: 0,
+                },
+                QueryResult::Error {
+                    code: match error {
+                        xa11y_macos::ReaderTextError::Protected => ErrorCode::Protected,
+                        xa11y_macos::ReaderTextError::Stale => ErrorCode::Stale,
+                        xa11y_macos::ReaderTextError::PermissionDenied => {
+                            ErrorCode::PermissionDenied
+                        }
+                        xa11y_macos::ReaderTextError::Oversize => ErrorCode::InvalidBudget,
+                        xa11y_macos::ReaderTextError::Unsupported => ErrorCode::Unsupported,
+                        _ => ErrorCode::NativeFailure,
+                    },
+                },
+            ),
+        };
+        (after, usage, result)
+    }
+
     fn run(&self, next: &mut RequestId, expected: xa11y_core::Role) -> Result<(), ErrorCode> {
         let broker = self.sink.native_broker();
         let provider = self.source.provider.ok_or(ErrorCode::Stale)?;
@@ -142,97 +319,7 @@ impl ScalarProbe<'_> {
             let result =
                 self.owner
                     .query(id, self.context, CapabilityState::Supported, |permit| {
-                        let guard = || {
-                            allowed(self.pid)
-                                && !permit.request().cancellation.is_cancelled()
-                                && broker.now().before(permit.request().deadline)
-                        };
-                        let acquired = match capability {
-                            Capability::Role => self
-                                .session
-                                .fixture_scalar_role(self.pid, self.anchor.focus_generation, guard)
-                                .map(|role| {
-                                    CommandQueryFacts::Role(ProviderFact {
-                                        source: self.source,
-                                        provider_kind: ProviderKind::Ax,
-                                        capability,
-                                        fact: Fact::Known(okur_model::element::role(role, None)),
-                                    })
-                                }),
-                            Capability::Name => self
-                                .session
-                                .fixture_scalar_name(self.pid, self.anchor.focus_generation, guard)
-                                .map(|name| {
-                                    CommandQueryFacts::Name(ProviderFact {
-                                        source: self.source,
-                                        provider_kind: ProviderKind::Ax,
-                                        capability,
-                                        fact: Fact::Known(name),
-                                    })
-                                }),
-                            _ => Err(xa11y_macos::ReaderTextError::Unsupported),
-                        };
-                        let mut after = self.context;
-                        if !self.current() {
-                            after.health = ProviderHealth::Unknown;
-                            after.sensitivity = Sensitivity::Unknown;
-                            self.sink.invalidate_live(invalidation());
-                        }
-                        let (usage, result) = match acquired {
-                            Ok(facts) => {
-                                let bytes =
-                                    facts.retained_bytes().and_then(|n| u32::try_from(n).ok());
-                                match bytes {
-                                    Some(bytes) => (
-                                        Usage {
-                                            items: 1,
-                                            bytes,
-                                            depth: 1,
-                                        },
-                                        QueryResult::Complete {
-                                            facts,
-                                            revision: None,
-                                        },
-                                    ),
-                                    None => (
-                                        Usage {
-                                            items: 0,
-                                            bytes: 0,
-                                            depth: 0,
-                                        },
-                                        QueryResult::Error {
-                                            code: ErrorCode::InvalidBudget,
-                                        },
-                                    ),
-                                }
-                            }
-                            Err(error) => (
-                                Usage {
-                                    items: 0,
-                                    bytes: 0,
-                                    depth: 0,
-                                },
-                                QueryResult::Error {
-                                    code: match error {
-                                        xa11y_macos::ReaderTextError::Protected => {
-                                            ErrorCode::Protected
-                                        }
-                                        xa11y_macos::ReaderTextError::Stale => ErrorCode::Stale,
-                                        xa11y_macos::ReaderTextError::PermissionDenied => {
-                                            ErrorCode::PermissionDenied
-                                        }
-                                        xa11y_macos::ReaderTextError::Oversize => {
-                                            ErrorCode::InvalidBudget
-                                        }
-                                        xa11y_macos::ReaderTextError::Unsupported => {
-                                            ErrorCode::Unsupported
-                                        }
-                                        _ => ErrorCode::NativeFailure,
-                                    },
-                                },
-                            ),
-                        };
-                        (after, usage, result)
+                        self.acquire(permit)
                     })?;
             let correct = match result {
                 QueryResult::Complete {
@@ -445,7 +532,7 @@ fn fixture_loop(
             }
             stale_rejected = true;
             let owner = native_owner.as_ref().ok_or(ErrorCode::ProviderLost)?;
-            ScalarProbe {
+            FixtureScalarService {
                 sink,
                 owner,
                 session,
@@ -455,6 +542,7 @@ fn fixture_loop(
                 context,
                 source,
                 ticket,
+                revision_current: None,
             }
             .run(&mut next_request, role)?;
             scalar_scopes += 1;
