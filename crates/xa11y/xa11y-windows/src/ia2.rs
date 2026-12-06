@@ -1272,7 +1272,15 @@ mod com {
                 unsafe {
                     ia2.get_indexInParent(&mut ordinal).ok()?;
                 }
-                if ordinal != index || self.child_count(&current)? != before {
+                if ordinal != index || !current() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                // Ordinal and count alone do not prove the child's parent.
+                // SAFETY: read-only parent query on the acquired object.
+                let parent: IAccessible = unsafe { child.acc.accParent() }?.cast()?;
+                if fixture_identity(&parent)? != self.identity
+                    || self.child_count(&current)? != before
+                {
                     return Err(Ia2RangeError::Stale);
                 }
                 child.validate(&current)?;
@@ -1306,6 +1314,19 @@ mod com {
                 end: i32,
                 current: impl Fn() -> bool,
             ) -> Result<BSTR, Ia2RangeError> {
+                self.read_utf16_range_observed(start, end, current, || {})
+            }
+
+            /// Fixture-only seam for deterministic cancellation or mutation
+            /// immediately after the native reply, before inspecting bytes.
+            /// The observer never receives content or a native handle.
+            pub fn read_utf16_range_observed(
+                &self,
+                start: i32,
+                end: i32,
+                current: impl Fn() -> bool,
+                after_reply: impl FnOnce(),
+            ) -> Result<BSTR, Ia2RangeError> {
                 if start < 0 || end < start {
                     return Err(Ia2RangeError::InvalidBoundary);
                 }
@@ -1324,6 +1345,7 @@ mod com {
                 unsafe {
                     text.get_text(start, end, &mut reply).ok()?;
                 }
+                after_reply();
                 if !current() {
                     return Err(Ia2RangeError::Stale);
                 }
