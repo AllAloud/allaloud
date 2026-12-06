@@ -97,7 +97,15 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
     if !reader.fixture_scalar_root_matches(pid, anchor, privacy) {
         return Err("Original fixture root changed before capture".into());
     }
+    // Acquire a fresh original structural receipt BEFORE contract-test
+    // command admission. Do not create a replacement receipt in servicing.
+    let observation = reader
+        .structure_observation_for_pid_guarded(pid, privacy)
+        .checked()?;
+    assert_eq!(observation.structure().anchor, anchor);
+    assert!(reader.revalidate_observation(&observation, privacy));
     let fence = reader.capture_notice_fence(anchor, privacy).checked()?;
+    assert!(reader.observation_unrevoked(&observation));
     let mut scopes = focus_scope::FocusScope::new(SessionId::FIRST, ProviderInstanceId::FIRST);
     let structural = scopes.observe_owned(anchor.into()).checked()?;
     let source = scopes.source();
@@ -140,7 +148,10 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
     f.sink.register_live_source(generation, source).checked()?;
     let broker = f.sink.native_broker();
     let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
-    if !privacy() || !fence.is_unrevoked_for(&reader, anchor) {
+    if !privacy()
+        || !reader.observation_unrevoked(&observation)
+        || !fence.is_unrevoked_for(&reader, anchor)
+    {
         return Err("Original native observation retired before test command".into());
     }
     rearm(&mut f)?;
@@ -158,6 +169,7 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         source,
         ticket: generation,
         revision_current: Some(&witness),
+        observation: Some(&observation),
         notice_fence: Some(&fence),
     };
     let began = Instant::now();
@@ -201,6 +213,11 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         }
         assert!(!witness());
         let retired = Instant::now();
+        // The receipt itself must become irreversibly stale even if a
+        // future caller would supply a permissive policy. This cannot
+        // revoke an independent successor observation.
+        assert!(!reader.revalidate_observation(&observation, privacy));
+        assert!(!reader.observation_unrevoked(&observation));
         // A still-pending request rejects; a deadline-retired request is
         // already absent. Neither may acquire a name from the new object.
         let result = service.serve_pending_fixture_query();
