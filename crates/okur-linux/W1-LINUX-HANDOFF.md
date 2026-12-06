@@ -839,3 +839,20 @@ affected private native bus/registry-loss cases dispatched.
 No claim of arbitrary stream gap detection, atomic authority,
 opaque native allocation bound, production adoption or new
 scheduler/budget. OpenSpec29/fmt/diff pass; no heavy local rebuild.
+
+Exact 6a079692 retirement native145996656591 passed both new
+actual cases: held live writer, control headroom and both
+partitions charged full, original pre-reserved ProviderLost
+before writer release, Busy rejected and final drain. Standard
+jobs still running at inspection. Passive wake47622828356 pending.
+New NATIVE-ALLOCATION-ADOPTION-GATES.md maps actual dependency
+allocation owners and production AtspiEventSource/C1 boundaries.
+Existing zbus driver/observer default stack not in Rust heap
+measurement; do not claim provisional128KiB physical ceiling.
+Source-only teardown-zbus.patch eliminates terminal pending-map
+temporary Vec via mem::take, preserves notifications outside
+lock/first terminal error; exact source hash/reapply passed,
+dependency regression included but not compiled. Error clones,
+Notify/tracing and other allocation owners remain unqualified.
+No additional budget, new scheduler, production adoption or
+positive authority. No repeat of accepted isolated milestones.

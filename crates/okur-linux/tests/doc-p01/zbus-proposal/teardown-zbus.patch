@@ -1,0 +1,47 @@
+--- a/src/connection/pending_method_calls.rs
++++ b/src/connection/pending_method_calls.rs
+@@ -72 +72,5 @@
+-        let reply_senders: Vec<_> = {
++        // On terminal failure there is no future reuse of the map.
++        // Transfer its existing backing out of the lock instead of
++        // allocating a second collection during teardown. As before,
++        // wake all callers outside the mutex.
++        let reply_senders = {
+@@ -75,5 +79 @@
+-            state
+-                .calls
+-                .drain()
+-                .map(|(_, reply_sender)| reply_sender)
+-                .collect()
++            std::mem::take(&mut state.calls)
+@@ -82 +82 @@
+-        for reply_sender in reply_senders {
++        for (_, reply_sender) in reply_senders {
+@@ -167,0 +168,27 @@
++}
++
++#[cfg(test)]
++mod terminal_drain_review {
++    use super::*;
++
++    #[test]
++    fn terminal_drain_retains_first_error_and_wakes_all_original_calls() {
++        let calls = PendingMethodCalls::default();
++        let pending: Vec<_> = (1..=4)
++            .map(|n| calls.register_call(NonZeroU32::new(n).unwrap()))
++            .collect();
++        calls.fail_all(Error::Failure("original terminal".into()));
++        calls.fail_all(Error::Failure("later terminal".into()));
++        for reply in pending {
++            let error = crate::utils::block_on(reply).unwrap_err();
++            assert!(matches!(error, Error::Failure(ref s) if s=="original terminal"));
++        }
++        let state = calls.inner.lock().unwrap();
++        assert!(state.calls.is_empty());
++        assert_eq!(state.calls.capacity(), 0);
++        drop(state);
++        let after = calls.register_call(NonZeroU32::new(5).unwrap());
++        assert!(
++            matches!(crate::utils::block_on(after),Err(Error::Failure(ref s)) if s=="original terminal")
++        );
++    }
