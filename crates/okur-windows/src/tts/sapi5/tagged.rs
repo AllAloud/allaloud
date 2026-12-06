@@ -23,7 +23,7 @@ use windows::{
         Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
         Media::Speech::{
             SPEI_END_INPUT_STREAM, SPEI_START_INPUT_STREAM, SPEVENT, SPEVENTSOURCEINFO, SPF_ASYNC,
-            SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SPRS_DONE, SPVOICESTATUS,
+            SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SPRS_DONE, SPRS_IS_SPEAKING, SPVOICESTATUS,
         },
         System::{Com::CoTaskMemFree, Threading::WaitForSingleObject},
     },
@@ -60,6 +60,7 @@ struct Operation {
     pcm_before: Option<u64>,
     purge_started: bool,
     purge_ended: bool,
+    active_stop_observed: bool,
 }
 
 pub(crate) const BACKING_BYTES: usize = std::mem::size_of::<[u16; UTF16_CAPACITY]>()
@@ -70,7 +71,11 @@ pub(crate) const BACKING_BYTES: usize = std::mem::size_of::<[u16; UTF16_CAPACITY
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StreamObservation {
     Started(NativeOperationIdentity),
-    Drained(NativeOperationIdentity, NativeTerminal),
+    Drained {
+        identity: NativeOperationIdentity,
+        outcome: NativeTerminal,
+        active_stop_observed: bool,
+    },
 }
 
 struct SelectedVoice {
@@ -366,8 +371,13 @@ impl TaggedSapiFactory {
             NativeTerminal::Unknown
         };
         let identity = operation.identity;
+        let active_stop_observed = operation.active_stop_observed;
         selected.operation = None;
-        Ok(Some(StreamObservation::Drained(identity, terminal)))
+        Ok(Some(StreamObservation::Drained {
+            identity,
+            outcome: terminal,
+            active_stop_observed,
+        }))
     }
 }
 
@@ -451,6 +461,7 @@ impl TtsEngine for TaggedEngine {
                 pcm_before,
                 purge_started: false,
                 purge_ended: false,
+                active_stop_observed: false,
             });
             // SAFETY: original fixed-capacity, null-terminated input. The
             // W2 caller reserved backing before this call. SAPI copies it
@@ -485,6 +496,28 @@ impl TtsEngine for TaggedEngine {
             {
                 return Err(unsupported());
             }
+            // Independently sample the original active stream before the
+            // exact purge. A late stop of an already completed stream
+            // cannot qualify interruption of active native rendering.
+            let mut status = SPVOICESTATUS::default();
+            unsafe {
+                selected
+                    .engine
+                    .voice
+                    .GetStatus(&mut status, std::ptr::null_mut())
+            }
+            .map_err(|e| stage("original stream status before purge", e))?;
+            let active =
+                unsafe { WaitForSingleObject(selected.engine.voice.SpeakCompleteEvent(), 0) };
+            if active != WAIT_TIMEOUT && active != WAIT_OBJECT_0 {
+                return Err(failure("native completion handle before purge failed"));
+            }
+            operation.active_stop_observed = operation.started
+                && !operation.ended
+                && operation.stream == Some(status.ulCurrentStream)
+                && status.dwRunningState == SPRS_IS_SPEAKING.0 as u32
+                && active == WAIT_TIMEOUT
+                && status.hrLastResult.is_ok();
             let empty = [0u16; 1];
             let mut purge = 0u32;
             // SAFETY: this private voice owns only the exact operation.

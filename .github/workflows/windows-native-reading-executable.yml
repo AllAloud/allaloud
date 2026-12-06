@@ -51,6 +51,13 @@ jobs:
           $p = Start-Process $exe -ArgumentList @('qualify-native-reading','--render-endpoint') -PassThru -NoNewWindow
           if (!$p.WaitForExit(90000)) { $p.Kill(); throw "Native qualification process deadline" }
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Original native active interruption through existing host
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/debug/okur.exe).Path
+          $p = Start-Process $exe -ArgumentList @('qualify-native-reading','--render-endpoint','--interrupt-after-start') -PassThru -NoNewWindow
+          if (!$p.WaitForExit(90000)) { $p.Kill(); throw "Native interruption qualification process deadline" }
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
       - name: Exact source and architecture gates
         if: always()
         shell: pwsh

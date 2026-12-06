@@ -73,10 +73,14 @@ struct State {
     armed: AtomicBool,
     paired: AtomicBool,
     ended: AtomicBool,
+    interrupt_after_start: bool,
+    interrupt_requested: AtomicBool,
     stop: AtomicBool,
     failed: AtomicBool,
     acquisitions: AtomicUsize,
     native_completed: AtomicUsize,
+    native_cancelled: AtomicUsize,
+    active_stop_observed: AtomicUsize,
     anchors_completed: AtomicUsize,
     command_completed: AtomicUsize,
     cleaned: AtomicBool,
@@ -145,7 +149,23 @@ impl Session {
             if disposition == CallbackDisposition::InvalidOrder {
                 return Err(ErrorCode::Fault);
             }
+            // This variant requests real cooperative host shutdown
+            // only after the exact original native START was reduced,
+            // before granting another semantic mark or consuming END.
+            let interrupt = state.interrupt_after_start
+                && !*mark
+                && disposition == CallbackDisposition::Current
+                && reading
+                    .as_ref()
+                    .is_some_and(|r| r.pending_tag() == Some(receipt.tag()))
+                && self.backing.is_some()
+                && !state.interrupt_requested.swap(true, Ordering::AcqRel);
             self.progress = None;
+            if interrupt {
+                self.mark_due = false;
+                state.exit.send(ExitReason::Interrupted);
+                return Ok(());
+            }
         }
         if let Some(receipt) = self.terminal.as_mut() {
             let tag = receipt.tag();
@@ -316,6 +336,10 @@ impl Session {
             self.cancel_sent = true;
         }
         if self.mark_due {
+            if cancelled || state.interrupt_requested.load(Ordering::Acquire) {
+                self.mark_due = false;
+                return Ok(());
+            }
             if let Some(mark) = dispatch.logical_start_mark(dispatch.tag().id()) {
                 self.progress = Some((dispatch.retain_progress(NativeProgress::Mark(mark))?, true));
             }
@@ -337,7 +361,11 @@ impl Session {
                 self.progress = Some((dispatch.retain_progress(NativeProgress::Started)?, false));
                 self.mark_due = true;
             }
-            StreamObservation::Drained(identity, outcome) => {
+            StreamObservation::Drained {
+                identity,
+                outcome,
+                active_stop_observed,
+            } => {
                 if identity != backing.identity() {
                     return Err(ErrorCode::Fault);
                 }
@@ -349,6 +377,11 @@ impl Session {
                 self.cancel_sent = false;
                 if outcome == NativeTerminal::Completed {
                     state.native_completed.fetch_add(1, Ordering::AcqRel);
+                } else if outcome == NativeTerminal::Cancelled {
+                    state.native_cancelled.fetch_add(1, Ordering::AcqRel);
+                    if active_stop_observed {
+                        state.active_stop_observed.fetch_add(1, Ordering::AcqRel);
+                    }
                 }
             }
         }
@@ -385,18 +418,16 @@ impl SharedReadingOwner for SharedOwner {
             .ok_or(ErrorCode::Busy)?
             .host_step(reading, &self.0)
     }
-    fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
+    fn native_drained(&mut self, _reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
         let slot = self.0.slot.try_lock().map_err(|_| ErrorCode::Busy)?;
         let s = slot.as_ref().ok_or(ErrorCode::Busy)?;
         if s.fetching || s.demand.is_some() || s.anchor_pending.is_some() {
             return Ok(false);
         }
-        Ok(match reading {
-            Some(r) => r
-                .pending_tag()
-                .is_none_or(|tag| s.output_tag() != Some(tag)),
-            None => s.drained(),
-        })
+        // Only one native operation owner exists in this executable.
+        // An empty host tag is NOT evidence that prepared/native backing
+        // and retained callbacks have drained, even after retirement.
+        Ok(s.drained())
     }
 }
 
@@ -524,6 +555,9 @@ fn native_loop(
         if Instant::now() >= deadline {
             return Err("native host deadline".into());
         }
+        if state.interrupt_requested.load(Ordering::Acquire) {
+            exiting = true;
+        }
         if !sink.is_closed() && !exiting {
             if !current() {
                 return Err("original native context lost".into());
@@ -578,7 +612,7 @@ fn native_loop(
         let session = state.slot.lock().map_err(failure)?.take();
         if let Some(mut s) = session {
             let result = (|| -> Result<(), ErrorCode> {
-                if s.fetching && !sink.is_closed() {
+                if s.fetching && !sink.is_closed() && !exiting {
                     let request = s.demand.ok_or(ErrorCode::Fault)?;
                     let tx = &s.publication.transaction;
                     let progress = s.publication.progress;
@@ -668,8 +702,36 @@ fn native_loop(
         .map_err(failure)?
         .take()
         .ok_or("owner lost")?;
-    if !exiting || !session.drained() || session.fetching {
+    if !exiting || !session.drained() || session.fetching || session.demand.is_some() {
         return Err("native owner stopped before exact drain".into());
+    }
+    let counts = port.accounting().map_err(failure)?;
+    if counts.entries != 0
+        || counts.rendering != 0
+        || counts.charged_bytes != 0
+        || counts.native_backing_bytes != 0
+    {
+        return Err(format!("original output charges remain: {counts:?}"));
+    }
+    if state.interrupt_after_start {
+        if !state.interrupt_requested.load(Ordering::Acquire)
+            || counts.started != 1
+            || counts.interrupted != 1
+            || counts.completed != 0
+            || counts.failed != 0
+            || counts.unknown != 0
+            || state.native_cancelled.load(Ordering::Acquire) != 1
+            || state.active_stop_observed.load(Ordering::Acquire) != 1
+            || state.anchors_completed.load(Ordering::Acquire) != 0
+            || state.ended.load(Ordering::Acquire)
+        {
+            return Err(format!(
+                "actual active interruption not established: {counts:?}"
+            ));
+        }
+        eprintln!(
+            "native host actual active stream stop and exact drain: {counts:?}; no acoustic claim"
+        );
     }
     drop(session);
     drop(owner);
@@ -810,7 +872,13 @@ impl KeyboardHook for Hook {
     }
 }
 
-pub async fn qualify_native_reading(render_endpoint: bool) -> Result<(), String> {
+pub async fn qualify_native_reading(
+    render_endpoint: bool,
+    interrupt_after_start: bool,
+) -> Result<(), String> {
+    if interrupt_after_start && !render_endpoint {
+        return Err("active interruption requires explicit real render endpoint".into());
+    }
     let exits = Exits::new();
     let state = Arc::new(State {
         slot: Mutex::new(None),
@@ -819,10 +887,14 @@ pub async fn qualify_native_reading(render_endpoint: bool) -> Result<(), String>
         armed: AtomicBool::new(false),
         paired: AtomicBool::new(false),
         ended: AtomicBool::new(false),
+        interrupt_after_start,
+        interrupt_requested: AtomicBool::new(false),
         stop: AtomicBool::new(false),
         failed: AtomicBool::new(false),
         acquisitions: AtomicUsize::new(0),
         native_completed: AtomicUsize::new(0),
+        native_cancelled: AtomicUsize::new(0),
+        active_stop_observed: AtomicUsize::new(0),
         anchors_completed: AtomicUsize::new(0),
         command_completed: AtomicUsize::new(0),
         cleaned: AtomicBool::new(false),
@@ -833,8 +905,8 @@ pub async fn qualify_native_reading(render_endpoint: bool) -> Result<(), String>
     let s = state.clone();
     let worker = thread::spawn(move || {
         let result = crate::document_ia2_fixture::with_owned_document_origin(BODY, |case| {
-            // Explicit fixture-only PCM route; no fallback after a
-            // failed endpoint attempt, and no physical output claim.
+            // Explicit fixture-only choice, no fallback after a failed
+            // endpoint attempt. No human-audible or acoustic claim.
             let (factory, stream) =
                 TaggedSapiFactory::selected(render_endpoint).map_err(failure)?;
             let factory = Arc::new(factory);
@@ -966,9 +1038,17 @@ pub async fn qualify_native_reading(render_endpoint: bool) -> Result<(), String>
         || !state.paired.load(Ordering::Acquire)
         || !state.cleaned.load(Ordering::Acquire)
         || state.command_completed.load(Ordering::Acquire) != 1
-        || !state.ended.load(Ordering::Acquire)
         || state.acquisitions.load(Ordering::Acquire) != 1
-        || state.native_completed.load(Ordering::Acquire) == 0
+        || if interrupt_after_start {
+            !state.interrupt_requested.load(Ordering::Acquire)
+                || state.ended.load(Ordering::Acquire)
+                || state.native_completed.load(Ordering::Acquire) != 0
+                || state.native_cancelled.load(Ordering::Acquire) != 1
+                || state.active_stop_observed.load(Ordering::Acquire) != 1
+        } else {
+            !state.ended.load(Ordering::Acquire)
+                || state.native_completed.load(Ordering::Acquire) == 0
+        }
     {
         return Err(format!("native executable did not complete: {reason:?}"));
     }
