@@ -423,3 +423,28 @@ next page without another GetText or cursor advancement, terminal
 retirement and final shared release. Exact compile/run pending.
 All shared-source changes remain temporary fixture additions;
 no production dependency adoption or positive authority.
+
+The independent signal backing native job145972009638 at 91b0a196
+passed the actual exact-source signal-under-exhausted-page-pool
+test, including independent page release and final control release.
+Standard Windows/macOS-neutral jobs remained running at inspection.
+
+A targeted persistent successor adds an opt-in fixture event consumer
+to the original connection while its first page credit is attached.
+It uses the existing zbus single-slot matched stream and original
+shared transaction terminal commit fence; there is no second native
+transport or application event queue. After native backing drains,
+the test deliberately retains the exact acquired Busy page with no
+attached page pool. Independently emitted native StateChanged must
+arrive from the original sender/path/interface, not merely a stream
+failure (separate exact-source assertion). The observer terminates
+the original shared transaction, closes its original connection,
+and retains the original control charge until its actual owners
+drain. The Busy retry must reject, with zero advancement or reread.
+Stream loss/uncertain notification also retires; no positive grant.
+This isolated observer uses one test worker thread, not a production
+scheduler; its stack/metadata and general daemon/registry event
+coverage are not comprehensively qualified. Existing native lifetime
+interface remains authoritative for production review. New exact
+native compile/run pending; no full event continuity or allocation
+enforcement claim.

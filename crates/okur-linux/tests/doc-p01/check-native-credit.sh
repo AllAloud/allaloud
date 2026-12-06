@@ -25,7 +25,7 @@ if test "${ALLALOUD_SIGNAL_REVIEW:-0}" = 1; then
     cases=(native_shared_control_signal_pressure)
 fi
 if test "${ALLALOUD_PERSISTENT_REVIEW:-0}" = 1; then
-    cases=(native_shared_persistent_page_handoff)
+    cases=(native_shared_persistent_page_handoff native_shared_persistent_busy_revocation)
 fi
 for case in "${cases[@]}"; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"

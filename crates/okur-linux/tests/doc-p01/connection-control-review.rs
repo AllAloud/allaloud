@@ -59,6 +59,14 @@ impl ControlLease {
             .map_err(|_| Rejection::Stale)?;
         self.validate(credit)
     }
+    // Independent fixture event consumer, never on the input callback.
+    // Use the existing original transaction commit fence; no new terminal
+    // state or competing publication path.
+    pub(super) fn revoke_original(&self) {
+        self.registration
+            .state
+            .terminate(DocumentTerminal::Superseded);
+    }
     pub(super) fn bytes(&self) -> usize {
         self._cache.bytes
     }

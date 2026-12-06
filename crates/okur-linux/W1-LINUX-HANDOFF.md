@@ -699,3 +699,16 @@ no further GetText/advance, final drain targeted. Native execution
 pending, no arbitrary pending-call correlation or control-reply
 qualification. Signal review 91b0a196 pending at inspection.
 Source/format/OpenSpec29 pass; no production adoption.
+
+Exact signal backing 91b0a196 job145972009638 passed actual
+signal-under-exhausted-page-pool, retained independent native signal
+Data and final shared drain. Successor persistent Busy test attaches
+opt-in matched native observer on same connection before first page
+drain, holds original acquired Busy page with no page pool, verifies
+exact actual source/path/interface boundary (not merely stream end),
+observer independently commits original shared terminal and closes
+connection. Retry rejected, no advancement/reread or next credit,
+final drain required. Uses existing zbus matched one-slot stream
+and shared terminal fence; test-only worker, no new production
+scheduler. Exact hosted compile/run pending. Persistent page
+handoff 73a55581 native job still running at inspection.
