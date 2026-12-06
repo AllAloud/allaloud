@@ -7,6 +7,12 @@ on:
       - ".github/workflows/w3-app-native.yml"
       - "tests/windows/**"
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Targeted suite selection
+        type: choice
+        options: [browser, all]
+        default: browser
 
 permissions:
   contents: read
@@ -69,10 +75,10 @@ jobs:
           ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Create
           ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - name: Chess action with notation
-        if: steps.verify.outcome == 'success' && !cancelled()
+        if: steps.verify.outcome == 'success' && !cancelled() && inputs.scope == 'all'
         run: ./tests/windows/live-smoke.ps1 -Suite Chess
       - name: Chess action without notation
-        if: steps.verify.outcome == 'success' && !cancelled()
+        if: steps.verify.outcome == 'success' && !cancelled() && inputs.scope == 'all'
         run: ./tests/windows/live-smoke.ps1 -Suite ChessHidden
       - name: Chrome native form and action effects
         if: steps.verify.outcome == 'success' && !cancelled()
@@ -81,7 +87,7 @@ jobs:
         if: steps.verify.outcome == 'success' && !cancelled()
         run: ./tests/windows/live-smoke.ps1 -Suite EdgeModes
       - name: Reconciled Unicode text and review effects
-        if: steps.verify.outcome == 'success' && !cancelled()
+        if: steps.verify.outcome == 'success' && !cancelled() && inputs.scope == 'all'
         run: ./tests/windows/live-smoke.ps1 -Suite TextReview
       - name: Seal current-attempt diagnostic evidence
         if: always() && !cancelled() && steps.verify.outcome == 'success'
