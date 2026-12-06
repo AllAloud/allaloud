@@ -102,3 +102,37 @@ Completed worktree history retained; private research bundle and native
 archives verified, no raw evidence or unrelated infrastructure inventory
 in this repository. No release, main merge, archive or mixed typed/legacy
 activation authorized.
+
+## Developer Preview allocation — 2026-12-06
+
+D0 recovered clean authoritative 9701e7e9, fetched origin (0 ahead/behind).
+Isolated review source 88d6ac5845cf0896e40bd6e66e2af26e6cb262f8 merges
+exact W2 be0488d5 and W3 b3f44ca4 without conflicts; 86d57c5e is an
+ancestor, and the authoritative source remains unchanged. W3 exact hosted
+47655721393: seven enabled jobs green. W2 nonresident output remains staged,
+not end-to-end qualified; later 322e7140 native-ready correction is separate
+and not adopted. Mac 2d0c61ac committed attachment evidence is one portable
+test covering five cases, not native acquisition or actual speech. No mandatory
+native repin. See developer-preview.md and developer-preview-acceptance.csv.
+
+| Lane | Reserved worktree name | Created branch (isolated pin 88d6ac58) | Local generated budget | Exclusive scope |
+|---|---|---|---:|---|
+| W1-HOST | allaloud-preview-shared-host | openspec/implement-preview-shared-host | 0 until D0 disk allocation | Existing shared host/reducer/executable composition; review Mac staged committed-reading and real writer fixture; no new owner or scheduler |
+| W3-TEXT | allaloud-preview-text-review | openspec/implement-preview-text-review | 0 until D0 disk allocation | Existing text/editing/review modules; preserve native adapter ownership; ordinary edits/selection/Unicode and protected content |
+| W5-QUALIFY | allaloud-preview-qualification | openspec/qualify-developer-preview | 0 until D0 disk allocation | Independent exact evidence, package checks, accessible runbooks; no runtime or oracle weakening |
+| W3-APP-FIXTURES | allaloud-preview-app-fixtures | openspec/qualify-preview-app-fixtures | 0 until D0 disk allocation | Lightweight synthetic app task fixtures, BlindBase-like tasks separate from actual BlindBase; no private source or runtime |
+
+Branches created; worktree paths reserved, not materialized. Full corpus is
+approximately 1.4 GiB per checkout, so use hosted CI and sequential/sparse
+development checkout allocation only after D0 disk check. Do not share writable
+targets or create an additional full clone. Existing native agents stay on
+their own worktrees. No separate execution agent is claimed to have launched.
+
+Independent CI 47671491316 (stress and ingress soak enabled), OpenSpec
+47671500293 passed, Windows build/live/package 47671617288 dispatched at
+exact 88d6ac58. Artifacts engineering-only pending result review and preview
+gate closure; no release/activation. W1-HOST reviews staged Mac attachment
+without importing unrelated Mac runtime or replacing the existing owner.
+W2/W3 retain nonresident end-to-end test ownership. W5 records all blocked
+and failed suites, distinguishes hosted from actual audible/physical/manual
+tests, and delivers Windows architecture-specific evidence first.

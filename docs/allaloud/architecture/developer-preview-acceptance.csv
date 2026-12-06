@@ -1,0 +1,14 @@
+id,capability,acceptance_oracle,windows_x64,windows_arm64,macos,linux,owner
+DP-01,Startup and shutdown,Exact native portable package and independent stop; normal typing restored,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W1-HOST;W5
+DP-02,Focus and navigation,Actual foreground and roles/state; Tab and native shortcuts retained; no unrelated duplicates,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W1 native;W1-HOST
+DP-03,Editing,Actual edit caret selection deletion and protected sentinel absence; Unicode ordinary text,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W3-TEXT
+DP-04,Document reading,Ordinary logical units and read-all with actual original progress; unsupported unit bounded,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W3-WEB;W2
+DP-05,Interruption and recovery,Actual stop plus late event rejection; independent keyboard and reader recovery,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W1-HOST;W2;W5
+DP-06,Browser navigation,Supported browser headings links forms and native editable typing; provider/version explicit,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W3-WEB;W1 native
+DP-07,Accessible settings,Keyboard-only voice rate volume and profile changes; persistence and rollback,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W2-CONFIG
+DP-08,Usable speech,Selected system voice actual audible output and stop; offline check; no optional provider required,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W2-VOICE;W5
+DP-09,BlindBase compatibility,Actual founder task board moves and dialogues; synthetic chess separately recorded,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W3-BB;W5
+DP-10,Coexistence and privacy,Recover incumbent independently; no protected text in any output or opt-in logs,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W5;W1 native
+DP-11,Packaging and rollback,Correct architecture exact source/hash verified accessible instructions and previous package restored,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W5
+DP-12,Unsupported boundaries,No false completion or loss of native input for oversized rich units and unavailable permissions,NOT RUN,NOT RUN,NOT RUN,NOT RUN,W1-HOST;W2;W3
+DP-13,Braille extensions and Wayland,Not advertised; safe disabled/unsupported boundaries,DEFERRED,DEFERRED,DEFERRED,DEFERRED,D0

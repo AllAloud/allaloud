@@ -27,3 +27,5 @@ W5-QUALIFY-MAC,5,qualify-cross-platform-native-acceptance,macOS release evidence
 W5-QUALIFY-LINUX,5,qualify-cross-platform-native-acceptance,Linux release evidence,W1-LINUX;W2-OUTPUT;W3-APP-LINUX,Cross-platform qualification owner,Linux X11/native evidence; no core changes,G2/G3 only if claimed; independent of Win/Mac
 W5-QUALIFY-BRL,5,qualify-cross-platform-native-acceptance,Braille-first qualification,W4-BRL,Cross-platform qualification owner,actual device/user evidence; no core edits,G4 only per supported OS/device
 W0-MAC-PILOT,0,implement-macos-native-foundation,"existing native pilot evidence, no port edits",W0-INTEGRATION,Mac adapter owner,existing Mac branch owner: native fixture and physical evidence; no shared interfaces,G0 native smoke; physical evidence remains separate
+
+W1-HOST,1,unify-semantic-command-profiles,preview shared host attachment,W1-COMMAND;W2-OUTPUT,Shared host owner,"okur-runtime/host and executable composition; existing committed work and output binding; no second owner; qualification-only contention seam with W3",DP-01;DP-02;DP-05; independent platform gates
