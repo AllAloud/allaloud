@@ -326,3 +326,16 @@ line-based. Actual combined test starts inside a sentence, compares
 remaining units to inherited renderer, and rejects invalid UTF-8
 offset. Host must establish original coordinate and resolve native
 anchor/coverage before using this seam. No production activation.
+
+## Native invocation and original transfer retirement
+
+25e498a1: payload handover does not certify native invocation.
+For native-ready dispatch not invoked, use actual unused payload
+release with NativeTerminal::Cancelled. Do not acknowledge
+Completed/Failed/Unknown before the original invocation fence;
+InvalidOrder is not retirement acknowledgement. Genuine terminal
+after actual invocation still requires exact native resource release
+and retained progress reduction. Existing combined test additionally
+qualifies transfer cancellation during preparation, before native
+invocation and at final progress; no false speech or cursor advance.
+No change to legacy fixture semantics or production activation.

@@ -1646,3 +1646,35 @@ macOS correction still requires exact hosted confirmation.
 No new worktree or production activation. Disk remains above floor
 (~9.4GiB at inspection); no large local builds. No claim of
 native/acoustic or full acceptance.
+
+## Native invocation terminal fence and combined retirement qualification
+
+df19f0d0 hosted CI 47618112846: macOS platform-neutral job
+now PASS, correcting the previously observed stack overflow.
+Seven enabled jobs completed successfully at inspection; Windows
+still running. Do not infer final aggregate outcome.
+
+25e498a1125182adceac61a51cd3cbcca0b4efdf closes native-ready
+terminal ordering gap: logical payload handover without actual
+invocation cannot certify Completed, Failed, or Unknown. Only
+explicit cancellation can retire the unused payload once its
+resources are actually released. Existing legacy fixture callback
+semantics unchanged. InvalidOrder does not acknowledge a retained
+terminal receipt. Wrong events retain exact inventory and cannot
+revoke selected route health. Two earlier controlled tests now
+invoke the existing native-ready seam before reporting completion;
+new test covers all premature terminal cases and real cancellation.
+
+Expanded actual combined W3/W1/W2 regression exercises original
+transfer retirement during charged preparation, after native-ready
+handover but before actual invocation, and at final cursor progress.
+All reject stale effect, preserve initial cursor, retain resources
+until worker/native release, isolate replacement from original
+retirement. Existing insufficient stage allowance rejects without
+advancing, retry uses original authority and actual resident unit.
+This is controlled native owner evidence, not physical output.
+Full runtime 278 passed / 0 failed / 3 optional ignored;
+combined test passes restricted 1MiB stack; strict runtime
+all-target/all-feature Clippy, formatting and diff pass.
+No new scheduler, memory limit, oversized-unit splitting, native
+anchor conversion, host adoption or production activation.
