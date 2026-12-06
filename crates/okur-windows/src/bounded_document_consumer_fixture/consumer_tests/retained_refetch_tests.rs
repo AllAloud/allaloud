@@ -7,6 +7,9 @@ use crate::retained_refetch::{AcquiredRefetch, RefetchStep, WindowsRetainedRefet
 #[derive(Clone, Copy)]
 enum Case {
     Recover,
+    SharedRetirementAfterInstall,
+    NativeRetirementAfterInstall,
+    WithdrawAfterInstall,
     Withdraw,
     Retire,
     Deny,
@@ -202,7 +205,10 @@ fn exercise_refetch(sink: &EventSink, case: Case) -> Result<(), String> {
             drop(adapter);
             true
         }
-        Case::Recover => {
+        Case::Recover
+        | Case::SharedRetirementAfterInstall
+        | Case::NativeRetirementAfterInstall
+        | Case::WithdrawAfterInstall => {
             blocked.set(false);
             assert_eq!(step(&mut adapter).map_err(failure)?, RefetchStep::Progress);
             blocked.set(true);
@@ -230,23 +236,62 @@ fn exercise_refetch(sink: &EventSink, case: Case) -> Result<(), String> {
                 RefetchStep::Busy
             );
             assert_eq!(counter.get(), 2);
-            assert_eq!(step(&mut adapter).map_err(failure)?, RefetchStep::Installed);
-            assert_eq!(
-                step(&mut adapter).err(),
-                Some(DocumentAdmissionError::Stale)
-            );
-            drop(adapter);
-            let recovered = match directory.lookup(&transaction, 0).map_err(failure)? {
-                DocumentWindowLookup::Resident(pin) => pin,
-                _ => return Err("retained recovery absent".into()),
-            };
-            assert_eq!(recovered.buffer().text, expected);
-            drop(recovered);
-            assert!(matches!(
-                directory.closed_coverage_status(&transaction, &end),
-                Ok(ClosedCoverageStatus::AllResident)
-            ));
-            false
+            match case {
+                Case::SharedRetirementAfterInstall => {
+                    // Independent W3 epoch change without an injected
+                    // verifier failure or a native receipt transition.
+                    sink.document_epoch().advance();
+                    assert!(original.validate().is_ok());
+                    assert_eq!(
+                        step(&mut adapter).err(),
+                        Some(DocumentAdmissionError::Stale)
+                    );
+                    drop(adapter);
+                    true
+                }
+                Case::NativeRetirementAfterInstall => {
+                    lifetime.transition();
+                    assert_eq!(
+                        step(&mut adapter).err(),
+                        Some(DocumentAdmissionError::Stale)
+                    );
+                    drop(adapter);
+                    true
+                }
+                Case::WithdrawAfterInstall => {
+                    // The demand has been consumed but the result was
+                    // never validated for the caller. Do not expose it.
+                    assert_eq!(adapter.withdraw(), Err(DocumentAdmissionError::Stale));
+                    true
+                }
+                _ => {
+                    let charged = cache()?;
+                    transaction
+                        .qualify_refetch_writer(|| {
+                            assert_eq!(step(&mut adapter), Ok(RefetchStep::Busy));
+                        })
+                        .map_err(failure)?;
+                    assert_eq!(cache()?, charged);
+                    assert_eq!(acquired.get(), 1);
+                    assert_eq!(step(&mut adapter).map_err(failure)?, RefetchStep::Installed);
+                    assert_eq!(
+                        step(&mut adapter).err(),
+                        Some(DocumentAdmissionError::Stale)
+                    );
+                    drop(adapter);
+                    let recovered = match directory.lookup(&transaction, 0).map_err(failure)? {
+                        DocumentWindowLookup::Resident(pin) => pin,
+                        _ => return Err("retained recovery absent".into()),
+                    };
+                    assert_eq!(recovered.buffer().text, expected);
+                    drop(recovered);
+                    assert!(matches!(
+                        directory.closed_coverage_status(&transaction, &end),
+                        Ok(ClosedCoverageStatus::AllResident)
+                    ));
+                    false
+                }
+            }
         }
     };
     assert_eq!(acquired.get(), 1);
@@ -338,6 +383,18 @@ async fn run_refetch(case: Case) -> Result<(), String> {
 async fn retained_refetch_preserves_original_work_across_verifier_contention() -> Result<(), String>
 {
     run_refetch(Case::Recover).await
+}
+#[tokio::test(flavor = "current_thread")]
+async fn retained_refetch_shared_retirement_after_install() -> Result<(), String> {
+    run_refetch(Case::SharedRetirementAfterInstall).await
+}
+#[tokio::test(flavor = "current_thread")]
+async fn retained_refetch_native_retirement_after_install() -> Result<(), String> {
+    run_refetch(Case::NativeRetirementAfterInstall).await
+}
+#[tokio::test(flavor = "current_thread")]
+async fn retained_refetch_withdrawal_after_unvalidated_install() -> Result<(), String> {
+    run_refetch(Case::WithdrawAfterInstall).await
 }
 #[tokio::test(flavor = "current_thread")]
 async fn retained_refetch_normal_withdrawal_preserves_transfer() -> Result<(), String> {

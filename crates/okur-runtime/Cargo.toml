@@ -5,6 +5,10 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+# Opt-in isolated fixture only; no default or production activation.
+native-refetch-qualification = []
+
 [dependencies]
 # Already pinned in the workspace lockfile; coalesced command wakeup.
 atomic-waker = "1.1.2"

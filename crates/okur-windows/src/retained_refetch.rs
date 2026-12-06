@@ -11,7 +11,8 @@ use okur_core::{
 };
 use okur_runtime::events::document_publication::{
     ClosedRefetchCredit, ClosedRefetchInstallation, ClosedRefetchObservation, ClosedRefetchRequest,
-    ClosedRefetchWork, DocumentDirectory, DocumentTransaction, PendingClosedRefetch,
+    ClosedRefetchWork, DocumentDirectory, DocumentTransaction, DocumentWindowLookup,
+    PendingClosedRefetch,
 };
 
 pub struct AcquiredRefetch {
@@ -103,6 +104,37 @@ impl<'a> WindowsRetainedRefetch<'a> {
         }
     }
 
+    // Installation consumes the request but not its original authority.
+    // A late independent verifier retry must also recheck the actual W3
+    // resident window under the original live-state fence. In particular,
+    // a still-current native receipt cannot turn a shared writer conflict
+    // or a changed document epoch into successful installation.
+    fn confirm_installed(&mut self) -> Result<RefetchStep, Rejection> {
+        self.state = State::InstalledAwaitingValidation;
+        let expected = self.request.descriptor().anchor.range;
+        match self
+            .directory
+            .lookup(self.transaction, expected.logical_start)
+        {
+            Ok(DocumentWindowLookup::Resident(pin)) if pin.range() == expected => {
+                drop(pin);
+            }
+            Err(Rejection::WouldBlock) => {
+                if self.original.validate().is_err() || self.transaction.terminal().is_some() {
+                    return self.reject(Rejection::Stale);
+                }
+                return Ok(RefetchStep::Busy);
+            }
+            Err(reason) => return self.reject(reason),
+            _ => return self.reject(Rejection::Stale),
+        }
+        if self.original.validate().is_err() || self.transaction.terminal().is_some() {
+            return self.reject(Rejection::Stale);
+        }
+        self.state = State::Finished;
+        Ok(RefetchStep::Installed)
+    }
+
     /// Execute one step on the existing worker. A Busy pre-acquisition
     /// check does not run the provider. After acquisition, Busy retains
     /// exactly the same shared work or sealed segment.
@@ -192,16 +224,12 @@ impl<'a> WindowsRetainedRefetch<'a> {
                 }
                 ClosedRefetchInstallation::Rejected(reason) => return self.reject(reason),
             },
-            State::InstalledAwaitingValidation => {
-                self.state = State::Finished;
-                return Ok(RefetchStep::Installed);
-            }
+            State::InstalledAwaitingValidation => return self.confirm_installed(),
             State::Finished => return self.reject(Rejection::Stale),
         }
         match self.fence(&mut verify) {
             Ok(()) if matches!(self.state, State::InstalledAwaitingValidation) => {
-                self.state = State::Finished;
-                Ok(RefetchStep::Installed)
+                self.confirm_installed()
             }
             Ok(()) => Ok(RefetchStep::Progress),
             Err(Rejection::WouldBlock) => Ok(RefetchStep::Busy),

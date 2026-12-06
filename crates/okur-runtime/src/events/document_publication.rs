@@ -5,6 +5,8 @@
 mod coverage;
 mod native_connection;
 mod native_traversal;
+#[cfg(feature = "native-refetch-qualification")]
+mod qualification;
 pub use native_connection::*;
 mod reading_binding;
 pub use native_traversal::*;
