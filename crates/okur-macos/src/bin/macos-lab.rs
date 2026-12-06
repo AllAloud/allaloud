@@ -15,9 +15,13 @@ fn run() -> i32 {
     use xa11y_macos::{ReaderSession, ReaderTextError};
     let mut args = std::env::args().skip(1);
     let command = args.next();
-    if command.as_deref() == Some("--fixture-document-structure") {
+    if matches!(
+        command.as_deref(),
+        Some("--fixture-document-structure" | "--fixture-document-structure-full")
+    ) {
+        let full = command.as_deref() == Some("--fixture-document-structure-full");
         return match (args.next().and_then(|v| v.parse::<i32>().ok()), args.next()) {
-            (Some(pid), None) if pid > 0 => fixture_document_structure(pid),
+            (Some(pid), None) if pid > 0 => fixture_document_structure(pid, full),
             _ => 2,
         };
     }
@@ -868,7 +872,7 @@ fn fixture_document_ranges(pid: i32, directory: &std::path::Path) -> i32 {
 }
 
 #[cfg(target_os = "macos")]
-fn fixture_document_structure(pid: i32) -> i32 {
+fn fixture_document_structure(pid: i32, full: bool) -> i32 {
     use std::time::{Duration, Instant};
     use xa11y_macos::{ReaderSession, ReaderTextError};
     if !okur_macos::lab_fixture_allowed(pid) {
@@ -900,16 +904,16 @@ fn fixture_document_structure(pid: i32) -> i32 {
     };
     let probe_start = Instant::now();
     let result = session.fixture_structure_probe(
-        pid, sample.focus_generation,
-        || probe_start.elapsed() < Duration::from_secs(12) && allowed(),
-        |extent, samples, elapsed_us| {
-            println!(r#"{{"event":"doc_p01_wide_structure","extent":{extent},"samples":{samples},"elapsed_us":{elapsed_us},"identity_order_verified":true,"parent_verified":true,"full_coverage":false}}"#);
+        pid, sample.focus_generation, full,
+        || probe_start.elapsed() < Duration::from_secs(if full { 600 } else { 12 }) && allowed(),
+        |extent, samples, pages, elapsed_us, max_page_us| {
+            println!(r#"{{"event":"doc_p01_wide_structure","extent":{extent},"samples":{samples},"pages":{pages},"elapsed_us":{elapsed_us},"max_page_us":{max_page_us},"identity_order_verified":true,"parent_verified":true,"full_coverage":{full}}}"#);
         }
     );
     match result {
         Ok(160) => {
             println!(
-                r#"{{"event":"doc_p01_structure_probe","status":"PASS","depth_edges":160,"wide_full_coverage":false,"revision_pinned":false,"max_child_batch":64}}"#
+                r#"{{"event":"doc_p01_structure_probe","status":"PASS","depth_edges":160,"wide_full_coverage":{full},"revision_pinned":false,"max_child_batch":64}}"#
             );
             0
         }

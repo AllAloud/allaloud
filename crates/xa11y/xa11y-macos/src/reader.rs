@@ -1306,19 +1306,24 @@ impl ReaderSession {
 
     /// Fixture-only bounded structural sampling. Resolves the original
     /// window/focus and exact synthetic root, then visits indexed child
-    /// ranges and a single depth path. Never issues document authority.
+    /// ranges and a single depth path. Full mode validates every wide child.
+    /// Never issues document authority.
     pub fn fixture_structure_probe(
         &self,
         pid: i32,
         generation: u64,
+        full: bool,
         allowed: impl Fn() -> bool,
-        mut report: impl FnMut(usize, usize, u128),
+        mut report: impl FnMut(usize, usize, usize, u128, u128),
     ) -> std::result::Result<usize, ReaderTextError> {
         use ReaderTextError::*;
         if !allowed() {
             return Err(Protected);
         }
         let _focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        if self.previous_birth.is_none() {
+            return Err(Stale);
+        }
         let window = self.previous_window.as_ref().ok_or(Stale)?;
         let roots = fixture_children_slice(window, pid, 0, 16, &allowed)?;
         let root = roots
@@ -1338,9 +1343,29 @@ impl ReaderSession {
             }
             let began = Instant::now();
             let mut sampled = 0usize;
-            for offset in [0, expected / 2, expected - 64] {
-                let (total, children) = fixture_children_slice(&group, pid, offset, 64, &allowed)?;
-                if total != expected || children.len() != 64 {
+            let mut pages = 0usize;
+            let mut max_page_us = 0u128;
+            // Explicit fixture schedule; no retained index or visited-node set.
+            // Full mode walks every original numeric offset exactly once.
+            let page_count = if full { expected.div_ceil(64) } else { 3 };
+            for page in 0..page_count {
+                if !allowed() || self.fixture_focus(pid, generation).is_none() {
+                    return Err(Stale);
+                }
+                let offset = if full {
+                    page.checked_mul(64).ok_or(Oversize)?
+                } else {
+                    match page {
+                        0 => 0,
+                        1 => expected / 2,
+                        _ => expected - 64,
+                    }
+                };
+                let requested = (expected - offset).min(64);
+                let page_start = Instant::now();
+                let (total, children) =
+                    fixture_children_slice(&group, pid, offset, requested, &allowed)?;
+                if total != expected || children.len() != requested {
                     return Err(Malformed);
                 }
                 for (index, child) in children.iter().enumerate() {
@@ -1359,11 +1384,29 @@ impl ReaderSession {
                 if self.fixture_focus(pid, generation).is_none() {
                     return Err(Stale);
                 }
+                drop(children);
+                pages += 1;
+                max_page_us = max_page_us.max(page_start.elapsed().as_micros());
             }
             if !allowed() {
                 return Err(Protected);
             }
-            report(expected, sampled, began.elapsed().as_micros());
+            if full && sampled != expected {
+                return Err(Malformed);
+            }
+            // Confirm the terminal empty slice at the original extent.
+            let (terminal_count, terminal) =
+                fixture_children_slice(&group, pid, expected, 1, &allowed)?;
+            if terminal_count != expected || !terminal.is_empty() {
+                return Err(Stale);
+            }
+            report(
+                expected,
+                sampled,
+                pages,
+                began.elapsed().as_micros(),
+                max_page_us,
+            );
         }
         let mut node = groups.next().ok_or(Malformed)?;
         let mut depth = 0usize;

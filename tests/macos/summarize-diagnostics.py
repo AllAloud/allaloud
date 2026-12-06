@@ -181,6 +181,27 @@ def document_structure_status(rows):
     ) else "FAIL"
 
 
+def document_structure_full_status(rows):
+    status = event_status(rows, "doc_p01_structure_probe", "status")
+    if status != "PASS":
+        return status
+    final = next(row for row in reversed(rows) if row.get("event") == "doc_p01_structure_probe")
+    samples = [row for row in rows if row.get("event") == "doc_p01_wide_structure"]
+    return "PASS" if (
+        final.get("depth_edges") == 160
+        and final.get("max_child_batch") == 64
+        and final.get("wide_full_coverage") is True
+        and final.get("revision_pinned") is False
+        and [row.get("extent") for row in samples] == [10000, 25000, 100001]
+        and all(row.get("samples") == row["extent"]
+                and row.get("pages") == (row["extent"] + 63) // 64
+                and row.get("identity_order_verified") is True
+                and row.get("parent_verified") is True
+                and row.get("full_coverage") is True
+                for row in samples)
+    ) else "FAIL"
+
+
 def summarize(directory):
     fixture = records(directory / "macos-fixture.jsonl")
     tap = records(directory / "macos-tap.jsonl")
@@ -199,6 +220,9 @@ def summarize(directory):
         ),
         "DOC-P01 wide/deep AX structural capability (sampled wide coverage)": document_structure_status(
             records(directory / "macos-document-structure.jsonl")
+        ),
+        "DOC-P01 complete synthetic wide/deep coverage (not revision authority)": document_structure_full_status(
+            records(directory / "macos-document-structure-full.jsonl")
         ),
         "Passive C1 native focus ingress": typed_focus_status(
             records(directory / "macos-typed-focus.jsonl")

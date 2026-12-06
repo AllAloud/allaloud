@@ -156,6 +156,25 @@ class EvidenceTests(unittest.TestCase):
             [{"event": "doc_p01_structure_probe", "status": "UNSUPPORTED"}]),
             "UNSUPPORTED")
 
+    def test_full_structure_requires_every_child_and_page(self):
+        rows = [{"event": "doc_p01_wide_structure", "extent": size,
+                 "samples": size, "pages": (size + 63) // 64,
+                 "identity_order_verified": True, "parent_verified": True,
+                 "full_coverage": True} for size in (10000, 25000, 100001)]
+        rows.append({"event": "doc_p01_structure_probe", "status": "PASS",
+                     "depth_edges": 160, "max_child_batch": 64,
+                     "wide_full_coverage": True, "revision_pinned": False})
+        self.assertEqual(summary.document_structure_full_status(rows), "PASS")
+        rows[2]["samples"] -= 1
+        self.assertEqual(summary.document_structure_full_status(rows), "FAIL")
+        rows[2]["samples"] += 1
+        rows[2]["pages"] -= 1
+        self.assertEqual(summary.document_structure_full_status(rows), "FAIL")
+        rows[2]["pages"] += 1
+        rows[-1]["revision_pinned"] = True
+        self.assertEqual(summary.document_structure_full_status(rows), "FAIL")
+        self.assertEqual(summary.document_structure_full_status(None), "NOT RUN")
+
     def test_report_never_promotes_physical_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

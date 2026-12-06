@@ -3,6 +3,12 @@
 set -euo pipefail
 if test "$#" -eq 0; then set -- dist/allaloud-macos-arm64; fi
 base="$(cd -- "$1" && pwd -P)"
+mode="--fixture-document-structure"
+if [[ "$#" -eq 2 && "$2" == --full ]]; then
+  mode="--fixture-document-structure-full"
+elif [[ "$#" -ne 1 ]]; then
+  exit 2
+fi
 app="$base/AllAloudValidation.app"
 probe="$base/macos-lab"
 test -x "$probe"
@@ -23,7 +29,11 @@ cleanup() {
   rm -rf "$scratch"
 }
 trap cleanup EXIT
-open -n "$app" --args --document-structure-fixture --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
+if [[ "$mode" == --fixture-document-structure-full ]]; then
+  open -n "$app" --args --document-structure-fixture --document-structure-full --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
+else
+  open -n "$app" --args --document-structure-fixture --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
+fi
 for i in {1..100}; do
   if test -s "$scratch/ready"; then break; fi
   sleep 0.1
@@ -31,4 +41,8 @@ done
 test -s "$scratch/ready"
 pid="$(cat "$scratch/ready")"
 [[ "$pid" =~ ^[0-9]+$ ]]
-"$probe" --fixture-document-structure "$pid"
+if [[ "$mode" == --fixture-document-structure-full ]]; then
+  /usr/bin/time -l "$probe" "$mode" "$pid"
+else
+  "$probe" "$mode" "$pid"
+fi

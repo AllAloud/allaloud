@@ -155,6 +155,22 @@ jobs:
             77) echo 'BLOCKED: AX fixture lacks Accessibility permission' ;;
             *) exit "$status" ;;
           esac
+      - name: DOC-P01 complete synthetic native wide and deep AX traversal
+        if: always() && steps.package.outcome == 'success'
+        timeout-minutes: 12
+        run: |
+          mkdir -p diagnostics
+          set +e
+          bash tests/macos/run-document-structure-scenario.sh dist/allaloud-macos-arm64 --full > diagnostics/macos-document-structure-full.jsonl 2> diagnostics/macos-document-structure-full-resources.txt
+          status=$?
+          set -e
+          cat diagnostics/macos-document-structure-full.jsonl
+          cat diagnostics/macos-document-structure-full-resources.txt
+          case "$status" in
+            0) ;;
+            77) echo 'BLOCKED: AX fixture lacks Accessibility permission' ;;
+            *) exit "$status" ;;
+          esac
       - name: Native listen-only tap lifecycle smoke
         if: always() && steps.package.outcome == 'success'
         run: |

@@ -141,7 +141,7 @@
         root.accessibilityChildren = groups;
         self.window.accessibilityChildren = @[button, root];
         [self.window makeFirstResponder:button];
-        [NSTimer scheduledTimerWithTimeInterval:25.0 repeats:NO block:^(NSTimer *timer) {
+        [NSTimer scheduledTimerWithTimeInterval:([arguments containsObject:@"--document-structure-full"] ? 660.0 : 25.0) repeats:NO block:^(NSTimer *timer) {
             (void)timer; [NSApp terminate:nil];
         }];
     }
