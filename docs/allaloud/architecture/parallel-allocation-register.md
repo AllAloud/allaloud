@@ -346,3 +346,70 @@ floor and existing work. Windows first; Mac/Linux independent. No
 production activation, main merge, release, policy bypass or budget/
 oracle relaxation. Assignments published, not yet independently confirmed
 as acknowledged/executed. Product HOLD.
+
+## D0 coordinated delivery checkpoint — fifth integration (2026-12-06)
+
+Binding directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7464396237
+
+Fourth common 4a326aa67ef4c3ee65fbed9b04ca7060a760d330: exact
+CI47692731057 eight enabled jobs passed (soak skipped), OpenSpec
+47692738864 and native text47692748195 x64/ARM64 passed. W5 9620bb10
+accepted as scoped independent evidence; no complete product gate.
+
+Fifth isolated reference ce3c240ea7d4f4b3494a9b78779221b465006f75
+on integration/review-developer-preview-5 merges W1-HOST b9c65ca9
+(CI47695257470 seven enabled passed) exact original replacement
+retirement/controlled owner and W3-WEB 50b4e4f8 (CI47694894656 passed)
+original same-page native link action. No conflict, fmt/diff green.
+Combined CI47697901736 command stress enabled, OpenSpec47697911726
+dispatched; no mandatory repin before combined qualification.
+
+Critical next work:
+- Windows cf80cb02 native47695995520 fails actual executable both arch.
+  Default render endpoint absent 0x80070490, original GetOutputStream
+  0x8004503A. Explicit controlled file stream position advances 0 to
+  136536, native status/result success, done event signaled, but no
+  genuine START/END. Physical endpoint absence and native event delivery
+  are separate. W1-WINDOWS/W2 diagnose original event source/registration/
+  consumption; no inferred terminal, artificial callbacks, deadline
+  relaxation or acoustic claim. Preserve exact failed runs.
+- W2 branch 5afea688 unchanged. Owned original unit/refetch continuation
+  is critical path; same W3 nonclone builder and original session/credit,
+  short polls, exact terminal/drain. No new cursor/scheduler or API
+  duplication. Publish independently qualified successor or explicit blocker.
+- W1-HOST b9c65ca9 reconciled; Mac local executable 47fc7583 refuses
+  unsupported independent input witness/AVSpeech health. No invented
+  layout/composition/authority, preserve exact End vs Unknown and drain.
+- W3-WEB/W3-APP: 50b4e4f8 exact native action routing correction now merged;
+  apply source delta against reconciled fixture 91bd6712 and qualify
+  unchanged DOM/foreground/title/checkbox/submit effects on both arch.
+  No native effect inferred from accepted request. Record actual runner
+  focus displacement without replay. Notification diagnostics 4145de46
+  need independent original occurrence and predicate checks; no fake
+  causal identity or text-only dedup.
+- W3-TEXT df262029 excluded: CI47696162514 Windows cmp_owned failure,
+  native47696148162 both setup Object[] -> System.Uri conversion failure,
+  actual registered effects not reached. Correct strict lint, scalar
+  URI/setup, MTA, joined drain, plan registration without weakening.
+- W1-MAC 0bf298f0 local 47fc7583: 33 portable helpers and two placement
+  passes scoped; unoptimized gesture test stack overflow preserved.
+  Apple native target not built; no witnessed modeled input/selected
+  route health. Authorized qualification only, no publication bypass.
+- Linux 6ce09772 scoped SSIP independent client/cancel evidence to W5;
+  actual fifth platform owner attachment, original native tag drain,
+  positive X11 object/window authority unresolved. Wayland disabled.
+- W5 verifies all exact failures and fifth qualification, scoped Mac/
+  Linux evidence and per-platform gates. No package promotion or pass
+  transfer across refs.
+
+Issue updates:
+#2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7464401150
+#3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7464402381
+#4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7464403586
+#5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7464404803
+
+Recovery free space 9.6 GiB; no new heavy local build allocations, 5 GiB
+floor preserved. Exact refused source edits require operator authorization
+via allowed mechanism; no bypass. Windows first; Mac/Linux independent.
+No activation, main merge, release, budget/oracle relaxation. Assignments
+posted, not claimed acknowledged/executed. Product HOLD.
