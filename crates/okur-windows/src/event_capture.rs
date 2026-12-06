@@ -4,6 +4,7 @@
 //! (`run_recording`, written to a trace file by `okur-lab trace`), and parity replays the
 //! recordings through the same converter.
 
+use crate::native_context::NativeObservationLifetime;
 use crate::uia_capture::{
     automation, column_headers_of, focus_chain_from, focus_context_of, focus_subtree_of,
     focused_element, window_subtree, window_text, with_properties,
@@ -396,6 +397,30 @@ thread_local! {
 thread_local! {
     // Separate from STATE: reentrant native callbacks may run while STATE is borrowed.
     static LIVE_HEALTH: RefCell<Option<okur_runtime::EventSink>> = const { RefCell::new(None) };
+    // Same registration as the existing callbacks; not a C1 registry.
+    static NATIVE_OBSERVATION: RefCell<Option<NativeObservationLifetime>> = const { RefCell::new(None) };
+}
+
+fn native_observation() -> Option<NativeObservationLifetime> {
+    NATIVE_OBSERVATION.with(|state| state.borrow().clone())
+}
+
+fn observe_transition() {
+    NATIVE_OBSERVATION.with(|state| {
+        if let Some(lifetime) = state.borrow().as_ref() {
+            lifetime.transition();
+        }
+    });
+}
+
+struct ObservationRegistration(NativeObservationLifetime);
+impl Drop for ObservationRegistration {
+    fn drop(&mut self) {
+        self.0.retire();
+        NATIVE_OBSERVATION.with(|state| {
+            state.borrow_mut().take();
+        });
+    }
 }
 
 fn live_failed() -> bool {
@@ -408,6 +433,9 @@ fn live_failed() -> bool {
 }
 
 fn fault_live(boundary: &'static str) {
+    if let Some(lifetime) = native_observation() {
+        lifetime.retire();
+    }
     LIVE_HEALTH.with(|health| {
         if let Some(health) = health.borrow().as_ref() {
             health.fault(boundary);
@@ -1314,6 +1342,11 @@ unsafe fn on_event_guarded(
     _thread: u32,
     time: u32,
 ) {
+    // Receipt precedes the compatibility filters and any native reads.
+    // Conservative invalidation includes otherwise unannounced transitions.
+    if matches!(win_event, 0x0003..=0x0011 | 0x8005..=0x800a | 0x800c..=0x800e | 0x8014) {
+        observe_transition();
+    }
     let Some(name) = event_name(win_event, id_object) else {
         return;
     };
@@ -1365,6 +1398,9 @@ unsafe fn on_page_change_guarded(
     _thread: u32,
     _time: u32,
 ) {
+    // A page change is evidence against the original structural sample,
+    // even if the compatibility announcement is subsequently coalesced.
+    observe_transition();
     use windows::Win32::UI::WindowsAndMessaging::{
         GetAncestor, GetClassNameW, GetForegroundWindow, IsWindowVisible, GA_ROOT,
     };
@@ -1833,6 +1869,7 @@ struct UiaFocusHandler {
     thread: u32,
     queue: Arc<UiaQueue<MtaElement>>,
     health: Option<okur_runtime::EventSink>,
+    observation: Option<NativeObservationLifetime>,
 }
 
 impl IUIAutomationFocusChangedEventHandler_Impl for UiaFocusHandler_Impl {
@@ -1841,6 +1878,10 @@ impl IUIAutomationFocusChangedEventHandler_Impl for UiaFocusHandler_Impl {
         sender: windows::core::Ref<IUIAutomationElement>,
     ) -> windows::core::Result<()> {
         guarded_uia(self.health.as_ref(), "UIA focus", || {
+            // Before class filtering, deduplication, queueing or COM calls.
+            if let Some(lifetime) = &self.observation {
+                lifetime.transition();
+            }
             if !self.queue.is_open()
                 || self
                     .health
@@ -3512,7 +3553,10 @@ pub(crate) fn run_live(
     stop: &Arc<AtomicBool>,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
     health: okur_runtime::EventSink,
+    observation: NativeObservationLifetime,
 ) -> usize {
+    NATIVE_OBSERVATION.with(|state| *state.borrow_mut() = Some(observation.clone()));
+    let _registration = ObservationRegistration(observation);
     run_hooks(
         sink,
         Some(page_changed),
@@ -3659,6 +3703,7 @@ fn run_hooks(
         thread,
         queue: queues.focused.clone(),
         health: health.clone(),
+        observation: native_observation(),
     }
     .into();
     let uia = STATE.with(|s| s.borrow().as_ref().and_then(|s| s.uia.clone()));
@@ -3793,6 +3838,21 @@ fn run_hooks(
         } else {
             Err("Required Windows foreground or focus registration failed".to_owned())
         };
+        // Legacy readiness remains unchanged. The candidate observation
+        // ticket is available only with BOTH focus sources and page-change
+        // receipts; absence never fabricates an independent authority path.
+        if let Some(lifetime) = native_observation() {
+            if required
+                && focus
+                && uia_focus_added
+                && hooks.get(3).is_some_and(|hook| !hook.is_invalid())
+                && hooks.get(5).is_some_and(|hook| !hook.is_invalid())
+            {
+                let _ = lifetime.mark_ready();
+            } else {
+                lifetime.retire();
+            }
+        }
         ready.send(result).is_ok() && required && keep_running()
     } else {
         true
@@ -3908,6 +3968,9 @@ fn run_hooks(
                 record_console_text();
             });
         }
+    }
+    if let Some(lifetime) = native_observation() {
+        lifetime.retire();
     }
     queues.close();
     if let (Some(uia), Some(root), true) = (uia.as_ref(), root.as_ref(), uia_window_opened_added) {

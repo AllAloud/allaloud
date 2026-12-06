@@ -389,6 +389,7 @@ fn event_root(event: &TraceEvent) -> Option<ForegroundWindow> {
 
 pub struct WindowsAccessibilityEventListener {
     stop: Arc<AtomicBool>,
+    observation: Option<crate::native_context::NativeObservationLifetime>,
     thread: Option<std::thread::JoinHandle<()>>,
     pages: Option<Arc<PageRequests>>,
     page_thread: Option<std::thread::JoinHandle<()>>,
@@ -398,10 +399,19 @@ impl WindowsAccessibilityEventListener {
     pub fn new() -> Self {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
+            observation: None,
             thread: None,
             pages: None,
             page_thread: None,
         }
+    }
+}
+
+impl WindowsAccessibilityEventListener {
+    /// The exact current registration's content-free observation lifetime.
+    /// Not a C1 context/lease, and not evidence of complete native coverage.
+    pub fn observation_lifetime(&self) -> Option<crate::native_context::NativeObservationLifetime> {
+        self.observation.clone()
     }
 }
 
@@ -439,6 +449,8 @@ impl EventSource for WindowsAccessibilityEventListener {
                 "Windows page owner already registered".into(),
             ));
         }
+        let observation = crate::native_context::NativeObservationLifetime::new();
+        self.observation = Some(observation.clone());
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("okur-winevents".to_owned())
@@ -497,6 +509,7 @@ impl EventSource for WindowsAccessibilityEventListener {
                     &stop,
                     ready_tx,
                     health,
+                    observation,
                 );
                 tracing::debug!(count, "WinEvent listener stopped");
             })
@@ -522,6 +535,9 @@ impl EventSource for WindowsAccessibilityEventListener {
     }
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
+        if let Some(lifetime) = self.observation.take() {
+            lifetime.retire();
+        }
         if self.thread.is_none() && self.pages.is_none() && self.page_thread.is_none() {
             return Ok(());
         }

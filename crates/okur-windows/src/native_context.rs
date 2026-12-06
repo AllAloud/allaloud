@@ -8,6 +8,10 @@
 use okur_core::semantic_contract::{ErrorCode, Fact, Sensitivity};
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND};
@@ -127,6 +131,92 @@ fn foreground_stamp() -> Result<ForegroundStamp, ErrorCode> {
             layout,
             session,
         })
+    }
+}
+
+/// Content-free receipt watermark of one native registration. This does
+/// not replace the shared C1 generation, source registry or dispatch permit:
+/// a current ticket means only that this particular observer has not seen
+/// a contradictory receipt. Missed/delayed OS callbacks are still possible.
+#[derive(Clone)]
+pub struct NativeObservationLifetime(Arc<AtomicU64>);
+
+const UNREADY: u64 = 0;
+const RETIRED: u64 = u64::MAX;
+
+impl NativeObservationLifetime {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(AtomicU64::new(UNREADY)))
+    }
+
+    /// Only the native registration owner may mark the receipt path ready.
+    /// A late startup completion cannot reopen a stopped registration.
+    pub(crate) fn mark_ready(&self) -> bool {
+        self.0
+            .compare_exchange(UNREADY, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Observe a native transition before filtering/coalescing content.
+    /// Saturation is retirement, never counter reuse.
+    pub(crate) fn transition(&self) {
+        let _ = self
+            .0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                if value == UNREADY || value == RETIRED {
+                    None
+                } else {
+                    value.checked_add(1)
+                }
+            });
+    }
+
+    pub(crate) fn retire(&self) {
+        self.0.store(RETIRED, Ordering::Release);
+    }
+
+    fn ticket(&self) -> Result<NativeObservationTicket, ErrorCode> {
+        let receipt = self.0.load(Ordering::Acquire);
+        if receipt == UNREADY || receipt == RETIRED {
+            return Err(ErrorCode::ProviderLost);
+        }
+        Ok(NativeObservationTicket {
+            lifetime: self.clone(),
+            receipt,
+        })
+    }
+}
+
+struct NativeObservationTicket {
+    lifetime: NativeObservationLifetime,
+    receipt: u64,
+}
+
+impl NativeObservationTicket {
+    fn validate(&self) -> Result<(), ErrorCode> {
+        match self.lifetime.0.load(Ordering::Acquire) {
+            RETIRED | UNREADY => Err(ErrorCode::ProviderLost),
+            current if current == self.receipt => Ok(()),
+            _ => Err(ErrorCode::Stale),
+        }
+    }
+}
+
+/// An original native sample plus its non-renewable receipt watermark.
+/// Neither equality nor a current watermark grants ordinary sensitivity,
+/// a live C1 lease, output authority, or action capability.
+pub struct OriginalNativeFocus {
+    observation: NativeFocusObservation,
+    ticket: NativeObservationTicket,
+}
+
+impl OriginalNativeFocus {
+    pub fn observation(&self) -> &NativeFocusObservation {
+        &self.observation
+    }
+
+    pub fn validate_receipts(&self) -> Result<(), ErrorCode> {
+        self.ticket.validate()
     }
 }
 
@@ -352,6 +442,33 @@ impl NativeFocusSampler {
         sample_foreground_focus(&self.uia, Instant::now())
     }
 
+    /// Capture the original receipt ticket BEFORE the provider call.
+    /// Post-acquisition validation rejects a transition during any native
+    /// call, even if all sampled identities subsequently match.
+    pub fn sample_original(
+        &self,
+        lifetime: &NativeObservationLifetime,
+    ) -> Result<OriginalNativeFocus, ErrorCode> {
+        let ticket = lifetime.ticket()?;
+        let observation = self.sample()?;
+        ticket.validate()?;
+        Ok(OriginalNativeFocus {
+            observation,
+            ticket,
+        })
+    }
+
+    /// Never replace the original ticket by a later successful sample.
+    pub fn revalidate_pinned(
+        &self,
+        original: &OriginalNativeFocus,
+    ) -> Result<NativeFocusObservation, ErrorCode> {
+        original.ticket.validate()?;
+        let observed = self.revalidate_original(&original.observation)?;
+        original.ticket.validate()?;
+        Ok(observed)
+    }
+
     /// Reacquire from the actual provider, never from a request's target
     /// fields. This only compares observations; original C1 generation,
     /// revision journal and registered owner must still independently
@@ -567,6 +684,53 @@ mod tests {
             editable: Fact::Unknown,
             _local: PhantomData,
         }
+    }
+
+    #[test]
+    fn original_receipt_ticket_cannot_be_renewed_by_matching_samples_or_restart(
+    ) -> Result<(), ErrorCode> {
+        let registration = NativeObservationLifetime::new();
+        assert!(matches!(
+            registration.ticket(),
+            Err(ErrorCode::ProviderLost)
+        ));
+        assert!(registration.mark_ready());
+        let original = registration.ticket()?;
+        assert_eq!(original.validate(), Ok(()));
+        registration.transition();
+        registration.transition(); // A-B-A still invalidates the original
+        assert_eq!(original.validate(), Err(ErrorCode::Stale));
+        assert_eq!(registration.ticket()?.validate(), Ok(()));
+        registration.retire();
+        assert!(!registration.mark_ready());
+        registration.transition();
+        assert_eq!(original.validate(), Err(ErrorCode::ProviderLost));
+        assert!(matches!(
+            registration.ticket(),
+            Err(ErrorCode::ProviderLost)
+        ));
+        let replacement = NativeObservationLifetime::new();
+        assert!(replacement.mark_ready());
+        assert_eq!(replacement.ticket()?.validate(), Ok(()));
+        assert_eq!(original.validate(), Err(ErrorCode::ProviderLost));
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_saturation_and_retirement_during_registration_are_terminal() -> Result<(), ErrorCode>
+    {
+        let registration = NativeObservationLifetime::new();
+        registration.retire();
+        assert!(!registration.mark_ready());
+        let registration = NativeObservationLifetime(Arc::new(AtomicU64::new(RETIRED - 1)));
+        let original = registration.ticket()?;
+        registration.transition();
+        assert_eq!(original.validate(), Err(ErrorCode::ProviderLost));
+        assert!(matches!(
+            registration.ticket(),
+            Err(ErrorCode::ProviderLost)
+        ));
+        Ok(())
     }
 
     #[test]
