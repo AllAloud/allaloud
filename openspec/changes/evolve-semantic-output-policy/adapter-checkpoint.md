@@ -376,3 +376,65 @@ Clippy test guard lifetime errors corrected before clean verification.
 All work on aiserver, target 818 MiB, root free approximately 8.5 GiB.
 No native acoustic, long-playback lifetime, automatic document retirement
 wake, live ingress migration, or full platform acceptance claimed.
+
+### Opt-in native output history — 2026-12-06
+
+Code candidate d1cffc24cc3e0e92fa9e88363ed5fdf75dcdaef3; previous
+handoff d754acb7. D0 integration inspected through f06d8fc9.
+Changed only W2 output_port.rs and the compile-checked adapter example.
+
+- History defaults off. Explicit user opt-in and explicit trusted
+  presentation-owner eligibility are both required; ordinary submission
+  and marked submission do not record history. Never opt in the viewer,
+  diagnostic narration, typing echo, or private fields.
+- All nonordinary origins are rejected before payload copying at W2
+  admission. The original commit/dispatch authority fences still apply.
+  History is created only at the successful logical native dispatch
+  boundary, not on queued publication. A cancelled/stale preparation
+  has no history entry. No claimed acoustic delivery.
+- Each item distinguishes logical Attempted, native Accepted/Started,
+  Paused/Resumed, and terminal outcomes; separate accepted and started
+  evidence survives terminal status. Stale terminal release is labelled.
+  Stale nonterminal callbacks remain rejected, not inferred delivery.
+- Bounded in-memory history: at most 32 items, 64 KiB charged history
+  storage, 2048 UTF-8 bytes per item at a valid scalar boundary, explicit
+  truncation label and oldest-first eviction. These are provisional
+  separate W2 history budgets, not changes to the existing output
+  queue limit. No disk/network/serialization or raw payload logging.
+- Content-free summary snapshots contain tag, priority and stages, not
+  text or semantic target. A selected item can be retrieved only via
+  the explicit text accessor for an actual user selection; its wrapper
+  intentionally lacks Debug/Display/Clone/serialization. No clipboard
+  action, automatic export, UI or new speech permission. The caller
+  must gate selected-text access on the user request and not log it.
+- Clear and disable retire history generation and contents; pending
+  submissions admitted before those operations cannot repopulate
+  history, even after re-enable. Late callbacks only update an extant
+  exact tag. Default-excluded viewer submission prevents recursion
+  when the presentation owner uses the prescribed path.
+- Ordinary classification is not proof that arbitrary user data are
+  public. Opt-in history is private in-process text, not a redaction
+  engine; no claim of arbitrary secret detection, secure allocator
+  erasure, or recall of a selected-text copy already returned to the
+  caller. Caller allocations and native buffer retention still require
+  separate accounting. Production UI/settings, trusted presentation
+  classification and viewer exclusion must be wired and independently
+  tested before AC-AA-SPK-06/07 closure. Legacy SpeechThread history and
+  speech-log behavior remain unchanged for historical parity; they
+  cannot be used to assert W2 privacy or acoustic acceptance.
+
+Exact candidate checks: strict runtime Clippy all targets/all features,
+full runtime lib 193 passed, 0 failed, 2 existing opt-in soaks ignored
+(2.41s test execution), format, OpenSpec 29/29, reference separation and
+diff checks PASS. Four new test functions cover opt-in and stage
+provenance, clearing and default-excluded viewer, actual C1 protected/
+unknown invalidation and Sensitive rejection at W2, stale document
+dispatch, canaries, bounded eviction/accounting and UTF-8 truncation.
+Two initial fixture failures exposed the existing C1 distinction:
+Sensitive envelopes and contexts are admitted by C1, Protected/Unknown
+envelopes and contexts are rejected (context rejection invalidates old
+authority). Corrected the tests to preserve that distinction, verify
+W2 rejects all nonordinary captures and reran the full suite.
+No frozen seam changes. Target 818 MiB, free root 7.9 GiB, aiserver
+only. Full native privacy canaries, acoustic, historical parity and
+UI acceptance remain open. No active interception or release.
