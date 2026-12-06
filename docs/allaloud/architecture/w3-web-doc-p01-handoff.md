@@ -1569,3 +1569,70 @@ ignored, all 50 DOC-P01 cases, original exact release checks green,
 strict scoped runtime Clippy, fmt/diff and OpenSpec 29/29 passed.
 Core unchanged from accepted 804 core / 7 catalog baseline.
 Server ~7.1 GiB free; no other worktree edits or cleanup.
+
+## D0 third integration: exact issued recovery request and claim lifetime
+
+D0 accepted f5136253 (exact hosted47682568017 all seven enabled
+jobs passed) and reconciled it with W1-HOST fa491321 and W3-TEXT
+d0eee05f in isolated third reference 5979e6d7. Binding issue6
+assigns the narrow original issued-request advisory to W3; no
+duplicate host validation, native scheduler, output ownership or
+cursor. Previous f59452f1 replay/compaction acceptance unchanged.
+
+Reviewed ee9380d4 Mac common-issued-refetch-review.patch and
+associated proposed tests, and Windows 39c4c040 serial owner
+turn correction (D0 accepted targeted native ba43e114/89f4a507).
+Adopt the exact private request/serial/descriptor/transaction
+directory advisory as validate_unclaimed_closed_refetch. Check
+original directory/transaction instance and current live authority,
+closed mode, exact issued demand, evicted original descriptor and
+digest presence, and unclaimed state. Busy is not absence. No
+reservation, mutation, fresh serial or authorization of a native
+query. reserve_closed_refetch shares this check before its existing
+acquisition/build reservation and sole claim. Native caller still
+independently validates original host/session and before/after
+provider identity/revision/permission. The advisory belongs only
+BEFORE claim, not at later acquired/prepared/installed owner turns.
+W1-HOST fa491321 validate_native_demand remains the existing host
+check; W3 does not duplicate or replace it. After actual reserve,
+Busy at native verification preserves the original claimed credit
+in the same serial owner. Windows Reserved(credit) and suspended
+handoff path reviewed as consistent with that contract. Do not
+drop credit then retry reservation, automatically clear claim on
+Busy, or submit a second request for the same descriptor. Explicit
+withdrawal only abandons its exact original serial.
+
+Also reject a foreign pending install before any directory
+withdrawal or entry mutation. Previously a misrouted pending
+result could enter the generic rejection/abandon path with an
+equal request value even though its transaction instance was
+foreign. Preserve the original claim for its owner to withdraw;
+the rejected pending value drains normally. Request values alone
+remain advisory metadata, not independent runtime authentication.
+
+Expanded existing admitted shared-source regression instead of
+another native matrix: exact advisory no charge/serial change,
+actual live writer Busy, identically keyed foreign transaction
+rejection, full-ledger reservation pressure leaves request unclaimed
+and original charge intact, actual claimed owner retained across
+writer Busy, stale abandoned serial cannot withdraw successor,
+misrouted pending install preserves original claim, original exact
+install consumes claim, forgotten descriptor remains Stale.
+Existing wrong digest/permission/revision, raw/rendered retry,
+cancel and final drain checks remain intact. No repeat acquisition
+due to Busy. W1-MAC may use advisory at original request adoption
+after D0 reconciliation; W1-WINDOWS should retain already claimed
+credit in Reserved/suspended owner, not call unclaimed advisory
+on subsequent turns.
+
+W2's genuine terminal/global cursor integration uses the already
+accepted pinned_cursor_anchor/plain_global_unit only at original
+session and native receipt fences; W1-HOST owns executable
+composition and native withdrawal reconciliation. No second
+cursor, legacy oversized fallback, activation, main merge or
+budget increase. Native end-to-end and actual browser qualification
+remain under native and host owners, not inferred from this test.
+
+Exact local verification: 218 runtime passed / 2 existing ignored,
+all 50 DOC-P01 regressions, strict scoped runtime Clippy, fmt/diff,
+OpenSpec29/29 green. Core unchanged. Root free ~6.7 GiB.
