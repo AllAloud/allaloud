@@ -137,6 +137,7 @@ impl FocusRead {
             snapshot: work.intent.snapshot,
             command_id: work.id,
             command: work.intent.command,
+            reading_generation: work.intent.reading_generation,
         };
         let broker = work.admission.0.sink.native_broker();
         work.mark_phase(RunningPhase::NativeSubmitting)

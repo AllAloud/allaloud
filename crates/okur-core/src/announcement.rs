@@ -10,7 +10,7 @@
 //! its position, a usage hint…). Verbosity filters parts by kind ([`Announcement::retain`]);
 //! the words themselves come from the catalog ([`crate::messages`]) or from the application.
 
-use crate::linearize::{role_marker, state_marker};
+use crate::semantic_contract::ErrorCode;
 
 /// What a part of an announcement says (proposal §6.1). Verbosity decides by kind which parts
 /// are said; only roles and states are rendered with JAWS's marks.
@@ -87,10 +87,16 @@ impl Part {
 
     /// The part as speech text, with JAWS's marks around a role or state.
     pub fn render(&self) -> String {
+        self.rendered_chunks().concat()
+    }
+
+    // Same historical marker bytes as linearize::{role_marker,state_marker}.
+    // Borrow all words; no per-part allocation in the bounded path.
+    fn rendered_chunks(&self) -> [&str; 3] {
         match self.kind {
-            PartKind::Role => role_marker(&self.text),
-            PartKind::State => state_marker(&self.text),
-            _ => self.text.clone(),
+            PartKind::Role => [" \u{1d} ", &self.text, " \u{1e} "],
+            PartKind::State => [" \u{1d}", &self.text, "\u{1e} "],
+            _ => ["", &self.text, ""],
         }
     }
 }
@@ -146,6 +152,40 @@ pub struct Announcement {
     pub lines: Vec<Line>,
 }
 
+/// Immutable, premeasured rendering reservation. The caller still owns
+/// semantic authority and must reserve the destination bytes before
+/// materializing. This is not an output permission.
+pub struct BoundedAnnouncement<'a> {
+    announcement: &'a Announcement,
+    bytes: usize,
+}
+
+impl BoundedAnnouncement<'_> {
+    pub fn byte_len(&self) -> usize {
+        self.bytes
+    }
+
+    /// One exact-sized allocation; no per-line/part scratch strings.
+    pub fn render(self) -> Result<Box<str>, ErrorCode> {
+        let mut rendered = String::with_capacity(self.bytes);
+        self.announcement.visit_rendered(|chunk| {
+            if rendered
+                .len()
+                .checked_add(chunk.len())
+                .is_none_or(|end| end > self.bytes)
+            {
+                return Err(ErrorCode::InvalidBudget);
+            }
+            rendered.push_str(chunk);
+            Ok(())
+        })?;
+        if rendered.len() != self.bytes {
+            return Err(ErrorCode::Fault);
+        }
+        Ok(rendered.into_boxed_str())
+    }
+}
+
 impl Announcement {
     pub fn new(lines: Vec<Line>) -> Self {
         Self { lines }
@@ -164,6 +204,66 @@ impl Announcement {
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Bound both bytes and traversal work before allocation. The
+    /// source is borrowed, so its own allocation belongs to the caller.
+    /// Empty lines do not evade the structural limit. Never truncate.
+    pub fn prepare_bounded(
+        &self,
+        max_bytes: usize,
+        max_items: usize,
+    ) -> Result<BoundedAnnouncement<'_>, ErrorCode> {
+        let mut items = self.lines.len();
+        if items > max_items {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        for line in &self.lines {
+            items = items
+                .checked_add(line.parts.len())
+                .ok_or(ErrorCode::InvalidBudget)?;
+            if items > max_items {
+                return Err(ErrorCode::InvalidBudget);
+            }
+        }
+        let mut bytes = 0usize;
+        self.visit_rendered(|chunk| {
+            bytes = bytes
+                .checked_add(chunk.len())
+                .filter(|n| *n <= max_bytes)
+                .ok_or(ErrorCode::InvalidBudget)?;
+            Ok(())
+        })?;
+        Ok(BoundedAnnouncement {
+            announcement: self,
+            bytes,
+        })
+    }
+
+    fn visit_rendered(
+        &self,
+        mut visit: impl FnMut(&str) -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
+        let mut emitted_line = false;
+        for line in &self.lines {
+            let mut emitted_part = false;
+            for part in &line.parts {
+                for chunk in part.rendered_chunks() {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    if !emitted_part {
+                        if emitted_line {
+                            visit("\n")?;
+                        }
+                        emitted_line = true;
+                        emitted_part = true;
+                    }
+                    visit(chunk)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Every line joined as it is, empty ones included: text built line by line, as a string
@@ -231,6 +331,54 @@ mod tests {
             announcement.render_all(),
             "Remember me \u{1d} check box \u{1e}  \u{1d}not checked\u{1e} \n\nTo check press Spacebar."
         );
+    }
+
+    #[test]
+    fn bounded_render_matches_legacy_and_rejects_over_budget_without_truncation(
+    ) -> Result<(), ErrorCode> {
+        let announcement = Announcement::new(vec![
+            Line::text(""),
+            Line::new(vec![
+                Part::new(PartKind::Name, "שלום😀"),
+                Part::role(""),
+                Part::state("checked"),
+                Part::text(""),
+            ]),
+            Line::default(),
+            Line::of(PartKind::Hint, "hint").on_arrival(),
+            Line::text(""),
+        ]);
+        let expected = announcement.render();
+        let measured = announcement.prepare_bounded(expected.len(), 64)?;
+        assert_eq!(measured.byte_len(), expected.len());
+        assert_eq!(&*measured.render()?, expected);
+        assert!(matches!(
+            announcement.prepare_bounded(expected.len() - 1, 64),
+            Err(ErrorCode::InvalidBudget)
+        ));
+        assert!(matches!(
+            announcement.prepare_bounded(4096, 2),
+            Err(ErrorCode::InvalidBudget)
+        ));
+        let empty = Announcement::new(vec![Line::text(""); 8]);
+        assert!(matches!(
+            empty.prepare_bounded(0, 15),
+            Err(ErrorCode::InvalidBudget)
+        ));
+        assert_eq!(&*empty.prepare_bounded(0, 16)?.render()?, "");
+        // Independently compare the inherited marker helpers, including
+        // empty words; neither marker policy nor historical render changes.
+        for name in ["", "button", "א😀"] {
+            assert_eq!(
+                Part::role(name).render(),
+                crate::linearize::role_marker(name)
+            );
+            assert_eq!(
+                Part::state(name).render(),
+                crate::linearize::state_marker(name)
+            );
+        }
+        Ok(())
     }
 
     #[test]
