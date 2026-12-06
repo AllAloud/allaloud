@@ -1387,6 +1387,10 @@ struct PersistentSource {
     scope: std::cell::RefCell<Option<Scope>>,
     opened: std::cell::Cell<bool>,
     failed: std::cell::Cell<bool>,
+    // Opt-in fixture event consumer, not a new production scheduler.
+    watch_boundary: bool,
+    exact_boundary: Arc<std::sync::atomic::AtomicBool>,
+    observer: std::cell::RefCell<Option<std::thread::JoinHandle<()>>>,
 }
 impl PersistentSource {
     fn new(native: NativeSource, control: Arc<ControlLease>) -> Self {
@@ -1399,7 +1403,50 @@ impl PersistentSource {
             scope: std::cell::RefCell::new(None),
             opened: std::cell::Cell::new(false),
             failed: std::cell::Cell::new(false),
+            watch_boundary: false,
+            exact_boundary: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            observer: std::cell::RefCell::new(None),
         }
+    }
+    fn install_observer(&self, scope: &Scope) -> Result<(), FixtureError> {
+        let conn = scope.conn()?;
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(self.native.owner.as_str())
+            .map_err(|_| FixtureError::Oracle)?
+            .interface("org.a11y.atspi.Event.Object")
+            .map_err(|_| FixtureError::Oracle)?
+            .build();
+        let mut stream = zbus::blocking::MessageIterator::for_match_rule(rule, conn, Some(1))
+            .map_err(|_| FixtureError::Oracle)?;
+        let original = self.native.owner.clone();
+        let control = self.routing.control.clone();
+        let close = conn.clone();
+        let exact_boundary = self.exact_boundary.clone();
+        let observer = std::thread::Builder::new()
+            .name("fixture-native-boundary".into())
+            .spawn(move || {
+                // Only an exact original source may supply this fixture
+                // boundary. Any uncertain delivery or end fails closed.
+                if let Some(Ok(message)) = stream.next() {
+                    let exact = message
+                        .header()
+                        .sender()
+                        .is_some_and(|s| s.as_str() == original)
+                        && message.header().path().is_some_and(|p| p.as_str() == PATH)
+                        && message
+                            .header()
+                            .interface()
+                            .is_some_and(|i| i.as_str() == "org.a11y.atspi.Event.Object");
+                    exact_boundary.store(exact, std::sync::atomic::Ordering::Release);
+                    eprintln!("FIXTURE persistent boundary exact_source={exact}");
+                }
+                control.revoke_original();
+                let _ = close.close();
+            })
+            .map_err(|_| FixtureError::Oracle)?;
+        *self.observer.borrow_mut() = Some(observer);
+        Ok(())
     }
     fn detach(&self) -> Result<(), FixtureError> {
         let mut slot = self
@@ -1419,6 +1466,9 @@ impl PersistentSource {
         self.failed.set(true);
         if let Some(mut scope) = self.scope.borrow_mut().take() {
             scope.close();
+        }
+        if let Some(observer) = self.observer.borrow_mut().take() {
+            let _ = observer.join();
         }
         // Native Data owns its original charge even if still retained.
         if let Ok(mut slot) = self.routing.page.lock() {
@@ -1471,6 +1521,13 @@ impl FixtureSource for PersistentSource {
                 None,
             ) {
                 Ok(scope) => {
+                    if self.watch_boundary {
+                        if let Err(e) = self.install_observer(&scope) {
+                            drop(scope);
+                            self.retire();
+                            return Err(e);
+                        }
+                    }
                     *self.scope.borrow_mut() = Some(scope);
                 }
                 Err(e) => {
@@ -1633,6 +1690,77 @@ fn native_shared_persistent_page_handoff() -> Result<(), ErrorCode> {
     final_drain(&sink)?;
     eprintln!(
         "PASS: three native pages on exact original connection/cursor; Busy preserves original acquired page, one native read per page; scratch drains between pages, independent revision change rejects next acquisition without GetText, final control drain"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "private provider; independent native boundary while original Busy page retained"]
+fn native_shared_persistent_busy_revocation() -> Result<(), ErrorCode> {
+    let native = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let control = reserve_control(&t).map_err(|_| ErrorCode::Fault)?;
+    let charge = control.bytes();
+    let mut source = PersistentSource::new(native, control.clone());
+    source.watch_boundary = true;
+    let cancel = CancellationToken::new();
+    let mut cursor = Cursor::new(&source, &cancel, key);
+    let pending = acquire(&cursor, reserve(&t)?).map_err(|_| ErrorCode::Fault)?;
+    assert!(
+        source
+            .routing
+            .page
+            .lock()
+            .map_err(|_| ErrorCode::Fault)?
+            .is_none()
+    );
+    let lock = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    let pending = match accept(&mut t, &mut cursor, pending) {
+        Acceptance::Retry(pending) => pending,
+        _ => return Err(ErrorCode::Fault),
+    };
+    drop(lock);
+    assert_eq!(cursor.offset, 0);
+    assert_eq!(source.native.calls.get(), 1);
+    assert!(cache(&sink)? > baseline + charge);
+    let controller = Builder::session()
+        .and_then(|b| b.method_timeout(Duration::from_secs(2)).build())
+        .map_err(|_| ErrorCode::Fault)?;
+    controller
+        .call_method(
+            Some(source.native.owner.as_str()),
+            PATH,
+            Some(CONTROL),
+            "EmitOneBoundary",
+            &(),
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    // Actual native observer, not the page supervisor, commits terminal
+    // state to the original shared transfer while no pool is attached.
+    wait_until(|| t.terminal() == Some(DocumentTerminal::Superseded))?;
+    assert!(
+        source
+            .exact_boundary
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    assert!(matches!(
+        accept(&mut t, &mut cursor, pending),
+        Acceptance::Rejected(FixtureError::Shared(Rejection::Stale))
+    ));
+    assert_eq!(cursor.offset, 0);
+    assert_eq!(source.native.calls.get(), 1);
+    assert!(t.reserve_page_with_scratch(allowance()?, SCRATCH).is_err());
+    drop(cursor);
+    drop(source);
+    drop(control);
+    wait_until(|| cache(&sink).ok() == Some(baseline))?;
+    drop(t);
+    final_drain(&sink)?;
+    controller.close().map_err(|_| ErrorCode::Fault)?;
+    eprintln!(
+        "PASS: independent native boundary while original Busy page held with no attached pool; original transfer revoked, no re-read or cursor advancement, final zero"
     );
     Ok(())
 }
