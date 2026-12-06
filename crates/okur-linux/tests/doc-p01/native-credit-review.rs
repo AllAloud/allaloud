@@ -1,6 +1,7 @@
 // Included only in the temporary, isolated DOC-P01 native review harness.
 // Actual shared scratch lease survives parent and transport owner closure.
 // No access to an existing accessibility session or production C1 authority.
+use super::super::super::connection_control_review::{ControlLease, reserve_control};
 use super::*;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,9 +25,16 @@ fn frame_metadata_bytes() -> usize {
     zbus::Message::received_backing_layout_bytes() + std::mem::size_of::<Guard>() + FRAME_WRAPPER
 }
 
+// The previous page-scoped fixture remains available for its historical
+// tests. The new mode uses independent, same-ledger control lifetime.
+#[derive(Clone)]
+enum ControlOwner {
+    Page { _lease: Arc<DocumentScratchLease> },
+    Connection { _lease: Arc<ControlLease> },
+}
 struct Guard {
     _lease: Arc<DocumentScratchLease>,
-    _control: Arc<DocumentScratchLease>,
+    _control: ControlOwner,
 }
 impl std::fmt::Debug for Guard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -35,7 +43,7 @@ impl std::fmt::Debug for Guard {
 }
 struct Reservation {
     pool: DocumentScratchPool,
-    control: Arc<DocumentScratchLease>,
+    control: ControlOwner,
 }
 impl std::fmt::Debug for Reservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -76,21 +84,54 @@ impl Scope {
     fn new(pool: DocumentScratchPool) -> Result<Self, FixtureError> {
         let control = pool.try_reserve(CONTROL_HEADROOM)?;
         control.validate()?;
-        let connection = Builder::session()
-            .and_then(|builder| builder.max_receive_frame_bytes(FRAME))
-            .and_then(|builder| {
-                builder.receive_storage_reservation(Arc::new(Reservation {
-                    pool: pool.clone(),
-                    control,
-                }))
-            })
-            .and_then(|builder| {
-                builder
-                    .max_queued(1)
-                    .method_timeout(Duration::from_secs(2))
-                    .build()
-            })
-            .map_err(|_| FixtureError::Oracle)?;
+        Self::build(pool, ControlOwner::Page { _lease: control }, None, None)
+    }
+    fn new_controlled(
+        pool: DocumentScratchPool,
+        control: Arc<ControlLease>,
+        credit: &DocumentCredit,
+        address: Option<&str>,
+    ) -> Result<Self, FixtureError> {
+        control.validate(credit)?;
+        let result = Self::build(
+            pool,
+            ControlOwner::Connection {
+                _lease: control.clone(),
+            },
+            Some(control.clone()),
+            address,
+        )?;
+        control.validate(credit)?;
+        Ok(result)
+    }
+    fn build(
+        pool: DocumentScratchPool,
+        control: ControlOwner,
+        lifetime: Option<Arc<ControlLease>>,
+        address: Option<&str>,
+    ) -> Result<Self, FixtureError> {
+        let connection = match address {
+            Some(address) => Builder::address(address),
+            None => Builder::session(),
+        }
+        .and_then(|builder| builder.max_receive_frame_bytes(FRAME))
+        .and_then(|builder| match lifetime {
+            Some(guard) => builder.connection_lifetime_guard(guard),
+            None => Ok(builder),
+        })
+        .and_then(|builder| {
+            builder.receive_storage_reservation(Arc::new(Reservation {
+                pool: pool.clone(),
+                control,
+            }))
+        })
+        .and_then(|builder| {
+            builder
+                .max_queued(1)
+                .method_timeout(Duration::from_secs(2))
+                .build()
+        })
+        .map_err(|_| FixtureError::Oracle)?;
         if let Err(error) = pool.validate() {
             let _ = connection.close();
             return Err(error.into());
@@ -114,6 +155,7 @@ impl Drop for Scope {
     }
 }
 struct NativeSource {
+    service: &'static str,
     owner: String,
     bus: String,
     revision: std::cell::Cell<u64>,
@@ -134,6 +176,7 @@ impl NativeSource {
             return Err(ErrorCode::Fault);
         }
         Ok(Self {
+            service: "org.allaloud.DocumentFixture",
             owner,
             bus,
             revision: std::cell::Cell::new(1),
@@ -151,6 +194,9 @@ impl NativeSource {
                 &(),
             )
             .map_err(|_| FixtureError::Oracle)?;
+        if msg.header().sender().map(|name| name.as_str()) != Some("org.freedesktop.DBus") {
+            return Err(Rejection::Stale.into());
+        }
         let body = msg.body();
         let id: &str = body.deserialize().map_err(|_| FixtureError::Oracle)?;
         if id != self.bus {
@@ -164,9 +210,12 @@ impl NativeSource {
                 "/org/freedesktop/DBus",
                 Some("org.freedesktop.DBus"),
                 "GetNameOwner",
-                &("org.allaloud.DocumentFixture",),
+                &(self.service,),
             )
             .map_err(|_| FixtureError::Shared(Rejection::Stale))?;
+        if msg.header().sender().map(|name| name.as_str()) != Some("org.freedesktop.DBus") {
+            return Err(Rejection::Stale.into());
+        }
         let body = msg.body();
         let owner: &str = body.deserialize().map_err(|_| FixtureError::Oracle)?;
         if owner != self.owner {
@@ -839,5 +888,294 @@ fn native_shared_heap_observation() -> Result<(), ErrorCode> {
         delta > SCRATCH
     );
     assert!(drained.calls > start.calls);
+    Ok(())
+}
+
+#[test]
+#[ignore = "isolated private provider; connection control lease retained through native storage"]
+fn native_shared_connection_control_lifetime() -> Result<(), ErrorCode> {
+    let source = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut transaction, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let other = SourceId::FIRST.checked_next().ok_or(ErrorCode::Fault)?;
+    let (other_transaction, _) = begin(&sink, context, generation, other)?;
+    let baseline = cache(&sink)?;
+    // Deterministic pressure uses the existing cache ledger, not another
+    // counter. No native construction is attempted on failed admission.
+    let blocker = CacheBudget::reserve(
+        &transaction.state._lease.0,
+        DOCUMENT_CACHE_BYTES
+            .checked_sub(baseline + 1024)
+            .ok_or(ErrorCode::Fault)?,
+    )
+    .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        reserve_control(&transaction),
+        Err(Rejection::WouldBlock)
+    ));
+    drop(blocker);
+    assert_eq!(cache(&sink)?, baseline);
+    let control = reserve_control(&transaction).map_err(|_| ErrorCode::Fault)?;
+    let charge = control.bytes();
+    assert_eq!(cache(&sink)?, baseline + charge);
+    assert!(matches!(
+        reserve_control(&transaction),
+        Err(Rejection::WouldBlock)
+    ));
+    // A different source ID does not grant another connection for the
+    // original registered provider incarnation.
+    assert!(matches!(
+        reserve_control(&other_transaction),
+        Err(Rejection::WouldBlock)
+    ));
+    let wrong_credit = reserve(&other_transaction)?;
+    assert!(matches!(
+        control.validate(&wrong_credit),
+        Err(Rejection::Stale)
+    ));
+    drop(wrong_credit);
+    let mut credit = reserve(&transaction)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let baseline_heap = crate::linux_fixture_heap::begin();
+    let mut scope = Scope::new_controlled(pool.clone(), control.clone(), &credit, None)
+        .map_err(|_| ErrorCode::Fault)?;
+    let after_connect = crate::linux_fixture_heap::sample();
+    let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
+    source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
+    let msg = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
+    let held = msg.data().slice(..);
+    let native_clone = conn.clone();
+    let after_receive = crate::linux_fixture_heap::sample();
+    drop(msg);
+    assert!(transaction.terminate(DocumentTerminal::Cancelled));
+    assert!(control.validate(&credit).is_err());
+    scope.close();
+    drop(scope);
+    drop(credit);
+    drop(pool);
+    drop(control);
+    assert_eq!(cache(&sink)?, baseline + charge + SCRATCH);
+    assert!(matches!(
+        reserve_control(&other_transaction),
+        Err(Rejection::WouldBlock)
+    ));
+    // Actual retained slice goes first; the still-retained Connection
+    // keeps the control reservation independent of page scratch.
+    drop(held);
+    wait_until(|| cache(&sink).ok() == Some(baseline + charge))?;
+    assert!(matches!(
+        reserve_control(&other_transaction),
+        Err(Rejection::WouldBlock)
+    ));
+    drop(native_clone);
+    wait_until(|| cache(&sink).ok() == Some(baseline))?;
+    assert!(matches!(
+        reserve_control(&other_transaction),
+        Err(Rejection::Stale)
+    ));
+    let final_heap = crate::linux_fixture_heap::sample();
+    drop(other_transaction);
+    drop(transaction);
+    final_drain(&sink)?;
+    eprintln!(
+        "CONTROL_OBSERVATION control_charge={charge} scratch={SCRATCH} process_heap_baseline={} connected_live={} connected_peak={} received_live={} received_peak={} drained_live={} shared_final=0",
+        baseline_heap.live,
+        after_connect.live,
+        after_connect.peak,
+        after_receive.live,
+        after_receive.peak,
+        final_heap.live
+    );
+    eprintln!(
+        "PASS: same-ledger pressure denial before construction; cross-source same-provider exclusion; original credit mismatch rejected; control survives native Connection clone after scratch release; final drain"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "isolated private provider; partial connection construction and retained frame"]
+fn native_shared_connection_control_failure() -> Result<(), ErrorCode> {
+    let source = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut transaction, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let control = reserve_control(&transaction).map_err(|_| ErrorCode::Fault)?;
+    let weak = Arc::downgrade(&control);
+    let mut credit = reserve(&transaction)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    // A valid private address which cannot connect. This exercises
+    // actual zbus construction error, not a synthetic reservation return.
+    let lab = std::env::var("XDG_RUNTIME_DIR").map_err(|_| ErrorCode::Fault)?;
+    let address = format!("unix:path={lab}/nonexistent-control-fixture.sock");
+    assert!(Scope::new_controlled(pool.clone(), control.clone(), &credit, Some(&address)).is_err());
+    assert!(transaction.terminate(DocumentTerminal::Cancelled));
+    drop(credit);
+    drop(pool);
+    drop(control);
+    wait_until(|| weak.upgrade().is_none() && cache(&sink).ok() == Some(baseline))?;
+    drop(transaction);
+    final_drain(&sink)?;
+    // Fresh independent fixture registration; original one-shot authority
+    // never restarts. Hold an actual backing slice after all Connection
+    // handles and parent page ownership have been dropped.
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let control = reserve_control(&t).map_err(|_| ErrorCode::Fault)?;
+    let charge = control.bytes();
+    let mut credit = reserve(&t)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let mut scope = Scope::new_controlled(pool.clone(), control.clone(), &credit, None)
+        .map_err(|_| ErrorCode::Fault)?;
+    let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
+    source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
+    let msg = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
+    let held = msg.data().slice(..);
+    drop(msg);
+    assert!(t.terminate(DocumentTerminal::Cancelled));
+    scope.close();
+    drop(scope);
+    drop(credit);
+    drop(pool);
+    drop(control);
+    assert_eq!(cache(&sink)?, baseline + charge + SCRATCH);
+    drop(held);
+    wait_until(|| cache(&sink).ok() == Some(baseline))?;
+    drop(t);
+    final_drain(&sink)?;
+    eprintln!(
+        "PASS: partial native builder failure drains control and scratch; distinct fresh registration; actual retained Data slice preserves both charges until final release"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "isolated private provider; verify unchanged default-mode builder behavior"]
+fn native_shared_connection_control_default() -> Result<(), ErrorCode> {
+    let source = NativeSource::isolated(false)?;
+    let conn = Builder::session()
+        .and_then(|b| b.method_timeout(Duration::from_secs(2)).build())
+        .map_err(|_| ErrorCode::Fault)?;
+    source.check_bus(&conn).map_err(|_| ErrorCode::Fault)?;
+    let reply = source
+        .range(&conn, 0..UNITS)
+        .map_err(|_| ErrorCode::Fault)?;
+    let body = reply.body();
+    let text: &str = body.deserialize().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(text.chars().count(), UNITS as usize);
+    drop(body);
+    drop(reply);
+    conn.close().map_err(|_| ErrorCode::Fault)?;
+    eprintln!("PASS: unconfigured default builder and ordinary Unicode reply remain functional");
+    Ok(())
+}
+
+#[test]
+#[ignore = "two independently supervised providers, same shared cache ledger"]
+fn native_shared_connection_control_multiple() -> Result<(), ErrorCode> {
+    let first = NativeSource::isolated(false)?;
+    let second = NativeSource {
+        service: "org.allaloud.DocumentFixture.Second",
+        owner: std::env::var("ALLALOUD_FIXTURE_SECOND_OWNER").map_err(|_| ErrorCode::Fault)?,
+        bus: first.bus.clone(),
+        revision: std::cell::Cell::new(1),
+        calls: std::cell::Cell::new(0),
+        mutate: false,
+    };
+    assert!(second.owner.starts_with(':') && first.owner != second.owner);
+    for round in 0..3 {
+        let (sink, _rx, context, generation) = fixture()?;
+        let mut other = context;
+        let provider = ProviderInstanceId::FIRST
+            .checked_next()
+            .ok_or(ErrorCode::Fault)?;
+        let process = ProcessIncarnation::FIRST
+            .checked_next()
+            .ok_or(ErrorCode::Fault)?;
+        let window = WindowIncarnation::FIRST
+            .checked_next()
+            .ok_or(ErrorCode::Fault)?;
+        other.resolved.scope.provider = Some(provider);
+        other.resolved.scope.process = Some(process);
+        other.resolved.scope.window = Some(window);
+        let mut object = other.resolved.object.ok_or(ErrorCode::Fault)?;
+        object.scope.provider = provider;
+        object.scope.process = process;
+        object.scope.window = window;
+        other.resolved.object = Some(object);
+        other.resolved.revision = Some(RevisionRef {
+            object,
+            revision: Revision::FIRST,
+        });
+        let generation = sink.publish_live_contexts(generation, &[context, other])?;
+        let (mut a, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+        let (mut b, _) = begin(&sink, other, generation, SourceId::FIRST)?;
+        let baseline = cache(&sink)?;
+        let ac = reserve_control(&a).map_err(|_| ErrorCode::Fault)?;
+        let bc = reserve_control(&b).map_err(|_| ErrorCode::Fault)?;
+        let charge_a = ac.bytes();
+        let charge_b = bc.bytes();
+        assert_eq!(cache(&sink)?, baseline + charge_a + charge_b);
+        let mut ap = reserve(&a)?;
+        let mut bp = reserve(&b)?;
+        let pool_a = ap.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+        let pool_b = bp.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+        let measured = crate::linux_fixture_heap::begin();
+        let mut sa = Scope::new_controlled(pool_a.clone(), ac.clone(), &ap, None)
+            .map_err(|_| ErrorCode::Fault)?;
+        let mut sb = Scope::new_controlled(pool_b.clone(), bc.clone(), &bp, None)
+            .map_err(|_| ErrorCode::Fault)?;
+        first
+            .check_bus(sa.conn().map_err(|_| ErrorCode::Fault)?)
+            .map_err(|_| ErrorCode::Fault)?;
+        second
+            .check_bus(sb.conn().map_err(|_| ErrorCode::Fault)?)
+            .map_err(|_| ErrorCode::Fault)?;
+        let am = first
+            .range(sa.conn().map_err(|_| ErrorCode::Fault)?, 0..UNITS)
+            .map_err(|_| ErrorCode::Fault)?;
+        let bm = second
+            .range(sb.conn().map_err(|_| ErrorCode::Fault)?, 0..UNITS)
+            .map_err(|_| ErrorCode::Fault)?;
+        let held_a = am.data().slice(..);
+        let held_b = bm.data().slice(..);
+        drop(am);
+        drop(bm);
+        let retained = crate::linux_fixture_heap::sample();
+        assert!(a.terminate(DocumentTerminal::Cancelled));
+        // B's original provider remains eligible when A is cancelled.
+        assert!(bc.validate(&bp).is_ok());
+        assert!(b.terminate(DocumentTerminal::Cancelled));
+        sa.close();
+        sb.close();
+        drop(sa);
+        drop(sb);
+        drop(ap);
+        drop(bp);
+        drop(pool_a);
+        drop(pool_b);
+        drop(ac);
+        drop(bc);
+        assert_eq!(cache(&sink)?, baseline + charge_a + charge_b + 2 * SCRATCH);
+        drop(held_a);
+        wait_until(|| cache(&sink).ok() == Some(baseline + charge_b + SCRATCH))?;
+        drop(held_b);
+        wait_until(|| cache(&sink).ok() == Some(baseline))?;
+        let drained = crate::linux_fixture_heap::sample();
+        drop(a);
+        drop(b);
+        final_drain(&sink)?;
+        eprintln!(
+            "CONTROL_MULTIPLE round={round} baseline={} retained_live={} observed_peak={} drained_live={} shared_charges={} shared_final=0",
+            measured.live,
+            retained.live,
+            retained.peak,
+            drained.live,
+            charge_a + charge_b + 2 * SCRATCH
+        );
+    }
+    eprintln!(
+        "PASS: three repeated two-connection rounds on one cache ledger, exact independently owned providers, independent cancellation and retained release"
+    );
     Ok(())
 }

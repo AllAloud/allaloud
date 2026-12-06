@@ -626,3 +626,33 @@ Fresh aggregate host check confirms inotify_init1 errno24, limit128,
 Host remediation requires coordinated explicit authorization. No host
 setting or unrelated session changed. Root below 6 GiB; no workspace
 build. All remaining production acceptance gates enumerated above.
+
+## D0-authorized connection/control lifetime review
+
+D0 a8506006 accepts d7292328 all nine applicable jobs, heap ca4cb243
+all eight. Actual heap native 145942611384: baseline 79530,
+connected 152686, peak 170388, delta 90858; retained 156656,
+closed slice 147874, drained 144789; 272 calls, shared final0.
+Process-wide not exact attribution. Approved isolated same-ledger
+control lifetime proposal, no dependency adoption or positive grant.
+New test-only exact dc09f2af adapter reserves experimental 128KiB
+plus lease metadata from actual CacheBudget, unchanged scratch and
+existing transfer/cache ceilings; original TransferState and source
+records, one-shot same-provider shared flag across source IDs.
+Dependency lifetime guard in builder/ConnectionInner/existing driver
+and actual retained Data. No shared tracked sources or lock changes.
+Four targeted native cases cover pressure, cross-source duplicate
+and wrong credit, retained Connection and Data independent drain,
+native construction failure, three repeated two-independent-peer
+rounds in same ledger, default compatibility. Source patches/hash
+reapply and syntax checked; hosted compile/run pending. Actual
+control requested-layout attribution/enforcement, persistent page
+handoff and independent control-frame delivery still unqualified.
+W3/C1 coordination comment 7452242011. Provisional capacity is not
+a proven memory bound and production remains gated.
+
+GTK upstream reproducer/report prepared separately; original rendering
+failure preserved, local retirement already qualified. Host inotify
+remediation proposal prepared separately. Root free fell from ~5.2
+GiB to below 3.6 GiB during source-only work; hard-floor blocker,
+no additional local build, checkout, artifact or unrelated cleanup.

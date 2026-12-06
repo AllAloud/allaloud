@@ -282,3 +282,54 @@ requires hosted compilation and execution. Use the result to establish
 whether control/executor allocations require separate same-ledger
 connection-lifetime ownership, coordinated with D0/W3; no unapproved
 new shared API or allowance. Historical exact evidence remains intact.
+
+## D0-authorized isolated connection/control lifetime proposal
+
+D0 a8506006 independently accepted consolidated d7292328 (all nine
+applicable jobs) and exact heap ca4cb243 (all eight applicable jobs).
+The process-wide requested-layout measurement: baseline 79530,
+connected 152686, setup peak 170388, retained 156656, closed with slice
+147874, drained 144789, peak delta 90858, 272 allocation calls.
+Original scratch 16384, shared final zero. Neither exclusive transport
+attribution nor native allocator peak proof; residual heap does not
+prove a leak. Existing page scratch is not a complete control allowance.
+
+The new isolated adapter reserves an experimental 128 KiB control
+capacity plus inline lease metadata from the EXISTING CacheBudget
+before calling the builder, with the original TransferState retained.
+This is a provisional capacity experiment, NOT an established bound
+or a new global budget. It is separate from the unchanged 16 KiB page
+scratch. The temporary exact-pin archived runtime adds a test-only
+one-shot ownership flag to the existing registered source records;
+sources of the same provider incarnation share it. Original provider
+identity/generation/epoch and exact page credit are checked. Duplicate
+same-provider ownership and wrong page credit are denied. After the
+last owner drains, original registration cannot be silently reused.
+No tracked shared source/public API change; W3/C1 must review and own
+the production provider-lifetime registration mechanism.
+
+Source-verified control-zbus.patch holds an already acquired guard
+through actual builder construction, ConnectionInner last field,
+the existing internal executor driver and per-frame backing guards.
+No separate task or transport. The unconfigured path has no guard
+and retains existing default behavior. This proposal explicitly
+charges the known connection lifetime, but does NOT enforce all
+actual dynamic allocator requests against 128 KiB. The original
+per-page pool is still held by the bounded reader; a persistent
+multi-page owner with a distinct control-frame allowance and
+independent lifecycle delivery is not yet implemented. Need real
+capacity attribution and preallocation accounting for handshake,
+outgoing messages, pending calls, dynamic header/decoded metadata,
+ancillary and queue/executor allocations, allocator rounding and
+opaque native allocations; measured diagnostic remains process-wide.
+
+Targeted hosted cases: same-ledger pressure refusal before construction,
+wrong credit, cross-source same-provider exclusion, retained actual
+Connection clone independently holding control after page scratch
+drains; actual missing private socket construction failure and
+retained native Data slice; three repeated two-connection rounds
+with separate independently supervised GIO providers on one cache
+ledger, cancellation isolation and final shared drain; ordinary
+unconfigured builder compatibility. All source hashes and zero-fuzz
+reapplication, C syntax and runner Python/shell syntax verified.
+New combined compile/run not yet executed. No production adoption.
