@@ -1291,3 +1291,45 @@ proposal authorization76629e43 unchanged. W2 owns native backing
 reservation implementation; D0 reviews exact allowance, W1-MAC
 selected main-thread integration. Root7.3GiB, no heavy build/new
 worktree, blocked publication retry, main merge or activation.
+
+## Complete nonresident two-pass recovery development approval
+
+D0 reviewed exact b3f44ca4dd08ca0624b7e163491a5c7eac3da1e8
+source, regression and handoff. APPROVE isolated W2/W3 development,
+pending full exact CI47655721393. At review four standard jobs
+green, Windows and two neutral suites pending; stress/soak skipped.
+Combined42c7ca92 seven enabled green, Windows pending, soak skipped.
+Existing common reference remains valid; no mandatory native repin.
+
+Separate fixed metadata and resident limits under original exclusive
+publisher and same cache. Cache reserve before Vec allocation,
+capacity checked; append and refetch install enforce resident count.
+Monotone lookup retains explicit Unknown for forgotten checkpoints.
+Exact fragment extent, raw SHA256, scanner state and normalized
+piece digest validated; Busy install retains same pending owner.
+Original PlainUnitReader closure pin and one pending input pin,
+one rewind only after full traversal; input consumption is NOT
+native effect or semantic cursor commitment.
+
+Agent fixture 40MiB each of two traversals, alternating source
+pages and numeric UTF16 oracle, 1920 checkpoints, 1812512B metadata
+charge, four resident directory slots, 3836 distinct replay demands.
+Reference rolling hash and byte count match; raw/piece digest checks.
+This is synthetic admitted source, not actual native provider calls,
+speech or throughput. Same-context freshness refresh during long
+fixture is not native revision/permission proof. Local217/49 tests,
+Clippy and OpenSpec29 reported, not independently rerun.
+
+Opt-in metadata cap16384 provisional, not default: at observed
+944B/entry max15466528B (~14.75MiB,46% cache); actual charge
+architecture-specific. Preserve existing32MiB ceiling and competing
+owner admission. Review compact per-fragment checkpoints and reuse
+of exact charged original raw fragment only after measurement;
+no duplicate cache or extra budget. Measure distinct native queries,
+bytes, preflight/rewind/first-audible latency, cancellation and drain.
+Qualify actual W2 grammar refusal, retained Busy at both passes,
+original revision/permission retirement, forgotten history, exact
+terminal/final native completion; do not infer pronunciation from
+input reconstruction. Oversized rich units, general provider authority
+and native output remain open. No default limit changes, activation,
+production adoption or main merge. Root7.1GiB at D0 check.
