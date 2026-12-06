@@ -1071,11 +1071,24 @@ impl History {
     }
 }
 
-// A single invisible, charged render slot in the existing ledger.
+// Three fixed invisible render slots in the existing ledger, one
+// ordinary (reading/background), one interactive, one critical.
+// A slot is never an extra capacity allowance.
 // No payload or scratch is owned by this record. The worker token
 // keeps its charge alive even after cancellation, until actual drop.
+const RENDER_CLASSES: usize = 3;
+
+fn render_class(priority: Priority) -> usize {
+    match priority {
+        Priority::Background | Priority::Reading => 0,
+        Priority::Interactive => 1,
+        Priority::Critical => 2,
+    }
+}
+
 struct RenderReservation {
     id: u64,
+    priority: Priority,
     reading_session: Option<u64>,
     charge: usize,
 }
@@ -1083,6 +1096,7 @@ struct RenderReservation {
 struct RenderPermit {
     owner: Arc<Inner>,
     id: u64,
+    class: usize,
 }
 
 impl Drop for RenderPermit {
@@ -1090,8 +1104,12 @@ impl Drop for RenderPermit {
         if self
             .owner
             .render_owner
-            .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+            .get(self.class)
+            .is_some_and(|owner| {
+                owner
+                    .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            })
         {
             self.owner.work.wake();
         }
@@ -1105,7 +1123,7 @@ struct Ledger {
     native_manager_revision: Option<u64>,
     next_id: u64,
     next_render: u64,
-    rendering: Option<RenderReservation>,
+    rendering: [Option<RenderReservation>; RENDER_CLASSES],
     next_probe: u64,
     last_reported_probe: u64,
     last_started_reading_command: u64,
@@ -1127,14 +1145,23 @@ impl Ledger {
         }
     }
 
-    fn occupied(&self) -> usize {
-        self.entries.len() + usize::from(self.rendering.is_some())
+    fn rendering_count(&self) -> usize {
+        self.rendering.iter().flatten().count()
     }
 
-    fn reap_render(&mut self, owner: u64) {
-        if self.rendering.as_ref().is_some_and(|r| r.id != owner) {
-            if let Some(r) = self.rendering.take() {
-                self.charged -= r.charge;
+    fn occupied(&self) -> usize {
+        self.entries.len() + self.rendering_count()
+    }
+
+    fn reap_render(&mut self, owners: &[AtomicU64; RENDER_CLASSES]) {
+        for (slot, owner) in self.rendering.iter_mut().zip(owners) {
+            if slot
+                .as_ref()
+                .is_some_and(|r| r.id != owner.load(Ordering::Acquire))
+            {
+                if let Some(r) = slot.take() {
+                    self.charged -= r.charge;
+                }
             }
         }
     }
@@ -1164,7 +1191,7 @@ struct Inner {
     // One exclusive prepared owner; zero means no live token. IDs are
     // never reused even when priority changes dispatch ordering.
     prepared_owner: AtomicU64,
-    render_owner: AtomicU64,
+    render_owner: [AtomicU64; RENDER_CLASSES],
     // Exact attempted inventory, plus independently claimed failure and
     // terminal-seen bits. Zero alone permits another native attempt.
     native_owner: AtomicU64,
@@ -1377,7 +1404,7 @@ impl OutputPort {
                 native_manager_revision: None,
                 next_id: 1,
                 next_render: 1,
-                rendering: None,
+                rendering: std::array::from_fn(|_| None),
                 next_probe: 1,
                 last_reported_probe: 0,
                 last_started_reading_command: 0,
@@ -1391,7 +1418,7 @@ impl OutputPort {
                 tactile: AuxiliarySelection::default(),
             }),
             prepared_owner: AtomicU64::new(0),
-            render_owner: AtomicU64::new(0),
+            render_owner: std::array::from_fn(|_| AtomicU64::new(0)),
             native_owner: AtomicU64::new(0),
             payload_owner: AtomicU64::new(0),
             preempted_native: AtomicU64::new(0),
@@ -2214,7 +2241,7 @@ impl OutputPort {
     }
 
     fn reap_pending(&self, ledger: &mut Ledger) -> Result<(), ErrorCode> {
-        ledger.reap_render(self.0.render_owner.load(Ordering::Acquire));
+        ledger.reap_render(&self.0.render_owner);
         let mut index = 0;
         while let Some(entry) = ledger.entries.get(index) {
             let abandoned = entry.stage == Stage::Prepared
@@ -2571,14 +2598,10 @@ impl OutputPort {
         let peak_charge = reserved_charge
             .checked_add(policy.render_scratch)
             .ok_or(ErrorCode::InvalidBudget)?;
-        // Scratch cannot count as already satisfied essential reserve:
-        // conversion may release almost all of it at publication.
-        // Preserve both classes' full unused reserves for other work.
-        let capacity_class = if policy.native_plan.is_some() {
-            Priority::Background
-        } else {
-            priority
-        };
+        // Charge the entire peak against the original class. A conversion
+        // consumes the unused part of its reserve while it owns scratch;
+        // release or transfer reduces both charge and used reserve together.
+        let capacity_class = priority;
         let mut maximum = MAX_OUTPUT_BYTES;
         if capacity_class != Priority::Critical {
             maximum -= CRITICAL_RESERVED_BYTES;
@@ -2611,12 +2634,12 @@ impl OutputPort {
                 Authority::Reading { session: old, .. } if old == session)
                 })
                 .count()
-                + usize::from(
-                    ledger
-                        .rendering
-                        .as_ref()
-                        .is_some_and(|r| r.reading_session == Some(*session)),
-                )
+                + ledger
+                    .rendering
+                    .iter()
+                    .flatten()
+                    .filter(|r| r.reading_session == Some(*session))
+                    .count()
                 >= 4
             {
                 return Err(ErrorCode::Busy);
@@ -2645,6 +2668,14 @@ impl OutputPort {
                     .fold((0usize, 0usize), |(count, bytes), entry| {
                         (count + 1, bytes + entry.charge)
                     });
+                let (used_slots, used_bytes) = ledger
+                    .rendering
+                    .iter()
+                    .flatten()
+                    .filter(|r| r.priority == class)
+                    .fold((used_slots, used_bytes), |(slots, bytes), r| {
+                        (slots + 1, bytes + r.charge)
+                    });
                 slots -= reserved_slots.saturating_sub(used_slots);
                 bytes -= reserved_bytes.saturating_sub(used_bytes);
             }
@@ -2652,12 +2683,15 @@ impl OutputPort {
         if ledger.occupied() >= slots || ledger.charged + peak_charge > bytes {
             return Err(ErrorCode::Busy);
         }
-        // Only one expensive conversion may own scratch at a time.
-        // Ordinary and urgent admission/dispatch/callbacks remain independent.
+        // A stalled reading/background conversion cannot monopolize the
+        // interactive and critical preparation slots. Same-class requests
+        // are bounded by a single permit; all charges share one ledger.
+        let class = render_class(priority);
+        let owner = self.0.render_owner.get(class).ok_or(ErrorCode::Fault)?;
         let permit;
         let rendered;
         if policy.native_plan.is_some() {
-            if ledger.rendering.is_some() {
+            if ledger.rendering.get(class).is_some_and(Option::is_some) {
                 return Err(ErrorCode::Busy);
             }
             if !self.presentation_current(&ledger, origin, priority)? {
@@ -2665,8 +2699,9 @@ impl OutputPort {
             }
             let id = ledger.next_render;
             ledger.next_render = id.checked_add(1).ok_or(ErrorCode::Fault)?;
-            ledger.rendering = Some(RenderReservation {
+            *ledger.rendering.get_mut(class).ok_or(ErrorCode::Fault)? = Some(RenderReservation {
                 id,
+                priority,
                 charge: peak_charge,
                 reading_session: match &origin.authority {
                     Authority::Reading { session, .. } => Some(*session),
@@ -2674,18 +2709,23 @@ impl OutputPort {
                 },
             });
             ledger.charged += peak_charge;
-            self.0.render_owner.store(id, Ordering::Release);
+            owner.store(id, Ordering::Release);
             permit = Some(RenderPermit {
                 owner: self.0.clone(),
                 id,
+                class,
             });
             drop(ledger);
             // All allocations and expensive transformation outside the
             // lock. The permit outlives the returned payload on failure.
             rendered = render()?;
             ledger = self.ledger()?;
-            if !ledger.rendering.as_ref().is_some_and(|r| r.id == id)
-                || self.0.render_owner.load(Ordering::Acquire) != id
+            if !ledger
+                .rendering
+                .get(class)
+                .and_then(Option::as_ref)
+                .is_some_and(|r| r.id == id)
+                || owner.load(Ordering::Acquire) != id
                 || !ledger.speech_policy.allows(origin)
                 || policy.native_plan.is_some_and(|plan| {
                     ledger
@@ -2765,8 +2805,8 @@ impl OutputPort {
             // lock. Transfer its charged slot to the committed payload.
             // Clear owner before reaping; dropping the old token cannot
             // affect a future reservation.
-            self.0.render_owner.store(0, Ordering::Release);
-            ledger.reap_render(0);
+            owner.store(0, Ordering::Release);
+            ledger.reap_render(&self.0.render_owner);
             drop(permit);
         }
         ledger.next_id = next;
@@ -3058,7 +3098,7 @@ impl OutputPort {
         self.reap_pending(&mut ledger)?;
         Ok(Accounting {
             entries: ledger.occupied(),
-            rendering: usize::from(ledger.rendering.is_some()),
+            rendering: ledger.rendering_count(),
             charged_bytes: ledger.charged,
             ..ledger.counts
         })
@@ -4818,7 +4858,7 @@ mod tests {
             assert_eq!(
                 port.submit_payload_at_boundary(
                     &origin,
-                    Priority::Critical,
+                    Priority::Background,
                     512,
                     &[],
                     policy,
@@ -4827,18 +4867,74 @@ mod tests {
                 ),
                 Err(ErrorCode::Busy)
             );
+            let preparation = NativePreparation {
+                profile: NativePronunciation {
+                    route: origin.route,
+                    manager_revision: 1,
+                    level: okur_core::settings::Punctuation::All,
+                    processing: okur_core::settings::TextProcessing::default(),
+                    pitch: 0,
+                },
+                dictionary: &[],
+                stage_limit: 128,
+            };
+            // Actual bounded renderer, not an already rendered alert.
+            let feedback = port
+                .submit_pronounced(
+                    &origin,
+                    Priority::Interactive,
+                    "intentional!",
+                    &[],
+                    preparation,
+                )
+                .map_err(|e| e.to_string())?;
             let alert = port
-                .submit(&origin, Priority::Critical, "urgent alert")
+                .submit_pronounced(
+                    &origin,
+                    Priority::Critical,
+                    "urgent alert!",
+                    &[],
+                    preparation,
+                )
                 .map_err(|e| e.to_string())?;
             let ready = port
                 .take_dispatch()
                 .map_err(|e| e.to_string())?
                 .ok_or("urgent dispatch")?;
             assert_eq!(ready.tag(), alert);
-            let native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+            let mut native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+            let mut called = false;
+            native
+                .invoke_prepared(port, origin.route, 1, |text, mark, pitch| {
+                    called = true;
+                    assert_eq!(
+                        text,
+                        okur_core::pronounce::spoken_in(
+                            "urgent alert!",
+                            preparation.profile.level,
+                            preparation.profile.processing,
+                            &[]
+                        )
+                    );
+                    assert_eq!((mark, pitch), (None, 0));
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
+            assert!(called);
             drop(native);
             assert_eq!(
                 port.callback(alert, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+            let ready = port
+                .take_dispatch()
+                .map_err(|e| e.to_string())?
+                .ok_or("interactive dispatch")?;
+            assert_eq!(ready.tag(), feedback);
+            let native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+            drop(native);
+            assert_eq!(
+                port.callback(feedback, NativeEvent::Completed),
                 Ok(CallbackDisposition::Current)
             );
             // Stopping does not reclaim still-owned renderer scratch.
@@ -4859,7 +4955,7 @@ mod tests {
                 final_state.charged_bytes,
                 final_state.committed
             ),
-            (0, 0, 0, 1)
+            (0, 0, 0, 2)
         );
         Ok(())
     }
