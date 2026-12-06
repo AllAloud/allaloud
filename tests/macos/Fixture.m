@@ -341,14 +341,29 @@
         NSString *journal = arguments[typedIndex + 1];
         // Only the fixture changes its own first responder. No external
         // input, activation, or unrelated application access.
-        [NSTimer scheduledTimerWithTimeInterval:2.5 repeats:NO block:^(NSTimer *timer) {
-            (void)timer;
-            if (NSApp.isActive && self.window.isKeyWindow
-                && [self.window makeFirstResponder:check]) {
-                [@"checkbox" writeToFile:journal atomically:YES
-                    encoding:NSUTF8StringEncoding error:NULL];
-            }
-        }];
+        NSUInteger triggerIndex = [arguments indexOfObject:@"--typed-focus-switch-trigger"];
+        if (triggerIndex != NSNotFound && triggerIndex + 1 < arguments.count) {
+            NSString *trigger = arguments[triggerIndex + 1];
+            NSTimer *switchTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:trigger]) return;
+                [timer invalidate];
+                if (NSApp.isActive && self.window.isKeyWindow
+                    && [self.window makeFirstResponder:check]) {
+                    [@"checkbox" writeToFile:journal atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL];
+                }
+            }];
+            [[NSRunLoop mainRunLoop] addTimer:switchTimer forMode:NSRunLoopCommonModes];
+        } else {
+            [NSTimer scheduledTimerWithTimeInterval:2.5 repeats:NO block:^(NSTimer *timer) {
+                (void)timer;
+                if (NSApp.isActive && self.window.isKeyWindow
+                    && [self.window makeFirstResponder:check]) {
+                    [@"checkbox" writeToFile:journal atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL];
+                }
+            }];
+        }
     }
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--scenario"]) {
         // Only change this synthetic app's own controls; never steal focus back.

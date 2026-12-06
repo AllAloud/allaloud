@@ -37,6 +37,18 @@ fn run() -> i32 {
             _ => 2,
         };
     }
+    if command.as_deref() == Some("--fixture-structural-receipt") {
+        return match (
+            args.next().and_then(|v| v.parse::<i32>().ok()),
+            args.next().map(std::path::PathBuf::from),
+            args.next(),
+        ) {
+            (Some(pid), Some(directory), None) if pid > 0 => {
+                fixture_structural_receipt(pid, &directory)
+            }
+            _ => 2,
+        };
+    }
     if command.as_deref() == Some("--fixture-recovery") {
         let pid = args.next().and_then(|value| value.parse::<i32>().ok());
         let directory = args.next().map(std::path::PathBuf::from);
@@ -442,6 +454,132 @@ fn speech_smoke() -> i32 {
 
 // Explicit synthetic provider lifecycle probe. The harness creates the private
 // handshake directory and launches both instances. No user application actions.
+#[cfg(target_os = "macos")]
+fn fixture_structural_receipt(pid: i32, directory: &std::path::Path) -> i32 {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    use xa11y_macos::{ReaderSession, ReaderTextError};
+    if !directory.is_dir() || !okur_macos::lab_fixture_allowed(pid) {
+        return 2;
+    }
+    if !xa11y_macos::reader_accessibility_trusted() {
+        println!(r#"{{"status":"permission-blocked","permission":"accessibility"}}"#);
+        return 77;
+    }
+    let allowed = || okur_macos::lab_fixture_guard_failure(pid).is_none();
+    let Ok(mut reader) = ReaderSession::new() else {
+        return 1;
+    };
+    let started = Instant::now();
+    // Only pre-observation readiness may poll. Once the original receipt
+    // exists, a failed revalidation cannot be retried or retargeted.
+    let original = loop {
+        if started.elapsed() >= Duration::from_secs(5) {
+            eprintln!("Initial structural fixture not available");
+            return 1;
+        }
+        if allowed() {
+            match reader.structure_observation_for_pid_guarded(pid, allowed) {
+                Ok(receipt) => break receipt,
+                Err(ReaderTextError::Unsupported) => {
+                    println!(
+                        r#"{{"event":"native_structure_receipt","status":"UNSUPPORTED","reason":"required-registration"}}"#
+                    );
+                    return 1;
+                }
+                Err(_) => {}
+            }
+        }
+        reader.wait(Duration::from_millis(25));
+    };
+    let before = original.structure();
+    if !reader.revalidate_observation(&original, allowed)
+        || reader.fixture_scalar_role(pid, before.anchor.focus_generation, allowed)
+            != Ok(xa11y_core::Role::Button)
+    {
+        return 1;
+    }
+    let Ok(fresh) = reader.structure_observation_for_pid_guarded(pid, allowed) else {
+        eprintln!("Independent successor observation failed");
+        return 1;
+    };
+    if fresh.structure() != before
+        || reader.observation_unrevoked(&original)
+        || reader.revalidate_observation(&original, allowed)
+        || !reader.revalidate_observation(&fresh, allowed)
+    {
+        eprintln!("Superseded observation was reused or revoked its successor");
+        return 1;
+    }
+    // This signal requests only the consented provider's own first-responder
+    // transition; no input injection or external activation.
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(directory.join("trigger"))
+        .is_err()
+    {
+        return 1;
+    }
+    let transition = Instant::now();
+    let switched = || {
+        let Ok(mut file) = std::fs::File::open(directory.join("switch")) else {
+            return false;
+        };
+        let mut bytes = [0u8; 9];
+        file.read(&mut bytes)
+            .is_ok_and(|n| n == 8 && bytes.get(..8) == Some(b"checkbox"))
+    };
+    while !switched() {
+        if transition.elapsed() >= Duration::from_secs(4) || !allowed() {
+            eprintln!("Independent focus switch not observed");
+            return 1;
+        }
+        reader.wait(Duration::from_millis(5));
+    }
+    let negative_notice = !reader.observation_unrevoked(&fresh);
+    if reader.revalidate_observation(&fresh, allowed) || reader.observation_unrevoked(&fresh) {
+        eprintln!("Original receipt survived actual native focus switch");
+        return 1;
+    }
+    let Ok(changed) = reader.structure_observation_for_pid_guarded(pid, allowed) else {
+        eprintln!("Fresh structure after witnessed transition unavailable");
+        return 1;
+    };
+    let after = changed.structure();
+    if after.application_pid != pid
+        || after.anchor.process_generation != before.anchor.process_generation
+        || after.anchor.window_generation != before.anchor.window_generation
+        || after.anchor.focus_generation <= before.anchor.focus_generation
+        || reader.fixture_scalar_role(pid, after.anchor.focus_generation, allowed)
+            != Ok(xa11y_core::Role::CheckBox)
+        || !reader.revalidate_observation(&changed, allowed)
+        || reader.observation_unrevoked(&fresh)
+    {
+        return 1;
+    }
+    // A caller policy denial revokes the original stamp permanently. A
+    // subsequent permissive predicate cannot restore it.
+    if reader.revalidate_observation(&changed, || false)
+        || reader.observation_unrevoked(&changed)
+        || reader.revalidate_observation(&changed, allowed)
+    {
+        return 1;
+    }
+    drop(reader);
+    let Ok(replacement) = ReaderSession::new() else {
+        return 1;
+    };
+    if replacement.observation_unrevoked(&changed) || replacement.observation_unrevoked(&original) {
+        return 1;
+    }
+    println!(
+        r#"{{"event":"native_structure_receipt","status":"PASS","original_superseded":true,"successor_not_revoked":true,"independent_focus_switch":true,"negative_notice_before_revalidation":{negative_notice},"old_focus_rejected":true,"policy_retired":true,"owner_replacement_rejected":true,"positive_authority":false,"elapsed_ms":{}}}"#,
+        started.elapsed().as_millis()
+    );
+    0
+}
+
 #[cfg(target_os = "macos")]
 fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
     use okur_core::semantic_contract::{ErrorCode, ProviderInstanceId, ScopeMatch, SessionId};
