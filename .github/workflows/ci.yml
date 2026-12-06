@@ -145,6 +145,12 @@ jobs:
       # lab's neutral commands build everywhere. It shows a break the tests above cannot.
       - name: The whole workspace builds
         run: cargo check --workspace --all-targets
+      - name: Native macOS original-owner and scalar boundary qualification
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          cargo clippy --locked -p okur-macos -p xa11y-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+          cargo test --locked -p okur-macos -p xa11y-macos --lib
 
   advisory:
     name: RustSec advisories
