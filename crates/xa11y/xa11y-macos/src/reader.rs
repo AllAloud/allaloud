@@ -50,6 +50,7 @@ pub struct ReaderSession {
     process_generation: u64,
     observer: Option<AXElement>,
     observer_source: Option<AXElement>,
+    application_notifications: u8,
     observed_focus: Option<AXElement>,
     focus_notifications: u8,
     focus_retry_after: Option<Instant>,
@@ -88,18 +89,63 @@ fn same(a: Option<&AXElement>, b: Option<&AXElement>) -> bool {
     }
 }
 
-// Do not read, allocate, block, or send potentially sensitive contents in a callback.
-// Returning from the CFRunLoop source wakes the owner, which re-queries the current focus.
+// A callback has no native-data access, allocation, queue or raw Rust
+// context pointer. The CFRunLoop source is registered on the actual owner
+// thread. A thread-local serial conservatively invalidates all original
+// fences on that thread (even if another session caused the notification).
+// No inference from the absence of notifications: providers can omit or
+// delay them, and an observer registration is not a revision witness.
+thread_local! {
+    static AX_NOTICE_SERIAL: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(Some(0)) };
+}
+
+fn advance_notice_serial(serial: &std::cell::Cell<Option<u64>>) {
+    serial.set(serial.get().and_then(|value| value.checked_add(1)));
+}
+
+fn notice_serial() -> Option<u64> {
+    AX_NOTICE_SERIAL
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+}
+
 unsafe extern "C" fn wake(
     _observer: CFTypeRef,
     _element: AXUIElementRef,
     _notification: CFTypeRef,
     _context: *mut c_void,
 ) {
+    let _ = AX_NOTICE_SERIAL.try_with(advance_notice_serial);
+}
+
+/// Negative-only evidence, bound by borrowing to the original AX owner.
+/// Delivered notifications revoke it permanently. Quiet/unsupported
+/// notifications cannot prove object identity, content revision, permission,
+/// composition or any effect. Never mint a replacement from a pending request.
+pub struct ReaderNoticeFence<'a> {
+    reader: &'a ReaderSession,
+    anchor: ReaderAnchor,
+    serial: u64,
+}
+
+impl ReaderNoticeFence<'_> {
+    pub fn is_unrevoked_for(&self, reader: &ReaderSession, anchor: ReaderAnchor) -> bool {
+        std::ptr::eq(self.reader, reader)
+            && self.anchor == anchor
+            && reader.observer_source.is_some()
+            && reader.observed_pid == reader.previous_pid
+            && (reader.application_notifications | reader.focus_notifications) != 0
+            && notice_serial() == Some(self.serial)
+    }
 }
 
 impl ReaderSession {
     pub fn new() -> Result<Self> {
+        // Initialize the owner-thread counter before any native observer
+        // source can invoke its allocation-free callback.
+        let _ = notice_serial();
         if !reader_accessibility_trusted() {
             return Err(Error::PermissionDenied {
                 instructions: accessibility_grant_instructions(),
@@ -129,6 +175,7 @@ impl ReaderSession {
             process_generation: 0,
             observer: None,
             observer_source: None,
+            application_notifications: 0,
             observed_focus: None,
             focus_notifications: 0,
             focus_retry_after: None,
@@ -162,15 +209,18 @@ impl ReaderSession {
         let observer = AXElement::from_owned(ptr);
         // Support is application-specific. Do not discard supported notifications merely
         // because another notification is unsupported.
-        for name in [
+        for (index, name) in [
             "AXFocusedUIElementChanged",
             "AXFocusedWindowChanged",
             "AXValueChanged",
             "AXSelectedChildrenChanged",
             "AXSelectedTextChanged",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let notification = CFString::new(name);
-            let _ = unsafe {
+            let status = unsafe {
                 safe_ax_observer_add_notification(
                     observer.as_ptr(),
                     app.as_ptr(),
@@ -178,6 +228,9 @@ impl ReaderSession {
                     std::ptr::null_mut(),
                 )
             };
+            if status == AX_ERROR_SUCCESS {
+                self.application_notifications |= 1u8 << index;
+            }
         }
         // Even if app notifications are unsupported, an individual element
         // may support them. Keep the single owner source.
@@ -348,6 +401,34 @@ impl ReaderSession {
             window_generation,
             focus_generation,
         })
+    }
+
+    /// Capture a negative notification fence at ORIGINAL observation time,
+    /// not when a queued request is serviced. Only useful alongside
+    /// independently established positive authority and privacy policy.
+    pub fn capture_notice_fence(
+        &self,
+        anchor: ReaderAnchor,
+        allowed: impl Fn() -> bool,
+    ) -> Option<ReaderNoticeFence<'_>> {
+        if !allowed() {
+            return None;
+        }
+        let serial = notice_serial()?;
+        let fence = ReaderNoticeFence {
+            reader: self,
+            anchor,
+            serial,
+        };
+        if !fence.is_unrevoked_for(self, anchor)
+            || self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                != Some(anchor)
+            || !allowed()
+            || !fence.is_unrevoked_for(self, anchor)
+        {
+            return None;
+        }
+        Some(fence)
     }
 
     /// Lab-only structural diagnostics for a caller-authorized synthetic fixture.
@@ -714,6 +795,30 @@ fn checked_attribute(
     Ok(value)
 }
 
+// Only the fixed focus/window attribute names are used by this fixture
+// diagnostic helper. Do not expose returned values or target content.
+fn checked_fixture_focus_attribute(
+    element: &AXElement,
+    name: &'static str,
+) -> std::result::Result<AXElement, ReaderTextError> {
+    let attribute = CFString::new(name);
+    let mut raw: CFTypeRef = std::ptr::null();
+    let status = ffi_copy_attribute_value(
+        element.as_ptr(),
+        attribute.as_concrete_TypeRef() as CFTypeRef,
+        &mut raw,
+    );
+    let value = AXElement::from_owned(raw);
+    if status != AX_ERROR_SUCCESS {
+        eprintln!("DOC-P01 fixture focus lookup attribute={name} status={status}");
+        return Err(text_error(status));
+    }
+    if value.is_null() {
+        return Err(ReaderTextError::Missing);
+    }
+    Ok(value)
+}
+
 fn checked_count(element: &AXElement) -> std::result::Result<usize, ReaderTextError> {
     let value = checked_attribute(element, "AXNumberOfCharacters")?;
     let mut count = 0i64;
@@ -861,6 +966,7 @@ impl ReaderSession {
             unsafe { safe_cf_run_loop_remove_source(source.as_ptr()) };
         }
         self.observer = None;
+        self.application_notifications = 0;
     }
 
     // Re-resolve an explicitly scoped synthetic fixture target. No generic
@@ -907,9 +1013,9 @@ impl ReaderSession {
         if current_pid != pid {
             return Err(("focused-pid", Stale));
         }
-        let focus = checked_attribute(&app, "AXFocusedUIElement")
+        let focus = checked_fixture_focus_attribute(&app, "AXFocusedUIElement")
             .map_err(|error| ("focus-attribute", error))?;
-        let window = checked_attribute(&app, "AXFocusedWindow")
+        let window = checked_fixture_focus_attribute(&app, "AXFocusedWindow")
             .map_err(|error| ("window-attribute", error))?;
         if !unsafe {
             safe_reader_is_element(focus.as_ptr()) && safe_reader_is_element(window.as_ptr())
@@ -931,6 +1037,37 @@ impl ReaderSession {
             return Err(("focus-owner", Stale));
         }
         Ok(focus)
+    }
+
+    /// Positive root identification for the independently journaled
+    /// synthetic scalar fixture ONLY. Stable AX focus/name is not a
+    /// general revision witness. The caller must verify the separate
+    /// original provider journal before and after this observation.
+    pub fn fixture_scalar_root_matches(
+        &self,
+        pid: i32,
+        anchor: ReaderAnchor,
+        allowed: impl Fn() -> bool,
+    ) -> bool {
+        if !allowed()
+            || self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                != Some(anchor)
+        {
+            return false;
+        }
+        let Ok(focus) = self.fixture_scalar_target(pid, anchor.focus_generation, &allowed) else {
+            return false;
+        };
+        if !allowed() || fixture_ordinary_role(&focus) != Ok(Role::Button) {
+            return false;
+        }
+        let identifier = checked_attribute(&focus, "AXIdentifier")
+            .and_then(|value| fixture_matches_literal(&value, "allaloud.fixture.scalar-button"));
+        identifier == Ok(true)
+            && allowed()
+            && self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                == Some(anchor)
+            && allowed()
     }
 
     /// Fresh scalar acquisition on the original synthetic fixture focus.
@@ -1197,8 +1334,23 @@ impl ReaderSession {
         anchor: ReaderAnchor,
         allowed: impl Fn() -> bool,
     ) -> std::result::Result<(), &'static str> {
+        self.fixture_credit_root_resolve(pid, anchor, &allowed)
+            .map(|_| ())
+            .map_err(|(stage, _)| stage)
+    }
+
+    // The returned element is the independently revalidated ORIGINAL
+    // focus/root. Reuse it within the same acquisition boundary instead
+    // of performing another identical root lookup. No cross-page caching.
+    fn fixture_credit_root_resolve(
+        &self,
+        pid: i32,
+        anchor: ReaderAnchor,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<AXElement, (&'static str, ReaderTextError)> {
+        use ReaderTextError::*;
         if !allowed() {
-            return Err("policy-before");
+            return Err(("policy-before", Protected));
         }
         if self.previous_birth.is_none()
             || anchor.process_generation == 0
@@ -1206,51 +1358,54 @@ impl ReaderSession {
             || self.window_generation != anchor.window_generation
             || self.focus_generation != anchor.focus_generation
         {
-            return Err("original-anchor");
+            return Err(("original-anchor", Stale));
         }
-        let window = self.previous_window.as_ref().ok_or("missing-window")?;
+        let window = self
+            .previous_window
+            .as_ref()
+            .ok_or(("missing-window", Stale))?;
         let mut window_pid = 0;
         if unsafe { safe_ax_get_pid(window.as_ptr(), &mut window_pid) } != AX_ERROR_SUCCESS
             || window_pid != pid
         {
-            return Err("window-owner");
+            return Err(("window-owner", Stale));
         }
         let focus = self
             .fixture_focus_checked(pid, anchor.focus_generation)
             .map_err(|(stage, error)| {
                 eprintln!("DOC-P01 root pre-focus substage={stage} error={error:?}");
-                "focus-before"
+                ("focus-before", error)
             })?;
         if !allowed() {
-            return Err("policy-metadata");
+            return Err(("policy-metadata", Protected));
         }
         match checked_attribute(&focus, "AXIdentifier")
             .and_then(|value| fixture_matches_literal(&value, "allaloud.doc.credit.root"))
         {
             Ok(true) => {}
-            Ok(false) => return Err("root-mismatch"),
-            Err(_) => return Err("root-unavailable"),
+            Ok(false) => return Err(("root-mismatch", Stale)),
+            Err(error) => return Err(("root-unavailable", error)),
         }
-        fixture_text_area_ordinary(&focus).map_err(|_| "ordinary-role")?;
+        fixture_text_area_ordinary(&focus).map_err(|error| ("ordinary-role", error))?;
         if !allowed() {
-            return Err("policy-after-metadata");
+            return Err(("policy-after-metadata", Protected));
         }
         let after = self
             .fixture_focus_checked(pid, anchor.focus_generation)
             .map_err(|(stage, error)| {
                 eprintln!("DOC-P01 root post-focus substage={stage} error={error:?}");
-                "focus-after"
+                ("focus-after", error)
             })?;
         if !same(Some(&focus), Some(&after))
             || self.focused_pid() != Some(pid)
             || launch_identity(pid) != self.previous_birth
         {
-            return Err("final-native-identity");
+            return Err(("final-native-identity", Stale));
         }
         if !allowed() {
-            return Err("policy-final");
+            return Err(("policy-final", Protected));
         }
-        Ok(())
+        Ok(after)
     }
 
     /// DOC-P01 fixture capability probe. This is not a document revision or
@@ -1296,7 +1451,7 @@ impl ReaderSession {
             return Err(ReaderTextError::Oversize);
         }
         let mut units = vec![0u16; length];
-        self.fixture_text_units(pid, generation, extent, start, &mut units, &allowed)?;
+        self.fixture_text_units((pid, generation, None), extent, start, &mut units, &allowed)?;
         let text = String::from_utf16(&units).map_err(|_| ReaderTextError::Malformed)?;
         if !allowed() {
             return Err(ReaderTextError::Protected);
@@ -1318,6 +1473,45 @@ impl ReaderSession {
         buffers: (&mut [u16], &mut [u8]),
         allowed: impl Fn() -> bool,
     ) -> std::result::Result<usize, ReaderTextError> {
+        self.fixture_text_fragment_into_scoped(
+            (pid, generation, None),
+            extent,
+            range,
+            buffers,
+            &allowed,
+        )
+    }
+
+    /// Credit-backed fixture seam: the pre/post native target checks also
+    /// attest the original root identifier and ordinary role. No separate
+    /// duplicate root acquisition is needed immediately before or after
+    /// this call. The shared acceptance fence remains an independent step.
+    pub fn fixture_credit_text_fragment_into(
+        &self,
+        pid: i32,
+        anchor: ReaderAnchor,
+        extent: usize,
+        range: std::ops::Range<usize>,
+        buffers: (&mut [u16], &mut [u8]),
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<usize, ReaderTextError> {
+        self.fixture_text_fragment_into_scoped(
+            (pid, anchor.focus_generation, Some(anchor)),
+            extent,
+            range,
+            buffers,
+            &allowed,
+        )
+    }
+
+    fn fixture_text_fragment_into_scoped(
+        &self,
+        target: (i32, u64, Option<ReaderAnchor>),
+        extent: usize,
+        range: std::ops::Range<usize>,
+        buffers: (&mut [u16], &mut [u8]),
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<usize, ReaderTextError> {
         use ReaderTextError::*;
         let (units, destination) = buffers;
         if range.end.checked_sub(range.start) != Some(units.len())
@@ -1330,7 +1524,7 @@ impl ReaderSession {
         {
             return Err(Oversize);
         }
-        self.fixture_text_units(pid, generation, extent, range.start, units, &allowed)?;
+        self.fixture_text_units(target, extent, range.start, units, allowed)?;
         let written = strict_utf16_into(units, destination)?;
         if !allowed() {
             return Err(Protected);
@@ -1340,14 +1534,14 @@ impl ReaderSession {
 
     fn fixture_text_units(
         &self,
-        pid: i32,
-        generation: u64,
+        target: (i32, u64, Option<ReaderAnchor>),
         extent: usize,
         start: usize,
         units: &mut [u16],
         allowed: &dyn Fn() -> bool,
     ) -> std::result::Result<(), ReaderTextError> {
         use ReaderTextError::*;
+        let (pid, generation, root) = target;
         let began = Instant::now();
         let report = |stage: &'static str, error| {
             eprintln!(
@@ -1364,13 +1558,20 @@ impl ReaderSession {
         if !allowed() {
             return Err(Protected);
         }
-        let focus = self
-            .fixture_focus_checked(pid, generation)
-            .map_err(|(stage, error)| {
-                eprintln!("DOC-P01 native units pre-focus substage={stage}");
-                report("pre-focus", error)
-            })?;
-        fixture_text_area_ordinary(&focus).map_err(|error| report("role", error))?;
+        let resolve = |phase: &'static str| {
+            let result = match root {
+                Some(anchor) => self.fixture_credit_root_resolve(pid, anchor, allowed),
+                None => self.fixture_focus_checked(pid, generation),
+            };
+            result.map_err(|(stage, error)| {
+                eprintln!("DOC-P01 native units {phase} substage={stage}");
+                report(phase, error)
+            })
+        };
+        let focus = resolve("pre-focus")?;
+        if root.is_none() {
+            fixture_text_area_ordinary(&focus).map_err(|error| report("role", error))?;
+        }
         if checked_count(&focus).map_err(|error| report("pre-count", error))? != extent {
             return Err(report("pre-extent", Stale));
         }
@@ -1400,12 +1601,7 @@ impl ReaderSession {
         // Internal AX/CF transport allocation sizes remain opaque.
         drop(value);
         drop(range);
-        let current = self
-            .fixture_focus_checked(pid, generation)
-            .map_err(|(stage, error)| {
-                eprintln!("DOC-P01 native units post-focus substage={stage}");
-                report("post-focus", error)
-            })?;
+        let current = resolve("post-focus")?;
         if !same(Some(&focus), Some(&current)) {
             return Err(report("post-focus-identity", Stale));
         }
@@ -1935,6 +2131,36 @@ fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notice_serial_is_monotonic_and_permanently_poisoned_on_overflow() {
+        let serial = std::cell::Cell::new(Some(u64::MAX - 1));
+        advance_notice_serial(&serial);
+        assert_eq!(serial.get(), Some(u64::MAX));
+        advance_notice_serial(&serial);
+        assert_eq!(serial.get(), None);
+        advance_notice_serial(&serial);
+        assert_eq!(serial.get(), None);
+    }
+
+    #[test]
+    fn native_notification_callback_changes_only_content_free_serial() {
+        let before = notice_serial();
+        // The callback intentionally never dereferences any argument.
+        unsafe {
+            wake(
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(
+            notice_serial(),
+            before.and_then(|value| value.checked_add(1))
+        );
+    }
+
     #[test]
     fn malformed_cf_values_are_not_reader_objects_or_ranges() {
         let number = CFNumber::from(42i64);

@@ -207,6 +207,42 @@
             (void)timer; [NSApp terminate:nil];
         }];
     }
+    NSUInteger scalarIndex = [arguments indexOfObject:@"--typed-scalar-revision-directory"];
+    if (scalarIndex != NSNotFound && scalarIndex + 1 < arguments.count) {
+        // Explicit scalar qualification only; no OS command is injected.
+        // The provider owns this witness, and retires it BEFORE any title
+        // change. Do not combine with the document or timed focus modes.
+        if ([arguments containsObject:@"--document-range-fixture"] ||
+            [arguments containsObject:@"--document-structure-fixture"] ||
+            [arguments containsObject:@"--typed-focus-switch-file"] ||
+            [arguments containsObject:@"--scenario"]) {
+            [NSApp terminate:nil]; return;
+        }
+        self.creditLifecycleDirectory = arguments[scalarIndex + 1];
+        button.accessibilityIdentifier = @"allaloud.fixture.scalar-button";
+        if (![self.window makeFirstResponder:button]) { [NSApp terminate:nil]; return; }
+        NSString *journal = [self.creditLifecycleDirectory stringByAppendingPathComponent:@"scalar-revision"];
+        NSString *witness = [NSString stringWithFormat:@"%d:scalar-button:1", NSProcessInfo.processInfo.processIdentifier];
+        if (![witness writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
+            [NSApp terminate:nil]; return;
+        }
+        [NSTimer scheduledTimerWithTimeInterval:25.0 repeats:NO block:^(NSTimer *timer) {
+            (void)timer; [self creditLifecycle:@"autonomous-exit"]; [NSApp terminate:nil];
+        }];
+        NSString *revise = [self.creditLifecycleDirectory stringByAppendingPathComponent:@"scalar-revise"];
+        NSTimer *revisionTimer = [NSTimer timerWithTimeInterval:0.01 repeats:YES block:^(NSTimer *timer) {
+            if (![[NSFileManager defaultManager] fileExistsAtPath:revise]) return;
+            [timer invalidate];
+            if (!NSApp.isActive || !self.window.isKeyWindow || self.window.firstResponder != button) return;
+            if (![@"revoking" writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return;
+            button.title = @"Updated sample";
+            NSAccessibilityPostNotification(button, NSAccessibilityTitleChangedNotification);
+            NSString *next = [NSString stringWithFormat:@"%d:scalar-button:2", NSProcessInfo.processInfo.processIdentifier];
+            if (![next writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return;
+            [self creditLifecycle:@"scalar-revised"];
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:revisionTimer forMode:NSRunLoopCommonModes];
+    }
     NSUInteger readyIndex = [arguments indexOfObject:@"--ready-file"];
     if (readyIndex != NSNotFound && readyIndex + 1 < arguments.count) {
         NSString *pid = [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier];
