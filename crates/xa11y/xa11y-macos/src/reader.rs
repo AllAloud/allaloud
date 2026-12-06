@@ -474,13 +474,39 @@ impl ReaderSession {
         focus_generation: u64,
         window_generation: u64,
     ) -> Option<ReaderAnchor> {
-        let window = self.previous_window.as_ref()?;
-        let mut window_pid = 0;
-        if self.previous_birth.is_none()
+        let original_focus = self.previous_focus.as_ref()?;
+        let original_window = self.previous_window.as_ref()?;
+        if focus_generation == 0
+            || window_generation == 0
+            || focus_generation != self.focus_generation
+            || window_generation != self.window_generation
+            || self.previous_birth.is_none()
             || self.process_generation == 0
-            || unsafe { safe_ax_get_pid(window.as_ptr(), &mut window_pid) } != AX_ERROR_SUCCESS
-            || window_pid != self.previous_pid
-            || !self.focus_is_current(focus_generation, window_generation)
+            || !reader_accessibility_trusted()
+        {
+            return None;
+        }
+        let (pid, app) = self.focused_application()?;
+        if pid != self.previous_pid || launch_identity(pid) != self.previous_birth {
+            return None;
+        }
+        // The typed anchor requires both native handles. Use the same
+        // strict two-attribute boundary as the native scalar acquisition.
+        // No fallback to an absent window or replacement target.
+        let (focus, window) = checked_focus_window(&app).ok()?;
+        for element in [original_window, &focus, &window] {
+            let mut owner = 0;
+            if unsafe { safe_ax_get_pid(element.as_ptr(), &mut owner) } != AX_ERROR_SUCCESS
+                || owner != pid
+            {
+                return None;
+            }
+        }
+        if !same(Some(original_focus), Some(&focus))
+            || !same(Some(original_window), Some(&window))
+            || self.focused_pid() != Some(pid)
+            || launch_identity(pid) != self.previous_birth
+            || !reader_accessibility_trusted()
         {
             return None;
         }
@@ -1383,13 +1409,22 @@ impl ReaderSession {
         if !same(Some(old_window), Some(&window)) {
             return Err(("window-identity", Stale));
         }
-        let mut owner = 0;
-        let status = unsafe { safe_ax_get_pid(focus.as_ptr(), &mut owner) };
-        if status != AX_ERROR_SUCCESS {
-            return Err(("focus-pid-query", text_error(status)));
+        for element in [&focus, &window] {
+            let mut owner = 0;
+            let status = unsafe { safe_ax_get_pid(element.as_ptr(), &mut owner) };
+            if status != AX_ERROR_SUCCESS {
+                return Err(("target-pid-query", text_error(status)));
+            }
+            if owner != pid {
+                return Err(("target-owner", Stale));
+            }
         }
-        if owner != pid {
-            return Err(("focus-owner", Stale));
+        if crate::reader_frontmost_pid() != Some(pid) || launch_identity(pid) != self.previous_birth
+        {
+            return Err(("post-native-identity", Stale));
+        }
+        if !reader_accessibility_trusted() {
+            return Err(("post-native-permission", PermissionDenied));
         }
         Ok(focus)
     }
@@ -1468,6 +1503,7 @@ impl ReaderSession {
             return Err(Protected);
         }
         let name = fixture_bounded_string(&raw, 128)?;
+        drop(raw);
         let after = self.fixture_scalar_target(pid, generation, &allowed)?;
         if !same(Some(&focus), Some(&after)) || fixture_ordinary_role(&after)? != role {
             return Err(Stale);
