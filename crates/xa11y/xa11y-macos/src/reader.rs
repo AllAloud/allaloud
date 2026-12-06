@@ -866,30 +866,71 @@ impl ReaderSession {
     // Re-resolve an explicitly scoped synthetic fixture target. No generic
     // runtime AOM identity is accepted here; this is not a C3 action port.
     fn fixture_focus(&self, pid: i32, generation: u64) -> Option<AXElement> {
-        if generation == 0
-            || generation != self.focus_generation
-            || self.previous_pid != pid
-            || launch_identity(pid) != self.previous_birth
-            || !reader_accessibility_trusted()
-            || !crate::reader_application_matches(pid, &["org.allaloud.validation"])
-            || crate::reader_frontmost_pid() != Some(pid)
-        {
-            return None;
+        self.fixture_focus_checked(pid, generation).ok()
+    }
+
+    // Keep the same original identity and privacy requirements, but retain
+    // the exact native lookup failure rather than collapsing every outcome
+    // to None. Only content-free stages and native error classes are exposed.
+    fn fixture_focus_checked(
+        &self,
+        pid: i32,
+        generation: u64,
+    ) -> std::result::Result<AXElement, (&'static str, ReaderTextError)> {
+        use ReaderTextError::*;
+        if generation == 0 || generation != self.focus_generation || self.previous_pid != pid {
+            return Err(("original-generation", Stale));
         }
-        let old = self.previous_focus.as_ref()?;
-        let old_window = self.previous_window.as_ref()?;
-        let (current_pid, app) = self.focused_application()?;
+        if self.previous_birth.is_none() || launch_identity(pid) != self.previous_birth {
+            return Err(("original-process", Stale));
+        }
+        if !reader_accessibility_trusted() {
+            return Err(("permission", PermissionDenied));
+        }
+        if !crate::reader_application_matches(pid, &["org.allaloud.validation"]) {
+            return Err(("fixture-identity", Stale));
+        }
+        if crate::reader_frontmost_pid() != Some(pid) {
+            return Err(("foreground", Stale));
+        }
+        let old = self
+            .previous_focus
+            .as_ref()
+            .ok_or(("original-focus", Stale))?;
+        let old_window = self
+            .previous_window
+            .as_ref()
+            .ok_or(("original-window", Stale))?;
+        let (current_pid, app) = self
+            .focused_application()
+            .ok_or(("focused-application", Unavailable))?;
         if current_pid != pid {
-            return None;
+            return Err(("focused-pid", Stale));
         }
-        let focus = object_attr(&app, "AXFocusedUIElement")?;
-        let window = object_attr(&app, "AXFocusedWindow")?;
-        if !same(Some(old), Some(&focus)) || !same(Some(old_window), Some(&window)) {
-            return None;
+        let focus = checked_attribute(&app, "AXFocusedUIElement")
+            .map_err(|error| ("focus-attribute", error))?;
+        let window = checked_attribute(&app, "AXFocusedWindow")
+            .map_err(|error| ("window-attribute", error))?;
+        if !unsafe {
+            safe_reader_is_element(focus.as_ptr()) && safe_reader_is_element(window.as_ptr())
+        } {
+            return Err(("element-type", Malformed));
+        }
+        if !same(Some(old), Some(&focus)) {
+            return Err(("focus-identity", Stale));
+        }
+        if !same(Some(old_window), Some(&window)) {
+            return Err(("window-identity", Stale));
         }
         let mut owner = 0;
-        (unsafe { safe_ax_get_pid(focus.as_ptr(), &mut owner) } == AX_ERROR_SUCCESS && owner == pid)
-            .then_some(focus)
+        let status = unsafe { safe_ax_get_pid(focus.as_ptr(), &mut owner) };
+        if status != AX_ERROR_SUCCESS {
+            return Err(("focus-pid-query", text_error(status)));
+        }
+        if owner != pid {
+            return Err(("focus-owner", Stale));
+        }
+        Ok(focus)
     }
 
     /// Fresh scalar acquisition on the original synthetic fixture focus.
@@ -1175,8 +1216,11 @@ impl ReaderSession {
             return Err("window-owner");
         }
         let focus = self
-            .fixture_focus(pid, anchor.focus_generation)
-            .ok_or("focus-before")?;
+            .fixture_focus_checked(pid, anchor.focus_generation)
+            .map_err(|(stage, error)| {
+                eprintln!("DOC-P01 root pre-focus substage={stage} error={error:?}");
+                "focus-before"
+            })?;
         if !allowed() {
             return Err("policy-metadata");
         }
@@ -1192,8 +1236,11 @@ impl ReaderSession {
             return Err("policy-after-metadata");
         }
         let after = self
-            .fixture_focus(pid, anchor.focus_generation)
-            .ok_or("focus-after")?;
+            .fixture_focus_checked(pid, anchor.focus_generation)
+            .map_err(|(stage, error)| {
+                eprintln!("DOC-P01 root post-focus substage={stage} error={error:?}");
+                "focus-after"
+            })?;
         if !same(Some(&focus), Some(&after))
             || self.focused_pid() != Some(pid)
             || launch_identity(pid) != self.previous_birth
@@ -1301,6 +1348,14 @@ impl ReaderSession {
         allowed: &dyn Fn() -> bool,
     ) -> std::result::Result<(), ReaderTextError> {
         use ReaderTextError::*;
+        let began = Instant::now();
+        let report = |stage: &'static str, error| {
+            eprintln!(
+                "DOC-P01 native units stage={stage} elapsed_us={} error={error:?}",
+                began.elapsed().as_micros()
+            );
+            error
+        };
         let length = units.len();
         if length == 0 || length > 4096 || start.checked_add(length).is_none_or(|end| end > extent)
         {
@@ -1309,10 +1364,15 @@ impl ReaderSession {
         if !allowed() {
             return Err(Protected);
         }
-        let focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
-        fixture_text_area_ordinary(&focus)?;
-        if checked_count(&focus)? != extent {
-            return Err(Stale);
+        let focus = self
+            .fixture_focus_checked(pid, generation)
+            .map_err(|(stage, error)| {
+                eprintln!("DOC-P01 native units pre-focus substage={stage}");
+                report("pre-focus", error)
+            })?;
+        fixture_text_area_ordinary(&focus).map_err(|error| report("role", error))?;
+        if checked_count(&focus).map_err(|error| report("pre-count", error))? != extent {
+            return Err(report("pre-extent", Stale));
         }
         if !allowed() {
             return Err(Protected);
@@ -1324,7 +1384,10 @@ impl ReaderSession {
             return Err(Unavailable);
         }
         let value =
-            parameterized(&focus, "AXStringForRange", range.as_ptr()).map_err(text_error)?;
+            parameterized(&focus, "AXStringForRange", range.as_ptr()).map_err(|status| {
+                eprintln!("DOC-P01 native range status={status}");
+                report("parameterized", text_error(status))
+            })?;
         if !allowed() {
             return Err(Protected);
         }
@@ -1337,9 +1400,17 @@ impl ReaderSession {
         // Internal AX/CF transport allocation sizes remain opaque.
         drop(value);
         drop(range);
-        let current = self.fixture_focus(pid, generation).ok_or(Stale)?;
-        if !same(Some(&focus), Some(&current)) || checked_count(&current)? != extent {
-            return Err(Stale);
+        let current = self
+            .fixture_focus_checked(pid, generation)
+            .map_err(|(stage, error)| {
+                eprintln!("DOC-P01 native units post-focus substage={stage}");
+                report("post-focus", error)
+            })?;
+        if !same(Some(&focus), Some(&current)) {
+            return Err(report("post-focus-identity", Stale));
+        }
+        if checked_count(&current).map_err(|error| report("post-count", error))? != extent {
+            return Err(report("post-extent", Stale));
         }
         if !allowed() {
             return Err(Protected);
