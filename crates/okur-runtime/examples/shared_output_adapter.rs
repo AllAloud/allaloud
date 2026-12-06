@@ -4,8 +4,8 @@
 use okur_core::semantic_contract::{ErrorCode, SessionId};
 use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
 use okur_runtime::speech::output_port::{
-    CallbackDisposition, HealthEvidence, NativeDispatch, NativeEvent, OutputControl, OutputOrigin,
-    OutputPort, OutputTag, Priority, Route, SpeechMark,
+    CallbackDisposition, HealthEvidence, HistoryText, NativeDispatch, NativeEvent, OutputControl,
+    OutputOrigin, OutputPort, OutputTag, Priority, Route, SpeechMark,
 };
 use std::task::Waker;
 use std::time::Instant;
@@ -130,6 +130,27 @@ pub fn cancel_if_obsolete(
 /// This is not terminal acknowledgement or authority to retry speech.
 pub fn operation_lost(control: &OutputControl, tag: OutputTag) -> Result<u64, ErrorCode> {
     control.native_operation_lost(tag)
+}
+
+/// Settings/UI owner must establish explicit opt-in. The presentation
+/// owner separately chooses eligible ordinary output; diagnostic/viewer
+/// speech uses the normal excluded submission path instead.
+pub fn history_opt_in(port: &OutputPort, enabled: bool) -> Result<(), ErrorCode> {
+    port.set_history_enabled(enabled)
+}
+
+pub fn history_eligible(
+    port: &OutputPort,
+    origin: &OutputOrigin,
+    rendered: &str,
+) -> Result<OutputTag, ErrorCode> {
+    port.submit_history_eligible(origin, Priority::Interactive, rendered, &[])
+}
+
+/// Only in response to an explicit user selection. No automatic export,
+/// recursive speech or implicit clipboard mutation.
+pub fn selected_history_text(port: &OutputPort, tag: OutputTag) -> Result<HistoryText, ErrorCode> {
+    port.history_item_text(tag)
 }
 
 fn main() {}

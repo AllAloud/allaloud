@@ -9,6 +9,7 @@ use okur_core::semantic_contract::{
     Capability, ErrorCode, Fact, LiveMetadata, ProviderFact, ProviderKind, ScopeState, Sensitivity,
     SessionId, SourceRef, SourceSequence,
 };
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::task::Waker;
@@ -18,6 +19,9 @@ pub const MAX_OUTPUTS: usize = 64;
 pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub const MAX_UTTERANCE_BYTES: usize = 16 * 1024;
 pub const MAX_UTTERANCE_MARKS: usize = 64;
+pub const MAX_HISTORY_ENTRIES: usize = 32;
+pub const MAX_HISTORY_BYTES: usize = 64 * 1024;
+const MAX_HISTORY_TEXT: usize = 2048;
 const MAX_MARK_BYTES: usize = MAX_UTTERANCE_MARKS * std::mem::size_of::<SpeechMark>();
 pub const OUTPUT_HEALTH_LEASE: Duration = Duration::from_millis(250);
 const ENTRY_CHARGE: usize = std::mem::size_of::<Entry>() + 64;
@@ -302,6 +306,7 @@ struct Entry {
     priority: Priority,
     stage: Stage,
     last_mark: Option<u64>,
+    history_generation: Option<u64>,
     marks: Arc<[SpeechMark]>,
     charge: usize,
     text: Option<Box<str>>,
@@ -408,6 +413,137 @@ pub struct Accounting {
     pub charged_bytes: usize,
 }
 
+/// Content-free history metadata. Every stage describes the native
+/// callback protocol, never a claim of acoustic delivery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryStage {
+    Attempted,
+    Accepted,
+    Started,
+    Paused,
+    Completed,
+    Cancelled,
+    Failed,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistorySummary {
+    pub tag: OutputTag,
+    pub priority: Priority,
+    pub stage: HistoryStage,
+    pub truncated: bool,
+    pub stale_terminal: bool,
+    pub accepted: bool,
+    pub started: bool,
+}
+
+/// Explicit user-selected in-memory text. Deliberately not Debug,
+/// Display, Clone or serializable; no implicit diagnostic formatting.
+pub struct HistoryText(Box<str>);
+
+impl HistoryText {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+struct HistoryItem {
+    summary: HistorySummary,
+    // No Debug, serialization, hashing, log output or persistence.
+    text: Box<str>,
+}
+
+const HISTORY_ITEM_CHARGE: usize = std::mem::size_of::<HistoryItem>() + 64;
+
+struct History {
+    enabled: bool,
+    generation: u64,
+    charged: usize,
+    items: VecDeque<HistoryItem>,
+}
+
+impl History {
+    fn new() -> Self {
+        Self {
+            enabled: false,
+            generation: 1,
+            charged: 0,
+            items: VecDeque::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+        self.charged = 0;
+        // Fail closed if the generation ever exhausts.
+        if let Some(next) = self.generation.checked_add(1) {
+            self.generation = next;
+        } else {
+            self.enabled = false;
+        }
+    }
+
+    fn record(&mut self, generation: Option<u64>, tag: OutputTag, priority: Priority, text: &str) {
+        if !self.enabled || generation != Some(self.generation) {
+            return;
+        }
+        let mut end = text.len().min(MAX_HISTORY_TEXT);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let charge = HISTORY_ITEM_CHARGE + end;
+        while self.items.len() >= MAX_HISTORY_ENTRIES || self.charged + charge > MAX_HISTORY_BYTES {
+            let Some(old) = self.items.pop_front() else {
+                return;
+            };
+            self.charged -= HISTORY_ITEM_CHARGE + old.text.len();
+        }
+        let Some(prefix) = text.get(..end) else {
+            return;
+        };
+        self.items.push_back(HistoryItem {
+            summary: HistorySummary {
+                tag,
+                priority,
+                stage: HistoryStage::Attempted,
+                truncated: end != text.len(),
+                stale_terminal: false,
+                accepted: false,
+                started: false,
+            },
+            text: prefix.into(),
+        });
+        self.charged += charge;
+    }
+
+    fn update(&mut self, tag: OutputTag, event: NativeEvent, current: bool) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.summary.tag == tag) {
+            let summary = &mut item.summary;
+            summary.stage = match event {
+                NativeEvent::Accepted => {
+                    summary.accepted = true;
+                    HistoryStage::Accepted
+                }
+                NativeEvent::Started => {
+                    summary.started = true;
+                    HistoryStage::Started
+                }
+                NativeEvent::Paused => HistoryStage::Paused,
+                NativeEvent::Resumed => HistoryStage::Started,
+                NativeEvent::Completed => HistoryStage::Completed,
+                NativeEvent::Cancelled => HistoryStage::Cancelled,
+                NativeEvent::Failed => HistoryStage::Failed,
+                NativeEvent::Unknown => HistoryStage::Unknown,
+                NativeEvent::Mark(_) => return,
+            };
+            if event.terminal() {
+                summary.stale_terminal = !current;
+            }
+        }
+    }
+}
+
 struct Ledger {
     route: Route,
     next_id: u64,
@@ -418,6 +554,7 @@ struct Ledger {
     charged: usize,
     health: Option<Health>,
     counts: Accounting,
+    history: History,
 }
 
 impl Ledger {
@@ -567,6 +704,7 @@ impl OutputPort {
                 charged: 0,
                 health: None,
                 counts: Accounting::default(),
+                history: History::new(),
             }),
             prepared_owner: AtomicU64::new(0),
             native_owner: AtomicU64::new(0),
@@ -852,7 +990,21 @@ impl OutputPort {
         text: &str,
         marks: &[SpeechMark],
     ) -> Result<OutputTag, ErrorCode> {
-        self.submit_marked_at_boundary(origin, priority, text, marks, || {})
+        self.submit_marked_at_boundary(origin, priority, text, marks, false, || {})
+    }
+
+    /// Explicit user-history eligibility, from the trusted presentation
+    /// owner, in addition to the same original semantic authority.
+    /// Never use this for the history/diagnostic viewer, typing echo,
+    /// or private fields. Ordinary submit/submit_marked never retain text.
+    pub fn submit_history_eligible(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+        marks: &[SpeechMark],
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_marked_at_boundary(origin, priority, text, marks, true, || {})
     }
 
     fn submit_at_boundary(
@@ -862,7 +1014,7 @@ impl OutputPort {
         text: &str,
         before_commit: impl FnOnce(),
     ) -> Result<OutputTag, ErrorCode> {
-        self.submit_marked_at_boundary(origin, priority, text, &[], before_commit)
+        self.submit_marked_at_boundary(origin, priority, text, &[], false, before_commit)
     }
 
     fn submit_marked_at_boundary(
@@ -871,8 +1023,12 @@ impl OutputPort {
         priority: Priority,
         text: &str,
         marks: &[SpeechMark],
+        history_eligible: bool,
         before_commit: impl FnOnce(),
     ) -> Result<OutputTag, ErrorCode> {
+        if origin.identity.sensitivity != Sensitivity::Ordinary {
+            return Err(ErrorCode::Protected);
+        }
         if text.is_empty() || text.len() > MAX_UTTERANCE_BYTES || !valid_marks(text, marks) {
             return Err(ErrorCode::InvalidBudget);
         }
@@ -928,6 +1084,8 @@ impl OutputPort {
             priority,
             stage: Stage::Pending,
             last_mark: None,
+            history_generation: (history_eligible && ledger.history.enabled)
+                .then_some(ledger.history.generation),
             marks: Arc::from(marks),
             charge,
             text: Some(text.into()),
@@ -1017,6 +1175,10 @@ impl OutputPort {
             text,
         };
         let priority = entry.priority;
+        let history_generation = entry.history_generation;
+        ledger
+            .history
+            .record(history_generation, dispatch.tag, priority, dispatch.text());
         ledger.critical_burst = if priority == Priority::Critical {
             (ledger.critical_burst + 1).min(MAX_CRITICAL_BURST)
         } else {
@@ -1086,6 +1248,7 @@ impl OutputPort {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             );
+            ledger.history.update(tag, event, current);
             ledger.retire(index, event);
             if matches!(event, NativeEvent::Failed | NativeEvent::Unknown) {
                 let state = self.0.admission.output_state();
@@ -1121,7 +1284,53 @@ impl OutputPort {
                 _ => {}
             }
         }
+        ledger.history.update(tag, event, true);
         Ok(CallbackDisposition::Current)
+    }
+
+    /// Explicit user opt-in. Disabling or clearing prevents pending old
+    /// requests and late callbacks from recreating history.
+    pub fn set_history_enabled(&self, enabled: bool) -> Result<(), ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if ledger.history.enabled != enabled {
+            ledger.history.clear();
+            ledger.history.enabled = enabled && ledger.history.generation != u64::MAX;
+        }
+        Ok(())
+    }
+
+    pub fn clear_history(&self) -> Result<(), ErrorCode> {
+        self.ledger()?.history.clear();
+        Ok(())
+    }
+
+    /// Bounded content-free metadata for a user-initiated history view.
+    /// No text, provider payload or document anchor in this snapshot.
+    pub fn history_summaries(&self) -> Result<Vec<HistorySummary>, ErrorCode> {
+        let ledger = self.ledger()?;
+        Ok(ledger
+            .history
+            .items
+            .iter()
+            .map(|item| item.summary)
+            .collect())
+    }
+
+    /// Only call for an explicit user request to inspect/copy one item.
+    /// Does not invoke the clipboard or speak, and cannot re-authorize
+    /// playback. The caller must not export or log the returned text.
+    pub fn history_item_text(&self, tag: OutputTag) -> Result<HistoryText, ErrorCode> {
+        let ledger = self.ledger()?;
+        if !ledger.history.enabled {
+            return Err(ErrorCode::Stale);
+        }
+        ledger
+            .history
+            .items
+            .iter()
+            .find(|item| item.summary.tag == tag)
+            .map(|item| HistoryText(item.text.clone()))
+            .ok_or(ErrorCode::Stale)
     }
 
     pub fn accounting(&self) -> Result<Accounting, ErrorCode> {
@@ -2633,6 +2842,340 @@ mod tests {
             f.port.callback(new, NativeEvent::Completed),
             Ok(CallbackDisposition::Current)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_is_explicit_bounded_and_never_claims_acoustic_delivery() -> Result<(), String>
+    {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let off = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "disabled", &[])
+            .map_err(|e| e.to_string())?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(off, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        let tag = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "ordinary synthetic", &[])
+            .map_err(|e| e.to_string())?;
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        let summary = |port: &OutputPort| -> Result<HistorySummary, String> {
+            port.history_summaries()
+                .map_err(|e| e.to_string())?
+                .last()
+                .copied()
+                .ok_or("history".into())
+        };
+        assert_eq!(summary(&f.port)?.stage, HistoryStage::Attempted);
+        assert!(!summary(&f.port)?.started);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Accepted),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(summary(&f.port)?.accepted);
+        assert!(!summary(&f.port)?.started);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(summary(&f.port)?.stage, HistoryStage::Started);
+        assert!(summary(&f.port)?.started);
+        f.port.control().interrupt().map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(summary(&f.port)?.stage, HistoryStage::Cancelled);
+        assert!(summary(&f.port)?.stale_terminal);
+        assert_eq!(
+            f.port
+                .history_item_text(tag)
+                .map_err(|e| e.to_string())?
+                .as_str(),
+            "ordinary synthetic"
+        );
+        // No text in the Debug representation of diagnostic summaries.
+        assert!(!format!(
+            "{:?}",
+            f.port.history_summaries().map_err(|e| e.to_string())?
+        )
+        .contains("ordinary synthetic"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_clear_and_default_exclusion_prevent_recreation_and_recursion(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let pending = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "pending old", &[])
+            .map_err(|e| e.to_string())?;
+        f.port.clear_history().map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(pending, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let tag = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "history item", &[])
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.history_summaries().map_err(|e| e.to_string())?.len(),
+            1
+        );
+        f.port
+            .set_history_enabled(false)
+            .map_err(|e| e.to_string())?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f.port.history_item_text(tag).is_err());
+        let viewer = f
+            .port
+            .submit(&origin, Priority::Interactive, "history viewer")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(viewer, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_cannot_record_revoked_pending_output_or_unclassified_capture(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "synthetic old", &[])
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        f.sink.document_epoch().advance();
+        assert!(matches!(
+            f.port.begin_native_call(&prepared),
+            Err(ErrorCode::CancelledBeforeDispatch)
+        ));
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        for sensitivity in [
+            Sensitivity::Sensitive,
+            Sensitivity::Protected,
+            Sensitivity::Unknown,
+        ] {
+            let mut f = Fixture::new()?;
+            f.port
+                .set_history_enabled(true)
+                .map_err(|e| e.to_string())?;
+            let mut metadata = f.metadata(SourceSequence::FIRST);
+            metadata.sensitivity = sensitivity;
+            let envelope = crate::events::LiveEnvelope::new(
+                f.sink.live_generation().ok_or("generation")?,
+                metadata,
+                okur_core::event::AccessibilityEvent::AppNotification {
+                    text: "SYNTHETIC_PRIVATE_CANARY".into(),
+                    politeness: okur_core::event::Politeness::Assertive,
+                    app: None,
+                },
+            );
+            // C1 allows Sensitive envelopes; W2 is deliberately stricter
+            // for all non-ordinary output. Preserve the frozen C1 contract.
+            if sensitivity == Sensitivity::Sensitive {
+                assert!(envelope.is_ok());
+            } else {
+                assert!(matches!(envelope, Err(ErrorCode::Protected)));
+            }
+            let old = f
+                .origin(SourceSequence::FIRST)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut changed = f.context;
+            changed.sensitivity = sensitivity;
+            let generation = f.sink.live_generation().ok_or("generation")?;
+            let publication = f.sink.publish_live_contexts(generation, &[changed]);
+            if sensitivity == Sensitivity::Sensitive {
+                let generation = publication.map_err(|e| e.to_string())?;
+                f.sink
+                    .register_live_source(generation, f.source)
+                    .map_err(|e| e.to_string())?;
+                f.ready()?;
+            } else {
+                // Protected and Unknown fail closed at C1 context
+                // publication and invalidate existing authority.
+                assert_eq!(publication, Err(ErrorCode::Protected));
+            }
+            assert!(f.admission.output_capture_lease(f.source).is_none());
+            assert!(matches!(
+                f.port.begin_observation(
+                    f.source,
+                    SourceSequence::FIRST.checked_next().ok_or("sequence")?
+                ),
+                Err(ErrorCode::Stale)
+            ));
+            assert_eq!(
+                f.port
+                    .submit_history_eligible(&old, Priority::Interactive, "synthetic stale", &[]),
+                Err(ErrorCode::Stale)
+            );
+            assert!(f
+                .port
+                .history_summaries()
+                .map_err(|e| e.to_string())?
+                .is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_rejects_protected_unknown_and_evicts_with_utf8_bound() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        for sensitivity in [
+            Sensitivity::Sensitive,
+            Sensitivity::Protected,
+            Sensitivity::Unknown,
+        ] {
+            let mut invalid = origin.clone();
+            invalid.identity.sensitivity = sensitivity;
+            assert_eq!(
+                f.port.submit_history_eligible(
+                    &invalid,
+                    Priority::Interactive,
+                    "PRIVATE_CANARY",
+                    &[]
+                ),
+                Err(ErrorCode::Protected)
+            );
+        }
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        let text = format!("{}😀", "x".repeat(MAX_HISTORY_TEXT - 1));
+        let mut first = None;
+        for _ in 0..(MAX_HISTORY_ENTRIES + 5) {
+            let tag = f
+                .port
+                .submit_history_eligible(&origin, Priority::Interactive, &text, &[])
+                .map_err(|e| e.to_string())?;
+            first.get_or_insert(tag);
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            drop(
+                f.port
+                    .begin_native_call(&prepared)
+                    .map_err(|e| e.to_string())?,
+            );
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+            let kept = f.port.history_item_text(tag).map_err(|e| e.to_string())?;
+            assert_eq!(kept.as_str().len(), MAX_HISTORY_TEXT - 1);
+        }
+        assert!(f.port.history_item_text(first.ok_or("first")?).is_err());
+        let ledger = f.port.ledger().map_err(|e| e.to_string())?;
+        assert!(ledger.history.items.len() <= MAX_HISTORY_ENTRIES);
+        assert!(ledger.history.charged <= MAX_HISTORY_BYTES);
+        assert_eq!(
+            ledger.history.charged,
+            ledger
+                .history
+                .items
+                .iter()
+                .map(|item| HISTORY_ITEM_CHARGE + item.text.len())
+                .sum::<usize>()
+        );
+        assert!(ledger
+            .history
+            .items
+            .iter()
+            .all(|item| item.summary.truncated && !item.text.contains("PRIVATE_CANARY")));
         Ok(())
     }
 
