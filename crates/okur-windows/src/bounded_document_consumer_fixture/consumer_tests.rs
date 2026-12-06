@@ -50,7 +50,8 @@ impl Drop for Producer<'_> {
         );
         if let Some(expected) = self.drop_charge.get() {
             assert_eq!(
-                actual, Some(expected),
+                actual,
+                Some(expected),
                 "traversal credit was released before native Drop"
             );
         }
