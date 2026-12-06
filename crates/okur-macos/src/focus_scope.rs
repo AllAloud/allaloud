@@ -32,6 +32,8 @@ pub struct FocusScope {
     provider: ProviderInstanceId,
     current: Option<(ObservedAnchor, ScopeState)>,
     retired: bool,
+    // Scope translation belongs to the same non-Send native AX owner.
+    _owner_thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl FocusScope {
@@ -41,6 +43,7 @@ impl FocusScope {
             provider,
             current: None,
             retired: false,
+            _owner_thread: std::marker::PhantomData,
         }
     }
 
@@ -50,6 +53,27 @@ impl FocusScope {
             provider: Some(self.provider),
             source: SourceId::FIRST,
         }
+    }
+
+    /// Verify an original capture without observing or minting a newer
+    /// scope. A different anchor, retired owner or older scope is stale.
+    pub fn matches_original(&self, anchor: ObservedAnchor, state: ScopeState) -> bool {
+        !self.retired && self.current == Some((anchor, state))
+    }
+
+    /// A provider incarnation cannot authorize its replacement. The owner
+    /// must retire and register a new provider after a process transition.
+    /// Keep the historical structural translator separate from this live
+    /// owner entrypoint; no automatic recovery or provider-ID reuse.
+    pub fn observe_owned(&mut self, anchor: ObservedAnchor) -> Result<ScopeState, ErrorCode> {
+        if self
+            .current
+            .is_some_and(|(old, _)| old.process_generation != anchor.process_generation)
+        {
+            self.retire();
+            return Err(ErrorCode::ProviderLost);
+        }
+        self.observe(anchor)
     }
 
     pub fn retire(&mut self) {
@@ -165,6 +189,25 @@ mod tests {
         assert!(!next.scope.matches(window.scope, ScopeMatch::Window));
         let process = tracker.observe(anchor(79, 192, 304))?;
         assert!(!window.scope.matches(process.scope, ScopeMatch::Process));
+        Ok(())
+    }
+
+    #[test]
+    fn owner_rejects_original_scope_after_focus_or_process_transition() -> Result<(), ErrorCode> {
+        let mut tracker = FocusScope::new(SessionId::FIRST, ProviderInstanceId::FIRST);
+        let a = anchor(7, 8, 9);
+        let b = anchor(7, 8, 10);
+        let old = tracker.observe_owned(a)?;
+        assert!(tracker.matches_original(a, old));
+        let new = tracker.observe_owned(b)?;
+        assert!(!tracker.matches_original(a, old));
+        assert!(tracker.matches_original(b, new));
+        assert_eq!(
+            tracker.observe_owned(anchor(8, 9, 11)),
+            Err(ErrorCode::ProviderLost)
+        );
+        assert!(!tracker.matches_original(b, new));
+        assert_eq!(tracker.observe_owned(b), Err(ErrorCode::ProviderLost));
         Ok(())
     }
 

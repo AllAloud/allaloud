@@ -67,6 +67,7 @@ struct ScalarProbe<'a> {
     sink: &'a EventSink,
     owner: &'a NativeOwner,
     session: &'a ReaderSession,
+    scopes: &'a FocusScope,
     pid: i32,
     anchor: xa11y_macos::ReaderAnchor,
     context: LiveContext,
@@ -78,10 +79,27 @@ impl ScalarProbe<'_> {
     fn current(&self) -> bool {
         allowed(self.pid)
             && self
+                .scopes
+                .matches_original(self.anchor.into(), self.context.resolved)
+            && self
+                .source
+                .provider
+                .and_then(|provider| self.sink.live_lease(provider))
+                .is_some_and(|lease| {
+                    lease.generation == self.ticket && lease.context == self.context
+                })
+            && self
                 .session
                 .verified_anchor(self.anchor.focus_generation, self.anchor.window_generation)
                 == Some(self.anchor)
             && allowed(self.pid)
+            && self
+                .source
+                .provider
+                .and_then(|provider| self.sink.live_lease(provider))
+                .is_some_and(|lease| {
+                    lease.generation == self.ticket && lease.context == self.context
+                })
     }
 
     fn request(&self, id: RequestId, capability: Capability) -> Result<RequestMeta, ErrorCode> {
@@ -348,7 +366,14 @@ fn fixture_loop(
             sink.invalidate_live(invalidation());
             return Err(ErrorCode::Protected);
         }
-        let resolved = scopes.observe(anchor.into())?;
+        let resolved = match scopes.observe_owned(anchor.into()) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                admission.disarm();
+                sink.invalidate_live(LiveInvalidation::ProviderRetired);
+                return Err(error);
+            }
+        };
         let context = LiveContext {
             resolved,
             permission: Permission::Granted,
@@ -424,6 +449,7 @@ fn fixture_loop(
                 sink,
                 owner,
                 session,
+                scopes: &scopes,
                 pid,
                 anchor,
                 context,
