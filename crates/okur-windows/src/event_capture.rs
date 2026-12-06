@@ -3768,10 +3768,39 @@ fn run_hooks(
             cleanup_ok: true,
         };
     }
+    // Activate outside the TraceState borrow: a stalled COM call must
+    // not hold that state, and a late result cannot authorize startup.
+    let client = if live {
+        crate::uia_capture::automation_within_measured(
+            1000,
+            1000,
+            |operation, duration_us, success| {
+                tracing::debug!(
+                    operation,
+                    duration_us,
+                    success,
+                    elapsed_ms = registration_started.elapsed().as_millis(),
+                    "Windows UIA registration native call"
+                );
+            },
+        )
+        .ok()
+    } else {
+        automation().ok()
+    };
+    if !can_register() {
+        drop(client);
+        queues.close();
+        LIVE_HEALTH.with(|current| *current.borrow_mut() = None);
+        return CaptureExit {
+            count: 0,
+            cleanup_ok: true,
+        };
+    }
     STATE.with(|s| {
         *s.borrow_mut() = Some(TraceState {
             sink,
-            uia: automation().ok(),
+            uia: client,
             count: 0,
             live,
             last_object_focus: None,
@@ -3885,11 +3914,25 @@ fn run_hooks(
     }
     .into();
     // SAFETY: UIA client query on a valid automation object.
+    if live {
+        tracing::debug!(
+            added = uia_focus_added,
+            elapsed_ms = registration_started.elapsed().as_millis(),
+            "Windows UIA focus registration result"
+        );
+    }
     stage("UIA root");
     let root = uia
         .as_ref()
         .filter(|_| can_register())
         .and_then(|uia| unsafe { uia.GetRootElement() }.ok());
+    if live {
+        tracing::debug!(
+            available = root.is_some(),
+            elapsed_ms = registration_started.elapsed().as_millis(),
+            "Windows UIA root result"
+        );
+    }
     stage("UIA selection registration");
     let uia_selected_added = match (uia.as_ref(), root.as_ref()) {
         // SAFETY: a desktop-wide UIA handler, removed before this thread stops pumping.
