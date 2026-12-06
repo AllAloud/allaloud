@@ -307,6 +307,135 @@ pub fn spoken_bounded(
     )
 }
 
+/// A conservative partition of ONE complete logical unit. Each piece
+/// is passed through the existing pronunciation pipeline, not a second
+/// renderer. Joining the resulting nonempty pieces with one space
+/// preserves the whole-unit synthesized text for the admitted subset.
+///
+/// This is a source partition plan, not an output authority or native
+/// playback claim. The caller must keep the same immutable original
+/// source and settings pinned through every piece and completion.
+#[derive(Clone, Copy)]
+pub struct WholeUnitPlan {
+    source_len: usize,
+    source_limit: usize,
+}
+
+impl WholeUnitPlan {
+    /// Supported initially: ASCII letters/digits, spaces and the
+    /// inherited nonspoken role markers, with no active user dictionary
+    /// or ByJaws number mode. Built-in respellings, mixed case, digit
+    /// processing and final normalization still use the actual renderer.
+    ///
+    /// An actual ASCII space separates all supported lexical stages.
+    /// Built-in respelling adds at most one byte per eight letters;
+    /// word splitting and digit expansion each at most double; inserted
+    /// numeric commas remain numeric separators. Eight source bytes
+    /// of allowance per byte conservatively bounds the text stages.
+    /// Long indivisible tokens, unsupported context and whitespace-only
+    /// input reject before any piece may be emitted.
+    pub fn new(
+        source: &str,
+        processing: TextProcessing,
+        dictionary: &[crate::dictionary::DictionaryEntry],
+        stage_limit: usize,
+    ) -> Result<Self, ErrorCode> {
+        if processing.numbers == NumberProcessing::ByJaws
+            || (processing.use_dictionary && !dictionary.is_empty())
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        let source_limit = stage_limit / 8;
+        if source_limit == 0 {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        let mut token = 0usize;
+        let mut has_word = false;
+        for byte in source.bytes() {
+            match byte {
+                b' ' => token = 0,
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => {
+                    has_word = true;
+                    token += 1;
+                }
+                0x1d | 0x1e => token += 1,
+                _ => return Err(ErrorCode::Unsupported),
+            }
+            if token > source_limit {
+                return Err(ErrorCode::InvalidBudget);
+            }
+        }
+        if !has_word {
+            return Err(ErrorCode::Partial);
+        }
+        Ok(Self {
+            source_len: source.len(),
+            source_limit,
+        })
+    }
+
+    /// Exact next range in the same original source. Leading/trailing
+    /// ASCII spaces and role markers normalize to no independent text.
+    /// Never split a lexical token, retain a copied unit or return an
+    /// empty spoken fragment. The returned end is the next source
+    /// checkpoint, including any final nonspoken separators.
+    pub fn next(
+        self,
+        source: &str,
+        offset: usize,
+    ) -> Result<Option<(std::ops::Range<usize>, usize)>, ErrorCode> {
+        if source.len() != self.source_len
+            || offset > source.len()
+            || !source.is_char_boundary(offset)
+            || (offset != 0
+                && offset != source.len()
+                && source.as_bytes().get(offset.wrapping_sub(1)) != Some(&b' '))
+        {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        let tail = source.get(offset..).ok_or(ErrorCode::InvalidBoundary)?;
+        let Some(first) = tail.bytes().position(|b| b.is_ascii_alphanumeric()) else {
+            return Ok(None);
+        };
+        // Preserve preceding role markers in the token, but do not
+        // carry an arbitrary run of separator-only tokens into scratch.
+        let start = offset
+            .checked_add(first)
+            .ok_or(ErrorCode::InvalidBoundary)?;
+        let start = source
+            .get(offset..start)
+            .ok_or(ErrorCode::InvalidBoundary)?
+            .rfind(' ')
+            .map_or(offset, |i| offset + i + 1);
+        let rest = source.get(start..).ok_or(ErrorCode::InvalidBoundary)?;
+        let end = if rest.len() <= self.source_limit {
+            source.len()
+        } else {
+            let limit = start + self.source_limit;
+            let prefix = source.get(start..limit).ok_or(ErrorCode::InvalidBoundary)?;
+            if source.as_bytes().get(limit) == Some(&b' ') {
+                limit
+            } else {
+                start + prefix.rfind(' ').ok_or(ErrorCode::InvalidBudget)?
+            }
+        };
+        let part = source.get(start..end).ok_or(ErrorCode::InvalidBoundary)?;
+        if !part.bytes().any(|b| b.is_ascii_alphanumeric()) {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        let mut next = end;
+        // Continue from an actual separator, and consume nonspoken
+        // suffix only after the preceding fragment actually completes.
+        let remainder = source.get(end..).ok_or(ErrorCode::InvalidBoundary)?;
+        if remainder.bytes().all(|b| matches!(b, b' ' | 0x1d | 0x1e)) {
+            next = source.len();
+        } else if remainder.starts_with(' ') {
+            next += 1;
+        }
+        Ok(Some((start..end, next)))
+    }
+}
+
 /// Text for the synthesizer with every symbol named, whatever the level: a selection and a
 /// word read on its own ("Friday comma, January 2 comma," [obs, 323/s7]; "dog comma,"
 /// [obs, 213/s11]). Numbers stay as at the lower levels: "photo dot jpg 1.2 MB" after Ctrl+A
@@ -1199,6 +1328,72 @@ const SYMBOL_NAMES: &[(char, &str)] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn whole_unit_plan_preserves_existing_renderer_for_supported_profiles() -> Result<(), ErrorCode>
+    {
+        let source =
+            "  spacebar Spacebar getElementById XMLRequest 12345 2026 1st \u{1d}heading\u{1e}  "
+                .repeat(400);
+        assert!(source.len() > 16384);
+        for level in [
+            Punctuation::None,
+            Punctuation::Some,
+            Punctuation::Most,
+            Punctuation::All,
+        ] {
+            for numbers in [
+                NumberProcessing::Synthesizer,
+                NumberProcessing::Pairs,
+                NumberProcessing::FullNumbers,
+                NumberProcessing::SingleDigits,
+            ] {
+                for mixed_case in [false, true] {
+                    let processing = TextProcessing {
+                        numbers,
+                        mixed_case,
+                        ..TextProcessing::default()
+                    };
+                    let plan = WholeUnitPlan::new(&source, processing, &[], 512)?;
+                    let mut offset = 0;
+                    let mut fragments = Vec::new();
+                    while let Some((range, next)) = plan.next(&source, offset)? {
+                        assert!(next > offset);
+                        let part = source.get(range).ok_or(ErrorCode::InvalidBoundary)?;
+                        assert!(part.len() <= 64);
+                        let rendered = spoken_bounded(part, level, processing, &[], 512)?;
+                        assert!(!rendered.is_empty());
+                        fragments.push(rendered);
+                        offset = next;
+                    }
+                    assert_eq!(offset, source.len());
+                    assert_eq!(
+                        fragments.join(" "),
+                        spoken_in(&source, level, processing, &[])
+                    );
+                }
+            }
+        }
+        let settings = TextProcessing::default();
+        assert!(matches!(
+            WholeUnitPlan::new("one two!", settings, &[], 512),
+            Err(ErrorCode::Unsupported)
+        ));
+        assert!(matches!(
+            WholeUnitPlan::new(
+                "one two",
+                settings,
+                &[crate::dictionary::DictionaryEntry::new("one two", "three")],
+                512
+            ),
+            Err(ErrorCode::Unsupported)
+        ));
+        assert!(matches!(
+            WholeUnitPlan::new(&"x".repeat(65), settings, &[], 512),
+            Err(ErrorCode::InvalidBudget)
+        ));
+        Ok(())
+    }
+
     use super::*;
 
     #[test]

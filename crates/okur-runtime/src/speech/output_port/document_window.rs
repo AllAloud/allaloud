@@ -48,6 +48,7 @@ pub struct BoundDocumentReading {
     next_mark: u64,
     expected_cursor: Option<CursorBefore>,
     has_progress: bool,
+    whole: Option<WholeUnitProgress>,
     pending: Option<PendingLine>,
 }
 
@@ -97,6 +98,7 @@ impl OutputPort {
             next_mark: 1,
             expected_cursor: None,
             has_progress: false,
+            whole: None,
             pending: None,
         })
     }
@@ -150,6 +152,9 @@ impl BoundDocumentReading {
         directory: &mut DocumentDirectory,
         descriptor: ClosedWindowDescriptor,
     ) -> Result<ClosedRefetchRequest, ErrorCode> {
+        if self.whole.is_some() {
+            return Err(ErrorCode::Busy);
+        }
         self.check(port, session, transaction)?;
         if let Some(line) = self.next_line {
             if !matches!(self.line(port, session, transaction, directory, line)?,
@@ -217,12 +222,38 @@ impl CursorBefore {
     }
 }
 
+// One complete original logical unit, pinned through its last native
+// completion. This is fixed metadata, not a second output queue.
+struct WholeUnitProgress {
+    segment: Arc<PublishedDocumentSegment>,
+    plan: okur_core::pronounce::WholeUnitPlan,
+    local_line: usize,
+    offset: usize,
+    stage_limit: usize,
+    manager_revision: u64,
+}
+
+#[derive(Clone, Copy)]
+struct UnitFragment {
+    plan: okur_core::pronounce::WholeUnitPlan,
+    from: usize,
+    start: usize,
+    end: usize,
+    next: usize,
+    source_len: usize,
+    stage_limit: usize,
+    manager_revision: u64,
+}
+
 struct PendingLine {
     tag: OutputTag,
     target: PageLineBinding,
     segment: Arc<PublishedDocumentSegment>,
     before: CursorBefore,
     progressed: bool,
+    fragment: Option<UnitFragment>,
+    next_line: u64,
+    completed: bool,
 }
 
 /// No guessed range, no implied end, no second queue. One original
@@ -245,32 +276,62 @@ pub struct FencedWindowPreparation<'a> {
     before: CursorBefore,
     segment: Arc<PublishedDocumentSegment>,
     render: DetachedRender,
+    fragment: Option<UnitFragment>,
 }
 
 impl FencedWindowPreparation<'_> {
     pub fn run(self) -> Result<OutputTag, ErrorCode> {
-        let piece = window_piece(
-            self.segment.buffer(),
-            self.reader.unit,
-            self.target.index,
-            self.target.sentence.unwrap_or(0),
-            self.target.mark,
-        )?;
-        if piece.binding != self.target {
-            return Err(ErrorCode::Stale);
-        }
         let marks = [SpeechMark {
             id: self.target.mark,
             byte_offset: 0,
         }];
-        let tag = self.render.run(
-            &self.session.origin,
-            Priority::Reading,
-            &piece.chunks,
-            &marks,
-        )?;
-        self.reader.next_line = Some(self.next);
-        self.reader.next_sentence = self.next_sentence;
+        let tag = if let Some(fragment) = self.fragment {
+            let (mut binding, _, source) =
+                page_reading_piece(self.segment.buffer(), self.reader.unit, self.target.index)?;
+            binding.mark = self.target.mark;
+            if binding != self.target || source.len() != fragment.source_len {
+                return Err(ErrorCode::Stale);
+            }
+            let text = source
+                .get(fragment.start..fragment.end)
+                .ok_or(ErrorCode::InvalidBoundary)?;
+            self.render
+                .run(&self.session.origin, Priority::Reading, &[text], &marks)?
+        } else {
+            let piece = window_piece(
+                self.segment.buffer(),
+                self.reader.unit,
+                self.target.index,
+                self.target.sentence.unwrap_or(0),
+                self.target.mark,
+            )?;
+            if piece.binding != self.target {
+                return Err(ErrorCode::Stale);
+            }
+            self.render.run(
+                &self.session.origin,
+                Priority::Reading,
+                &piece.chunks,
+                &marks,
+            )?
+        };
+        if let Some(fragment) = self.fragment {
+            if self.reader.whole.is_none() {
+                self.reader.whole = Some(WholeUnitProgress {
+                    segment: self.segment.clone(),
+                    plan: fragment.plan,
+                    local_line: self.target.index,
+                    offset: 0,
+                    stage_limit: fragment.stage_limit,
+                    manager_revision: fragment.manager_revision,
+                });
+            }
+            // Producer position remains on the whole unit until actual
+            // completion; no advance from preparation or start mark.
+        } else {
+            self.reader.next_line = Some(self.next);
+            self.reader.next_sentence = self.next_sentence;
+        }
         self.reader.next_mark = self.next_mark;
         self.reader.pending = Some(PendingLine {
             tag,
@@ -278,6 +339,9 @@ impl FencedWindowPreparation<'_> {
             segment: self.segment,
             before: self.before,
             progressed: false,
+            fragment: self.fragment,
+            next_line: self.next,
+            completed: false,
         });
         Ok(tag)
     }
@@ -465,7 +529,7 @@ impl BoundDocumentReading {
             if ledger.entries.iter().any(|entry| entry.tag == pending.tag) {
                 return Err(ErrorCode::Busy);
             }
-            if !pending.progressed {
+            if !pending.progressed || (pending.fragment.is_some() && !pending.completed) {
                 self.revocation.cancel();
                 return Err(ErrorCode::Stale);
             }
@@ -502,7 +566,9 @@ impl BoundDocumentReading {
             self.revocation.cancel();
             return Err(ErrorCode::Stale);
         }
-        let (segment, local_line) =
+        let (segment, local_line) = if let Some(whole) = &self.whole {
+            (whole.segment.clone(), whole.local_line)
+        } else {
             match self.line(port, session, transaction, directory, ordinal)? {
                 ClosedLineLookup::Resident {
                     segment,
@@ -514,14 +580,80 @@ impl BoundDocumentReading {
                 ClosedLineLookup::Unknown { line } => {
                     return Ok(WindowReadingStep::Unknown { line })
                 }
-            };
-        let piece = window_piece(
-            segment.buffer(),
-            self.unit,
-            local_line,
-            self.next_sentence,
-            self.next_mark,
-        )?;
+            }
+        };
+        let preparation = manager.fenced_preparation(route, true, stage_limit)?;
+        let mut fragment = None;
+        // A resident line or paragraph contains its complete inherited
+        // speech. Only that original unit can qualify the conservative
+        // partition plan. Sentence and nonresident oversized coverage
+        // remain explicitly unsupported, not arbitrary source chunks.
+        let piece = if self.unit != SayAllUnit::Sentence {
+            let (mut binding, next_line, source) =
+                page_reading_piece(segment.buffer(), self.unit, local_line)?;
+            if self.whole.is_some() || source.len() > stage_limit {
+                if stage_limit < 8 {
+                    return Err(ErrorCode::InvalidBudget);
+                }
+                let (plan, offset) = if let Some(whole) = &self.whole {
+                    if whole.stage_limit != stage_limit
+                        || whole.manager_revision != preparation.profile.manager_revision
+                    {
+                        return Err(ErrorCode::Stale);
+                    }
+                    (whole.plan, whole.offset)
+                } else {
+                    (
+                        okur_core::pronounce::WholeUnitPlan::new(
+                            source,
+                            preparation.profile.processing,
+                            preparation.dictionary,
+                            stage_limit,
+                        )?,
+                        0,
+                    )
+                };
+                let (range, next) = plan.next(source, offset)?.ok_or(ErrorCode::Partial)?;
+                let text = source
+                    .get(range.clone())
+                    .ok_or(ErrorCode::InvalidBoundary)?;
+                fragment = Some(UnitFragment {
+                    plan,
+                    from: offset,
+                    start: range.start,
+                    end: range.end,
+                    next,
+                    source_len: source.len(),
+                    stage_limit,
+                    manager_revision: preparation.profile.manager_revision,
+                });
+                binding.mark = self.next_mark;
+                ReadingPiece {
+                    binding,
+                    chunks: [text, "", ""],
+                    next_line,
+                    next_sentence: 0,
+                    next_mark: self.next_mark.checked_add(1).ok_or(ErrorCode::Fault)?,
+                    bytes: text.len(),
+                }
+            } else {
+                window_piece(
+                    segment.buffer(),
+                    self.unit,
+                    local_line,
+                    self.next_sentence,
+                    self.next_mark,
+                )?
+            }
+        } else {
+            window_piece(
+                segment.buffer(),
+                self.unit,
+                local_line,
+                self.next_sentence,
+                self.next_mark,
+            )?
+        };
         let next = segment
             .closed_position()
             .ok_or(ErrorCode::InvalidBoundary)?
@@ -541,12 +673,13 @@ impl BoundDocumentReading {
             Priority::Reading,
             &piece.chunks,
             &marks,
-            manager.fenced_preparation(route, true, stage_limit)?,
+            preparation,
             &manager.dictionary,
             &manager.manager_revision,
             AdmissionPolicy {
                 page_line: Some(target),
                 document_window: true,
+                completion_bound: fragment.is_some(),
                 ..AdmissionPolicy::default()
             },
         )?;
@@ -560,6 +693,7 @@ impl BoundDocumentReading {
             before,
             segment,
             render,
+            fragment,
         }))
     }
 
@@ -580,7 +714,10 @@ impl BoundDocumentReading {
             .map_err(rejection)?;
         let end = receipt.coverage().position().lines;
         self.check(port, session, transaction)?;
-        Ok(self.next_line == Some(end) && self.next_sentence == 0 && self.has_progress)
+        Ok(self.whole.is_none()
+            && self.next_line == Some(end)
+            && self.next_sentence == 0
+            && self.has_progress)
     }
 }
 
@@ -685,23 +822,117 @@ impl NativeProgressReceipt {
         }
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
         entry.last_mark = Some(mark);
-        let old = std::mem::replace(
-            &mut cursor.buffer,
-            ResidentDocumentBuffer {
-                segment: pending.segment.clone(),
-                binding: Arc::downgrade(&reader.binding),
-            },
-        );
-        match reader.unit {
-            SayAllUnit::Line => cursor.move_to_line(pending.target.index),
-            SayAllUnit::Paragraph | SayAllUnit::Sentence => cursor.move_to(pending.target.offset),
-        }
         pending.progressed = true;
-        reader.expected_cursor = Some(CursorBefore::capture(cursor));
-        reader.has_progress = true;
-        drop(ledger);
-        drop(old);
+        if pending.fragment.is_some() {
+            // Fragment start is genuine native progress but is not
+            // whole-unit cursor progress.
+            drop(ledger);
+        } else {
+            let old = install_progress_cursor(reader.unit, &reader.binding, pending, cursor);
+            reader.expected_cursor = Some(CursorBefore::capture(cursor));
+            reader.has_progress = true;
+            drop(ledger);
+            drop(old);
+        }
         self.consume();
         Ok(CallbackDisposition::Current)
+    }
+}
+
+fn install_progress_cursor(
+    unit: SayAllUnit,
+    binding: &Arc<DocumentReadingBinding>,
+    pending: &PendingLine,
+    cursor: &mut DocumentWindowCursor,
+) -> ResidentDocumentBuffer {
+    let old = std::mem::replace(
+        &mut cursor.buffer,
+        ResidentDocumentBuffer {
+            segment: pending.segment.clone(),
+            binding: Arc::downgrade(binding),
+        },
+    );
+    match unit {
+        SayAllUnit::Line => cursor.move_to_line(pending.target.index),
+        SayAllUnit::Paragraph | SayAllUnit::Sentence => cursor.move_to(pending.target.offset),
+    }
+    old
+}
+
+impl ReleasedNativeDispatch {
+    /// A completed fragment belongs to exactly one original logical
+    /// unit. Commit its source checkpoint only after real terminal
+    /// release, and move the existing cursor only at the final piece.
+    /// Busy retains this exact receipt, without repeat speech.
+    pub fn acknowledge_window_completion(
+        &mut self,
+        port: &OutputPort,
+        reader: &mut BoundDocumentReading,
+        session: &ReadingSession,
+        transaction: &DocumentTransaction,
+        cursor: &mut DocumentWindowCursor,
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        if self.acknowledged
+            || !self.owner.ptr_eq(&Arc::downgrade(&port.0))
+            || reader.revocation.id != session.id
+            || !reader.revocation.owner.ptr_eq(&Arc::downgrade(&port.0))
+            || !session.origin.owner.ptr_eq(&Arc::downgrade(&port.0))
+            || !reader.binding.same_transfer(transaction)
+            || !cursor
+                .buffer
+                .binding
+                .ptr_eq(&Arc::downgrade(&reader.binding))
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let pending = reader.pending.as_ref().ok_or(ErrorCode::Stale)?;
+        if pending.tag != self.tag || pending.fragment.is_none() || pending.completed {
+            return Err(ErrorCode::Stale);
+        }
+        if !reader.cursor_current(cursor) || !pending.before.matches(cursor) {
+            reader.revocation.cancel();
+        }
+        let mut old_cursor = None;
+        let mut old_whole = None;
+        let disposition =
+            port.callback_with_completion(self.tag, self.terminal.event(), false, |entry| {
+                let pending = reader.pending.as_mut().ok_or(ErrorCode::Stale)?;
+                let fragment = pending.fragment.ok_or(ErrorCode::Stale)?;
+                let whole = reader.whole.as_mut().ok_or(ErrorCode::Stale)?;
+                if !pending.progressed
+                    || entry.page_line != Some(pending.target)
+                    || !entry.completion_bound
+                    || !Arc::ptr_eq(&whole.segment, &pending.segment)
+                    || whole.offset != fragment.from
+                    || fragment.start < fragment.from
+                    || fragment.next <= whole.offset
+                    || whole.stage_limit != fragment.stage_limit
+                    || whole.manager_revision != fragment.manager_revision
+                {
+                    return Err(ErrorCode::Stale);
+                }
+                if fragment.next == fragment.source_len {
+                    old_cursor = Some(install_progress_cursor(
+                        reader.unit,
+                        &reader.binding,
+                        pending,
+                        cursor,
+                    ));
+                    reader.expected_cursor = Some(CursorBefore::capture(cursor));
+                    reader.has_progress = true;
+                    reader.next_line = Some(pending.next_line);
+                    reader.next_sentence = 0;
+                    old_whole = reader.whole.take();
+                } else {
+                    whole.offset = fragment.next;
+                }
+                pending.completed = true;
+                Ok(())
+            })?;
+        // Actual pin destruction is outside the output ledger.
+        drop(old_cursor);
+        drop(old_whole);
+        self.acknowledged = disposition != CallbackDisposition::InvalidOrder;
+        Ok(disposition)
     }
 }

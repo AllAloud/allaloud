@@ -857,6 +857,9 @@ struct Entry {
     pending_control: Option<bool>,
     last_mark: Option<u64>,
     page_line: Option<PageLineBinding>,
+    // A fragmented whole unit commits its cursor only at actual
+    // terminal completion through the original window reducer.
+    completion_bound: bool,
     history_generation: Option<u64>,
     native_pitch: Option<i32>,
     marks: Arc<[SpeechMark]>,
@@ -1981,6 +1984,7 @@ struct AdmissionPolicy {
     interrupt_reading: bool,
     page_line: Option<PageLineBinding>,
     document_window: bool,
+    completion_bound: bool,
     native_plan: Option<NativeSpeechPlan>,
     // Transient checked renderer allowance, drawn from the same ledger.
     // Zero is the exact-size ordinary logical payload path.
@@ -2711,6 +2715,9 @@ impl OutputPort {
         let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
         if !retained && self.0.progress_owner.load(Ordering::Acquire) == tag.id {
             return Err(ErrorCode::Busy);
+        }
+        if entry.completion_bound {
+            return Err(ErrorCode::Unsupported);
         }
         if entry.native_pitch.is_some() && self.0.native_manager_owner.load(Ordering::Acquire) == 0
         {
@@ -3690,6 +3697,7 @@ impl OutputPort {
             pending_control: None,
             last_mark: None,
             page_line: policy.page_line,
+            completion_bound: policy.completion_bound,
             history_generation: if permit.is_some() {
                 policy.history_generation.filter(|generation| {
                     ledger.history.enabled && *generation == ledger.history.generation
@@ -3868,6 +3876,19 @@ impl OutputPort {
         event: NativeEvent,
         retained: bool,
     ) -> Result<CallbackDisposition, ErrorCode> {
+        self.callback_with_completion(tag, event, retained, |_| Err(ErrorCode::Unsupported))
+    }
+
+    // Fragment completion and the original semantic cursor mutate
+    // under the same final authority boundary. No application/native
+    // callback is permitted here; only the existing internal reducer.
+    fn callback_with_completion(
+        &self,
+        tag: OutputTag,
+        event: NativeEvent,
+        retained: bool,
+        complete: impl FnOnce(&Entry) -> Result<(), ErrorCode>,
+    ) -> Result<CallbackDisposition, ErrorCode> {
         let mut ledger = self.ledger()?;
         let Some(index) = ledger.entries.iter().position(|e| e.tag == tag) else {
             return Ok(CallbackDisposition::Stale);
@@ -3895,7 +3916,7 @@ impl OutputPort {
         let native_owner = self.0.native_owner.load(Ordering::Acquire);
         let claimed =
             native_owner & NATIVE_ID_MASK == tag.id && native_owner & NATIVE_FAILURE_CLAIM != 0;
-        let current = !claimed
+        let mut current = !claimed
             && !entry.preempted
             && self.presentation_current(&ledger, &entry.origin, entry.priority)?;
         // Non-terminal stale callbacks have no semantic effect, regardless
@@ -3942,6 +3963,19 @@ impl OutputPort {
             _ => return Ok(CallbackDisposition::InvalidOrder),
         };
         if event.terminal() {
+            if entry.completion_bound
+                && current
+                && event == NativeEvent::Completed
+                && entry
+                    .page_line
+                    .is_some_and(|line| entry.last_mark == Some(line.mark))
+            {
+                current = self.presentation_current(&ledger, &entry.origin, entry.priority)?
+                    && self.0.native_owner.load(Ordering::Acquire) == tag.id;
+                if current {
+                    complete(entry)?;
+                }
+            }
             let discontinuity = entry.page_line.is_some_and(|line| {
                 event != NativeEvent::Completed || entry.last_mark != Some(line.mark)
             }) && self.retire_page_session(entry);

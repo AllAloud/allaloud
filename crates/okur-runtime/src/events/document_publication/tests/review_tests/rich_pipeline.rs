@@ -2696,15 +2696,18 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         Preparation,
         Invocation,
         Progress,
+        Fragment,
     }
-    for (unit, cancel, inside) in [
-        (SayAllUnit::Line, CancelAt::Never, false),
-        (SayAllUnit::Line, CancelAt::Preparation, false),
-        (SayAllUnit::Line, CancelAt::Invocation, false),
-        (SayAllUnit::Line, CancelAt::Progress, false),
-        (SayAllUnit::Paragraph, CancelAt::Never, false),
-        (SayAllUnit::Sentence, CancelAt::Never, false),
-        (SayAllUnit::Sentence, CancelAt::Never, true),
+    for (unit, cancel, inside, oversized) in [
+        (SayAllUnit::Line, CancelAt::Never, false, false),
+        (SayAllUnit::Line, CancelAt::Preparation, false, false),
+        (SayAllUnit::Line, CancelAt::Invocation, false, false),
+        (SayAllUnit::Line, CancelAt::Progress, false, false),
+        (SayAllUnit::Paragraph, CancelAt::Never, false, false),
+        (SayAllUnit::Sentence, CancelAt::Never, false, false),
+        (SayAllUnit::Sentence, CancelAt::Never, true, false),
+        (SayAllUnit::Paragraph, CancelAt::Never, false, true),
+        (SayAllUnit::Paragraph, CancelAt::Fragment, false, true),
     ] {
         let (mut f, port) = reading_fixture()?;
         let map = |e: ErrorCode| format!("semantic: {e:?}");
@@ -2720,9 +2723,11 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         let mut consumer = storage.start_linked(&mut transaction).map_err(reject)?;
         let root = key.root.object;
         let reference = root_header().with_children(vec![
-            AomNode::new(1, Role::Paragraph).with_text(
-                "One. Two. Three שלום😀. The paragraph continues with words. ".repeat(3),
-            ),
+            AomNode::new(1, Role::Paragraph).with_text(if oversized {
+                "spacebar getElementById XMLRequest 12345 alpha beta ".repeat(18)
+            } else {
+                "One. Two. Three שלום😀. The paragraph continues with words. ".repeat(3)
+            }),
             AomNode::new(2, Role::Heading { level: 2 }).with_text("Second café é. Final sentence!"),
         ]);
         let mut payload = Vec::new();
@@ -2892,6 +2897,49 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                 .map_err(map)?;
             assert_eq!(cursor.offset, inside_offset);
             cursor
+        } else if oversized {
+            let ClosedLineLookup::Resident { segment, .. } = reader
+                .line(
+                    &port,
+                    &session,
+                    consumer.transaction(),
+                    &directory,
+                    a.start.lines,
+                )
+                .map_err(map)?
+            else {
+                return Err("resident oversized source".into());
+            };
+            let legacy = okur_core::VirtualCursor::new(segment.buffer().clone());
+            let units = legacy.say_all_units(unit).ok_or("legacy mode")?;
+            let (index, (offset, _)) = units
+                .iter()
+                .enumerate()
+                .find(|(_, (_, text))| text.len() > 512)
+                .ok_or_else(|| {
+                    format!(
+                        "no oversized resident paragraph: lengths {:?}",
+                        units.iter().map(|(_, text)| text.len()).collect::<Vec<_>>()
+                    )
+                })?;
+            let local = segment
+                .buffer()
+                .lines
+                .partition_point(|line| line.start_offset <= *offset)
+                .checked_sub(1)
+                .ok_or("original line")?;
+            skip = index;
+            reader
+                .initial_cursor_at_resident_offset(
+                    &port,
+                    &session,
+                    consumer.transaction(),
+                    &directory,
+                    a.start.lines + local as u64,
+                    a.start.utf8 + *offset as u64 + 1,
+                    unit,
+                )
+                .map_err(map)?
         } else {
             reader
                 .initial_cursor_for_unit(
@@ -3059,6 +3107,163 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
             let before = (cursor.offset, cursor.current_node_id);
             let before_buffer: &VirtualBuffer = cursor.buffer.borrow();
             let before_ptr = std::ptr::from_ref(before_buffer);
+            if oversized && unit_index == 0 {
+                assert!(expected_speech.len() > 512);
+                assert_ne!(before.0, expected_offset);
+                let expected = okur_core::pronounce::spoken_in(
+                    &expected_speech,
+                    Punctuation::default(),
+                    TextProcessing::default(),
+                    &[],
+                );
+                let mut rendered = String::new();
+                let mut fragments = 0;
+                loop {
+                    let job = match reader
+                        .prepare_next_line(
+                            &port,
+                            &session,
+                            consumer.transaction(),
+                            &directory,
+                            &cursor,
+                            &manager,
+                            route,
+                            512,
+                        )
+                        .map_err(map)?
+                    {
+                        WindowReadingStep::Ready(job) => job,
+                        _ => return Err("whole unit lost its resident pin".into()),
+                    };
+                    let tag = job.run().map_err(map)?;
+                    let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+                    assert_eq!(ready.tag(), tag);
+                    let mut native = port.begin_native_call(&ready).map_err(map)?;
+                    manager
+                        .invoke_fenced_speech(&port, route, &mut native)
+                        .map_err(map)?;
+                    let said = calls
+                        .lock()
+                        .map_err(|_| "calls")?
+                        .take()
+                        .ok_or("native call")?;
+                    assert_eq!(said.1, tag.id());
+                    if fragments != 0 {
+                        rendered.push(' ');
+                    }
+                    rendered.push_str(&said.0);
+                    assert!(expected.starts_with(&rendered));
+                    fragments += 1;
+                    let mut started = native
+                        .retain_progress(NativeProgress::Started)
+                        .map_err(map)?;
+                    assert_eq!(
+                        started.acknowledge(&port).map_err(map)?,
+                        CallbackDisposition::Current
+                    );
+                    let mark = native.logical_start_mark(tag.id()).ok_or("mark")?;
+                    assert!(mark > last_mark);
+                    last_mark = mark;
+                    let mut progress = native
+                        .retain_progress(NativeProgress::Mark(mark))
+                        .map_err(map)?;
+                    let mut terminal = native.release(NativeTerminal::Completed);
+                    assert_eq!(terminal.acknowledge(&port), Err(ErrorCode::Busy));
+                    assert_eq!(
+                        progress
+                            .acknowledge_window_line(
+                                &port,
+                                &mut reader,
+                                &session,
+                                consumer.transaction(),
+                                &mut cursor,
+                            )
+                            .map_err(map)?,
+                        CallbackDisposition::Current
+                    );
+                    assert_eq!((cursor.offset, cursor.current_node_id), before);
+                    assert_eq!(terminal.acknowledge(&port), Err(ErrorCode::Unsupported));
+                    if cancel == CancelAt::Fragment && fragments == 2 {
+                        assert!(consumer.transaction().cancellation().cancel());
+                        assert_eq!(
+                            terminal
+                                .acknowledge_window_completion(
+                                    &port,
+                                    &mut reader,
+                                    &session,
+                                    consumer.transaction(),
+                                    &mut cursor,
+                                )
+                                .map_err(map)?,
+                            CallbackDisposition::StaleRetired
+                        );
+                        assert_eq!((cursor.offset, cursor.current_node_id), before);
+                        break;
+                    }
+                    f.sink
+                        .with_live_write_held(|| {
+                            assert_eq!(
+                                terminal.acknowledge_window_completion(
+                                    &port,
+                                    &mut reader,
+                                    &session,
+                                    consumer.transaction(),
+                                    &mut cursor,
+                                ),
+                                Err(ErrorCode::Busy)
+                            );
+                        })
+                        .map_err(map)?;
+                    assert_eq!((cursor.offset, cursor.current_node_id), before);
+                    assert_eq!(
+                        terminal
+                            .acknowledge_window_completion(
+                                &port,
+                                &mut reader,
+                                &session,
+                                consumer.transaction(),
+                                &mut cursor,
+                            )
+                            .map_err(map)?,
+                        CallbackDisposition::Current
+                    );
+                    assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+                    if rendered == expected {
+                        assert_eq!(
+                            (cursor.offset, cursor.current_node_id),
+                            (expected_offset, expected_node)
+                        );
+                        let current: &VirtualBuffer = cursor.buffer.borrow();
+                        assert!(std::ptr::eq(current, pin.buffer()));
+                        break;
+                    }
+                    assert_eq!((cursor.offset, cursor.current_node_id), before);
+                    if fragments == 1 {
+                        // Same source remains pinned even when evicted
+                        // from the directory. No refetch or renewed origin.
+                        drop(directory.evict(a.anchor.range));
+                        assert!(matches!(
+                            reader.prepare_next_line(
+                                &port,
+                                &session,
+                                consumer.transaction(),
+                                &directory,
+                                &cursor,
+                                &manager,
+                                route,
+                                256,
+                            ),
+                            Err(ErrorCode::Stale)
+                        ));
+                    }
+                }
+                assert!(fragments > 1);
+                if cancel == CancelAt::Fragment {
+                    break;
+                }
+                assert_eq!(rendered, expected);
+                continue;
+            }
             if unit_index == 0 {
                 // An insufficient stage allowance is an explicit refusal,
                 // not an empty unit or partial speech. Retry uses the same
