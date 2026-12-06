@@ -1,0 +1,58 @@
+# Isolated W1-WINDOWS review branch only. No package or release authority.
+name: Windows host handoff qualification
+on:
+  push:
+    branches: ['review/windows-host-handoff']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+jobs:
+  native-handoff:
+    name: Native host handoff (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exact native Rust toolchain
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
+      - name: Source and architecture gates
+        shell: pwsh
+        run: |
+          & ./.agents/scripts/check-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-crate-layers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-structure.ps1
+          exit $LASTEXITCODE
+      - name: Exact handoff and retained refetch tests
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows bounded_document_consumer_fixture::consumer_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Clippy of changed crate and test code
+        run: cargo "+$env:ALLALOUD_TOOLCHAIN" clippy --locked -p okur-windows --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
