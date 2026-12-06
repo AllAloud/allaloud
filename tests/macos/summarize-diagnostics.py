@@ -107,6 +107,20 @@ def typed_focus_status(rows):
     ) else "FAIL"
 
 
+def scalar_query_status(rows):
+    status = event_status(rows, "typed_fixture_scalar_queries")
+    if status != "PASS":
+        return status
+    evidence = next(row for row in reversed(rows)
+                    if row.get("event") == "typed_fixture_scalar_queries")
+    return "PASS" if (
+        evidence.get("scopes") == 2 and evidence.get("queries") == 4
+        and evidence.get("cancelled_before_dispatch") == 2
+        and evidence.get("reservations_drained") is True
+        and typed_focus_status(rows) == "PASS"
+    ) else "FAIL"
+
+
 def document_range_status(rows):
     status = event_status(rows, "doc_p01_range_probe", "status")
     if status != "PASS":
@@ -187,6 +201,9 @@ def summarize(directory):
             records(directory / "macos-document-structure.jsonl")
         ),
         "Passive C1 native focus ingress": typed_focus_status(
+            records(directory / "macos-typed-focus.jsonl")
+        ),
+        "Native scalar query broker fixture (passive)": scalar_query_status(
             records(directory / "macos-typed-focus.jsonl")
         ),
         "Synthetic provider restart and stale lease recovery": recovery_status(

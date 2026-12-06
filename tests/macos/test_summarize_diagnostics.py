@@ -89,6 +89,19 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(summary.typed_focus_status(rows), "FAIL")
         self.assertEqual(summary.typed_focus_status(None), "NOT RUN")
 
+    def test_scalar_query_requires_native_ingress_and_drained_reservations(self):
+        rows = [{"event": "typed_fixture_ingress", "passed": True, "roles": 2,
+                 "duplicate_rejected": True, "native_owner": True, "speech_disabled": True},
+                {"event": "typed_fixture_switch_journal", "passed": True}]
+        self.assertEqual(summary.scalar_query_status(rows), "FAIL")
+        rows.append({"event": "typed_fixture_scalar_queries", "passed": True,
+                     "scopes": 2, "queries": 4, "cancelled_before_dispatch": 2,
+                     "reservations_drained": True})
+        self.assertEqual(summary.scalar_query_status(rows), "PASS")
+        rows[-1]["reservations_drained"] = False
+        self.assertEqual(summary.scalar_query_status(rows), "FAIL")
+        self.assertEqual(summary.scalar_query_status(None), "NOT RUN")
+
     def test_document_range_capability_does_not_claim_full_coverage(self):
         rows = [{"event": "doc_p01_range_probe", "status": "PASS", "extent_utf16": 1100000,
                  "split_rejected": True, "oversize_rejected": True,

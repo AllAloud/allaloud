@@ -43,5 +43,6 @@ ALLALOUD_MAC_TYPED_FIXTURE_PID="$pid" "$reader" run --engine no-speech   --setti
 cat "$scratch/reader" >&2
 test "$status" -eq 0
 grep -F '{"event":"typed_fixture_ingress","passed":true,' "$scratch/reader"
+grep -F '{"event":"typed_fixture_scalar_queries","passed":true,' "$scratch/reader"
 test "$(cat "$scratch/switch")" = checkbox
 printf '%s\n' '{"event":"typed_fixture_switch_journal","passed":true}'

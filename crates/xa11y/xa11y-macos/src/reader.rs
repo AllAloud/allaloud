@@ -892,6 +892,79 @@ impl ReaderSession {
             .then_some(focus)
     }
 
+    /// Fresh scalar acquisition on the original synthetic fixture focus.
+    /// This does not read the general snapshot, AXValue, or the document.
+    /// The caller owns the shared request reservation and deadline.
+    pub fn fixture_scalar_role(
+        &self,
+        pid: i32,
+        generation: u64,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<Role, ReaderTextError> {
+        let focus = self.fixture_scalar_target(pid, generation, &allowed)?;
+        let role = fixture_ordinary_role(&focus)?;
+        if !allowed() {
+            return Err(ReaderTextError::Protected);
+        }
+        let after = self.fixture_scalar_target(pid, generation, &allowed)?;
+        if !same(Some(&focus), Some(&after)) || fixture_ordinary_role(&after)? != role {
+            return Err(ReaderTextError::Stale);
+        }
+        if !allowed() {
+            return Err(ReaderTextError::Protected);
+        }
+        Ok(role)
+    }
+
+    /// Independent bounded native title query. Missing and unsupported
+    /// attributes remain distinct, and oversized strings are not truncated.
+    pub fn fixture_scalar_name(
+        &self,
+        pid: i32,
+        generation: u64,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<String, ReaderTextError> {
+        use ReaderTextError::*;
+        let focus = self.fixture_scalar_target(pid, generation, &allowed)?;
+        let role = fixture_ordinary_role(&focus)?;
+        if !allowed() {
+            return Err(Protected);
+        }
+        let raw = checked_attribute(&focus, "AXTitle")?;
+        if !allowed() {
+            return Err(Protected);
+        }
+        let name = fixture_bounded_string(&raw, 128)?;
+        let after = self.fixture_scalar_target(pid, generation, &allowed)?;
+        if !same(Some(&focus), Some(&after)) || fixture_ordinary_role(&after)? != role {
+            return Err(Stale);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        Ok(name)
+    }
+
+    fn fixture_scalar_target(
+        &self,
+        pid: i32,
+        generation: u64,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<AXElement, ReaderTextError> {
+        use ReaderTextError::*;
+        if !allowed() {
+            return Err(Protected);
+        }
+        let focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        if self.previous_birth.is_none() {
+            return Err(Stale);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        Ok(focus)
+    }
+
     /// Explicit test-only action. The caller must separately verify application
     /// state and the fixture's independent effect journal; a receipt is not success.
     pub fn press_fixture_checkbox(&self, pid: i32, generation: u64) -> Option<i32> {
@@ -1391,6 +1464,33 @@ fn reconcile_foreground(ax: Option<i32>, workspace: Option<i32>) -> Option<i32> 
         (Some(a), _) => Some(a),
         (_, Some(b)) => Some(b),
         _ => None,
+    }
+}
+
+fn fixture_bounded_string(
+    value: &AXElement,
+    limit: usize,
+) -> std::result::Result<String, ReaderTextError> {
+    use ReaderTextError::*;
+    let count = usize::try_from(unsafe { safe_reader_string_length(value.as_ptr()) })
+        .map_err(|_| Malformed)?;
+    if count > limit || count > 128 {
+        return Err(Oversize);
+    }
+    let mut units = [0u16; 128];
+    if !unsafe { safe_reader_copy_utf16(value.as_ptr(), count as isize, units.as_mut_ptr()) } {
+        return Err(Malformed);
+    }
+    String::from_utf16(units.get(..count).ok_or(Malformed)?).map_err(|_| Malformed)
+}
+
+fn fixture_ordinary_role(focus: &AXElement) -> std::result::Result<Role, ReaderTextError> {
+    use ReaderTextError::*;
+    let raw = checked_attribute(focus, "AXRole")?;
+    match fixture_bounded_string(&raw, 64)?.as_str() {
+        "AXButton" => Ok(Role::Button),
+        "AXCheckBox" => Ok(Role::CheckBox),
+        _ => Err(Unsupported),
     }
 }
 

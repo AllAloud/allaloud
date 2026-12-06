@@ -4,12 +4,16 @@
 use crate::focus_scope::FocusScope;
 use okur_core::event::{AccessibilityEvent, FocusEvent};
 use okur_core::semantic_contract::{
-    Admission, ErrorCode, Fact, LiveMetadata, Permission, ProviderInstanceId, ScopeMatch,
-    Sensitivity, SessionId, SourceSequence, LIVE_VERSION,
+    Admission, Budget, CancellationToken, Capability, CapabilityState, ErrorCode, Fact,
+    LiveMetadata, Permission, ProviderFact, ProviderInstanceId, ProviderKind, QueryResult,
+    RequestId, RequestMeta, RequestTarget, ScopeMatch, Sensitivity, SessionId, SourceRef,
+    SourceSequence, Usage, LIVE_VERSION,
 };
 use okur_runtime::events::{LiveContext, LiveEnvelope, LiveInvalidation, ProviderHealth};
 use okur_runtime::host::{ExitReason, ExitSender};
-use okur_runtime::native_requests::NativeOwner;
+use okur_runtime::native_requests::{
+    CommandQueryFacts, MeasuredQueryFacts, NativeOperation, NativeOwner, RequestTerminal,
+};
 use okur_runtime::{EventSink, EventSource, RuntimeError};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -56,6 +60,228 @@ fn invalidation() -> LiveInvalidation {
     }
 }
 
+/// Exercise the actual shared request reservation and dispatch fence on
+/// the registered owner, without arming input or authorizing commands.
+/// Synthetic fixture only; these results are never routed to output.
+struct ScalarProbe<'a> {
+    sink: &'a EventSink,
+    owner: &'a NativeOwner,
+    session: &'a ReaderSession,
+    pid: i32,
+    anchor: xa11y_macos::ReaderAnchor,
+    context: LiveContext,
+    source: SourceRef,
+    ticket: u64,
+}
+
+impl ScalarProbe<'_> {
+    fn current(&self) -> bool {
+        allowed(self.pid)
+            && self
+                .session
+                .verified_anchor(self.anchor.focus_generation, self.anchor.window_generation)
+                == Some(self.anchor)
+            && allowed(self.pid)
+    }
+
+    fn request(&self, id: RequestId, capability: Capability) -> Result<RequestMeta, ErrorCode> {
+        Ok(RequestMeta {
+            id,
+            scope: self.context.resolved.scope,
+            target: RequestTarget::Window,
+            required_match: ScopeMatch::Focus,
+            revision: None,
+            text_revision: None,
+            deadline: self
+                .sink
+                .native_broker()
+                .deadline_after(Duration::from_millis(150))
+                .ok_or(ErrorCode::Fault)?,
+            budget: Budget {
+                max_items: 1,
+                max_bytes: 4096,
+                max_depth: 1,
+            },
+            cancellation: CancellationToken::new(),
+            capability,
+        })
+    }
+
+    fn run(&self, next: &mut RequestId, expected: xa11y_core::Role) -> Result<(), ErrorCode> {
+        let broker = self.sink.native_broker();
+        let provider = self.source.provider.ok_or(ErrorCode::Stale)?;
+        for capability in [Capability::Role, Capability::Name] {
+            if !self.current() {
+                return Err(ErrorCode::Stale);
+            }
+            let id = *next;
+            *next = next.checked_next().ok_or(ErrorCode::Fault)?;
+            let request = self.request(id, capability)?;
+            broker.submit(self.ticket, request, NativeOperation::Query)?;
+            if !self.current() {
+                return Err(ErrorCode::Stale);
+            }
+            let result =
+                self.owner
+                    .query(id, self.context, CapabilityState::Supported, |permit| {
+                        let guard = || {
+                            allowed(self.pid)
+                                && !permit.request().cancellation.is_cancelled()
+                                && broker.now().before(permit.request().deadline)
+                        };
+                        let acquired = match capability {
+                            Capability::Role => self
+                                .session
+                                .fixture_scalar_role(self.pid, self.anchor.focus_generation, guard)
+                                .map(|role| {
+                                    CommandQueryFacts::Role(ProviderFact {
+                                        source: self.source,
+                                        provider_kind: ProviderKind::Ax,
+                                        capability,
+                                        fact: Fact::Known(role),
+                                    })
+                                }),
+                            Capability::Name => self
+                                .session
+                                .fixture_scalar_name(self.pid, self.anchor.focus_generation, guard)
+                                .map(|name| {
+                                    CommandQueryFacts::Name(ProviderFact {
+                                        source: self.source,
+                                        provider_kind: ProviderKind::Ax,
+                                        capability,
+                                        fact: Fact::Known(name),
+                                    })
+                                }),
+                            _ => Err(xa11y_macos::ReaderTextError::Unsupported),
+                        };
+                        let mut after = self.context;
+                        if !self.current() {
+                            after.health = ProviderHealth::Unknown;
+                            after.sensitivity = Sensitivity::Unknown;
+                            self.sink.invalidate_live(invalidation());
+                        }
+                        let (usage, result) = match acquired {
+                            Ok(facts) => {
+                                let bytes =
+                                    facts.retained_bytes().and_then(|n| u32::try_from(n).ok());
+                                match bytes {
+                                    Some(bytes) => (
+                                        Usage {
+                                            items: 1,
+                                            bytes,
+                                            depth: 1,
+                                        },
+                                        QueryResult::Complete {
+                                            facts,
+                                            revision: None,
+                                        },
+                                    ),
+                                    None => (
+                                        Usage {
+                                            items: 0,
+                                            bytes: 0,
+                                            depth: 0,
+                                        },
+                                        QueryResult::Error {
+                                            code: ErrorCode::InvalidBudget,
+                                        },
+                                    ),
+                                }
+                            }
+                            Err(error) => (
+                                Usage {
+                                    items: 0,
+                                    bytes: 0,
+                                    depth: 0,
+                                },
+                                QueryResult::Error {
+                                    code: match error {
+                                        xa11y_macos::ReaderTextError::Protected => {
+                                            ErrorCode::Protected
+                                        }
+                                        xa11y_macos::ReaderTextError::Stale => ErrorCode::Stale,
+                                        xa11y_macos::ReaderTextError::PermissionDenied => {
+                                            ErrorCode::PermissionDenied
+                                        }
+                                        xa11y_macos::ReaderTextError::Oversize => {
+                                            ErrorCode::InvalidBudget
+                                        }
+                                        xa11y_macos::ReaderTextError::Unsupported => {
+                                            ErrorCode::Unsupported
+                                        }
+                                        _ => ErrorCode::NativeFailure,
+                                    },
+                                },
+                            ),
+                        };
+                        (after, usage, result)
+                    })?;
+            let correct = match result {
+                QueryResult::Complete {
+                    facts: CommandQueryFacts::Role(fact),
+                    ..
+                } => capability == Capability::Role && fact.fact == Fact::Known(expected),
+                QueryResult::Complete {
+                    facts: CommandQueryFacts::Name(fact),
+                    ..
+                } => {
+                    let name = match expected {
+                        xa11y_core::Role::Button => "Open sample",
+                        xa11y_core::Role::CheckBox => "Enable sample",
+                        _ => return Err(ErrorCode::Unsupported),
+                    };
+                    capability == Capability::Name && fact.fact.known().as_deref() == Some(name)
+                }
+                _ => false,
+            };
+            if !correct
+                || broker.take_terminal(provider, id)? != Some(RequestTerminal::QueryComplete)
+                || broker.take_terminal(provider, id) != Err(ErrorCode::Stale)
+            {
+                return Err(ErrorCode::Fault);
+            }
+        }
+        // Cancellation before dispatch must prevent the actual acquisition
+        // closure from running, and release its shared reservation on drain.
+        let id = *next;
+        *next = next.checked_next().ok_or(ErrorCode::Fault)?;
+        broker.submit(
+            self.ticket,
+            self.request(id, Capability::Role)?,
+            NativeOperation::Query,
+        )?;
+        broker.cancel(provider, id)?;
+        let invoked = std::cell::Cell::new(false);
+        let cancelled = self.owner.query::<CommandQueryFacts>(
+            id,
+            self.context,
+            CapabilityState::Supported,
+            |_| {
+                invoked.set(true);
+                (
+                    self.context,
+                    Usage {
+                        items: 0,
+                        bytes: 0,
+                        depth: 0,
+                    },
+                    QueryResult::Error {
+                        code: ErrorCode::Fault,
+                    },
+                )
+            },
+        );
+        if !matches!(cancelled, Err(ErrorCode::Stale))
+            || invoked.get()
+            || broker.take_terminal(provider, id)? != Some(RequestTerminal::CancelledBeforeDispatch)
+            || broker.reserved_bytes(provider)? != 0
+        {
+            return Err(ErrorCode::Fault);
+        }
+        Ok(())
+    }
+}
+
 fn fixture_loop(
     sink: &EventSink,
     active: &AtomicBool,
@@ -73,6 +299,8 @@ fn fixture_loop(
     let mut published = None;
     let mut native_owner: Option<NativeOwner> = None;
     let mut sequence = SourceSequence::FIRST;
+    let mut next_request = RequestId::FIRST;
+    let mut scalar_scopes = 0usize;
     let mut last_sent = None;
     let mut observed_button = false;
     let mut observed_checkbox = false;
@@ -188,6 +416,19 @@ fn fixture_loop(
                 return Err(ErrorCode::Fault);
             }
             stale_rejected = true;
+            let owner = native_owner.as_ref().ok_or(ErrorCode::ProviderLost)?;
+            ScalarProbe {
+                sink,
+                owner,
+                session,
+                pid,
+                anchor,
+                context,
+                source,
+                ticket,
+            }
+            .run(&mut next_request, role)?;
+            scalar_scopes += 1;
             sequence = sequence.checked_next().ok_or(ErrorCode::Fault)?;
             last_sent = Some((resolved, role));
             observed_button |= role == xa11y_core::Role::Button;
@@ -203,6 +444,12 @@ fn fixture_loop(
             }
         }
         if !finished && observed_button && observed_checkbox && stale_rejected {
+            if scalar_scopes != 2 {
+                return Err(ErrorCode::Fault);
+            }
+            println!(
+                r#"{{"event":"typed_fixture_scalar_queries","passed":true,"scopes":{scalar_scopes},"queries":4,"cancelled_before_dispatch":2,"reservations_drained":true}}"#
+            );
             println!(
                 r#"{{"event":"typed_fixture_ingress","passed":true,"roles":2,"duplicate_rejected":true,"native_owner":true,"speech_disabled":true}}"#
             );
