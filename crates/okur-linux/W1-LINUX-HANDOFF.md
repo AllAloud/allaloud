@@ -523,3 +523,16 @@ final zero; all 16 parent-close races and independent pending/drain
 late receive rejection passed. Full allocator/dynamic/queue/handshake
 accounting remains open, no production adoption. Standard layout and
 XRes workflow jobs still pending at inspection.
+
+Same-owner passive scalar observation candidate implemented on existing
+xa11y subscription connection: exact original bus/unique sender/path,
+daemon PID/UID, numeric role/two state words, checked observation epoch,
+exclusive sampled query, original credentials/role rechecked. No
+content or native action, no positive C1 grant. Local 20 unit + four
+native passive tests pass, including wrong identity and stale sample
+after 128 raw boundaries. Post-receive shape bounds only, no complete
+event continuity/memory/foreground/IME/security proof. Scoped MSRV
+warning annotation and unused fixture mode cleanup await exact hosted
+verification. Prior XRes 24da1477 and fixed layout 76d61829 all eight
+applicable jobs now green; registry 19b61503 native job green, standard
+jobs pending. Inotify warning persists; GTK original unresolved.

@@ -46,6 +46,8 @@ done
 grep -qx ready "$lab/peer-ready"
 export ALLALOUD_FIXTURE_OWNER=$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetNameOwner org.allaloud.DocumentFixture | python3 -c 'import ast,sys;print(ast.literal_eval(sys.stdin.read())[0])')
 export ALLALOUD_FIXTURE_BUS_ID=$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetId | python3 -c 'import ast,sys;print(ast.literal_eval(sys.stdin.read())[0])')
+export ALLALOUD_FIXTURE_PID="$peer" ALLALOUD_FIXTURE_UID=$(id -u)
+"$binary" --ignored --exact passive::tests::native_same_owner_scalar_observation --nocapture
 "$binary" --ignored --exact passive::tests::native_raw_lifetime_boundaries --nocapture
 wait "$peer"
 peer=

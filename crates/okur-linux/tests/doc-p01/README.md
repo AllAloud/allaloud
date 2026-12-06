@@ -697,3 +697,40 @@ registration or fully bounded native receive. There remains no
 qualified event-continuity proof through an arbitrary stalled receiver,
 same-owner scalar registration, general object/window identity or
 composition/security proof. No production adoption or shared change.
+
+## Same-owner content-free scalar observation
+
+The existing raw lifetime provider now also offers an additive
+PassiveObservationOwner for independent registration evidence.
+It owns the original subscription and a handle to the SAME connection,
+not another provider connection. The lifetime worker advances a
+checked observation epoch before notifying the passive callback and
+marks terminal loss independently. An exclusive mutable borrow permits
+one scalar observation at a time; returned evidence borrows the
+original owner and source strings, and is_current checks the original
+observed epoch and terminal flag. No positive C1 grant, native action,
+or automatic retry. Existing production passive path still uses the
+subscription-only API.
+
+The candidate requires the exact original bus ID, a unique sender,
+bounded object path, exact daemon-sender PID/UID replies, exact
+provider-sender numeric role and state replies, and role/credentials
+rechecks. Only scalar numeric facts, no Name, Value or Text. State
+body must be exactly 12 serialized bytes (array header and two u32s),
+with matching signature and no attached FDs before decode. These are
+post-receive shape checks, not complete transport memory bounds.
+Observed raw boundary/terminal loss invalidates an old sample; an
+unchanged sample cannot prove that all native events were delivered
+or that there is no race with a later native effect. It remains a
+sampled witness, not a foreground/IME/security or object-incarnation
+grant. Independent X11 mapping and production registration still
+require review.
+
+Local locked package 20/20 unit tests passed. Private native fixture
+verified wrong bus and well-known alias rejection, actual PID/UID,
+role and two state words, and invalidated the original sample after
+128 independent raw events. Existing passive startup/prefilter and
+independently pending native-call revocation tests passed. Subsequent
+MSRV-preserving scoped compiler deprecation annotation and removal
+of unused fixture mode require exact hosted confirmation. No production
+dependency adoption, shared API change or additional budget.

@@ -21,7 +21,9 @@
 //! and fans received signals out to an mpsc channel.
 
 mod lifetime;
-pub use lifetime::{LifetimeObserver, RawLifetime};
+pub use lifetime::{
+    LifetimeObserver, PassiveObservationOwner, PassiveScalarObservation, RawLifetime,
+};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -807,6 +809,11 @@ fn connection_pid(conn: &Connection, bus_name: &str) -> Option<u32> {
 impl LinuxProvider {
     /// Content-free passive lifetime notifications on the existing native bus.
     /// No legacy event snapshots or positive registration authority.
+    /// Original same-connection scalar observation, not a positive C1 grant.
+    pub fn open_passive_observation(observer: LifetimeObserver) -> Result<PassiveObservationOwner> {
+        lifetime::open_lifetime(observer)
+    }
+
     pub fn subscribe_passive_lifetime(observer: LifetimeObserver) -> Result<Subscription> {
         lifetime::subscribe_lifetime(observer)
     }

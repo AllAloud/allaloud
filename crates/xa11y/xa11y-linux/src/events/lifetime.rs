@@ -1,6 +1,7 @@
 //! Content-free passive lifetime observation on the existing AT-SPI transport.
 //! No positive identity/permission grant, snapshot, or native action.
 use super::*;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 const DAEMON: &str = "org.freedesktop.DBus";
@@ -155,7 +156,190 @@ fn connect() -> Result<Connection> {
         .map_err(|_| failure("Passive accessibility connection unavailable"))
 }
 
+/// Same-connection, content-free observation owner. This is not a C1
+/// registration or a proof of uninterrupted event delivery. Receive bounds
+/// below are post-receive until the reviewed transport is adopted.
+pub struct PassiveObservationOwner {
+    subscription: Subscription,
+    conn: Connection,
+    bus_id: String,
+    epoch: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+/// Native scalar evidence tied to this original owner's sampled epoch.
+/// Neither role/state nor process credentials establish foreground authority.
+pub struct PassiveScalarObservation<'a> {
+    owner: &'a PassiveObservationOwner,
+    epoch: u64,
+    pub sender: &'a str,
+    pub path: &'a str,
+    pub pid: u32,
+    pub uid: u32,
+    pub role: u32,
+    pub state: u64,
+}
+impl PassiveScalarObservation<'_> {
+    /// False after any observed boundary or retirement; true is only
+    /// a sampled check, not an atomic native effect/registration fence.
+    pub fn is_current(&self) -> bool {
+        self.owner.current(self.epoch)
+    }
+}
+impl PassiveObservationOwner {
+    fn current(&self, epoch: u64) -> bool {
+        !self.stop.load(Ordering::Acquire) && self.epoch.load(Ordering::Acquire) == epoch
+    }
+    fn require_current(&self, epoch: u64) -> Result<()> {
+        if self.current(epoch) {
+            Ok(())
+        } else {
+            Err(failure("Native observation retired"))
+        }
+    }
+    fn scalar(
+        &self,
+        epoch: u64,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        target: Option<&str>,
+    ) -> Result<u32> {
+        self.require_current(epoch)?;
+        let reply = match target {
+            Some(target) => {
+                self.conn
+                    .call_method(Some(dest), path, Some(iface), member, &(target,))
+            }
+            None => self
+                .conn
+                .call_method(Some(dest), path, Some(iface), member, &()),
+        }
+        .map_err(|_| failure("Native scalar acquisition failed"))?;
+        if !reply.header().sender().is_some_and(|s| s.as_str() == dest) {
+            return Err(failure("Native scalar sender changed"));
+        }
+        let body = reply.body();
+        if body.len() != 4
+            || body.signature() != <u32 as zbus::zvariant::Type>::SIGNATURE
+            || !body.data().fds().is_empty()
+        {
+            return Err(failure("Invalid native scalar shape"));
+        }
+        let value = body
+            .deserialize::<u32>()
+            .map_err(|_| failure("Invalid native scalar"))?;
+        self.require_current(epoch)?;
+        Ok(value)
+    }
+    /// Only one synchronous scalar observation at a time; never call on
+    /// the raw event callback or physical input thread. No content reads.
+    pub fn observe<'a>(
+        &'a mut self,
+        bus: &str,
+        sender: &'a str,
+        path: &'a str,
+    ) -> Result<PassiveScalarObservation<'a>> {
+        if bus != self.bus_id
+            || !sender.starts_with(':')
+            || sender.len() > ID_LIMIT
+            || !path.starts_with('/')
+            || path.len() > ID_LIMIT
+        {
+            return Err(failure("Native observation identity mismatch"));
+        }
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let pid = self.scalar(
+            epoch,
+            DAEMON,
+            DAEMON_PATH,
+            DAEMON,
+            "GetConnectionUnixProcessID",
+            Some(sender),
+        )?;
+        let uid = self.scalar(
+            epoch,
+            DAEMON,
+            DAEMON_PATH,
+            DAEMON,
+            "GetConnectionUnixUser",
+            Some(sender),
+        )?;
+        if pid == 0 {
+            return Err(failure("Native provider PID unavailable"));
+        }
+        const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+        let role = self.scalar(epoch, sender, path, ACCESSIBLE, "GetRole", None)?;
+        self.require_current(epoch)?;
+        let reply = self
+            .conn
+            .call_method(Some(sender), path, Some(ACCESSIBLE), "GetState", &())
+            .map_err(|_| failure("Native state acquisition failed"))?;
+        if !reply
+            .header()
+            .sender()
+            .is_some_and(|s| s.as_str() == sender)
+        {
+            return Err(failure("Native state sender changed"));
+        }
+        let body = reply.body();
+        // Exactly the two u32 state words (4-byte array extent + 8 bytes).
+        // Decode only after the existing transport has received this shape.
+        if body.len() != 12
+            || body.signature() != <Vec<u32> as zbus::zvariant::Type>::SIGNATURE
+            || !body.data().fds().is_empty()
+        {
+            return Err(failure("Invalid native state shape"));
+        }
+        let words: Vec<u32> = body
+            .deserialize()
+            .map_err(|_| failure("Invalid native state"))?;
+        let [low, high] = words.as_slice() else {
+            return Err(failure("Invalid native state extent"));
+        };
+        let state = u64::from(*low) | (u64::from(*high) << 32);
+        // Independently recheck daemon-issued credentials and role on the
+        // original unique sender before returning the sampled observation.
+        if self.scalar(
+            epoch,
+            DAEMON,
+            DAEMON_PATH,
+            DAEMON,
+            "GetConnectionUnixProcessID",
+            Some(sender),
+        )? != pid
+            || self.scalar(
+                epoch,
+                DAEMON,
+                DAEMON_PATH,
+                DAEMON,
+                "GetConnectionUnixUser",
+                Some(sender),
+            )? != uid
+            || self.scalar(epoch, sender, path, ACCESSIBLE, "GetRole", None)? != role
+        {
+            return Err(failure("Native observation changed"));
+        }
+        self.require_current(epoch)?;
+        Ok(PassiveScalarObservation {
+            owner: self,
+            epoch,
+            sender,
+            path,
+            pid,
+            uid,
+            role,
+            state,
+        })
+    }
+}
+
 pub(super) fn subscribe_lifetime(notify: LifetimeObserver) -> Result<Subscription> {
+    Ok(open_lifetime(notify)?.subscription)
+}
+
+pub(super) fn open_lifetime(notify: LifetimeObserver) -> Result<PassiveObservationOwner> {
     let conn = connect()?;
     let reply = conn
         .call_method(Some(DAEMON), DAEMON_PATH, Some(DAEMON), "GetId", &())
@@ -201,6 +385,9 @@ pub(super) fn subscribe_lifetime(notify: LifetimeObserver) -> Result<Subscriptio
     let (tx, rx) = std::sync::mpsc::channel::<Event>();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
+    let epoch = Arc::new(AtomicU64::new(0));
+    let worker_epoch = epoch.clone();
+    let owner_id = id.clone();
     let iter = MessageIterator::from(conn.clone());
     // Start draining before match registration. No foreign snapshots or
     // calls on this thread and no content-bearing Event is ever enqueued.
@@ -221,6 +408,13 @@ pub(super) fn subscribe_lifetime(notify: LifetimeObserver) -> Result<Subscriptio
                                 || matches!(event, RawLifetime::Uncertain { .. }) {
                                 terminal = true;
                             }
+                            // Keep the vendored crate's declared Rust 1.88 MSRV.
+                            #[allow(deprecated)]
+                            if worker_epoch.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+                                |old| old.checked_add(1)).is_err() {
+                                terminal = true;
+                            }
+                            if terminal { worker_stop.store(true, Ordering::Release); }
                             notify(event);
                         });
                         if terminal { break; }
@@ -228,6 +422,7 @@ pub(super) fn subscribe_lifetime(notify: LifetimeObserver) -> Result<Subscriptio
                     Err(_) => break,
                 }
             }
+            worker_stop.store(true, Ordering::Release);
             notify(RawLifetime::TransportLost { bus_id: &id });
             drop(tx);
         })
@@ -302,6 +497,8 @@ pub(super) fn subscribe_lifetime(notify: LifetimeObserver) -> Result<Subscriptio
         }
         Ok(())
     })();
+    let owner_conn = conn.clone();
+    let owner_stop = stop.clone();
     let cancel = CancelHandle::new(move || {
         stop.store(true, Ordering::Release);
         // Registry forgets registrations on connection close. No blocking
@@ -310,5 +507,14 @@ pub(super) fn subscribe_lifetime(notify: LifetimeObserver) -> Result<Subscriptio
         let _ = handle.join();
     });
     registered?;
-    Ok(Subscription::new(EventReceiver::new(rx), cancel))
+    if owner_stop.load(Ordering::Acquire) {
+        return Err(failure("Native lifetime retired during startup"));
+    }
+    Ok(PassiveObservationOwner {
+        subscription: Subscription::new(EventReceiver::new(rx), cancel),
+        conn: owner_conn,
+        bus_id: owner_id,
+        epoch,
+        stop: owner_stop,
+    })
 }

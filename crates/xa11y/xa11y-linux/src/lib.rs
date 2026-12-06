@@ -40,7 +40,9 @@ mod window;
 pub use atspi::{A11yStatus, AtspiObject, AtspiTextPosition, AtspiTree, LinuxProvider};
 
 #[cfg(target_os = "linux")]
-pub use events::{LifetimeObserver, RawLifetime};
+pub use events::{
+    LifetimeObserver, PassiveObservationOwner, PassiveScalarObservation, RawLifetime,
+};
 
 #[cfg(target_os = "linux")]
 pub use input::LinuxInputProvider;

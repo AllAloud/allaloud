@@ -310,6 +310,65 @@ mod tests {
 
     #[test]
     #[ignore = "requires an explicitly isolated dbus-run-session with persistent fixture peer"]
+    fn native_same_owner_scalar_observation() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref(),
+            Ok("1")
+        );
+        assert!(
+            std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        );
+        let sender = std::env::var("ALLALOUD_FIXTURE_OWNER")?;
+        let bus = std::env::var("ALLALOUD_FIXTURE_BUS_ID")?;
+        let pid: u32 = std::env::var("ALLALOUD_FIXTURE_PID")?.parse()?;
+        let uid: u32 = std::env::var("ALLALOUD_FIXTURE_UID")?.parse()?;
+        let path = "/org/allaloud/DocumentFixture";
+        let count = Arc::new(AtomicU64::new(0));
+        let observer_count = count.clone();
+        let mut native = LinuxProvider::open_passive_observation(Box::new(move |event| {
+            if matches!(event, RawLifetime::Boundary { .. }) {
+                observer_count.fetch_add(1, Ordering::AcqRel);
+            }
+        }))?;
+        assert!(native.observe("wrong-bus", &sender, path).is_err());
+        assert!(native
+            .observe(&bus, "org.allaloud.DocumentFixture", path)
+            .is_err());
+        let facts = native.observe(&bus, &sender, path)?;
+        assert_eq!((facts.pid, facts.uid, facts.role), (pid, uid, 43));
+        assert_eq!(facts.state, (1 << 8) | (1 << 12) | (1 << 24) | (1 << 30));
+        assert!(facts.is_current());
+        let status = std::process::Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--timeout",
+                "2",
+                "--dest",
+                &sender,
+                "--object-path",
+                path,
+                "--method",
+                "org.allaloud.FixtureControl.EmitBoundaries",
+            ])
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        assert!(status.success());
+        let start = Instant::now();
+        while count.load(Ordering::Acquire) < 128 && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(POLL);
+        }
+        assert_eq!(count.load(Ordering::Acquire), 128);
+        assert!(!facts.is_current());
+        // End the borrow before beginning a distinct sample; no stale
+        // observation can be silently promoted to the next one.
+        let _ = facts;
+        eprintln!("PASS: same native connection daemon PID/UID and exact role/state; wrong identity rejected, original observation revoked");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly isolated dbus-run-session with persistent fixture peer"]
     fn native_raw_lifetime_boundaries() -> Result<(), Box<dyn std::error::Error>> {
         if std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref() != Ok("1")
             || std::env::var_os("DISPLAY").is_some()

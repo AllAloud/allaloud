@@ -44,6 +44,7 @@ static const char xml[] =
     "<property name='ChildCount' type='i' access='read'/>"
     "<property name='Name' type='s' access='read'/>"
     "<method name='GetRole'><arg type='u' direction='out'/></method>"
+    "<method name='GetState'><arg type='au' direction='out'/></method>"
     "<method name='GetChildAtIndex'><arg type='i' direction='in'/>"
     "<arg type='(so)' direction='out'/></method></interface>"
     "<interface name='org.a11y.atspi.Text'>"
@@ -134,6 +135,12 @@ static void method(GDBusConnection *connection, const gchar *sender,
             return;
         }
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", TRUE));
+        return;
+    } else if (!strcmp(name, "GetState")) {
+        guint32 state[] = { (1u << 8) | (1u << 12) | (1u << 24) | (1u << 30), 0u };
+        g_dbus_method_invocation_return_value(invocation, g_variant_new("(@au)",
+            g_variant_new_fixed_array(G_VARIANT_TYPE_UINT32, state,
+                2, sizeof(guint32))));
         return;
     } else if (!strcmp(name, "GetRole")) {
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", 43u));
