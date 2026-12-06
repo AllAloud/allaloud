@@ -794,6 +794,7 @@ struct Health {
 enum Stage {
     Pending,
     Prepared,
+    NativeReady,
     Attempted,
     Accepted,
     Started,
@@ -1002,6 +1003,14 @@ impl NativeDispatch {
     pub fn tag(&self) -> OutputTag {
         self.tag
     }
+    /// True only after the shared manager invocation boundary commits.
+    /// This does not certify entry into the OS synthesizer, acceptance,
+    /// or playback. Partial native construction after this boundary
+    /// may legitimately require Unknown terminal evidence after drain.
+    pub fn manager_invocation_committed(&self) -> bool {
+        self.invoked
+    }
+
     pub fn origin(&self) -> OriginIdentity {
         self.identity
     }
@@ -1076,7 +1085,7 @@ impl NativeDispatch {
         let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
         if entry.native_pitch.is_none()
             || ledger.native_manager_revision != Some(manager_revision)
-            || entry.stage != Stage::Attempted
+            || entry.stage != Stage::NativeReady
             || entry.backing.is_some()
         {
             return Err(ErrorCode::Stale);
@@ -1147,16 +1156,17 @@ impl NativeDispatch {
         };
         let pitch = {
             let mut ledger = port.ledger()?;
-            let entry = ledger
+            let index = ledger
                 .entries
                 .iter()
-                .find(|entry| entry.tag == self.tag)
+                .position(|entry| entry.tag == self.tag)
                 .ok_or(ErrorCode::Stale)?;
+            let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
             let pitch = entry.native_pitch.ok_or(ErrorCode::Unsupported)?;
             if ledger.native_manager_revision != Some(manager_revision) {
                 return Err(ErrorCode::Stale);
             }
-            if entry.stage != Stage::Attempted
+            if entry.stage != Stage::NativeReady
                 || entry.backing.as_ref().is_some_and(|backing| {
                     backing.drained || backing.manager_revision.get() != manager_revision
                 })
@@ -1173,6 +1183,8 @@ impl NativeDispatch {
             self.invoked = true;
             let history_generation = entry.history_generation;
             let priority = entry.priority;
+            ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?.stage = Stage::Attempted;
+            ledger.counts.attempted = ledger.counts.attempted.saturating_add(1);
             ledger
                 .history
                 .record(history_generation, self.tag, priority, self.text());
@@ -2079,7 +2091,12 @@ impl Ledger {
         self.counts.retired = self.counts.retired.saturating_add(1);
         let counter = match event {
             NativeEvent::Completed => &mut self.counts.completed,
-            NativeEvent::Cancelled if matches!(entry.stage, Stage::Pending | Stage::Prepared) => {
+            NativeEvent::Cancelled
+                if matches!(
+                    entry.stage,
+                    Stage::Pending | Stage::Prepared | Stage::NativeReady
+                ) =>
+            {
                 &mut self.counts.cancelled_before_dispatch
             }
             NativeEvent::Cancelled => &mut self.counts.interrupted,
@@ -4192,7 +4209,12 @@ impl OutputPort {
         }
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
         let text = entry.text.take().ok_or(ErrorCode::Fault)?;
-        entry.stage = Stage::Attempted;
+        let native_ready = entry.native_pitch.is_some();
+        entry.stage = if native_ready {
+            Stage::NativeReady
+        } else {
+            Stage::Attempted
+        };
         self.0.prepared_owner.store(0, Ordering::Release);
         self.0.preempted_native.store(0, Ordering::Release);
         let reading = match &entry.origin.authority {
@@ -4224,7 +4246,9 @@ impl OutputPort {
         } else {
             0
         };
-        ledger.counts.attempted = ledger.counts.attempted.saturating_add(1);
+        if !native_ready {
+            ledger.counts.attempted = ledger.counts.attempted.saturating_add(1);
+        }
         Ok(dispatch)
     }
 
@@ -4328,7 +4352,7 @@ impl OutputPort {
             {
                 Some(Stage::Started)
             }
-            (Stage::Prepared, NativeEvent::Cancelled)
+            (Stage::Prepared | Stage::NativeReady, NativeEvent::Cancelled)
             | (
                 Stage::Attempted | Stage::Accepted | Stage::Started | Stage::Paused,
                 NativeEvent::Completed
@@ -7080,6 +7104,150 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn backing_drain_after_partial_construction_route_loss_and_replacement(
+    ) -> Result<(), String> {
+        use crate::synthesizer::{NativeOperationIdentity, TtsError};
+        let map = |e: ErrorCode| e.to_string();
+        for invoked in [false, true] {
+            let mut f = Fixture::new()?;
+            let origin = f.origin(SourceSequence::FIRST).await.map_err(map)?;
+            let port = &f.port;
+            let profile = NativePronunciation {
+                route: origin.route,
+                manager_revision: 1,
+                pitch: 0,
+                level: okur_core::settings::Punctuation::All,
+                processing: okur_core::settings::TextProcessing::default(),
+            };
+            let preparation = NativePreparation {
+                profile,
+                dictionary: &[],
+                stage_limit: 128,
+            };
+            let tag = port
+                .submit_pronounced(&origin, Priority::Interactive, "backing", &[], preparation)
+                .map_err(map)?;
+            let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+            let mut native = port.begin_native_call(&ready).map_err(map)?;
+            let mut backing = native
+                .reserve_backing(port, origin.route, 1, 512)
+                .map_err(map)?;
+            let identity = backing.identity();
+            // Controlled explicit adapter allocation, not opaque OS capacity.
+            let retained = Arc::new(vec![0u8; 512]);
+            let weak = Arc::downgrade(&retained);
+            let delayed = retained.clone();
+            if invoked {
+                assert_eq!(
+                    native.invoke_prepared(port, origin.route, 1, |_, _, _| {
+                        Err(TtsError::SynthesisFailed(
+                            "controlled partial construction".into(),
+                        ))
+                    }),
+                    Err(ErrorCode::OutcomeUnknown)
+                );
+            }
+            assert_eq!(native.manager_invocation_committed(), invoked);
+            assert_eq!(
+                port.accounting().map_err(map)?.attempted,
+                u64::from(invoked)
+            );
+            let next = Route {
+                backend_revision: origin.route.backend_revision + 1,
+                settings_revision: origin.route.settings_revision,
+            };
+            port.replace_route(next).map_err(map)?;
+            assert_eq!(port.route_ready(next), Ok(false));
+            let mut terminal = native.release(if invoked {
+                NativeTerminal::Unknown
+            } else {
+                NativeTerminal::Cancelled
+            });
+            drop(retained);
+            assert!(weak.upgrade().is_some());
+            assert_eq!(terminal.acknowledge(port), Err(ErrorCode::Busy));
+            assert_eq!(port.accounting().map_err(map)?.native_backing_bytes, 512);
+            assert_eq!(
+                backing.release_after_drain(NativeOperationIdentity::new(tag, 2)),
+                Err(ErrorCode::Stale)
+            );
+            // Replacement cannot reconfigure while a delayed owner remains.
+            assert!(matches!(port.health_ticket(), Err(ErrorCode::Busy)));
+            drop(delayed);
+            assert!(weak.upgrade().is_none());
+            backing.release_after_drain(identity).map_err(map)?;
+            assert_eq!(port.route_ready(next), Ok(false));
+            assert_eq!(
+                terminal.acknowledge(port),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            assert_eq!(port.route_ready(next), Ok(true));
+            let end = port.accounting().map_err(map)?;
+            assert_eq!(end.charged_bytes, 0);
+            assert_eq!(end.unknown, u64::from(invoked));
+            assert_eq!(end.cancelled_before_dispatch, u64::from(!invoked));
+            let probe = port.health_ticket().map_err(map)?;
+            port.report_health(
+                probe,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                },
+            )
+            .map_err(map)?;
+            let fresh = f
+                .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+                .await
+                .map_err(map)?;
+            let new_tag = f
+                .port
+                .submit_pronounced(
+                    &fresh,
+                    Priority::Interactive,
+                    "replacement",
+                    &[],
+                    NativePreparation {
+                        profile: NativePronunciation {
+                            route: next,
+                            manager_revision: 2,
+                            ..profile
+                        },
+                        ..preparation
+                    },
+                )
+                .map_err(map)?;
+            let ready = f
+                .port
+                .take_dispatch()
+                .map_err(map)?
+                .ok_or("replacement dispatch")?;
+            let mut replacement = f.port.begin_native_call(&ready).map_err(map)?;
+            let mut replacement_backing = replacement
+                .reserve_backing(&f.port, next, 2, 256)
+                .map_err(map)?;
+            assert_eq!(backing.release_after_drain(identity), Err(ErrorCode::Stale));
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Completed),
+                Ok(CallbackDisposition::Stale)
+            );
+            assert_eq!(f.port.accounting().map_err(map)?.native_backing_bytes, 256);
+            replacement
+                .invoke_prepared(&f.port, next, 2, |_, _, _| Ok(()))
+                .map_err(map)?;
+            assert_eq!(replacement.tag(), new_tag);
+            replacement_backing
+                .release_after_drain(replacement_backing.identity())
+                .map_err(map)?;
+            let mut receipt = replacement.release(NativeTerminal::Completed);
+            assert_eq!(
+                receipt.acknowledge(&f.port),
+                Ok(CallbackDisposition::Current)
+            );
+            assert_eq!(f.port.accounting().map_err(map)?.charged_bytes, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn native_ready_handover_does_not_certify_terminal_effect() -> Result<(), String> {
         let mut f = Fixture::new()?;
         let origin = f
@@ -7116,6 +7284,8 @@ mod tests {
         );
         let retained = port.accounting().map_err(map)?;
         assert!(retained.charged_bytes > 0);
+        assert_eq!(retained.attempted, 0);
+        assert!(!native.manager_invocation_committed());
         // Actual owner returns the unused payload without native work.
         // Premature terminal reports cannot drain or revoke the route.
         drop(native);
@@ -7136,7 +7306,11 @@ mod tests {
             port.callback(tag, NativeEvent::Cancelled),
             Ok(CallbackDisposition::Current)
         );
-        assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+        let cancelled = port.accounting().map_err(map)?;
+        assert_eq!(cancelled.charged_bytes, 0);
+        assert_eq!(cancelled.attempted, 0);
+        assert_eq!(cancelled.cancelled_before_dispatch, 1);
+        assert_eq!(cancelled.interrupted, 0);
         let tag = port
             .submit_pronounced(
                 &origin,
@@ -7151,6 +7325,8 @@ mod tests {
         native
             .invoke_prepared(port, origin.route, 1, |_, _, _| Ok(()))
             .map_err(map)?;
+        assert!(native.manager_invocation_committed());
+        assert_eq!(port.accounting().map_err(map)?.attempted, 1);
         let mut receipt = native.release(NativeTerminal::Completed);
         assert_eq!(receipt.tag(), tag);
         assert_eq!(receipt.acknowledge(port), Ok(CallbackDisposition::Current));
