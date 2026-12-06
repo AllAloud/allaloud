@@ -10,17 +10,22 @@ use okur_core::settings_layers::SettingsLayers;
 use okur_core::{input::KeyAction, AccessibilityEvent, AomNode, ScreenReaderEngine, VirtualBuffer};
 use std::sync::{Arc, Mutex};
 
+use self::committed_reading::HostReading;
 use crate::command_admission::{
     CommandAdmission, CommandOutputOrigin, CommandReducer, CommandWork, FocusRead, FocusReadPoll,
     TerminalOutcome, TerminalRecord,
 };
 use crate::command_profile::CommandProfile;
+use crate::events::document_publication::DocumentReadingBinding;
 use crate::settings_file::{BackgroundStore, SettingsFolder};
+use crate::speech::output_port::{FocusOutput, OutputConnection, OutputPort, Route};
 use crate::ui_host::{ProcessUiHost, UiSpawner};
 use crate::{
     EventSink, EventSource, KeyboardHook, RuntimeError, SpeechLog, SpeechThread,
     SynthesizerFactory, TtsManager,
 };
+use okur_core::semantic_contract::{DocumentAdmissionError, ErrorCode, SessionId};
+use okur_core::settings::SayAllUnit;
 
 /// What starts a system's application actions, given where their answers go.
 pub type ActionsStart = Box<dyn FnOnce(EventSink) -> Box<dyn ApplicationActions> + Send>;
@@ -59,6 +64,121 @@ pub trait SharedFocusOutput: Send {
         role: &okur_core::semantic_contract::ProviderFact<okur_core::Role>,
         name: &okur_core::semantic_contract::ProviderFact<String>,
     ) -> Result<(), okur_core::semantic_contract::ErrorCode>;
+}
+
+/// Existing native document and selected output owner, explicitly supplied
+/// for the shared-reading qualification entry. No access to C1 dequeue,
+/// legacy speech, or a second scheduler. All methods must be bounded and
+/// nonblocking; native operations stay on their existing registered owner.
+pub trait SharedReadingOwner: Send {
+    /// Receive the one host-registered W2 port before the input hook starts.
+    fn attach(&mut self, sink: &EventSink, port: &OutputPort) -> Result<(), RuntimeError>;
+    /// Supply the actual W3 identity pin for an installed original document.
+    /// No guessed revision, generation, or reconstructed native context.
+    fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode>;
+    /// Service original acquisition, exact native receipts and selected
+    /// priority output. With a retired reading, withdraw its exact demand
+    /// and drain the original native receipts before releasing ownership.
+    /// This is invoked outside the engine/lifecycle locks. On Busy retain
+    /// the exact original operation and do not repeat a native invocation.
+    fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode>;
+}
+
+struct ReadingRoute {
+    owner: Box<dyn SharedReadingOwner>,
+    connection: OutputConnection,
+    ready: Option<Arc<DocumentReadingBinding>>,
+    current: Option<HostReading>,
+}
+
+impl ReadingRoute {
+    fn refresh_ready(
+        &mut self,
+        admission: &CommandAdmission,
+        generation: u64,
+        epoch: Option<u64>,
+    ) -> bool {
+        match self.owner.ready_binding() {
+            Ok(Some(binding)) => match binding.validate(admission) {
+                Ok(()) => {
+                    // A different transfer pin can describe the same
+                    // document revision. Close the old activation before
+                    // publishing it so queued work cannot adopt a new pin.
+                    if self
+                        .ready
+                        .as_ref()
+                        .is_some_and(|old| !Arc::ptr_eq(old, &binding))
+                    {
+                        admission.disarm();
+                    }
+                    self.ready = Some(binding);
+                }
+                Err(DocumentAdmissionError::WouldBlock) => {}
+                Err(_) => self.ready = None,
+            },
+            Err(ErrorCode::Busy) => {}
+            _ => self.ready = None,
+        }
+        if self.ready.as_ref().is_some_and(|binding| {
+            let origin = binding.origin();
+            origin.generation != generation || Some(origin.document_epoch) != epoch
+        }) {
+            self.ready = None;
+        }
+        self.ready.is_some()
+    }
+
+    fn poll(&mut self, sink: &EventSink) {
+        if let Some(reading) = self.current.as_mut() {
+            match reading.check_current() {
+                Ok(()) | Err(ErrorCode::Busy) => {}
+                Err(ErrorCode::Stale | ErrorCode::Protected | ErrorCode::PermissionDenied) => {
+                    reading.retire()
+                }
+                Err(_) => {
+                    reading.retire();
+                    sink.fault("shared reading authority check failed");
+                }
+            }
+        }
+        match self.owner.poll(self.current.as_mut()) {
+            Ok(()) | Err(ErrorCode::Busy) => {}
+            Err(
+                ErrorCode::Stale
+                | ErrorCode::Unsupported
+                | ErrorCode::Partial
+                | ErrorCode::Protected
+                | ErrorCode::PermissionDenied,
+            ) => {
+                if let Some(reading) = self.current.as_mut() {
+                    reading.retire();
+                }
+            }
+            Err(_) => {
+                if let Some(reading) = self.current.as_mut() {
+                    reading.retire();
+                }
+                sink.fault("shared reading owner service failed");
+            }
+        }
+        if self.current.as_ref().is_some_and(HostReading::drained) {
+            self.current = None;
+        }
+    }
+
+    fn begin(
+        &mut self,
+        work: CommandWork,
+        admission: CommandAdmission,
+        unit: SayAllUnit,
+    ) -> Result<HostReading, ErrorCode> {
+        let (Some(binding), Some(port)) = (self.ready.clone(), self.connection.port()) else {
+            work.finish(TerminalOutcome::Unsupported)
+                .map_err(|_| ErrorCode::Fault)?;
+            return Err(ErrorCode::Unsupported);
+        };
+        HostReading::begin(work, binding, admission, port, unit)
+    }
 }
 
 /// What a run starts with.
@@ -538,11 +658,13 @@ pub(crate) fn service_fixture_commands_with(
 enum ActiveNativeCommand {
     Focus(FocusRead),
     Activation(CommandWork),
+    Reading(Option<HostReading>),
 }
 
 pub(crate) struct FocusRouteDriver {
     active: Option<ActiveNativeCommand>,
     output: Box<dyn SharedFocusOutput>,
+    reading: Option<ReadingRoute>,
 }
 
 impl FocusRouteDriver {
@@ -550,10 +672,77 @@ impl FocusRouteDriver {
         Self {
             active: None,
             output,
+            reading: None,
         }
     }
     fn pending(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.reading.is_some()
+    }
+
+    async fn retire_reading(&mut self, sink: &EventSink) {
+        if let Some(ActiveNativeCommand::Reading(Some(mut pending))) = self.active.take() {
+            pending.retire();
+        }
+        let Some(route) = self.reading.as_mut() else {
+            return;
+        };
+        if let Some(reading) = route.current.as_mut() {
+            reading.retire();
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(40);
+        loop {
+            route.poll(sink);
+            // Shutdown is a global output cut. Even with no active
+            // reading, the selected owner can owe a focus/priority
+            // receipt or backing drain. Never claim stop from an empty
+            // reading slot alone.
+            let output_drained = route.connection.port().is_some_and(|port| {
+                port.accounting().is_ok_and(|counts| {
+                    counts.entries == 0
+                        && counts.rendering == 0
+                        && counts.charged_bytes == 0
+                        && counts.native_backing_bytes == 0
+                })
+            });
+            if route.current.is_none() && output_drained {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!("shared reading native drain unresolved at shutdown");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+
+    fn with_reading(mut self, reading: Option<ReadingRoute>) -> Self {
+        self.reading = reading;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_reading_fixture(
+        output: Box<dyn SharedFocusOutput>,
+        connection: OutputConnection,
+        owner: Box<dyn SharedReadingOwner>,
+    ) -> Self {
+        Self::new(output).with_reading(Some(ReadingRoute {
+            owner,
+            connection,
+            ready: None,
+            current: None,
+        }))
+    }
+
+    pub(crate) fn reading_ready(
+        &mut self,
+        admission: &CommandAdmission,
+        generation: u64,
+        epoch: Option<u64>,
+    ) -> bool {
+        self.reading
+            .as_mut()
+            .is_some_and(|reading| reading.refresh_ready(admission, generation, epoch))
     }
 
     pub(crate) fn service(
@@ -564,6 +753,9 @@ impl FocusRouteDriver {
         reduced_generation: Option<u64>,
         mut record: impl FnMut(TerminalRecord),
     ) -> usize {
+        if let Some(reading) = self.reading.as_mut() {
+            reading.poll(sink);
+        }
         let mut serviced = 0;
         while serviced < COMMAND_BATCH_LIMIT {
             if let Some(active) = self.active.as_mut() {
@@ -591,6 +783,37 @@ impl FocusRouteDriver {
                             }
                         }
                     }
+                    ActiveNativeCommand::Reading(pending) => {
+                        let Some(route) = self.reading.as_mut() else {
+                            self.active = None;
+                            sink.fault("missing shared reading route");
+                            break;
+                        };
+                        if let Some(reading) = pending.as_mut() {
+                            match reading.check_current() {
+                                Ok(()) | Err(ErrorCode::Busy) => {}
+                                Err(
+                                    ErrorCode::Stale
+                                    | ErrorCode::Protected
+                                    | ErrorCode::PermissionDenied,
+                                ) => reading.retire(),
+                                Err(_) => {
+                                    reading.retire();
+                                    sink.fault("pending reading authority failed");
+                                }
+                            }
+                            if reading.drained() {
+                                self.active = None;
+                                continue;
+                            }
+                        }
+                        if route.current.is_some() {
+                            break;
+                        }
+                        route.current = pending.take();
+                        self.active = None;
+                        break;
+                    }
                     ActiveNativeCommand::Activation(work) => match work.poll_native() {
                         Ok(None) | Err(okur_core::semantic_contract::ErrorCode::Busy) => break,
                         Ok(Some(_)) => self.active = None,
@@ -612,6 +835,12 @@ impl FocusRouteDriver {
                 Some(outcome)
             } else if reduced_generation != Some(e.lease.generation) {
                 Some(TerminalOutcome::CancelledStale)
+            } else if work.intent().command == &okur_core::command::Command::SayAll {
+                if self.reading.is_some() {
+                    None
+                } else {
+                    Some(TerminalOutcome::Unsupported)
+                }
             } else if !lock_engine(engine).shared_native_focus_ready() {
                 reducer.revoke_readiness();
                 Some(TerminalOutcome::Unsupported)
@@ -624,6 +853,31 @@ impl FocusRouteDriver {
                     break;
                 }
                 continue;
+            }
+            if work.intent().command == &okur_core::command::Command::SayAll {
+                let Some(route) = self.reading.as_mut() else {
+                    let _ = work.finish(TerminalOutcome::Unsupported);
+                    continue;
+                };
+                // Settings snapshot only. Never hold the engine while
+                // attaching or servicing any native/document/output owner.
+                let unit = lock_engine(engine).settings.say_all_unit;
+                match route.begin(work, reducer.admission_handle(), unit) {
+                    Ok(reading) => {
+                        if let Some(original) = route.current.as_mut() {
+                            original.retire();
+                            self.active = Some(ActiveNativeCommand::Reading(Some(reading)));
+                        } else {
+                            route.current = Some(reading);
+                        }
+                        break;
+                    }
+                    Err(ErrorCode::Fault) => {
+                        sink.fault("shared reading command attachment failed");
+                        break;
+                    }
+                    Err(_) => continue,
+                }
             }
             let active = if work.intent().command == &okur_core::command::Command::Activate {
                 work.begin_native_activation()
@@ -746,7 +1000,7 @@ pub async fn run(
     config: Config,
     exits: Exits,
 ) -> Result<ExitReason, RuntimeError> {
-    run_inner(platform, config, exits, None).await
+    run_inner(platform, config, exits, None, None).await
 }
 
 /// Explicit shared pilot entry for the native and W2 integration owners.
@@ -759,7 +1013,36 @@ pub async fn run_with_shared_focus_output(
     exits: Exits,
     output: Box<dyn SharedFocusOutput>,
 ) -> Result<ExitReason, RuntimeError> {
-    run_inner(platform, config, exits, Some(output)).await
+    run_inner(platform, config, exits, Some(output), None).await
+}
+
+/// Explicit executable qualification entry for the existing registered
+/// native document and output owner. No production caller is enabled.
+/// The inherited speech engine is silent here; W2 is the sole native
+/// output owner. Unsupported gestures still pass through C1.
+pub async fn run_with_shared_reading(
+    platform: Platform,
+    config: Config,
+    exits: Exits,
+    session: SessionId,
+    route: Route,
+    owner: Box<dyn SharedReadingOwner>,
+) -> Result<ExitReason, RuntimeError> {
+    let (focus, connection) = FocusOutput::new(session, route);
+    let reading = ReadingRoute {
+        owner,
+        connection,
+        ready: None,
+        current: None,
+    };
+    run_inner(
+        platform,
+        config,
+        exits,
+        Some(Box::new(focus)),
+        Some(reading),
+    )
+    .await
 }
 
 async fn run_inner(
@@ -767,6 +1050,7 @@ async fn run_inner(
     config: Config,
     exits: Exits,
     mut shared_output: Option<Box<dyn SharedFocusOutput>>,
+    mut shared_reading: Option<ReadingRoute>,
 ) -> Result<ExitReason, RuntimeError> {
     let Platform {
         keyboard_hook: mut hook,
@@ -794,12 +1078,20 @@ async fn run_inner(
     } = exits;
     // Speech on its own thread, which makes the synthesizer it calls: the keyboard hook never
     // waits for a synthesizer.
+    let reading_pilot = shared_reading.is_some();
     let synthesizer = settings.voice.synthesizer;
-    let mut speech = SpeechThread::start(speech_log, move || {
-        TtsManager::starting(synthesizers, synthesizer)
-    });
+    let mut speech = if reading_pilot {
+        // Existing compatibility engine only, with no physical speech
+        // backend and no speech log. The native owner uses only W2.
+        SpeechThread::start(None, TtsManager::silent)
+    } else {
+        SpeechThread::start(speech_log, move || {
+            TtsManager::starting(synthesizers, synthesizer)
+        })
+    };
     if !speech.is_healthy()
-        || (synthesizer != okur_core::settings::Synthesizer::NoSpeech
+        || (!reading_pilot
+            && synthesizer != okur_core::settings::Synthesizer::NoSpeech
             && speech.engine_name() == "No Speech")
     {
         return Err(RuntimeError::Speech(
@@ -856,6 +1148,9 @@ async fn run_inner(
                 crate::hook::SharedHookMode::DetachedFixture => {
                     CommandAdmission::new_fixture(event_tx.clone(), profile)
                 }
+                crate::hook::SharedHookMode::TypedFocus if reading_pilot => {
+                    CommandAdmission::new_typed_reading(event_tx.clone(), profile)
+                }
                 crate::hook::SharedHookMode::TypedFocus => {
                     CommandAdmission::new_typed_focus(event_tx.clone(), profile)
                 }
@@ -870,6 +1165,13 @@ async fn run_inner(
         admission.set_fixture_clock_ready(is_fixture && clock.is_some());
         if let Some(output) = shared_output.as_mut() {
             output.attach(admission)?;
+        }
+        if let Some(reading) = shared_reading.as_mut() {
+            let port = reading
+                .connection
+                .port()
+                .ok_or_else(|| RuntimeError::Speech("shared reading port not attached".into()))?;
+            reading.owner.attach(&event_tx, &port)?;
         }
     }
     let command_reducer = shared_admission
@@ -1103,7 +1405,8 @@ async fn run_inner(
         let engine_events = Arc::clone(&engine);
         let commands = shared_admission.clone();
         let mut command_reducer = command_reducer;
-        let mut focus_route = shared_output.map(FocusRouteDriver::new);
+        let mut focus_route =
+            shared_output.map(|output| FocusRouteDriver::new(output).with_reading(shared_reading));
         let console_lines = console.then(spawn_console);
         tokio::spawn(async move {
             let build_budget = Arc::new(tokio::sync::Semaphore::new(MAX_PAGE_BUILDS));
@@ -1156,17 +1459,22 @@ async fn run_inner(
                     // Reducer readiness is a separate gate from native
                     // authority and W2 output. No unscoped cached focus.
                     if let Some(driver) = focus_route.as_mut() {
-                        let ready_generation = match last_reduced_live {
+                        let (ready_generation, browse) = match last_reduced_live {
                             Some((generation, scope))
                                 if source_document.accepts(scope)
-                                    && event_fault.live_is_current(Some(generation))
-                                    && lock_engine(&engine_events).shared_native_focus_ready() =>
+                                    && event_fault.live_is_current(Some(generation)) =>
                             {
-                                generation
+                                let browse = driver.reading_ready(admission, generation, scope);
+                                let focus = lock_engine(&engine_events).shared_native_focus_ready();
+                                (if focus || browse { generation } else { 0 }, browse)
                             }
-                            _ => 0,
+                            _ => (0, false),
                         };
-                        admission.fixture_ready(ready_generation);
+                        if reading_pilot {
+                            admission.publish_fixture_readiness(ready_generation, browse);
+                        } else {
+                            admission.fixture_ready(ready_generation);
+                        }
                         driver.service(
                             reducer,
                             &event_fault,
@@ -1535,7 +1843,7 @@ async fn run_inner(
                         } else {
                             eng.shared_detached_controls_ready()
                         };
-                        if !ready {
+                        if !ready && !reading_pilot {
                             admission.fixture_ready(0);
                         } else if focus_route.is_none() {
                             let generation = last_reduced_live
@@ -1627,6 +1935,11 @@ async fn run_inner(
                     }
                 }
             }
+            if reading_pilot {
+                if let Some(driver) = focus_route.as_mut() {
+                    driver.retire_reading(&event_fault).await;
+                }
+            }
         })
     };
 
@@ -1688,9 +2001,24 @@ async fn run_inner(
 
     // The keyboard first, so that no key is held back while Okur goes; then nothing more
     // is read or said but Okur's last words.
-    event_task.abort();
+    if !reading_pilot {
+        event_task.abort();
+    }
     if let Err(error) = hook.stop() {
         tracing::error!(%error, "keyboard hook stop failed");
+    }
+    let mut shared_task_joined = false;
+    if reading_pilot {
+        // Wake the existing reducer after independent retirement. No new
+        // scheduler; the existing two-ms poll also observes shutdown.
+        shared_task_joined =
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut event_task)
+                .await
+                .is_ok();
+        if !shared_task_joined {
+            event_task.abort();
+            tracing::warn!("shared reading shutdown exceeded bounded owner service");
+        }
     }
     if let Err(error) = event_listener.stop() {
         tracing::error!(%error, "event listener stop failed");
@@ -1698,9 +2026,10 @@ async fn run_inner(
     if let Some(admission) = &shared_admission {
         // Native hook removal is deliberately first. Give an aborted reducer
         // a bounded opportunity to drop its in-flight token before draining.
-        if tokio::time::timeout(std::time::Duration::from_millis(50), &mut event_task)
-            .await
-            .is_err()
+        if !shared_task_joined
+            && tokio::time::timeout(std::time::Duration::from_millis(50), &mut event_task)
+                .await
+                .is_err()
         {
             tracing::error!("shared reducer did not retire within shutdown bound");
         }
@@ -2563,5 +2892,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod committed_reading;
+/// Existing-reducer reading attachment and continuation; explicit owner
+/// integration only. Does not enable live command interception.
+pub mod committed_reading;

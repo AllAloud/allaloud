@@ -2,20 +2,43 @@
 //! document_publication/tests/review_tests/rich_pipeline.rs.
 //! Uses existing sole reducer and controlled command commitment, actual
 //! shared directory and binding, actual live writer contention. No
-//! native acquisition, physical input, speech or acoustic claim.
+//! physical input, native acquisition or acoustic claim. Controlled speech
+//! callbacks use the actual selected W2 manager and retained receipts.
 use super::*;
-use crate::command_admission::tests::{commit_reading, reading_fixture};
+use crate::command_admission::tests::{
+    commit_reading, queue_reading, reading_fixture, rearm, typed_reading_fixture,
+};
 use crate::command_admission::TerminalOutcome;
 use crate::events::qualification::with_live_writer;
-use crate::host::committed_reading::{AttachProgress, CommittedReading, ReadingStart};
-use okur_core::settings::SayAllUnit;
+use crate::host::committed_reading::{
+    AttachProgress, AttachedReading, CommittedReading, HostReading, ReadingService, ReadingStart,
+};
+use crate::host::{FocusRouteDriver, SharedReadingOwner};
+use crate::speech::output_port::{
+    CallbackDisposition, NativeDispatch, NativeProgress, NativeProgressReceipt, NativeTerminal,
+    OutputPort, ReleasedNativeDispatch, Route,
+};
+use crate::speech::{SilentSynthesizers, TtsManager};
+use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
+use okur_core::settings::{SayAllUnit, Synthesizer};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[test]
 fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Result<(), String> {
     let map = |e: ErrorCode| format!("semantic: {e:?}");
     let reject = |e: Rejection| format!("document: {e:?}");
-    for mode in ["install", "withdraw", "revision", "resident", "refuse"] {
-        let (mut f, port) = reading_fixture()?;
+    for mode in [
+        "install", "withdraw", "revision", "resident", "refuse", "host",
+    ] {
+        let (mut f, port, typed) = if mode == "host" {
+            let (f, focus, connection, native) = typed_reading_fixture()?;
+            let port = connection.port().ok_or("attached W2 port")?;
+            (f, port, Some((focus, connection, native)))
+        } else {
+            let (f, port) = reading_fixture()?;
+            (f, port, None)
+        };
         let generation = f.eligibility.lease.generation;
         let source = SourceId::FIRST.checked_next().ok_or("source")?;
         let (mut transaction, key) = begin(&f.sink, f.context, generation, source).map_err(map)?;
@@ -107,7 +130,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             .closed_descriptor(tx, descriptor.anchor.range.logical_end)
             .map_err(reject)?
             .ok_or("other window")?;
-        let original = if mode == "resident" {
+        let original = if matches!(mode, "resident" | "host") {
             match directory.lookup(tx, 0).map_err(reject)? {
                 DocumentWindowLookup::Resident(pin) => pin,
                 _ => return Err("original resident".into()),
@@ -128,6 +151,90 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         // Real existing command commitment from the existing C1 fixture.
         // No second owner, forged output origin or synthetic terminal.
         let admission = f.sink.command_admission().ok_or("registered lane")?;
+        if let Some((focus, connection, native)) = typed {
+            let binding = Arc::new(
+                tx.bind_reading(
+                    &admission,
+                    DocumentReadingOrigin {
+                        root: key.root,
+                        scope: f.context.resolved.scope,
+                        generation,
+                        document_epoch: f.eligibility.document_epoch,
+                    },
+                )
+                .map_err(reject)?,
+            );
+            drop(consumer);
+            let calls = Arc::new(Mutex::new(None));
+            let invoked = Arc::new(AtomicUsize::new(0));
+            let stopped = Arc::new(AtomicUsize::new(0));
+            let owner = ControlledHostOwner {
+                binding,
+                transaction,
+                directory,
+                manager: recording_manager(calls.clone()),
+                calls,
+                invoked: invoked.clone(),
+                stopped: stopped.clone(),
+                native: None,
+                progress: None,
+                terminal: None,
+            };
+            let mut driver =
+                FocusRouteDriver::new_reading_fixture(Box::new(focus), connection, Box::new(owner));
+            let engine = Mutex::new(okur_core::ScreenReaderEngine::new(
+                okur_core::VirtualCursor::new(okur_core::VirtualBuffer::from_aom(&root_header())),
+                Box::new(TtsManager::silent()),
+            ));
+            assert!(driver.reading_ready(
+                &admission,
+                generation,
+                Some(f.eligibility.document_epoch)
+            ));
+            admission.publish_fixture_readiness(generation, true);
+            rearm(&mut f)?;
+            let id = queue_reading(&mut f)?;
+            let mut records = Vec::new();
+            driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
+                records.push(r)
+            });
+            assert_eq!(admission.accounting().running, 1);
+            with_live_writer(&f.sink, || {
+                driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
+                    records.push(r)
+                });
+            })?;
+            assert_eq!(admission.accounting().running, 1);
+            assert_eq!(invoked.load(Ordering::Relaxed), 0);
+            for _ in 0..32 {
+                driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
+                    records.push(r)
+                });
+                if invoked.load(Ordering::Relaxed) == 2 {
+                    break;
+                }
+            }
+            assert_eq!(invoked.load(Ordering::Relaxed), 2);
+            assert_eq!(records.len(), 1);
+            assert!(records
+                .iter()
+                .any(|r| r.id == id && r.outcome == TerminalOutcome::Completed));
+            assert_eq!(port.accounting().map_err(map)?.completed, 1);
+            // The second controlled native operation is still owned by
+            // the same manager when independent emergency stop wins.
+            admission.emergency_stop();
+            for _ in 0..8 {
+                driver.service(&mut f.reducer, &f.sink, &engine, None, |r| records.push(r));
+            }
+            assert_eq!(stopped.load(Ordering::Relaxed), 1);
+            assert_eq!(invoked.load(Ordering::Relaxed), 2);
+            assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+            assert_eq!(records.len(), 1);
+            assert!(admission.accounting().balanced());
+            drop((driver, port, original, other_pin, native, assembly, storage));
+            assert_eq!(f.sink.document_cache_usage().ok_or("charge")?.0, 0);
+            continue;
+        }
         let work = commit_reading(&mut f)?;
         let id = work.id();
         let mut attachment =
@@ -204,7 +311,44 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 );
                 assert!(directory.next_request().is_none());
                 assert_eq!(port.accounting().map_err(map)?.attempted, 0);
-                attached.session.cancel();
+                let calls = Arc::new(Mutex::new(None));
+                let mut manager = recording_manager(calls.clone());
+                let route = Route {
+                    backend_revision: 1,
+                    settings_revision: 1,
+                };
+                // Exercise all resident units before crossing the original
+                // next-window boundary. No repeated native acquisition.
+                drop(directory.evict(other.anchor.range));
+                for _ in descriptor.start.lines..descriptor.end.lines {
+                    exercise_host_output(
+                        &mut attached,
+                        &port,
+                        tx,
+                        &mut directory,
+                        &f.sink,
+                        &mut manager,
+                        route,
+                        &calls,
+                    )?;
+                }
+                let next = match attached
+                    .service(&port, tx, &mut directory, &manager, route, 512, None)
+                    .map_err(map)?
+                {
+                    ReadingService::Demand(request) => request,
+                    _ => return Err("original next-window demand".into()),
+                };
+                assert_eq!(next.descriptor(), other);
+                assert_eq!(
+                    attached
+                        .service(&port, tx, &mut directory, &manager, route, 512, None)
+                        .map_err(map)?,
+                    ReadingService::WaitingForDemand
+                );
+                assert!(attached.cancel_initial(&mut directory));
+                assert!(directory.next_request().is_none());
+                assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
                 drop((attached, port, original, other_pin));
                 drop(consumer);
                 drop((assembly, directory, storage));
@@ -220,6 +364,14 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             .request_initial(&port, tx, &mut directory)
             .map_err(map)?
             .ok_or("first exact demand")?;
+        attached
+            .validate_native_demand(&port, tx, &directory, request)
+            .map_err(map)?;
+        assert_eq!(
+            with_live_writer(&f.sink, || attached
+                .validate_native_demand(&port, tx, &directory, request))?,
+            Err(ErrorCode::Busy)
+        );
         assert_eq!(
             with_live_writer(&f.sink, || attached.request_initial(
                 &port,
@@ -306,6 +458,10 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             })?;
             drop(pending);
             assert!(!attached.cancel_initial(&mut directory));
+            assert_eq!(
+                attached.validate_native_demand(&port, tx, &directory, request),
+                Err(ErrorCode::Stale)
+            );
             assert!(tx.terminal().is_none());
             let pin = match directory
                 .lookup(tx, other.anchor.range.logical_start)
@@ -378,6 +534,25 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         }
         assert!(directory.next_request().is_none());
         assert_eq!(port.accounting().map_err(map)?.attempted, 0);
+        if mode == "install" {
+            let calls = Arc::new(Mutex::new(None));
+            let mut manager = recording_manager(calls.clone());
+            let route = Route {
+                backend_revision: 1,
+                settings_revision: 1,
+            };
+            exercise_host_output(
+                &mut attached,
+                &port,
+                tx,
+                &mut directory,
+                &f.sink,
+                &mut manager,
+                route,
+                &calls,
+            )?;
+            assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+        }
         attached.cancel_initial(&mut directory);
         drop((attached, port, original, other_pin));
         drop(consumer);
@@ -393,4 +568,264 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         drop(f);
     }
     Ok(())
+}
+
+// Controlled adapter only. The actual runtime TtsManager still owns
+// selection, preparation and invocation; no acoustic claim.
+type Calls = Arc<Mutex<Option<(String, u64)>>>;
+struct RecordingEngine(Calls);
+
+impl TtsEngine for RecordingEngine {
+    fn name(&self) -> &str {
+        "Host reading receipt fixture"
+    }
+    fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
+        Err(TtsError::Unsupported("expected marked speech".into()))
+    }
+    fn speak_marked(&mut self, text: &str, mark: u64, _: i32, _: bool) -> Result<(), TtsError> {
+        *self
+            .0
+            .lock()
+            .map_err(|_| TtsError::InitFailed("fixture".into()))? = Some((text.to_owned(), mark));
+        Ok(())
+    }
+    fn follows_marks(&self) -> bool {
+        true
+    }
+    fn stop(&mut self) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn pause(&mut self) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn resume(&mut self) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn get_rate(&self) -> i32 {
+        0
+    }
+    fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn get_volume(&self) -> u16 {
+        100
+    }
+    fn is_speaking(&self) -> bool {
+        false
+    }
+    fn get_voices(&self) -> Vec<VoiceInfo> {
+        Vec::new()
+    }
+    fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+        Ok(())
+    }
+    fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+        Ok(())
+    }
+}
+
+fn recording_manager(calls: Calls) -> TtsManager {
+    TtsManager::with_engine(
+        Arc::new(SilentSynthesizers),
+        Box::new(RecordingEngine(calls)),
+        Synthesizer::Auto,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exercise_host_output(
+    attached: &mut AttachedReading,
+    port: &OutputPort,
+    tx: &DocumentTransaction,
+    directory: &mut DocumentDirectory,
+    sink: &EventSink,
+    manager: &mut TtsManager,
+    route: Route,
+    calls: &Calls,
+) -> Result<(), String> {
+    let map = |e: ErrorCode| format!("semantic: {e:?}");
+    let before = port.accounting().map_err(map)?;
+    assert_eq!(
+        with_live_writer(sink, || attached
+            .service(port, tx, directory, manager, route, 512, None))?,
+        Err(ErrorCode::Busy)
+    );
+    assert_eq!(port.accounting().map_err(map)?.committed, before.committed);
+    let tag = match attached
+        .service(port, tx, directory, manager, route, 512, None)
+        .map_err(map)?
+    {
+        ReadingService::Queued(tag) => tag,
+        _ => return Err("host did not queue original unit".into()),
+    };
+    assert_eq!(attached.pending_tag(), Some(tag));
+    assert_eq!(
+        attached
+            .service(port, tx, directory, manager, route, 512, None)
+            .map_err(map)?,
+        ReadingService::WaitingForOutput(tag)
+    );
+    let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+    assert_eq!(ready.tag(), tag);
+    let mut native = port.begin_native_call(&ready).map_err(map)?;
+    manager
+        .invoke_fenced_speech(port, route, &mut native)
+        .map_err(map)?;
+    let (said, mark) = calls
+        .lock()
+        .map_err(|_| "calls")?
+        .take()
+        .ok_or("native invocation")?;
+    assert!(!said.is_empty());
+    assert_eq!(mark, tag.id());
+    let mut started = native
+        .retain_progress(NativeProgress::Started)
+        .map_err(map)?;
+    assert_eq!(
+        started.acknowledge(port).map_err(map)?,
+        CallbackDisposition::Current
+    );
+    let mark = native.logical_start_mark(tag.id()).ok_or("mark")?;
+    let mut progress = native
+        .retain_progress(NativeProgress::Mark(mark))
+        .map_err(map)?;
+    let mut terminal = native.release(NativeTerminal::Completed);
+    assert_eq!(
+        attached.acknowledge_terminal(port, tx, &mut terminal),
+        Err(ErrorCode::Busy)
+    );
+    assert_eq!(
+        with_live_writer(sink, || attached.acknowledge_mark(port, tx, &mut progress))?,
+        Err(ErrorCode::Busy)
+    );
+    assert_eq!(attached.pending_tag(), Some(tag));
+    assert_eq!(
+        attached
+            .acknowledge_mark(port, tx, &mut progress)
+            .map_err(map)?,
+        CallbackDisposition::Current
+    );
+    assert_eq!(
+        attached
+            .acknowledge_terminal(port, tx, &mut terminal)
+            .map_err(map)?,
+        CallbackDisposition::Current
+    );
+    assert_eq!(attached.pending_tag(), None);
+    let after = port.accounting().map_err(map)?;
+    assert_eq!(after.attempted, before.attempted + 1);
+    assert_eq!(after.completed, before.completed + 1);
+    assert_eq!(after.charged_bytes, 0);
+    Ok(())
+}
+
+// Drive the actual production host driver with the real registered C1,
+// W3 and W2 ports. The native observations are controlled fixture facts;
+// no operating-system playback or acquisition qualification is claimed.
+struct ControlledHostOwner {
+    binding: Arc<DocumentReadingBinding>,
+    transaction: DocumentTransaction,
+    directory: DocumentDirectory,
+    manager: TtsManager,
+    calls: Calls,
+    invoked: Arc<AtomicUsize>,
+    stopped: Arc<AtomicUsize>,
+    native: Option<NativeDispatch>,
+    progress: Option<NativeProgressReceipt>,
+    terminal: Option<ReleasedNativeDispatch>,
+}
+
+impl SharedReadingOwner for ControlledHostOwner {
+    fn attach(&mut self, _: &EventSink, _: &OutputPort) -> Result<(), crate::RuntimeError> {
+        Ok(())
+    }
+    fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode> {
+        Ok(Some(self.binding.clone()))
+    }
+    fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode> {
+        let Some(reading) = reading else {
+            return Ok(());
+        };
+        let port = reading.port().clone();
+        let route = Route {
+            backend_revision: 1,
+            settings_revision: 1,
+        };
+        if let Some(receipt) = self.progress.as_mut() {
+            let disposition = reading.acknowledge_mark(&self.transaction, receipt)?;
+            if disposition == CallbackDisposition::InvalidOrder {
+                return Err(ErrorCode::Fault);
+            }
+            self.progress = None;
+        }
+        if let Some(receipt) = self.terminal.as_mut() {
+            let disposition = reading.acknowledge_terminal(&self.transaction, receipt)?;
+            if disposition == CallbackDisposition::InvalidOrder {
+                return Err(ErrorCode::Fault);
+            }
+            self.terminal = None;
+            return Ok(());
+        }
+        if let Some(native) = self.native.as_mut() {
+            if reading.retired() {
+                self.manager.cancel_fenced_speech(&port, route, native)?;
+                self.stopped.fetch_add(1, Ordering::Relaxed);
+                let original = self.native.take().ok_or(ErrorCode::Fault)?;
+                self.terminal = Some(original.release(NativeTerminal::Cancelled));
+            } else {
+                let mark = native
+                    .logical_start_mark(native.tag().id())
+                    .ok_or(ErrorCode::Fault)?;
+                self.progress = Some(native.retain_progress(NativeProgress::Mark(mark))?);
+                let original = self.native.take().ok_or(ErrorCode::Fault)?;
+                self.terminal = Some(original.release(NativeTerminal::Completed));
+            }
+            return Ok(());
+        }
+        if reading.retired() {
+            reading.withdraw(&self.transaction, &mut self.directory);
+            return Ok(());
+        }
+        match reading.service(
+            &self.transaction,
+            &mut self.directory,
+            &self.manager,
+            route,
+            512,
+            None,
+        )? {
+            ReadingService::Queued(tag) => {
+                let ready = port.take_dispatch()?.ok_or(ErrorCode::Fault)?;
+                if ready.tag() != tag {
+                    return Err(ErrorCode::Fault);
+                }
+                let mut native = port.begin_native_call(&ready)?;
+                self.manager
+                    .invoke_fenced_speech(&port, route, &mut native)?;
+                let (_, observed_id) = self
+                    .calls
+                    .lock()
+                    .map_err(|_| ErrorCode::Fault)?
+                    .take()
+                    .ok_or(ErrorCode::Fault)?;
+                if observed_id != tag.id() {
+                    return Err(ErrorCode::Fault);
+                }
+                let mut started = native.retain_progress(NativeProgress::Started)?;
+                if started.acknowledge(&port)? != CallbackDisposition::Current {
+                    return Err(ErrorCode::Fault);
+                }
+                self.invoked.fetch_add(1, Ordering::Relaxed);
+                self.native = Some(native);
+                Ok(())
+            }
+            ReadingService::WaitingForOutput(_)
+            | ReadingService::CursorReady
+            | ReadingService::End => Ok(()),
+            _ => Err(ErrorCode::Unsupported),
+        }
+    }
 }
