@@ -140,3 +140,60 @@ All passed on the candidate. Existing W1 and C1 portable regression
 tests passed in the same suite. Initial strict Clippy flagged redundant
 large enum metadata; removed that copy and reran successfully.
 No performance claim is inferred from total unit-suite duration.
+
+### Second W2 checkpoint — 2026-12-06
+
+Candidate: 30c6350aa2ab9d7a89e302723633cfe10a00cfb1 (on
+994a685436c4a622996cf12ace111ea8e8d768af). D0 integration head at inspection:
+4366c9f0. No D0 approval of the first shared-interface proposal was found in
+the integration branch; this slice modifies W2 output_port.rs only.
+
+- Health probes now carry a private port incarnation and monotonic probe
+  ID. Cross-port results, replayed reports and older probes superseded by
+  a newer accepted report are rejected. An expired previous usable lease
+  causes a new output epoch even when recovery succeeds before the
+  monitor's next expiry tick. Old dispatch cannot be retagged.
+- Native tags include a private monotonic process-local port incarnation,
+  preventing accidental callback collision even across separately created
+  fixture sessions with the same nominal session ID.
+- The hard 64-entry / 256 KiB accounted live-entry caps are unchanged.
+  Reserve two slots and two maximum-sized charged utterances for each of
+  Critical and Interactive. Other classes cannot consume the unused
+  reserve; charges include prepared and native in-flight inventory.
+  Urgent FIFO precedence remains, with an interactive FIFO turn after
+  at most four consecutive urgent dispatch attempts when interactive
+  output is pending. This is an admission/dispatch fairness rule, not
+  a physical latency guarantee or a promise to present expired origins.
+  Native preemption, independent active cancellation, and long utterance
+  / continuation authority remain separate outstanding concerns.
+- The reserve counts, burst limit and process-local incarnation are
+  provisional W2 engineering decisions for D0 review. No new public
+  constructor or C1/W1 seam changes; the opaque tag/ticket representation
+  changed, so rebuild native adapter examples at the pinned revision.
+- No changes to LAB-P02 correlation, native worktrees or legacy renderer.
+  Prior same-action and independent repeat regression tests still pass.
+
+Exact candidate checks (aiserver, debian, same lane-local cache and
+CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
+CARGO_PROFILE_TEST_DEBUG=0):
+- Strict runtime Clippy, all targets/all features, offline: PASS.
+- Full runtime library suite: 179 passed, zero failed, two existing
+  opt-in soaks ignored; 1.48 s test execution. Four new test functions:
+  essential reserve count and byte saturation (both directions), bounded
+  urgent burst, cross-port/reordered/replayed health and callbacks,
+  expired lease recovery without timer poll. Existing full-lane emergency
+  test now saturates both essential classes; all prior tests pass.
+- Workspace format check, reference separation, git diff check: PASS.
+- OpenSpec strict: 29 passed, zero failed.
+- target: 818 MiB inclusive of retained cache. Root free at last build:
+  approximately 9.9 GiB, above heavy-build minimum but below desired
+  operational headroom. No full workspace or native builds attempted.
+- Initial Clippy rejected deprecated fetch_update; replaced with the
+  repository's existing try_update idiom and reverified.
+
+D0 next dependency: review the original C1/W1 changes and bounded live
+observation carriage, and ratify separate active playback lifetime versus
+short original publication deadline, including how direct document/stop
+revocation independently reaches the actual native cancellation owner.
+Do not claim the 250 ms publication lease is a physical audio timeout.
+No native acoustic, platform, full scheduler, or LAB-P02 closure.
