@@ -53,7 +53,16 @@ fn exact_journal(path: &std::path::Path, expected: &[u8]) -> bool {
     file.read(&mut extra).is_ok_and(|n| n == 0)
 }
 
-fn native_scalar_command(revoke: bool) -> Result<(), String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeScalarCase {
+    Complete,
+    Revision,
+    OwnerStop,
+}
+
+fn native_scalar_command(case: NativeScalarCase) -> Result<(), String> {
+    let revoke = case == NativeScalarCase::Revision;
+    let stopped = case == NativeScalarCase::OwnerStop;
     if std::env::var("ALLALOUD_ISOLATED_MACOS_COMMAND").as_deref() != Ok("1")
         || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
     {
@@ -164,6 +173,16 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
     let mut route = work.begin_focus_read().checked()?;
     assert!(reader.command_wake_signal_count().checked()? > original_wake_count);
 
+    let owner_active = std::cell::Cell::new(true);
+    let denied_checks = std::cell::Cell::new(0usize);
+    let owner_allowed = || {
+        if owner_active.get() {
+            true
+        } else {
+            denied_checks.set(denied_checks.get().saturating_add(1));
+            false
+        }
+    };
     let service = scalar_service::FixtureScalarService {
         sink: &f.sink,
         owner: &owner,
@@ -174,6 +193,7 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         context: f.context,
         source,
         ticket: generation,
+        owner_allowed: &owner_allowed,
         revision_current: Some(&witness),
         observation: Some(&observation),
         notice_fence: Some(&fence),
@@ -297,6 +317,35 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
             r#"{{"event":"native_macos_notice_delivery","status":"{notice_status}","title_registration":{registered},"delivered_notification":{observed},"retirement_us":{retirement_us},"journal_revision":true}}"#
         );
         outcome
+    } else if stopped {
+        // This exercises the owner stop predicate while the original
+        // second command is still pending. No provider mutation, new
+        // request, revision refresh, or permission bypass.
+        assert!(witness());
+        assert!(reader.observation_unrevoked(&observation));
+        owner_active.set(false);
+        let retired = Instant::now();
+        assert_eq!(service.serve_pending_fixture_query(), Err(ErrorCode::Stale));
+        assert!(denied_checks.get() > 0);
+        assert!(witness());
+        assert!(!reader.observation_unrevoked(&observation));
+        assert!(f.sink.is_closed());
+        assert!(f.sink.live_lease(ProviderInstanceId::FIRST).is_none());
+        let outcome = match route
+            .poll(|_, _| {
+                delivered += 1;
+                Err(ErrorCode::Fault)
+            })
+            .checked()?
+        {
+            FocusReadPoll::Finished(outcome) if outcome != TerminalOutcome::Completed => outcome,
+            other => return Err(format!("Stopped owner command did not retire: {other:?}")),
+        };
+        println!(
+            r#"{{"event":"native_macos_owner_stop","status":"PASS","original_revision_unchanged":true,"stop_gate_checked":true,"original_observation_retired":true,"retirement_us":{}}}"#,
+            retired.elapsed().as_micros()
+        );
+        outcome
     } else {
         assert!(service.serve_pending_fixture_query().checked()?);
         let result = route
@@ -313,7 +362,7 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         assert_eq!(result, FocusReadPoll::Finished(TerminalOutcome::Completed));
         TerminalOutcome::Completed
     };
-    assert_eq!(delivered, usize::from(!revoke));
+    assert_eq!(delivered, usize::from(case == NativeScalarCase::Complete));
     let terminal = f.reducer.take_terminal().checked()?;
     assert_eq!(terminal.id, id);
     assert_eq!(terminal.outcome, outcome);
@@ -331,7 +380,7 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
             .saturating_sub(original_wake_count)
     );
     println!(
-        r#"{{"event":"native_macos_command","status":"PASS","revoked":{revoke},"role_us":{role_us},"elapsed_us":{},"reducer_deliveries":{delivered},"reservations_drained":true,"terminal_once":true,"simulated_input":true,"native_effect":false,"speech":false}}"#,
+        r#"{{"event":"native_macos_command","status":"PASS","revoked":{revoke},"owner_stopped":{stopped},"role_us":{role_us},"elapsed_us":{},"reducer_deliveries":{delivered},"reservations_drained":true,"terminal_once":true,"simulated_input":true,"native_effect":false,"speech":false}}"#,
         began.elapsed().as_micros()
     );
     Ok(())
@@ -340,10 +389,16 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
 #[test]
 #[ignore = "explicit hosted native fixture"]
 fn native_macos_typed_scalar_command() -> Result<(), String> {
-    native_scalar_command(false)
+    native_scalar_command(NativeScalarCase::Complete)
 }
 #[test]
 #[ignore = "explicit hosted native fixture"]
 fn native_macos_typed_scalar_revision_revoked() -> Result<(), String> {
-    native_scalar_command(true)
+    native_scalar_command(NativeScalarCase::Revision)
+}
+
+#[test]
+#[ignore = "explicit hosted native fixture"]
+fn native_macos_typed_scalar_owner_stopped() -> Result<(), String> {
+    native_scalar_command(NativeScalarCase::OwnerStop)
 }

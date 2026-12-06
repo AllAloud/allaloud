@@ -497,7 +497,6 @@ impl ReaderSession {
         }
     }
 
-    /// Sleep at most one poll interval; notifications can wake it earlier.
     /// Bind the actual owner's existing C1 wake port. The waker cannot
     /// admit commands or acquire native facts. Always inspect the original
     /// shared ledger after registering and waking; signals may coalesce.
@@ -523,6 +522,8 @@ impl ReaderSession {
         self.command_wake = None;
     }
 
+    /// Sleep at most one poll interval; notifications or the registered
+    /// command source can wake the existing native loop earlier.
     pub fn wait(&self, interval: Duration) {
         if self.observer.is_some() || self.command_wake.is_some() {
             let start = Instant::now();
@@ -2581,8 +2582,13 @@ impl ReaderSession {
 
 impl Drop for ReaderSession {
     fn drop(&mut self) {
-        self.retire_command_waker();
-        self.remove_observer();
+        // Terminal retirement: invalidate the original wake source and
+        // receipt, remove local observer source, then release native handles
+        // on their owner. Do not issue new per-notification provider IPC
+        // during shutdown. The OS owns cleanup of a released AXObserver;
+        // this does not assert a remotely confirmed removal or bound the
+        // duration of opaque CF/AX destruction.
+        self.retire_local_observation();
     }
 }
 
