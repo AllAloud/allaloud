@@ -154,6 +154,34 @@ impl DocumentDirectory {
         self.abandon(request.request)
     }
 
+    /// Advisory validation of the already issued host request before
+    /// handing it to the original native owner. No allocation, claim,
+    /// replacement serial, or native authority is granted here.
+    /// The existing reserve operation remains the sole acquisition claim.
+    pub fn validate_unclaimed_closed_refetch(
+        &self,
+        transaction: &DocumentTransaction,
+        request: ClosedRefetchRequest,
+    ) -> Result<(), Rejection> {
+        self.validate(transaction)?;
+        if !self.closed_mode {
+            return Err(Rejection::Unsupported);
+        }
+        if self.demand != Some(request.request)
+            || !self.entries.iter().any(|entry| {
+                entry.resident.is_none()
+                    && entry.descriptor() == Some(request.descriptor)
+                    && entry.closed_digest.is_some()
+            })
+        {
+            return Err(Rejection::Stale);
+        }
+        if self.demand_claimed {
+            return Err(Rejection::WouldBlock);
+        }
+        self.validate(transaction)
+    }
+
     /// Reserve before the fresh native query. The caller must fit its
     /// acquisition/decoded copies into the actual allowance and scratch.
     pub fn reserve_closed_refetch(
@@ -163,10 +191,7 @@ impl DocumentDirectory {
         allowance: DocumentPageAllowance,
         scratch_bytes: usize,
     ) -> Result<ClosedRefetchCredit, Rejection> {
-        self.validate(transaction)?;
-        if self.next_request() != Some(request.request) {
-            return Err(Rejection::Stale);
-        }
+        self.validate_unclaimed_closed_refetch(transaction, request)?;
         let entry = self
             .entries
             .iter()
@@ -203,6 +228,13 @@ impl DocumentDirectory {
         transaction: &DocumentTransaction,
         pending: PendingClosedRefetch,
     ) -> ClosedRefetchInstallation {
+        // A misrouted pending result must not withdraw a numerically
+        // equal request belonging to another original transfer/runtime.
+        if !Arc::ptr_eq(&self.state, &transaction.state)
+            || !Arc::ptr_eq(&self.state, &pending.segment.pending.state)
+        {
+            return ClosedRefetchInstallation::Rejected(Rejection::Stale);
+        }
         let request = pending.request;
         if !self
             .entries

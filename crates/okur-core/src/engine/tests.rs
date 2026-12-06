@@ -4859,6 +4859,95 @@ fn a_page_menu_opened_from_a_field_takes_its_keys() {
 }
 
 #[test]
+fn tagged_clipboard_feedback_requires_original_native_observation() {
+    struct TaggedCopy {
+        stamp: Option<u64>,
+        observed: bool,
+    }
+    impl crate::actions::ApplicationActions for TaggedCopy {
+        fn focus(&self, _: &AomNode) -> bool {
+            false
+        }
+        fn activate(&self, _: &AomNode) -> bool {
+            false
+        }
+        fn correlates_text_reads(&self) -> bool {
+            true
+        }
+        fn read_at_caret_tagged(
+            &self,
+            _: Option<&crate::event::TextContext>,
+            _: bool,
+            _: u64,
+        ) -> bool {
+            true
+        }
+        fn clipboard_change_stamp(&self) -> Option<u64> {
+            self.stamp
+        }
+        fn clipboard_copy_observed(&self, before: u64, expected: &str) -> bool {
+            self.observed && before == 17 && expected == "b"
+        }
+    }
+    for (cut, stamp, observed, changed, success) in [
+        (false, Some(17), true, false, true),
+        (false, Some(17), false, false, false),
+        (false, None, true, false, false),
+        (false, Some(17), true, true, false),
+        (true, Some(17), true, true, true),
+        (true, Some(17), false, true, false),
+        (true, Some(17), true, false, false),
+    ] {
+        let speech = SharedSpeech::default();
+        let mut engine = ScreenReaderEngine::new(
+            VirtualCursor::new(create_test_buffer()),
+            Box::new(speech.clone()),
+        );
+        echo_off(&mut engine);
+        engine.set_actions(Box::new(TaggedCopy { stamp, observed }));
+        let context = |text: &str, selection| crate::event::TextContext {
+            text: text.into(),
+            caret: 1,
+            selection,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        };
+        let mut focus = FocusEvent::new(Role::Edit).with_name("Editor");
+        focus.text = Some(context("abc", Some((1, 2))));
+        engine.handle_focus_event(&focus);
+        speech.take();
+        let event = KeyEvent::new(
+            Key::Alpha(if cut { 'X' } else { 'C' }),
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::none()
+            },
+            true,
+        );
+        assert_eq!(engine.handle_key_event(&event), KeyAction::PassThrough);
+        let request = engine.pending_text_read.unwrap_or_default();
+        assert_ne!(request, 0);
+        let result = engine.handle_accessibility_event(&AccessibilityEvent::TextReadResult {
+            request,
+            context: Some(if changed {
+                context("ac", if cut { None } else { Some((1, 2)) })
+            } else {
+                context("abc", Some((1, 2)))
+            }),
+        });
+        assert_eq!(
+            result.is_some(),
+            success,
+            "cut={cut}, stamp={stamp:?}, observed={observed}, changed={changed}"
+        );
+        assert!(engine.pending_clipboard_stamp.is_none());
+    }
+}
+
+#[test]
 fn tagged_edit_read_cannot_complete_a_newer_key_or_leak_after_focus() {
     struct Tagged;
     impl crate::actions::ApplicationActions for Tagged {

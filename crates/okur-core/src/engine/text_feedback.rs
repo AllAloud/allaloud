@@ -33,6 +33,7 @@ impl ScreenReaderEngine {
         self.last_text = None;
         self.pending_edit = None;
         self.pending_text_read = None;
+        self.pending_clipboard_stamp = None;
         self.typed_word.clear();
     }
 
@@ -394,6 +395,7 @@ impl ScreenReaderEngine {
     }
 
     pub(super) fn request_edit_read(&mut self, key: Option<crate::editing::EditKey>) {
+        self.pending_clipboard_stamp = None;
         let Some(actions) = &self.actions else {
             if key.is_some() {
                 self.pending_edit = key;
@@ -411,6 +413,12 @@ impl ScreenReaderEngine {
             self.edit_read_sequence = request;
             self.pending_edit = key;
             self.pending_text_read = Some(request);
+            if matches!(
+                key,
+                Some(crate::editing::EditKey::Copy | crate::editing::EditKey::Cut)
+            ) {
+                self.pending_clipboard_stamp = actions.clipboard_change_stamp();
+            }
             if !actions.read_at_caret_tagged(self.last_text.as_ref(), in_page, request) {
                 self.pending_edit = None;
                 self.pending_text_read = None;
@@ -563,8 +571,30 @@ impl ScreenReaderEngine {
                 .unwrap_or_default(),
             _ => String::new(),
         };
+        let clipboard_stamp = self.pending_clipboard_stamp.take();
         if let (false, Some(actions)) = (copied.is_empty(), self.actions.as_ref()) {
-            actions.application_copied(&copied);
+            if actions.correlates_text_reads() {
+                // The original native key was passed to the application.
+                // A matching selection alone is not a clipboard effect.
+                let exact_text_effect = match key {
+                    crate::editing::EditKey::Copy => {
+                        before.as_ref().is_some_and(|old| old.text == context.text)
+                    }
+                    crate::editing::EditKey::Cut => before
+                        .as_ref()
+                        .is_some_and(|old| crate::editing::selected_removal_observed(old, context)),
+                    _ => false,
+                };
+                if !exact_text_effect
+                    || !clipboard_stamp
+                        .is_some_and(|stamp| actions.clipboard_copy_observed(stamp, &copied))
+                {
+                    return None;
+                }
+            } else {
+                // Preserve the existing offline replay clipboard oracle.
+                actions.application_copied(&copied);
+            }
             self.clipboard_appended = false;
         }
         let field = self.text_field_line();
