@@ -3,7 +3,8 @@
 //! No input policy, new reducer, queue, native call or legacy speech route.
 use crate::command_admission::{CommandWork, RunningPhase, TerminalOutcome};
 use crate::events::document_publication::{
-    ClosedLineLookup, ClosedWindowDescriptor, DocumentDirectory, DocumentTransaction,
+    ClosedLineLookup, ClosedRefetchRequest, ClosedWindowDescriptor, DocumentDirectory,
+    DocumentTransaction,
 };
 use crate::speech::output_port::{
     BoundDocumentReading, DocumentWindowCursor, OutputPort, ReadingSession,
@@ -14,6 +15,9 @@ use okur_core::{command::Command, semantic_contract::ErrorCode, settings::SayAll
 /// W2 resident-pin VirtualCursor, not a second semantic cursor or copy.
 /// An evicted initial line requires original bound demand before the
 /// host initializes this same cursor. Unknown coverage is not accepted.
+// Keep the exact bounded descriptor inline; this qualification-only type
+// must not introduce a separate heap owner for the demand.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum ReadingStart {
     Resident(DocumentWindowCursor),
     Demand(ClosedWindowDescriptor),
@@ -23,6 +27,70 @@ pub(crate) struct AttachedReading {
     pub session: ReadingSession,
     pub reader: BoundDocumentReading,
     pub start: ReadingStart,
+    unit: SayAllUnit,
+    initial_request: Option<ClosedRefetchRequest>,
+}
+
+impl AttachedReading {
+    /// Queue only the exact original evicted line. The native document owner
+    /// receives the same request on retry; it must reserve/acquire only once.
+    pub fn request_initial(
+        &mut self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        directory: &mut DocumentDirectory,
+    ) -> Result<ClosedRefetchRequest, ErrorCode> {
+        let ReadingStart::Demand(descriptor) = &self.start else {
+            return Err(ErrorCode::Unsupported);
+        };
+        if !matches!(
+            self.reader.line(port, &self.session, transaction, directory, 0)?,
+            ClosedLineLookup::Demand(actual) if actual == *descriptor
+        ) {
+            return Err(ErrorCode::Stale);
+        }
+        if let Some(request) = self.initial_request {
+            return Ok(request);
+        }
+        let request = self.reader.request_refetch(
+            port, &self.session, transaction, directory, *descriptor,
+        )?;
+        self.initial_request = Some(request);
+        Ok(request)
+    }
+
+    /// Service the original installed line using the originally selected
+    /// unit. Busy leaves the same demand and cursor state in place.
+    pub fn finish_initial(
+        &mut self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+    ) -> Result<(), ErrorCode> {
+        if !matches!(self.start, ReadingStart::Demand(_)) || self.initial_request.is_none() {
+            return Err(ErrorCode::Unsupported);
+        }
+        match self.reader.line(port, &self.session, transaction, directory, 0)? {
+            ClosedLineLookup::Resident { .. } => {}
+            ClosedLineLookup::Demand(_) => return Err(ErrorCode::Busy),
+            ClosedLineLookup::Unknown { .. } => return Err(ErrorCode::Stale),
+        }
+        let cursor = self.reader.initial_cursor_for_unit(
+            port, &self.session, transaction, directory, 0, self.unit,
+        )?;
+        self.start = ReadingStart::Resident(cursor);
+        self.initial_request = None;
+        Ok(())
+    }
+
+    /// Revoke the original session before withdrawing only its own demand.
+    /// Native backing and pending install receipts remain with their owners.
+    pub fn cancel_initial(&mut self, directory: &mut DocumentDirectory) -> bool {
+        self.session.cancel();
+        self.initial_request
+            .take()
+            .is_some_and(|request| directory.abandon_closed_refetch(request))
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -154,6 +222,8 @@ impl<'a> CommittedReading<'a> {
             session,
             reader,
             start,
+            unit: self.unit,
+            initial_request: None,
         }))
     }
 
