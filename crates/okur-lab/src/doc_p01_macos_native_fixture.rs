@@ -82,7 +82,9 @@ fn doc_p01_ax_native_credit_fixture(
     active: &AtomicBool,
     exit: &ExitSender,
 ) -> Result<FixtureCompletion, ErrorCode> {
-    use super::macos_fixture_adapter::{acquire_fixture_range, AxPageAcceptance, FixtureRange};
+    use super::macos_fixture_adapter::{
+        acquire_fixture_range, AxPageAcceptance, FixtureRange, FIXTURE_KNOWN_SCRATCH_BYTES,
+    };
 
     let pid = std::env::var("ALLALOUD_DOC_P01_FIXTURE_PID")
         .ok()
@@ -152,15 +154,9 @@ fn doc_p01_ax_native_credit_fixture(
         if started.elapsed() >= Duration::from_secs(5) {
             return Err(ErrorCode::Deadline);
         }
-        if let Some(sample) = reader.snapshot_for_pid_guarded(pid, basic) {
-            if !sample.password {
-                if let Some(anchor) =
-                    reader.verified_anchor(sample.focus_generation, sample.window_generation)
-                {
-                    if reader.fixture_credit_root_matches(pid, anchor, basic) {
-                        break anchor;
-                    }
-                }
+        if let Ok(structure) = reader.structure_for_pid_guarded(pid, basic) {
+            if reader.fixture_credit_root_matches(pid, structure.anchor, basic) {
+                break structure.anchor;
             }
         }
         reader.wait(Duration::from_millis(25));
@@ -657,7 +653,7 @@ fn doc_p01_ax_native_credit_fixture(
     .map_err(diagnose)?;
     let cache_held = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
     let ingress_held = sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0;
-    if cache_held < 24576
+    if cache_held < 16384 + FIXTURE_KNOWN_SCRATCH_BYTES
         || ingress_held < 16384
         || !retired.terminate(DocumentTerminal::Cancelled)
         || sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 != cache_held
@@ -677,7 +673,8 @@ fn doc_p01_ax_native_credit_fixture(
         return Err(ErrorCode::Fault);
     }
     println!(
-        r#"{{"event":"doc_p01_ax_terminal_retained_credit","passed":true,"cache_held":{cache_held},"ingress_held":{ingress_held},"drained":true}}"#
+        r#"{{"event":"doc_p01_ax_terminal_retained_credit","passed":true,"cache_held":{cache_held},"ingress_held":{ingress_held},"known_scratch_bytes":{},"drained":true}}"#,
+        FIXTURE_KNOWN_SCRATCH_BYTES
     );
     println!(
         r#"{{"event":"doc_p01_ax_shared_credit","status":"PASS","utf16_units":{extent},"utf8_bytes":{},"pages":{pages},"elapsed_ms":{},"max_page_us":{max_page_us},"cache_high_water":{high_water},"revoked_after_acquisition":true,"cache_drained":true,"complete_disabled":true,"synthetic_revision_only":true}}"#,

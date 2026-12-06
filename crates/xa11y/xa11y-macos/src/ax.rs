@@ -23,7 +23,7 @@ use xa11y_core::{
 mod reader;
 pub use reader::{
     reader_accessibility_trusted, ReaderAnchor, ReaderFocus, ReaderNoticeFence, ReaderSession,
-    ReaderText, ReaderTextError,
+    ReaderStructure, ReaderText, ReaderTextError,
 };
 
 // ── FFI Declarations ──────────────────────────────────────────────────────────
