@@ -131,4 +131,17 @@ impl DocumentReadingBinding {
         self.validate(admission)?;
         Ok(result)
     }
+    pub fn text_unit(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        unit: ClosedTextUnit,
+        index: u64,
+    ) -> Result<ClosedTextLookup, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = directory.closed_text_unit(transaction, unit, index)?;
+        self.validate(admission)?;
+        Ok(result)
+    }
 }

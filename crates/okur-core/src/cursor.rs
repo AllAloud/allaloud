@@ -4,6 +4,61 @@ use crate::messages::msg;
 use crate::speech::SpeechFormatter;
 use std::borrow::Borrow;
 
+/// Borrowed original sentence speech. No complete speech string is copied
+/// merely to count or locate a sentence in a bounded semantic window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BorrowedSentence<'a> {
+    pub offset: usize,
+    pub lead: &'a str,
+    pub text: &'a str,
+    pub trail: &'a str,
+}
+impl BorrowedSentence<'_> {
+    pub fn speech(self) -> String {
+        format!("{}{}{}", self.lead, self.text, self.trail)
+    }
+}
+
+/// Shared original sentence semantics, including list markers and link
+/// punctuation. The bounded caller supplies complete original lines.
+pub fn visit_sentence_units<'a>(
+    buffer: &'a VirtualBuffer,
+    lines: std::ops::Range<usize>,
+    mut emit: impl FnMut(BorrowedSentence<'a>),
+) {
+    for line in buffer.lines.get(lines).unwrap_or_default() {
+        for (offset, [lead, text, trail]) in buffer.line_sentence_pieces(line) {
+            emit(BorrowedSentence {
+                offset,
+                lead,
+                text,
+                trail,
+            });
+        }
+    }
+}
+
+impl VirtualBuffer {
+    /// Count and lookup use the same logical sentence rules as the cursor.
+    /// Use only on bounded windows outside the native callback.
+    pub fn sentence_count(&self) -> usize {
+        let mut count = 0usize;
+        visit_sentence_units(self, 0..self.lines.len(), |_| count += 1);
+        count
+    }
+    pub fn sentence_unit(&self, index: usize) -> Option<BorrowedSentence<'_>> {
+        let mut count = 0usize;
+        let mut found = None;
+        visit_sentence_units(self, 0..self.lines.len(), |unit| {
+            if count == index {
+                found = Some(unit);
+            }
+            count += 1;
+        });
+        found
+    }
+}
+
 /// Lines a Page Down or Page Up moves the virtual cursor: JAWS's Lines Per Page, 24 by default
 /// (JAWS 2025 Settings Center help, HTML Options) [obs, 502/s7-s9].
 pub const LINES_PER_PAGE: usize = 24;

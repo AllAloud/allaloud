@@ -203,6 +203,7 @@ struct Oracle {
     lines: Vec<BufferLine>,
     words: Vec<BufferWord>,
     paragraphs: Vec<BufferParagraph>,
+    sentences: Vec<(usize, String)>,
     spans: Vec<BufferSpan>,
     headings: Vec<(usize, u32)>,
     links: Vec<usize>,
@@ -236,6 +237,9 @@ impl Oracle {
             paragraph.end_offset += offset;
             self.paragraphs.push(paragraph);
         }
+        okur_core::cursor::visit_sentence_units(buffer, 0..buffer.lines.len(), |unit| {
+            self.sentences.push((offset + unit.offset, unit.speech()))
+        });
         for mut span in buffer.spans.clone() {
             span.start_offset += offset;
             span.end_offset += offset;
@@ -268,6 +272,12 @@ impl Oracle {
         assert_eq!(self.lines, reference.lines);
         assert_eq!(self.words, reference.words);
         assert_eq!(self.paragraphs, reference.paragraphs);
+        let mut sentences = Vec::new();
+        okur_core::cursor::visit_sentence_units(reference, 0..reference.lines.len(), |unit| {
+            sentences.push((unit.offset, unit.speech()))
+        });
+        assert_eq!(self.sentences, sentences);
+        assert_eq!(self.position.sentences, sentences.len() as u64);
         assert_eq!(self.spans, reference.spans);
         assert_eq!(self.headings, reference.headings);
         assert_eq!(self.links, reference.links);
@@ -278,11 +288,24 @@ impl Oracle {
 
 #[test]
 fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result<(), ErrorCode> {
-    const BLOCKS: u64 = 1000;
+    qualify_rich_document(1000)
+}
+
+#[test]
+fn admitted_rich_document_25009_nodes_exact_publication_and_eviction() -> Result<(), ErrorCode> {
+    qualify_rich_document(2084)
+}
+
+#[test]
+fn admitted_rich_document_100009_nodes_exact_publication_and_eviction() -> Result<(), ErrorCode> {
+    qualify_rich_document(8334)
+}
+
+fn qualify_rich_document(blocks: u64) -> Result<(), ErrorCode> {
     let started = std::time::Instant::now();
     let (sink, _rx, context, generation) = fixture()?;
     let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
-    let mut directory = t.reserve_directory(2).map_err(|_| ErrorCode::Fault)?;
+    let mut directory = t.reserve_directory(128).map_err(|_| ErrorCode::Fault)?;
     let mut assembly = directory
         .reserve_closed_assembly(&t)
         .map_err(|_| ErrorCode::Fault)?;
@@ -307,13 +330,15 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
     let mut old_pin = None;
     let mut final_receipt = None;
     let mut max_retained = 0usize;
-    for ordinal in 0..BLOCKS {
+    let mut max_charge = 0usize;
+    let mut max_resident = 0usize;
+    for ordinal in 0..blocks {
         assert_eq!(
             sink.publish_live_contexts(generation, &[context])?,
             generation
         );
         let first = ordinal == 0;
-        let last = ordinal + 1 == BLOCKS;
+        let last = ordinal + 1 == blocks;
         let start = if first { 0 } else { producer.next_occurrence };
         let credit = consumer
             .reserve_page(page_allowance()?, 256 * 1024)
@@ -346,7 +371,7 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
                 },
                 0,
                 None,
-                BLOCKS,
+                blocks,
             )?;
             assert!(children.is_empty());
         }
@@ -411,8 +436,11 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
         assert_eq!(pin.range().logical_end, producer.next_occurrence);
         assert_eq!(pin.closed_sequence(), Some(header.sequence));
         max_retained = max_retained.max(pin.retained_estimate());
+        max_charge = max_charge.max(pin.charged_bytes());
+        assert!(pin.charged_bytes() >= pin.retained_estimate());
         oracle.push(pin.buffer(), pin.closed_position().ok_or(ErrorCode::Fault)?)?;
         resident.push_back(pin.range());
+        max_resident = max_resident.max(resident.len());
         if first {
             old_pin = Some(pin);
         }
@@ -422,18 +450,19 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
     let receipt = assembly
         .coverage(consumer.transaction(), structural)
         .map_err(|_| ErrorCode::Fault)?;
-    assert_eq!(receipt.nodes(), 12_001);
+    assert_eq!(receipt.nodes(), 12 * blocks + 1);
     assert_eq!(receipt.nodes(), producer.next_occurrence);
     assert_eq!(receipt.position(), oracle.position);
     assert_eq!(receipt.final_sequence(), structural.final_sequence());
-    let full = VirtualBuffer::from_aom_owned(reference);
-    oracle.compare(&full);
     assert!(matches!(
         directory.lookup(consumer.transaction(), 0),
         Ok(DocumentWindowLookup::Unknown)
     ));
     let (_, high) = sink.document_cache_usage().ok_or(ErrorCode::Fault)?;
     assert!(high <= DOCUMENT_CACHE_BYTES);
+    assert_eq!(max_resident, 128);
+    assert!(max_charge <= 128 * 1024);
+    eprintln!("sealed reservation: {max_resident} resident windows, max charge {max_charge} B, peak {high} B");
     drop(consumer);
     assert!(!t.terminate(DocumentTerminal::Complete));
     assert!(t.cancellation().cancel());
@@ -443,12 +472,17 @@ fn admitted_rich_document_12001_nodes_exact_publication_and_eviction() -> Result
     drop(t);
     assert_eq!(
         sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        okur_core::linearize::CLOSED_BLOCK_RETAINED_RESERVATION
+        old_pin.as_ref().ok_or(ErrorCode::Fault)?.charged_bytes()
     );
     drop(old_pin);
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    // Offline reference construction is intentionally after all original
+    // live authority checks and lease drain. It cannot extend the provider's
+    // 250 ms health lease merely because the test oracle is expensive.
+    let full = VirtualBuffer::from_aom_owned(reference);
+    oracle.compare(&full);
     eprintln!("rich closed units: {} nodes, {} pages, {} source bytes, {} normalized bytes, {} cache high-water, {} max retained estimate, {:?} elapsed including oracle",
-        receipt.nodes(), BLOCKS, receipt.source_utf8_bytes(), receipt.position().utf8, high, max_retained, started.elapsed());
+        receipt.nodes(), blocks, receipt.source_utf8_bytes(), receipt.position().utf8, high, max_retained, started.elapsed());
     Ok(())
 }
 
@@ -1069,6 +1103,21 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         ),
         Ok(None)
     ));
+    for (unit, total) in [
+        (ClosedTextUnit::Line, b.end.lines),
+        (ClosedTextUnit::Word, b.end.words),
+        (ClosedTextUnit::Paragraph, b.end.paragraphs),
+        (ClosedTextUnit::Sentence, b.end.sentences),
+    ] {
+        assert!(matches!(
+            directory.closed_text_unit_to_end(consumer.transaction(), &end, unit, total),
+            Ok(None)
+        ));
+        assert!(matches!(
+            directory.closed_text_unit_to_end(consumer.transaction(), &end, unit, total - 1),
+            Ok(Some(ClosedTextLookup::Resident { .. }))
+        ));
+    }
     let invented = DocumentSegmentRange {
         logical_start: receipt.nodes(),
         logical_end: receipt.nodes() + 1,
@@ -1096,6 +1145,7 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         (ClosedTextUnit::Line, full.lines.len()),
         (ClosedTextUnit::Word, full.words.len()),
         (ClosedTextUnit::Paragraph, full.paragraphs.len()),
+        (ClosedTextUnit::Sentence, full.sentence_count()),
     ] {
         for index in 0..count {
             let (segment, local_index) =
@@ -1119,6 +1169,13 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
                     let l = buffer.words.get(local_index).ok_or(ErrorCode::Fault)?;
                     let g = full.words.get(index).ok_or(ErrorCode::Fault)?;
                     ((l.start_offset, &l.text), (g.start_offset, &g.text))
+                }
+                ClosedTextUnit::Sentence => {
+                    let l = buffer.sentence_unit(local_index).ok_or(ErrorCode::Fault)?;
+                    let g = full.sentence_unit(index).ok_or(ErrorCode::Fault)?;
+                    assert_eq!(l.offset as u64 + base.utf8, g.offset as u64);
+                    assert_eq!(l.speech(), g.speech());
+                    continue;
                 }
                 ClosedTextUnit::Paragraph => {
                     let l = buffer.paragraphs.get(local_index).ok_or(ErrorCode::Fault)?;
@@ -1150,6 +1207,10 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         Ok(Some(ClosedStructureLookup::Found { global_offset, .. })) if global_offset == heading)
     );
     let first_pin = directory.evict(a.anchor.range).ok_or(ErrorCode::Fault)?;
+    assert!(
+        matches!(directory.closed_text_unit(consumer.transaction(), ClosedTextUnit::Sentence, a.start.sentences),
+        Ok(ClosedTextLookup::Demand(known)) if known == a)
+    );
     assert!(
         matches!(directory.previous_closed_structure(consumer.transaction(), b.anchor.range, 0, ClosedStructure::Heading(None)),
         Ok(Some(ClosedStructureLookup::Demand(known))) if known == a)
@@ -1296,12 +1357,10 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
             64 * 1024,
         )
         .map_err(|_| ErrorCode::Fault)?;
-    let mut protected = observation();
-    protected.sensitivity = Sensitivity::Sensitive;
-    assert!(matches!(
-        credit.finish(protected, refetch_root.clone()),
-        Err(Rejection::Protected)
-    ));
+    let mut denied = credit.stage(observation(), Permission::Denied, refetch_root.clone());
+    assert!(matches!(denied.try_finish(), Err(Rejection::Protected)));
+    assert!(denied.request().is_none());
+    assert!(matches!(denied.try_finish(), Err(Rejection::Stale)));
     assert!(directory.abandon_closed_refetch(request));
     let request = directory
         .request_closed_refetch(consumer.transaction(), b)
@@ -1335,9 +1394,34 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
             64 * 1024,
         )
         .map_err(|_| ErrorCode::Fault)?;
-    let pending = credit
-        .finish(observation(), refetch_root.clone())
-        .map_err(|_| ErrorCode::Fault)?;
+    // No payload clone or second query when preflight or the final
+    // publication validation is contended. Retain the original credit
+    // and both its acquisition/build reservations across these retries.
+    let mut work = credit.stage(observation(), Permission::Granted, refetch_root.clone());
+    let charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(work.prepare(), Err(Rejection::WouldBlock)));
+    assert_eq!(work.request(), Some(request));
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charge
+    );
+    assert_eq!(ingress(&sink)?.1, DOCUMENT_PAGE_BYTES);
+    drop(held);
+    work.prepare().map_err(|_| ErrorCode::Fault)?;
+    let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(work.try_finish(), Err(Rejection::WouldBlock)));
+    assert_eq!(work.request(), Some(request));
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charge
+    );
+    assert_eq!(ingress(&sink)?.1, DOCUMENT_PAGE_BYTES);
+    drop(held);
+    let pending = work.try_finish().map_err(|_| ErrorCode::Fault)?;
+    assert!(work.request().is_none());
+    assert!(matches!(work.try_finish(), Err(Rejection::Stale)));
+    assert_eq!(ingress(&sink)?.1, 0);
     let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
     let pending = match directory.install_closed_refetch(consumer.transaction(), pending) {
         ClosedRefetchInstallation::Retry(pending) => pending,
@@ -1377,6 +1461,25 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .finish(observation(), refetch_root)
         .map_err(|_| ErrorCode::Fault)?;
     assert!(directory.forget(b.anchor.range));
+    assert!(matches!(
+        directory.closed_text_unit_to_end(
+            consumer.transaction(),
+            &end,
+            ClosedTextUnit::Sentence,
+            b.start.sentences
+        ),
+        Ok(Some(ClosedTextLookup::Unknown { .. }))
+    ));
+    assert!(matches!(
+        directory.closed_text_unit_to_end(
+            consumer.transaction(),
+            &end,
+            ClosedTextUnit::Sentence,
+            b.end.sentences
+        ),
+        Ok(None)
+    ));
+
     assert!(matches!(
         directory.closed_text_unit(
             consumer.transaction(),
@@ -1420,19 +1523,6 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
             64 * 1024,
         )
         .map_err(|_| ErrorCode::Fault)?;
-    let held_bytes = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
-    assert!(consumer.transaction().cancellation().cancel());
-    assert_eq!(
-        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        held_bytes
-    );
-    assert_eq!(credit.validate(), Err(Rejection::Stale));
-    assert!(matches!(
-        directory.closed_coverage_status(consumer.transaction(), &end),
-        Err(Rejection::Stale)
-    ));
-    drop(end);
-
     let first_observation = ClosedRefetchObservation {
         source: key.source,
         before: context.resolved,
@@ -1440,10 +1530,23 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         range: a.anchor.range,
         sensitivity: Sensitivity::Ordinary,
     };
+    let mut work = credit.stage(first_observation, Permission::Granted, first_root);
+    work.prepare().map_err(|_| ErrorCode::Fault)?;
+    let held_bytes = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    assert!(consumer.transaction().cancellation().cancel());
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        held_bytes
+    );
+    assert_eq!(work.validate(), Err(Rejection::Stale));
     assert!(matches!(
-        credit.finish(first_observation, first_root),
+        directory.closed_coverage_status(consumer.transaction(), &end),
         Err(Rejection::Stale)
     ));
+    drop(end);
+
+    assert!(matches!(work.try_finish(), Err(Rejection::Stale)));
+    assert!(work.request().is_none());
     assert!(directory.abandon_closed_refetch(request));
     assert_eq!(ingress(&sink)?.1, 0);
 
@@ -1468,7 +1571,7 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
     drop((directory, assembly, storage, t));
     assert_eq!(
         sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        okur_core::linearize::CLOSED_BLOCK_RETAINED_RESERVATION
+        pin.charged_bytes()
     );
     drop(pin);
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
@@ -2376,9 +2479,22 @@ fn tall_table_streams_with_late_header_and_exact_row_refetch() -> Result<(), Err
             256 * 1024,
         )
         .map_err(|_| ErrorCode::Fault)?;
-    let pending = credit
-        .finish_table(observation(), fresh, TableColumnContext::new(columns)?)
-        .map_err(|_| ErrorCode::Fault)?;
+    let mut work = credit.stage_table(
+        observation(),
+        Permission::Granted,
+        fresh,
+        TableColumnContext::new(columns)?,
+    );
+    work.prepare().map_err(|_| ErrorCode::Fault)?;
+    let charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(work.try_finish(), Err(Rejection::WouldBlock)));
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charge
+    );
+    drop(held);
+    let pending = work.try_finish().map_err(|_| ErrorCode::Fault)?;
     assert!(matches!(
         directory.install_closed_refetch(consumer.transaction(), pending),
         ClosedRefetchInstallation::Installed

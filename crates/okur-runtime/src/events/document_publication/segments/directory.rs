@@ -93,7 +93,7 @@ impl DocumentTransaction {
         }
         self.state.validate(&self.sink)?;
         self.state
-            .directory_created
+            .publication_created
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Rejection::InvalidChunk)?;
         Ok(DocumentDirectory {

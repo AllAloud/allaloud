@@ -56,58 +56,13 @@ impl ClosedDocumentAssembly {
             return Err(Rejection::Stale);
         }
         let coverage = self.coverage(transaction, structural)?;
-        let key = coverage.key();
-        if observation.source != key.source {
-            return Err(Rejection::Stale);
-        }
-        if observation.permission != Permission::Granted
-            || observation.sensitivity != Sensitivity::Ordinary
-        {
-            return Err(Rejection::Protected);
-        }
-        for resolved in [&observation.before, &observation.after] {
-            key.validate(resolved, observation.sensitivity)
-                .map_err(|_| Rejection::Stale)?;
-        }
-        if !observation.root_exhausted
-            || observation.final_sequence != coverage.final_sequence()
-            || observation.observed_nodes != coverage.nodes()
-            || observation.observed_utf8_bytes != coverage.source_utf8_bytes()
-        {
-            return Err(Rejection::InvalidChunk);
-        }
-        if transaction.state.worker_active.load(Ordering::Acquire) {
-            return Err(Rejection::WouldBlock);
-        }
-        let lease = CacheBudget::reserve(
-            &transaction.state._lease.0,
+        let lease = transaction.confirm_observed_end(
+            observation,
+            coverage.final_sequence(),
+            coverage.nodes(),
+            coverage.source_utf8_bytes(),
             std::mem::size_of::<ClosedEndReceipt>() + 32,
         )?;
-        let state = transaction
-            .sink
-            .live
-            .try_read()
-            .map_err(|_| Rejection::WouldBlock)?;
-        validate_locked(
-            &transaction.sink,
-            &state,
-            key,
-            transaction.state.generation,
-            transaction.state.epoch,
-        )?;
-        let _commit = transaction
-            .state
-            .commit
-            .try_lock()
-            .map_err(|_| Rejection::WouldBlock)?;
-        if transaction.terminal().is_some() {
-            return Err(Rejection::Stale);
-        }
-        match transaction.state.native_traversal.load(Ordering::Acquire) {
-            native_traversal::OWNED => return Err(Rejection::WouldBlock),
-            native_traversal::DRAINED => return Err(Rejection::InvalidChunk),
-            _ => {}
-        }
         Ok(ClosedEndReceipt {
             state: transaction.state.clone(),
             coverage,
@@ -164,6 +119,28 @@ impl DocumentDirectory {
             }
         }
         Ok(ClosedCoverageStatus::Unknown { occurrence })
+    }
+
+    /// A verified end permits exact logical unit bounds even after
+    /// eviction. Inside the known total, missing coverage is still Unknown
+    /// or Demand; it is never a false end. A caller must use the original
+    /// end receipt rather than infer completeness from a local window.
+    pub fn closed_text_unit_to_end(
+        &self,
+        transaction: &DocumentTransaction,
+        receipt: &ClosedEndReceipt,
+        unit: ClosedTextUnit,
+        index: u64,
+    ) -> Result<Option<ClosedTextLookup>, Rejection> {
+        self.validate_end(transaction, receipt)?;
+        let total = unit.ordinal(receipt.coverage.position());
+        if index >= total {
+            self.validate_end(transaction, receipt)?;
+            return Ok(None);
+        }
+        let result = self.closed_text_unit(transaction, unit, index)?;
+        self.validate_end(transaction, receipt)?;
+        Ok(Some(result))
     }
 
     /// A forward structure search may report end only if its existing

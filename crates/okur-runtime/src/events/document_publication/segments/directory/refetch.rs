@@ -241,38 +241,148 @@ impl ClosedRefetchCredit {
         self.acquisition.request().scratch_bytes
     }
 
-    /// A fresh independently acquired bounded AOM unit, including original
-    /// root context. Hash equality is an additional content check, not proof
-    /// of native range/identity. Caller must not build a whole native tree.
+    /// The original scratch pool, not an extra reservation. Native backing
+    /// must retain its actual leases until release.
+    pub fn scratch_pool(&mut self) -> Result<DocumentScratchPool, Rejection> {
+        self.acquisition.scratch_pool()
+    }
+
+    pub async fn revoked(&self) -> DocumentTerminal {
+        self.acquisition
+            .worker
+            .0
+            .wait_revoked(&self.acquisition.sink)
+            .await
+    }
+
+    /// Retain the actual owner-acquired root under the original reservations.
+    /// The independent native permission observation is explicit in the new
+    /// path. Staging itself does not validate or authorize publication.
+    pub fn stage(
+        self,
+        observation: ClosedRefetchObservation,
+        permission: Permission,
+        root: okur_core::AomNode,
+    ) -> ClosedRefetchWork {
+        self.stage_inner(observation, permission, root, None)
+    }
+
+    pub fn stage_table(
+        self,
+        observation: ClosedRefetchObservation,
+        permission: Permission,
+        root: okur_core::AomNode,
+        context: okur_core::linearize::TableColumnContext,
+    ) -> ClosedRefetchWork {
+        self.stage_inner(observation, permission, root, Some(context))
+    }
+
+    fn stage_inner(
+        self,
+        observation: ClosedRefetchObservation,
+        permission: Permission,
+        root: okur_core::AomNode,
+        context: Option<okur_core::linearize::TableColumnContext>,
+    ) -> ClosedRefetchWork {
+        ClosedRefetchWork {
+            raw: Some(RawRefetch {
+                root,
+                context,
+                observation,
+                permission,
+            }),
+            rendered: None,
+            credit: Some(self),
+        }
+    }
+
+    /// Compatibility fixture API. A Busy return still consumes this
+    /// legacy call; native owners needing retry must use stage/try_finish.
+    /// Original C1 permission remains validated by the common credit.
     pub fn finish(
         self,
         observation: ClosedRefetchObservation,
         root: okur_core::AomNode,
     ) -> Result<PendingClosedRefetch, Rejection> {
-        self.finish_inner(observation, root, None)
+        self.stage(observation, Permission::Granted, root)
+            .try_finish()
     }
 
-    /// Fresh owner-observed column context, under the same original query
-    /// credit; the original digest includes exact header/absence evidence.
     pub fn finish_table(
         self,
         observation: ClosedRefetchObservation,
         root: okur_core::AomNode,
         context: okur_core::linearize::TableColumnContext,
     ) -> Result<PendingClosedRefetch, Rejection> {
-        self.finish_inner(observation, root, Some(context))
+        self.stage_table(observation, Permission::Granted, root, context)
+            .try_finish()
+    }
+}
+
+struct RawRefetch {
+    root: okur_core::AomNode,
+    context: Option<okur_core::linearize::TableColumnContext>,
+    observation: ClosedRefetchObservation,
+    permission: Permission,
+}
+
+struct RenderedRefetch {
+    buffer: VirtualBuffer,
+    row: Option<PublishedTableRow>,
+    retained: usize,
+}
+
+/// Original result and reservations stay together across early and late
+/// Busy. Drop payloads before the corresponding credit; no cloning of
+/// native data or semantic windows. Only exact pending installation can
+/// publish the rendered result. This is not native authority.
+pub struct ClosedRefetchWork {
+    raw: Option<RawRefetch>,
+    rendered: Option<RenderedRefetch>,
+    credit: Option<ClosedRefetchCredit>,
+}
+
+impl ClosedRefetchWork {
+    fn discard(&mut self) {
+        self.raw = None;
+        self.rendered = None;
+        self.credit = None;
     }
 
-    fn finish_inner(
-        self,
-        observation: ClosedRefetchObservation,
-        root: okur_core::AomNode,
-        context: Option<okur_core::linearize::TableColumnContext>,
-    ) -> Result<PendingClosedRefetch, Rejection> {
-        self.validate()?;
-        let key = self.request.request.key;
+    pub fn request(&self) -> Option<ClosedRefetchRequest> {
+        self.credit.as_ref().map(ClosedRefetchCredit::request)
+    }
+
+    pub fn validate(&self) -> Result<(), Rejection> {
+        self.credit.as_ref().ok_or(Rejection::Stale)?.validate()
+    }
+
+    /// Prepare the existing bounded semantic window once. Retained input
+    /// is preserved on preflight Busy; rendered state survives final Busy.
+    pub fn prepare(&mut self) -> Result<(), Rejection> {
+        let result = self.prepare_inner();
+        if matches!(result, Err(reason) if reason != Rejection::WouldBlock) {
+            self.discard();
+        }
+        result
+    }
+
+    fn prepare_inner(&mut self) -> Result<(), Rejection> {
+        let credit = self.credit.as_ref().ok_or(Rejection::Stale)?;
+        credit.validate()?;
+        if self.rendered.is_some() {
+            return Ok(());
+        }
+        let raw = self.raw.as_ref().ok_or(Rejection::Stale)?;
+        let observation = &raw.observation;
+        let root = &raw.root;
+        let context = &raw.context;
+        if raw.permission != Permission::Granted {
+            return Err(Rejection::Protected);
+        }
+        let key = credit.request.request.key;
         if observation.source != key.source
-            || observation.range != self.request.descriptor.anchor.range
+            || observation.range != credit.request.descriptor.anchor.range
         {
             return Err(Rejection::Stale);
         }
@@ -283,42 +393,38 @@ impl ClosedRefetchCredit {
             key.validate(state, observation.sensitivity)
                 .map_err(|_| Rejection::Stale)?;
         }
-        let shape = inspect_closed_document_block(&root).map_err(|_| Rejection::Unsupported)?;
-        let retained = crate::event_budget::retained_aom_bytes(&root, self.allowance().bytes())
+        let shape = inspect_closed_document_block(root).map_err(|_| Rejection::Unsupported)?;
+        let retained = crate::event_budget::retained_aom_bytes(root, credit.allowance().bytes())
             .and_then(|bytes| bytes.checked_add(CREDIT_OVERHEAD))
             .ok_or(Rejection::InvalidChunk)?;
-        if !self.allowance().accepts(shape.nodes, retained) {
+        if !credit.allowance().accepts(shape.nodes, retained) {
             return Err(Rejection::InvalidChunk);
         }
-        let actual_digest = match (&context, self.request.descriptor.table_request) {
-            (Some(context), Some(_)) => table_digest(&root, context)?,
-            (None, None) => closed_digest(&root)?,
-            _ => return Err(Rejection::InvalidChunk),
-        };
         let retained = retained
-            .checked_add(match &context {
+            .checked_add(match context {
                 Some(context) => context
                     .retained_heap_bytes()
                     .ok_or(Rejection::InvalidChunk)?,
                 None => 0,
             })
             .ok_or(Rejection::InvalidChunk)?;
-        if !self.allowance().accepts(shape.nodes, retained) {
+        if !credit.allowance().accepts(shape.nodes, retained) {
             return Err(Rejection::InvalidChunk);
         }
-        if actual_digest != self.digest {
+        let actual_digest = match (context, credit.request.descriptor.table_request) {
+            (Some(context), Some(_)) => table_digest(root, context)?,
+            (None, None) => closed_digest(root)?,
+            _ => return Err(Rejection::InvalidChunk),
+        };
+        if actual_digest != credit.digest {
             // Same-length changes also reject. Do not refresh the original
             // revision or descriptor on receipt. Require owner resolution.
             return Err(Rejection::Stale);
         }
-        self.validate()?;
-        let ClosedRefetchCredit {
-            request,
-            acquisition,
-            build,
-            digest,
-        } = self;
-        let mut segment = if let Some(piece) = request.descriptor.list_request {
+        credit.validate()?;
+        let request = credit.request;
+        let RawRefetch { root, context, .. } = self.raw.take().ok_or(Rejection::Stale)?;
+        let (buffer, row) = if let Some(piece) = request.descriptor.list_request {
             let window = okur_core::linearize::build_list_window(root, piece)
                 .map_err(|_| Rejection::Unsupported)?;
             match (window.boundary.close, request.descriptor.list_closed) {
@@ -330,7 +436,7 @@ impl ClosedRefetchCredit {
                 (None, None) => {}
                 _ => return Err(Rejection::Stale),
             }
-            build.finish(window.buffer)?
+            (window.buffer, None)
         } else if let Some(piece) = request.descriptor.region_request {
             let window = okur_core::linearize::build_region_window(root, piece)
                 .map_err(|_| Rejection::Unsupported)?;
@@ -343,7 +449,7 @@ impl ClosedRefetchCredit {
                 (None, None) => {}
                 _ => return Err(Rejection::Stale),
             }
-            build.finish(window.buffer)?
+            (window.buffer, None)
         } else if let Some(piece) = request.descriptor.table_request {
             let context = context.ok_or(Rejection::InvalidChunk)?;
             let window = okur_core::linearize::build_table_row_window(root, piece, &context)
@@ -363,22 +469,18 @@ impl ClosedRefetchCredit {
                 caption: window.caption,
                 cells: window.cells,
             };
-            let pending = build.credit.finish_with_row(
-                build.request.anchor.range,
-                window.buffer,
-                Some(row),
-            )?;
-            RequestedDocumentSegment {
-                request: build.request,
-                pending,
-            }
+            (window.buffer, Some(row))
         } else {
-            build.build_closed_block(root, request.descriptor.anchor.range.logical_start == 0)?
+            (
+                okur_core::linearize::build_closed_document_block(
+                    root,
+                    request.descriptor.anchor.range.logical_start == 0,
+                )
+                .map_err(|_| Rejection::Unsupported)?,
+                None,
+            )
         };
-        acquisition.validate()?;
-        let sealed = Arc::get_mut(&mut segment.pending.segment).ok_or(Rejection::InvalidChunk)?;
         let start = request.descriptor.start;
-        let buffer = sealed.buffer();
         let end = okur_core::linearize::ClosedBlockPosition {
             utf8: start
                 .utf8
@@ -396,10 +498,64 @@ impl ClosedRefetchCredit {
                 .paragraphs
                 .checked_add(buffer.paragraphs.len() as u64)
                 .ok_or(Rejection::InvalidChunk)?,
+            sentences: start
+                .sentences
+                .checked_add(buffer.sentence_count() as u64)
+                .ok_or(Rejection::InvalidChunk)?,
         };
         if end != request.descriptor.end {
             return Err(Rejection::Stale);
         }
+        let retained = credit.build.credit.measure_retained(
+            request.descriptor.anchor.range,
+            &buffer,
+            row.as_ref(),
+        )?;
+        self.rendered = Some(RenderedRefetch {
+            buffer,
+            row,
+            retained,
+        });
+        Ok(())
+    }
+
+    /// Busy leaves exactly the original acquired or rendered owner intact.
+    /// Other failures retire this work; the directory demand is abandoned by
+    /// its caller. No new native read or rerender is necessary after Busy.
+    pub fn try_finish(&mut self) -> Result<PendingClosedRefetch, Rejection> {
+        let result = self.finish_inner();
+        if matches!(result, Err(reason) if reason != Rejection::WouldBlock) {
+            self.discard();
+        }
+        result
+    }
+
+    fn finish_inner(&mut self) -> Result<PendingClosedRefetch, Rejection> {
+        self.prepare_inner()?;
+        self.validate()?;
+        let RenderedRefetch {
+            buffer,
+            row,
+            retained,
+        } = self.rendered.take().ok_or(Rejection::Stale)?;
+        let ClosedRefetchCredit {
+            request,
+            acquisition,
+            build,
+            digest,
+        } = self.credit.take().ok_or(Rejection::Stale)?;
+        let mut segment = RequestedDocumentSegment {
+            request: build.request,
+            pending: build.credit.seal_measured(
+                request.descriptor.anchor.range,
+                buffer,
+                row,
+                retained,
+            ),
+        };
+        let sealed = Arc::get_mut(&mut segment.pending.segment).ok_or(Rejection::InvalidChunk)?;
+        let start = request.descriptor.start;
+        let end = request.descriptor.end;
         sealed.closed_position = Some(start);
         sealed.closed_end = Some(end);
         sealed.closed_extent = Some(request.descriptor.extent);
@@ -411,6 +567,7 @@ impl ClosedRefetchCredit {
         sealed.table_closed = request.descriptor.table_closed;
         sealed.region_request = request.descriptor.region_request;
         sealed.region_closed = request.descriptor.region_closed;
+        sealed.compact_closed_charge();
         drop(acquisition);
         Ok(PendingClosedRefetch { request, segment })
     }

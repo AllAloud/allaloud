@@ -3,7 +3,7 @@
 //! A fragment boundary is not a word or line boundary.
 use crate::semantic_contract::{ErrorCode, DOCUMENT_PAGE_BYTES};
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct WordBoundaryStream {
     offset: u64,
     start: Option<u64>,

@@ -44,7 +44,7 @@ pub struct PlainLineProgress {
 /// space at or after MAX_LINE_LENGTH Unicode scalars. All positions are
 /// scalar boundaries; combining sequences are unchanged. The caller owns
 /// input/output allocations and the original revision/fragment proof.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct PlainParagraphStream {
     raw_started: bool,
     leading_space: bool,
