@@ -4036,6 +4036,7 @@ mod tests {
         struct FixtureEngine {
             calls: Arc<Mutex<Vec<Call>>>,
             fail: bool,
+            stops: Arc<std::sync::atomic::AtomicUsize>,
         }
         impl FixtureEngine {
             fn record(
@@ -4089,6 +4090,8 @@ mod tests {
                 true
             }
             fn stop(&mut self) -> Result<(), TtsError> {
+                self.stops
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Ok(())
             }
             fn pause(&mut self) -> Result<(), TtsError> {
@@ -4122,10 +4125,15 @@ mod tests {
                 Ok(())
             }
         }
+        let stops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let make = |calls: Arc<Mutex<Vec<Call>>>, fail| {
             TtsManager::with_engine(
                 Arc::new(SilentSynthesizers),
-                Box::new(FixtureEngine { calls, fail }),
+                Box::new(FixtureEngine {
+                    calls,
+                    fail,
+                    stops: stops.clone(),
+                }),
                 Synthesizer::Auto,
             )
         };
@@ -4310,6 +4318,23 @@ mod tests {
             let mark = native.logical_start_mark(tag.id()).checked()?;
             if fail {
                 assert!(port.control().cancellation_requested(tag));
+                let previous = stops.load(std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(
+                    wrong_owner.cancel_fenced_speech(&port, route, &mut native),
+                    Err(ErrorCode::Stale)
+                );
+                assert_eq!(
+                    owner.cancel_fenced_speech(&port, route, &mut native),
+                    Ok(())
+                );
+                assert_eq!(
+                    owner.cancel_fenced_speech(&port, route, &mut native),
+                    Err(ErrorCode::Stale)
+                );
+                assert_eq!(
+                    stops.load(std::sync::atomic::Ordering::Relaxed),
+                    previous + 1
+                );
                 assert_eq!(
                     port.commit_page_line_progress(&mut reading, tag, mark)
                         .checked()?,

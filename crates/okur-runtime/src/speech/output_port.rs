@@ -761,6 +761,7 @@ pub struct NativeDispatch {
     marks: Option<Arc<[SpeechMark]>>,
     text: Option<Box<str>>,
     invoked: bool,
+    cancel_invoked: bool,
 }
 
 impl NativeDispatch {
@@ -857,6 +858,9 @@ impl NativeDispatch {
             {
                 return Err(ErrorCode::CancelledBeforeDispatch);
             }
+            port.0
+                .native_manager_owner
+                .store(manager_revision, Ordering::Release);
             self.invoked = true;
             pitch
         };
@@ -872,6 +876,35 @@ impl NativeDispatch {
                 Err(ErrorCode::OutcomeUnknown)
             }
         }
+    }
+
+    /// Request exactly one scoped stop from the original existing
+    /// native owner. No ledger acquisition, engine replacement, retry
+    /// or terminal inference. The platform must establish that its
+    /// stop implementation affects only this owned operation/client.
+    pub(crate) fn invoke_cancel(
+        &mut self,
+        port: &OutputPort,
+        route: Route,
+        manager_revision: u64,
+        stop: impl FnOnce() -> Result<(), crate::synthesizer::TtsError>,
+    ) -> Result<(), ErrorCode> {
+        if !self.invoked
+            || self.cancel_invoked
+            || manager_revision == 0
+            || route != self.tag.route
+            || !self.owner.ptr_eq(&Arc::downgrade(&port.0))
+            || port.0.native_manager_owner.load(Ordering::Acquire) != manager_revision
+            || port.0.payload_owner.load(Ordering::Acquire) != self.tag.id
+            || !port.control().cancellation_requested(self.tag)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        // NativeDispatch is exclusive and retains its payload claim, so
+        // terminal retirement cannot install a replacement operation.
+        // The manager serializes this call with its actual handle.
+        self.cancel_invoked = true;
+        stop().map_err(|_| ErrorCode::OutcomeUnknown)
     }
 
     /// Translate the backend's exact operation marker to the logical
@@ -1402,6 +1435,8 @@ struct Inner {
     // Exact attempted inventory, plus independently claimed failure and
     // terminal-seen bits. Zero alone permits another native attempt.
     native_owner: AtomicU64,
+    // Actual invoked manager identity survives logical route retirement.
+    native_manager_owner: AtomicU64,
     // Shared Rust payload ownership, distinct from actual backend release.
     payload_owner: AtomicU64,
     // Selective reading interruption, never a replacement output epoch.
@@ -1627,6 +1662,7 @@ impl OutputPort {
             prepared_owner: AtomicU64::new(0),
             render_owner: std::array::from_fn(|_| AtomicU64::new(0)),
             native_owner: AtomicU64::new(0),
+            native_manager_owner: AtomicU64::new(0),
             payload_owner: AtomicU64::new(0),
             preempted_native: AtomicU64::new(0),
             active_reading: AtomicU64::new(0),
@@ -3240,6 +3276,7 @@ impl OutputPort {
             _ => 0,
         };
         self.0.native_reading.store(reading, Ordering::Release);
+        self.0.native_manager_owner.store(0, Ordering::Release);
         self.0.native_owner.store(entry.tag.id, Ordering::Release);
         self.0.payload_owner.store(entry.tag.id, Ordering::Release);
         let dispatch = NativeDispatch {
@@ -3249,6 +3286,7 @@ impl OutputPort {
             marks: Some(entry.marks.clone()),
             text: Some(text),
             invoked: false,
+            cancel_invoked: false,
         };
         let priority = entry.priority;
         let history_generation = entry.history_generation;
@@ -5296,6 +5334,117 @@ mod tests {
                 final_state.committed
             ),
             (0, 0, 0, 2)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scoped_native_stop_is_exact_single_use_and_independent_of_ledger() -> Result<(), String>
+    {
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let port = &f.port;
+        let profile = NativePronunciation {
+            route: original.route,
+            manager_revision: 1,
+            level: okur_core::settings::Punctuation::All,
+            processing: okur_core::settings::TextProcessing::default(),
+            pitch: 0,
+        };
+        let preparation = NativePreparation {
+            profile,
+            dictionary: &[],
+            stage_limit: 128,
+        };
+        let tag = port
+            .submit_pronounced(
+                &original,
+                Priority::Interactive,
+                "stop fixture",
+                &[],
+                preparation,
+            )
+            .map_err(|e| e.to_string())?;
+        let ready = port
+            .take_dispatch()
+            .map_err(|e| e.to_string())?
+            .ok_or("dispatch")?;
+        let mut native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+        assert_eq!(
+            native.invoke_cancel(port, profile.route, 1, || Err(
+                crate::synthesizer::TtsError::InitFailed("unexpected".into())
+            )),
+            Err(ErrorCode::Stale)
+        );
+        native
+            .invoke_prepared(port, profile.route, 1, |_, _, _| Ok(()))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            native.invoke_cancel(port, profile.route, 1, || Err(
+                crate::synthesizer::TtsError::InitFailed("unexpected".into())
+            )),
+            Err(ErrorCode::Stale)
+        );
+        let replacement = Route {
+            settings_revision: profile.route.settings_revision + 1,
+            ..profile.route
+        };
+        port.replace_route(replacement).map_err(|e| e.to_string())?;
+        let charge = port.accounting().map_err(|e| e.to_string())?.charged_bytes;
+        let mut calls = 0;
+        {
+            let held = port.ledger().map_err(|e| e.to_string())?;
+            assert_eq!(
+                native.invoke_cancel(port, replacement, 1, || {
+                    calls += 1;
+                    Ok(())
+                }),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(
+                native.invoke_cancel(port, profile.route, 2, || {
+                    calls += 1;
+                    Ok(())
+                }),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(
+                native.invoke_cancel(port, profile.route, 1, || {
+                    calls += 1;
+                    Err(crate::synthesizer::TtsError::SynthesisFailed(
+                        "unknown stop".into(),
+                    ))
+                }),
+                Err(ErrorCode::OutcomeUnknown)
+            );
+            assert_eq!(
+                native.invoke_cancel(port, profile.route, 1, || {
+                    calls += 1;
+                    Ok(())
+                }),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(calls, 1);
+            assert_eq!(held.charged, charge);
+        }
+        assert_eq!(
+            port.accounting().map_err(|e| e.to_string())?.charged_bytes,
+            charge
+        );
+        assert_eq!(port.route_ready(replacement), Ok(false));
+        let mut receipt = native.release(NativeTerminal::Cancelled);
+        assert_eq!(receipt.tag(), tag);
+        assert_eq!(
+            receipt.acknowledge(port),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(port.route_ready(replacement), Ok(true));
+        assert_eq!(
+            port.accounting().map_err(|e| e.to_string())?.charged_bytes,
+            0
         );
         Ok(())
     }

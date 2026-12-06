@@ -515,6 +515,25 @@ impl TtsManager {
         )
     }
 
+    /// Existing selected native owner executes the exact cancellation
+    /// request once. Native providers must separately qualify that
+    /// their stop is scoped to their own operation/client and establish
+    /// actual terminal release. A return is not proof of acoustic stop.
+    pub fn cancel_fenced_speech(
+        &mut self,
+        port: &output_port::OutputPort,
+        original_route: output_port::Route,
+        dispatch: &mut output_port::NativeDispatch,
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        dispatch.invoke_cancel(
+            port,
+            original_route,
+            self.manager_revision
+                .load(std::sync::atomic::Ordering::Acquire),
+            || self.engine.stop(),
+        )
+    }
+
     /// Blocks until ongoing speech finishes rendering or until timeout.
     pub fn wait_until_done(&mut self, timeout_ms: u32) -> Result<(), TtsError> {
         self.engine.wait_until_done(timeout_ms)
