@@ -17,16 +17,18 @@ use std::time::{Duration, Instant};
 pub const MAX_OUTPUTS: usize = 64;
 pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub const MAX_UTTERANCE_BYTES: usize = 16 * 1024;
+pub const MAX_UTTERANCE_MARKS: usize = 64;
+const MAX_MARK_BYTES: usize = MAX_UTTERANCE_MARKS * std::mem::size_of::<SpeechMark>();
 pub const OUTPUT_HEALTH_LEASE: Duration = Duration::from_millis(250);
 const ENTRY_CHARGE: usize = std::mem::size_of::<Entry>() + 64;
 // Reserve two maximum-sized utterances and slots for each essential class.
 // These are shared accounting limits, not native buffer guarantees.
 const CRITICAL_RESERVED_SLOTS: usize = 2;
 const CRITICAL_RESERVED_BYTES: usize =
-    CRITICAL_RESERVED_SLOTS * (MAX_UTTERANCE_BYTES + ENTRY_CHARGE);
+    CRITICAL_RESERVED_SLOTS * (MAX_UTTERANCE_BYTES + MAX_MARK_BYTES + ENTRY_CHARGE);
 const INTERACTIVE_RESERVED_SLOTS: usize = 2;
 const INTERACTIVE_RESERVED_BYTES: usize =
-    INTERACTIVE_RESERVED_SLOTS * (MAX_UTTERANCE_BYTES + ENTRY_CHARGE);
+    INTERACTIVE_RESERVED_SLOTS * (MAX_UTTERANCE_BYTES + MAX_MARK_BYTES + ENTRY_CHARGE);
 const MAX_CRITICAL_BURST: usize = 4;
 static NEXT_PORT: AtomicU64 = AtomicU64::new(1);
 
@@ -272,12 +274,35 @@ enum Stage {
     Paused,
 }
 
+/// A marker in the exact submitted UTF-8 payload. The ID is opaque to
+/// W2; the existing semantic owner retains the revision-pinned anchor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpeechMark {
+    pub id: u64,
+    pub byte_offset: usize,
+}
+
+fn valid_marks(text: &str, marks: &[SpeechMark]) -> bool {
+    marks.len() <= MAX_UTTERANCE_MARKS
+        && marks.iter().all(|mark| {
+            mark.id != 0 && mark.byte_offset < text.len() && text.is_char_boundary(mark.byte_offset)
+        })
+        && marks.windows(2).all(|pair| {
+            if let [first, second] = pair {
+                first.id < second.id && first.byte_offset < second.byte_offset
+            } else {
+                false
+            }
+        })
+}
+
 struct Entry {
     tag: OutputTag,
     origin: OutputOrigin,
     priority: Priority,
     stage: Stage,
     last_mark: Option<u64>,
+    marks: Arc<[SpeechMark]>,
     charge: usize,
     text: Option<Box<str>>,
 }
@@ -300,6 +325,7 @@ impl PreparedDispatch {
 pub struct NativeDispatch {
     tag: OutputTag,
     identity: OriginIdentity,
+    marks: Arc<[SpeechMark]>,
     text: Box<str>,
 }
 
@@ -309,6 +335,9 @@ impl NativeDispatch {
     }
     pub fn origin(&self) -> OriginIdentity {
         self.identity
+    }
+    pub fn marks(&self) -> &[SpeechMark] {
+        &self.marks
     }
     pub fn text(&self) -> &str {
         &self.text
@@ -750,6 +779,19 @@ impl OutputPort {
         self.submit_at_boundary(origin, priority, text, || {})
     }
 
+    /// A bounded manifest of semantic progress markers for this exact
+    /// payload. Native offsets must be mapped by the native adapter;
+    /// submission alone is not evidence of having reached a marker.
+    pub fn submit_marked(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+        marks: &[SpeechMark],
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_marked_at_boundary(origin, priority, text, marks, || {})
+    }
+
     fn submit_at_boundary(
         &self,
         origin: &OutputOrigin,
@@ -757,12 +799,24 @@ impl OutputPort {
         text: &str,
         before_commit: impl FnOnce(),
     ) -> Result<OutputTag, ErrorCode> {
-        if text.is_empty() || text.len() > MAX_UTTERANCE_BYTES {
+        self.submit_marked_at_boundary(origin, priority, text, &[], before_commit)
+    }
+
+    fn submit_marked_at_boundary(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+        marks: &[SpeechMark],
+        before_commit: impl FnOnce(),
+    ) -> Result<OutputTag, ErrorCode> {
+        if text.is_empty() || text.len() > MAX_UTTERANCE_BYTES || !valid_marks(text, marks) {
             return Err(ErrorCode::InvalidBudget);
         }
         let charge = text
             .len()
             .checked_add(ENTRY_CHARGE)
+            .and_then(|bytes| bytes.checked_add(std::mem::size_of_val(marks)))
             .ok_or(ErrorCode::InvalidBudget)?;
         let mut ledger = self.ledger()?;
         self.reap_pending(&mut ledger);
@@ -811,6 +865,7 @@ impl OutputPort {
             priority,
             stage: Stage::Pending,
             last_mark: None,
+            marks: Arc::from(marks),
             charge,
             text: Some(text.into()),
         };
@@ -892,6 +947,7 @@ impl OutputPort {
         let dispatch = NativeDispatch {
             tag: entry.tag,
             identity: entry.origin.identity,
+            marks: entry.marks.clone(),
             text,
         };
         let priority = entry.priority;
@@ -918,11 +974,20 @@ impl OutputPort {
         };
         let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
         let current = self.authority(&ledger, &entry.origin);
+        // Non-terminal stale callbacks have no semantic effect, regardless
+        // of their marker or state. Terminal inventory still drains below.
+        if !current && !event.terminal() {
+            return Ok(CallbackDisposition::Stale);
+        }
         let next = match (entry.stage, event) {
             (Stage::Attempted, NativeEvent::Accepted) => Some(Stage::Accepted),
             (Stage::Attempted | Stage::Accepted, NativeEvent::Started) => Some(Stage::Started),
             (Stage::Started, NativeEvent::Mark(mark))
-                if entry.last_mark.is_none_or(|old| mark > old) =>
+                if entry.last_mark.is_none_or(|old| mark > old)
+                    && entry
+                        .marks
+                        .binary_search_by_key(&mark, |item| item.id)
+                        .is_ok() =>
             {
                 Some(Stage::Started)
             }
@@ -957,9 +1022,6 @@ impl OutputPort {
             } else {
                 CallbackDisposition::StaleRetired
             });
-        }
-        if !current {
-            return Ok(CallbackDisposition::Stale);
         }
         if let Some(stage) = next {
             let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
@@ -1974,6 +2036,309 @@ mod tests {
                 0
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn progress_requires_exact_manifest_and_original_authority() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let text = "א😀b";
+        let marks = [
+            SpeechMark {
+                id: 7,
+                byte_offset: 0,
+            },
+            SpeechMark {
+                id: 9,
+                byte_offset: 2,
+            },
+            SpeechMark {
+                id: 12,
+                byte_offset: 6,
+            },
+        ];
+        for invalid in [
+            SpeechMark {
+                id: 0,
+                byte_offset: 0,
+            },
+            SpeechMark {
+                id: 1,
+                byte_offset: 1,
+            },
+            SpeechMark {
+                id: 1,
+                byte_offset: 3,
+            },
+            SpeechMark {
+                id: 1,
+                byte_offset: text.len(),
+            },
+        ] {
+            assert_eq!(
+                f.port
+                    .submit_marked(&origin, Priority::Reading, text, &[invalid]),
+                Err(ErrorCode::InvalidBudget)
+            );
+        }
+        assert_eq!(
+            f.port.submit_marked(
+                &origin,
+                Priority::Reading,
+                text,
+                &[
+                    SpeechMark {
+                        id: 9,
+                        byte_offset: 2
+                    },
+                    SpeechMark {
+                        id: 7,
+                        byte_offset: 0
+                    }
+                ]
+            ),
+            Err(ErrorCode::InvalidBudget)
+        );
+        assert_eq!(
+            f.port.submit_marked(
+                &origin,
+                Priority::Reading,
+                text,
+                &[
+                    SpeechMark {
+                        id: 7,
+                        byte_offset: 0
+                    },
+                    SpeechMark {
+                        id: 7,
+                        byte_offset: 0
+                    }
+                ]
+            ),
+            Err(ErrorCode::InvalidBudget)
+        );
+        let tag = f
+            .port
+            .submit_marked(&origin, Priority::Reading, text, &marks)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            ENTRY_CHARGE + text.len() + std::mem::size_of_val(&marks)
+        );
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(native.marks(), &marks);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(7)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(8)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(7)),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(7)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Paused),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(9)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Resumed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(9)),
+            Ok(CallbackDisposition::Current)
+        );
+        f.sink.document_epoch().advance();
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(12)),
+            Ok(CallbackDisposition::Stale)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unmarked_or_oversized_manifest_cannot_claim_progress() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let text = "x".repeat(MAX_UTTERANCE_MARKS + 1);
+        let marks: Vec<_> = (0..=MAX_UTTERANCE_MARKS)
+            .map(|i| SpeechMark {
+                id: i as u64 + 1,
+                byte_offset: i,
+            })
+            .collect();
+        assert_eq!(
+            f.port
+                .submit_marked(&origin, Priority::Reading, &text, &marks),
+            Err(ErrorCode::InvalidBudget)
+        );
+        let tag = f
+            .port
+            .submit(&origin, Priority::Reading, "unmarked")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert!(native.marks().is_empty());
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(1)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn marked_inventory_stress_releases_exact_charge_after_terminal() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let text = "x".repeat(MAX_UTTERANCE_BYTES);
+        let marks: Vec<_> = (0..MAX_UTTERANCE_MARKS)
+            .map(|i| SpeechMark {
+                id: i as u64 + 1,
+                byte_offset: i,
+            })
+            .collect();
+        let mut sequence = SourceSequence::FIRST;
+        let mut total = 0u64;
+        for round in 0..128 {
+            // Refresh independently before new synthetic captures, never
+            // extend existing origins. The fixture's C1 lease is short.
+            f.ready()?;
+            let origin = f.origin(sequence).await.map_err(|e| e.to_string())?;
+            sequence = sequence.checked_next().ok_or("sequence")?;
+            let mut admitted = Vec::new();
+            loop {
+                match f
+                    .port
+                    .submit_marked(&origin, Priority::Reading, &text, &marks)
+                {
+                    Ok(tag) => admitted.push(tag),
+                    Err(ErrorCode::Busy) => break,
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            assert!(!admitted.is_empty());
+            for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+                admitted.push(
+                    f.port
+                        .submit_marked(&origin, Priority::Interactive, &text, &marks)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            for _ in 0..CRITICAL_RESERVED_SLOTS {
+                admitted.push(
+                    f.port
+                        .submit_marked(&origin, Priority::Critical, &text, &marks)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            let inventory = f.port.accounting().map_err(|e| e.to_string())?;
+            assert_eq!(inventory.entries, admitted.len());
+            assert_eq!(
+                inventory.charged_bytes,
+                admitted.len()
+                    * (ENTRY_CHARGE + text.len() + std::mem::size_of_val(marks.as_slice()))
+            );
+            assert!(inventory.charged_bytes <= MAX_OUTPUT_BYTES);
+            total += admitted.len() as u64;
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            let tag = native.tag();
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Started),
+                Ok(CallbackDisposition::Current)
+            );
+            if round % 2 == 0 {
+                f.port.control().interrupt().map_err(|e| e.to_string())?;
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Mark(1)),
+                    Ok(CallbackDisposition::Stale)
+                );
+                let pending = f.port.accounting().map_err(|e| e.to_string())?;
+                assert_eq!(pending.entries, 1);
+                assert_eq!(
+                    pending.charged_bytes,
+                    ENTRY_CHARGE + text.len() + std::mem::size_of_val(marks.as_slice())
+                );
+                drop(native);
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Cancelled),
+                    Ok(CallbackDisposition::StaleRetired)
+                );
+            } else {
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Mark(1)),
+                    Ok(CallbackDisposition::Current)
+                );
+                drop(native);
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Completed),
+                    Ok(CallbackDisposition::Current)
+                );
+                // Revoke all remaining pending inventory.
+                f.port.control().interrupt().map_err(|e| e.to_string())?;
+            }
+            let end = f.port.accounting().map_err(|e| e.to_string())?;
+            assert_eq!(end.committed, total);
+            assert_eq!(end.retired, total);
+            assert_eq!(end.entries, 0);
+            assert_eq!(end.charged_bytes, 0);
+        }
+        assert!(total > 1000);
         Ok(())
     }
 

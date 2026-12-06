@@ -4,8 +4,8 @@
 use okur_core::semantic_contract::{ErrorCode, SessionId};
 use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
 use okur_runtime::speech::output_port::{
-    CallbackDisposition, HealthEvidence, NativeDispatch, NativeEvent, OutputControl, OutputPort,
-    OutputTag, Priority, Route,
+    CallbackDisposition, HealthEvidence, NativeDispatch, NativeEvent, OutputControl, OutputOrigin,
+    OutputPort, OutputTag, Priority, Route, SpeechMark,
 };
 use std::task::Waker;
 use std::time::Instant;
@@ -65,6 +65,19 @@ pub fn present_command(
 ) -> Result<OutputTag, ErrorCode> {
     let origin = port.command_origin(original)?;
     port.submit(&origin, Priority::Interactive, rendered)
+}
+
+/// The existing semantic owner validates the revision-scoped anchor and
+/// supplies a manifest for the exact rendered payload. Native adapters
+/// map these offsets to their own offset units; never invent mark IDs
+/// from a backend's untagged progress or successful submission.
+pub fn present_marked(
+    port: &OutputPort,
+    original: &OutputOrigin,
+    rendered: &str,
+    marks: &[SpeechMark],
+) -> Result<OutputTag, ErrorCode> {
+    port.submit_marked(original, Priority::Reading, rendered, marks)
 }
 
 /// One owner calls this. Native submission follows the final logical
