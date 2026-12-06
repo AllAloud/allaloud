@@ -5,6 +5,7 @@ use super::{begin, failure, fixture_context, NeverStartHook, NoUi};
 use crate::bounded_document_consumer::{
     PublicationStep, Submission, WindowsBoundedDocumentConsumer,
 };
+use crate::retained_refetch::{AcquiredRefetch, RefetchStep};
 use okur_core::semantic_contract::*;
 use okur_core::{AomNode, Role, VirtualBuffer};
 use okur_runtime::events::document_publication::*;
@@ -213,6 +214,7 @@ enum BusyRetirement {
     HandoffReplacement,
     HandoffNativeRetirement,
     HandoffAbandon,
+    HandoffRecovery,
     Shared,
     Native,
 }
@@ -385,6 +387,7 @@ fn exercise(sink: &EventSink, retirement: BusyRetirement) -> Result<(), String> 
         BusyRetirement::HandoffReplacement
             | BusyRetirement::HandoffNativeRetirement
             | BusyRetirement::HandoffAbandon
+            | BusyRetirement::HandoffRecovery
     ) {
         let mut handoff = consumer.take_host_installation().map_err(failure)?;
         assert_eq!(consumer.step().err(), Some(DocumentAdmissionError::Stale));
@@ -431,10 +434,181 @@ fn exercise(sink: &EventSink, retirement: BusyRetirement) -> Result<(), String> 
         };
         // Exclusive borrow hands the exact request to the existing
         // adapter. A normal withdrawal preserves the original transfer.
-        let adapter = handoff
-            .begin_refetch(&transaction, original_demand)
-            .map_err(failure)?;
-        adapter.withdraw().map_err(failure)?;
+        if matches!(retirement, BusyRetirement::HandoffRecovery) {
+            handoff
+                .start_refetch(&transaction, original_demand)
+                .map_err(failure)?;
+            assert_eq!(
+                handoff.host_parts(&transaction).err(),
+                Some(DocumentAdmissionError::WouldBlock)
+            );
+            assert_eq!(
+                handoff.start_refetch(&transaction, original_demand),
+                Err(DocumentAdmissionError::WouldBlock)
+            );
+            let acquisitions = Cell::new(0);
+            let blocked = Cell::new(false);
+            let verify = |request| {
+                assert_eq!(request, original_demand);
+                if blocked.get() {
+                    Err(DocumentAdmissionError::WouldBlock)
+                } else {
+                    Ok(())
+                }
+            };
+            let acquire = |credit: &mut ClosedRefetchCredit| {
+                assert_eq!(credit.request(), original_demand);
+                assert_eq!(acquisitions.get(), 0);
+                credit.validate()?;
+                acquisitions.set(1);
+                Ok(AcquiredRefetch {
+                    observation: ClosedRefetchObservation {
+                        source: key.source,
+                        before: context.resolved,
+                        after: context.resolved,
+                        range: original_demand.descriptor().anchor.range,
+                        sensitivity: context.sensitivity,
+                    },
+                    permission: context.permission,
+                    root: AomNode::new(0, Role::Document)
+                        .with_name("Fixture")
+                        .with_children(vec![AomNode::new(2, Role::Paragraph).with_text("Beta")]),
+                    table: None,
+                })
+            };
+            let step = |handoff: &mut crate::bounded_document_consumer::WindowsDocumentHandoff| {
+                handoff.step_refetch(&transaction, allowance, 16 * 1024, verify, acquire)
+            };
+            let before = cache()?;
+            transaction
+                .qualify_refetch_writer(|| {
+                    assert_eq!(step(&mut handoff), Ok(RefetchStep::Busy));
+                })
+                .map_err(failure)?;
+            assert_eq!(cache()?, before);
+            assert_eq!(acquisitions.get(), 0);
+            // Busy after successful reservation used to drop the credit
+            // while leaving the directory demand claimed indefinitely.
+            let reservation_checks = Cell::new(0);
+            let after_reservation = |observed| {
+                assert_eq!(observed, original_demand);
+                reservation_checks.set(reservation_checks.get() + 1);
+                if reservation_checks.get() == 2 {
+                    Err(DocumentAdmissionError::WouldBlock)
+                } else {
+                    Ok(())
+                }
+            };
+            assert_eq!(
+                handoff.step_refetch(
+                    &transaction,
+                    allowance,
+                    16 * 1024,
+                    after_reservation,
+                    acquire
+                ),
+                Ok(RefetchStep::Busy)
+            );
+            assert_eq!(reservation_checks.get(), 2);
+            assert_eq!(acquisitions.get(), 0);
+            let reserved = cache()?;
+            assert!(reserved > before);
+            blocked.set(true);
+            assert_eq!(step(&mut handoff), Ok(RefetchStep::Busy));
+            assert_eq!(cache()?, reserved);
+            assert_eq!(acquisitions.get(), 0);
+            blocked.set(false);
+            assert_eq!(step(&mut handoff), Ok(RefetchStep::Progress));
+            assert_eq!(acquisitions.get(), 1);
+            for _ in 0..2 {
+                let charged = cache()?;
+                transaction
+                    .qualify_refetch_writer(|| {
+                        assert_eq!(step(&mut handoff), Ok(RefetchStep::Busy));
+                    })
+                    .map_err(failure)?;
+                assert_eq!(cache()?, charged);
+                blocked.set(true);
+                assert_eq!(step(&mut handoff), Ok(RefetchStep::Busy));
+                assert_eq!(cache()?, charged);
+                assert_eq!(
+                    handoff.host_parts(&transaction).err(),
+                    Some(DocumentAdmissionError::WouldBlock)
+                );
+                blocked.set(false);
+                assert_eq!(step(&mut handoff), Ok(RefetchStep::Progress));
+            }
+            let charged = cache()?;
+            transaction
+                .qualify_refetch_writer(|| {
+                    assert_eq!(step(&mut handoff), Ok(RefetchStep::Busy));
+                })
+                .map_err(failure)?;
+            assert_eq!(cache()?, charged);
+            let checks = Cell::new(0);
+            let late = |observed| {
+                assert_eq!(observed, original_demand);
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    Err(DocumentAdmissionError::WouldBlock)
+                } else {
+                    Ok(())
+                }
+            };
+            assert_eq!(
+                handoff.step_refetch(&transaction, allowance, 16 * 1024, late, acquire),
+                Ok(RefetchStep::Busy)
+            );
+            assert_eq!(checks.get(), 2);
+            assert_eq!(
+                handoff.host_parts(&transaction).err(),
+                Some(DocumentAdmissionError::WouldBlock)
+            );
+            let charged = cache()?;
+            transaction
+                .qualify_refetch_writer(|| {
+                    assert_eq!(step(&mut handoff), Ok(RefetchStep::Busy));
+                })
+                .map_err(failure)?;
+            assert_eq!(cache()?, charged);
+            assert_eq!(step(&mut handoff), Ok(RefetchStep::Installed));
+            assert_eq!(acquisitions.get(), 1);
+            assert_eq!(step(&mut handoff), Err(DocumentAdmissionError::Stale));
+            let parts = handoff.host_parts(&transaction).map_err(failure)?;
+            let pin = match parts
+                .directory
+                .lookup(parts.transaction, 2)
+                .map_err(failure)?
+            {
+                DocumentWindowLookup::Resident(pin) => pin,
+                _ => return Err("resumed original window missing".into()),
+            };
+            assert!(pin.buffer().text.contains("Beta"));
+            assert_eq!(pin.range(), original_demand.descriptor().anchor.range);
+            assert!(matches!(
+                parts.coverage,
+                ClosedCoverageStatus::Unknown { occurrence: 0 }
+            ));
+        } else {
+            handoff
+                .start_refetch(&transaction, original_demand)
+                .map_err(failure)?;
+            assert_eq!(
+                handoff.host_parts(&transaction).err(),
+                Some(DocumentAdmissionError::WouldBlock)
+            );
+            transaction
+                .qualify_refetch_writer(|| {
+                    assert_eq!(
+                        handoff.withdraw_pending_refetch(&transaction),
+                        Err(DocumentAdmissionError::WouldBlock)
+                    );
+                })
+                .map_err(failure)?;
+            handoff
+                .withdraw_pending_refetch(&transaction)
+                .map_err(failure)?;
+        }
         assert!(transaction.terminal().is_none());
         // Independent replacement on the same sink, distinct transfer
         // and producer sequence. Original retirement cannot cancel it.
@@ -468,7 +642,7 @@ fn exercise(sink: &EventSink, retirement: BusyRetirement) -> Result<(), String> 
                     Some(DocumentAdmissionError::Stale)
                 );
             }
-            BusyRetirement::HandoffAbandon => {}
+            BusyRetirement::HandoffAbandon | BusyRetirement::HandoffRecovery => {}
             _ => return Err("unexpected host handoff case".into()),
         }
         drop(handoff);
@@ -534,6 +708,11 @@ impl EventSource for Source {
 async fn bounded_consumer_retains_original_page_and_installation_under_pressure(
 ) -> Result<(), String> {
     run_consumer(BusyRetirement::None).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bounded_consumer_host_handoff_resumes_exact_refetch_across_turns() -> Result<(), String> {
+    run_consumer(BusyRetirement::HandoffRecovery).await
 }
 
 #[tokio::test(flavor = "current_thread")]

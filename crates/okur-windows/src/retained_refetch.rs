@@ -11,8 +11,8 @@ use okur_core::{
 };
 use okur_runtime::events::document_publication::{
     ClosedRefetchCredit, ClosedRefetchInstallation, ClosedRefetchObservation, ClosedRefetchRequest,
-    ClosedRefetchWork, DocumentDirectory, DocumentTransaction, DocumentWindowLookup,
-    PendingClosedRefetch,
+    ClosedRefetchWork, DocumentCancellation, DocumentDirectory, DocumentTransaction,
+    DocumentWindowLookup, PendingClosedRefetch,
 };
 
 pub struct AcquiredRefetch {
@@ -25,6 +25,7 @@ pub struct AcquiredRefetch {
 #[allow(clippy::large_enum_variant)]
 enum State {
     Demand,
+    Reserved(ClosedRefetchCredit),
     Acquired(ClosedRefetchWork),
     Rendered(ClosedRefetchWork),
     Pending(PendingClosedRefetch),
@@ -37,6 +38,29 @@ pub enum RefetchStep {
     Progress,
     Busy,
     Installed,
+}
+
+/// Existing work moved between serial owner turns, never copied or reissued.
+/// Private to the native handoff. Unexpected abandonment retires the
+/// original transfer even if no borrow of its directory remains.
+pub(crate) struct SuspendedRefetch {
+    request: ClosedRefetchRequest,
+    state: Option<State>,
+    cancellation: DocumentCancellation,
+}
+
+impl SuspendedRefetch {
+    pub(crate) fn request(&self) -> ClosedRefetchRequest {
+        self.request
+    }
+}
+
+impl Drop for SuspendedRefetch {
+    fn drop(&mut self) {
+        if self.state.is_some() {
+            self.cancellation.cancel();
+        }
+    }
 }
 
 /// The caller has already selected this exact demand using the shared
@@ -69,6 +93,38 @@ impl<'a> WindowsRetainedRefetch<'a> {
             original,
             request,
             state: State::Demand,
+        })
+    }
+
+    /// Move the original charged state back to the exact handoff. The
+    /// borrowed adapter no longer owns cleanup after a successful move.
+    pub(crate) fn suspend(mut self) -> Option<SuspendedRefetch> {
+        if matches!(self.state, State::Finished) {
+            return None;
+        }
+        let state = std::mem::replace(&mut self.state, State::Finished);
+        Some(SuspendedRefetch {
+            request: self.request,
+            state: Some(state),
+            cancellation: self.transaction.cancellation(),
+        })
+    }
+
+    /// The handoff independently verifies the original directory/end
+    /// and transaction before resuming. No new acquisition or request.
+    pub(crate) fn resume(
+        transaction: &'a DocumentTransaction,
+        directory: &'a mut DocumentDirectory,
+        original: &'a NativeObservationTicket,
+        mut suspended: SuspendedRefetch,
+    ) -> Result<Self, Rejection> {
+        let state = suspended.state.take().ok_or(Rejection::Stale)?;
+        Ok(Self {
+            transaction,
+            directory,
+            original,
+            request: suspended.request,
+            state,
         })
     }
 
@@ -160,21 +216,38 @@ impl<'a> WindowsRetainedRefetch<'a> {
         }
         let state = std::mem::replace(&mut self.state, State::Demand);
         match state {
-            State::Demand => {
-                let mut credit = match self.directory.reserve_closed_refetch(
-                    self.transaction,
-                    self.request,
-                    allowance,
-                    scratch_bytes,
-                ) {
-                    Ok(credit) => credit,
-                    Err(Rejection::WouldBlock) => return Ok(RefetchStep::Busy),
-                    Err(reason) => return self.reject(reason),
+            State::Demand | State::Reserved(_) => {
+                let mut credit = match state {
+                    State::Reserved(credit) => credit,
+                    State::Demand => match self.directory.reserve_closed_refetch(
+                        self.transaction,
+                        self.request,
+                        allowance,
+                        scratch_bytes,
+                    ) {
+                        Ok(credit) => credit,
+                        Err(Rejection::WouldBlock) => return Ok(RefetchStep::Busy),
+                        Err(reason) => return self.reject(reason),
+                    },
+                    _ => return self.reject(Rejection::Stale),
                 };
+                // Reservation claims this exact demand. A contended fence
+                // must retain the original credit, not reserve it again.
                 match self.fence(&mut verify) {
                     Ok(()) => {}
-                    Err(Rejection::WouldBlock) => return Ok(RefetchStep::Busy),
+                    Err(Rejection::WouldBlock) => {
+                        self.state = State::Reserved(credit);
+                        return Ok(RefetchStep::Busy);
+                    }
                     Err(reason) => return Err(reason),
+                }
+                match credit.validate() {
+                    Ok(()) => {}
+                    Err(Rejection::WouldBlock) => {
+                        self.state = State::Reserved(credit);
+                        return Ok(RefetchStep::Busy);
+                    }
+                    Err(reason) => return self.reject(reason),
                 }
                 let data = match acquire(&mut credit) {
                     Ok(data) => data,
