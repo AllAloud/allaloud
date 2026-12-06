@@ -332,3 +332,46 @@ six standard jobs and command stress passed, Windows/ingress soak
 running. No new mandatory interface pin, no merge or activation.
 Continue production native owner and W3 structured fixture integration
 on existing lane; do not repeat standalone milestones unnecessarily.
+
+## macOS demand acquisition and revision retirement follow-up
+
+Reviewed isolated 501486a5c00accaf7815b784e45141cd2e5eaa5b;
+core/runtime source trees exact 0321f2cc. Exact 66525708 run
+47593461624 failed native shared-credit fixture Stale; six other
+standard jobs passed. Exact dc6333f6 run 47594129303 likewise failed
+native, other six passed. D0 independently downloaded and archived
+artifact 15964172460, SHA256
+115b600aabb75e71f82da8a36ca2c4ab4bc6f51c5a884fe1a3f74e52d2acf0c2,
+verified ZIP integrity. Full mode Stale remains unexplained.
+Demand mode records three exact 4096-unit ranges (0,549990,1095904)
+at 22546/28279/33776 us, first exact range including setup 672010 us.
+Internal PASS reports same-length revision change, old page rejection,
+C1 retirement, cache drain, retirement checks 33us; published=false.
+Then harness reports Fixture self-exit not confirmed, exit1. Accept
+these as successful individual native assertions, not a passed whole
+scenario. Separate provider lifecycle/shutdown investigation from
+full traversal Stale. Host-retired guard after deliberate retirement
+is consistent with expected rejection, not evidence of privacy failure.
+Do not weaken cleanup oracle, protection, original revision, lease or
+authority. Use exact stage diagnostics and distinguish native identity,
+lease age, epoch/generation/source, host close, admission contention
+and native error; do not assume 250ms lease expiry caused failure.
+Ordinary retirement should eventually be cooperative, not permanent
+runtime fault. Test isolated provider exit and confirm process lifetime,
+bounded worker join, and preserve failure evidence. Latest
+47594576945 exact 501486a5 still running at review.
+
+Approve bounded scalar comparisons and immediate CF object drop as
+fixture improvements; explicit known synthetic TextArea missing/unsupported
+subrole rule is not general provider sensitivity policy. No native
+opaque allocation bound inferred. Demand partial ranges have native
+UTF16 coordinates, not established global normalized offsets; no
+fabricated predecessor coverage, no Complete or directory publication.
+W3 latest 54ee4b07 introduces restricted rich closed-block pipeline
+and subordinate scratch proposal; separate D0 review required before
+repinning adapters. W2/W3 combined 3a2cfd11 all seven standard jobs and
+command stress now passed, extended ingress soak still running.
+Do not switch native lanes to new baseline until D0 approval. Continue
+actual shared native integration and independent revision authority;
+no further exhaustive standalone run required. Free space 6.3 GiB;
+no heavy local build or new checkout.
