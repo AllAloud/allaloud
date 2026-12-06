@@ -5,8 +5,9 @@ use okur_core::announcement::Announcement;
 use okur_core::semantic_contract::{ErrorCode, ObjectRef, RevisionRef, SessionId};
 use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
 use okur_runtime::speech::output_port::{
-    CallbackDisposition, HealthEvidence, HistoryText, NativeDispatch, NativeEvent, OutputControl,
-    OutputOrigin, OutputPort, OutputTag, Priority, ReadingSession, Route, SpeechMark,
+    CallbackDisposition, FencedPageReading, HealthEvidence, HistoryText, NativeDispatch,
+    NativeEvent, OutputControl, OutputOrigin, OutputPort, OutputTag, Priority, ReadingSession,
+    Route, SpeechMark,
 };
 use std::task::Waker;
 use std::time::Instant;
@@ -218,6 +219,55 @@ pub fn reading_unit(
     marks: &[SpeechMark],
 ) -> Result<OutputTag, ErrorCode> {
     port.submit_reading(session, rendered, marks)
+}
+
+/// Isolated reducer fixture only; W3 must prove the current committed
+/// logical window and root before a live integration may bind it.
+pub fn bind_page<'a>(
+    port: &OutputPort,
+    session: ReadingSession,
+    cursor: &'a mut okur_core::VirtualCursor,
+) -> Result<FencedPageReading<'a>, ErrorCode> {
+    port.bind_page_reading(session, cursor)
+}
+
+pub fn next_line(
+    port: &OutputPort,
+    reading: &mut FencedPageReading<'_>,
+) -> Result<OutputTag, ErrorCode> {
+    port.submit_next_page_line(reading)
+}
+
+/// Deliver the original exact native mark to the existing reducer,
+/// preserving its identity on Busy. Do not first consume it in callback().
+pub fn line_reached(
+    port: &OutputPort,
+    reading: &mut FencedPageReading<'_>,
+    tag: OutputTag,
+    mark: u64,
+) -> Result<CallbackDisposition, ErrorCode> {
+    port.commit_page_line_progress(reading, tag, mark)
+}
+
+/// Only call once the adapter independently knows that its actual
+/// native resources have been released. Dropping the Rust payload is
+/// necessary but insufficient proof of native release.
+pub fn released(
+    port: &OutputPort,
+    payload: NativeDispatch,
+    event: NativeEvent,
+) -> Result<CallbackDisposition, ErrorCode> {
+    let tag = payload.tag();
+    drop(payload);
+    // On Busy the owner retains tag/event, NOT another payload or call.
+    port.callback(tag, event)
+}
+
+/// Logical route retirement precedes physical device/voice changes.
+/// The single native owner must serialize reconfiguration with its
+/// handle lifecycle; route_ready is not permission to repeat a call.
+pub fn replacement_ready(port: &OutputPort, route: Route) -> Result<bool, ErrorCode> {
+    port.route_ready(route)
 }
 
 fn main() {}

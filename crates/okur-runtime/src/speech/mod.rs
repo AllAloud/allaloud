@@ -291,6 +291,38 @@ impl TtsManager {
         self.engine.set_voice(voice_id)
     }
 
+    /// Selected route owner has already retired/drained the old route.
+    /// Apply the exact locally permitted voice once on the existing TTS
+    /// owner. A failed native call is not grounds to try another voice:
+    /// its outcome may be unknown. The owner must report independent
+    /// selected-route health after success; this is not audio evidence.
+    pub fn configure_recovery_voice<'a>(
+        &mut self,
+        catalog: &'a [VoiceInfo],
+        requested: &str,
+        permitted_fallback: Option<&str>,
+    ) -> Result<
+        crate::synthesizer::VoiceRecoverySelection<'a>,
+        okur_core::semantic_contract::ErrorCode,
+    > {
+        use crate::synthesizer::VoiceRecoverySelection;
+        use okur_core::semantic_contract::ErrorCode;
+        let choice = crate::synthesizer::recovery_voice(catalog, requested, permitted_fallback)?;
+        let id = match choice {
+            VoiceRecoverySelection::Requested(id)
+            | VoiceRecoverySelection::ExplicitFallback(id) => id,
+        };
+        // Do not report NoSpeech as a successfully selected voice.
+        if self.kind == Synthesizer::NoSpeech || self.engine.name() == "No Speech" {
+            return Err(ErrorCode::Unsupported);
+        }
+        self.engine
+            .set_voice(id)
+            .map_err(|_| ErrorCode::OutcomeUnknown)?;
+        self.voice = Some(id.to_owned());
+        Ok(choice)
+    }
+
     /// Blocks until ongoing speech finishes rendering or until timeout.
     pub fn wait_until_done(&mut self, timeout_ms: u32) -> Result<(), TtsError> {
         self.engine.wait_until_done(timeout_ms)
@@ -691,6 +723,58 @@ mod tests {
         let tts = TtsManager::starting(trying, Synthesizer::Sapi5);
         assert_eq!(tts.kind, Synthesizer::Sapi5);
         assert_eq!(tts.not_started, None);
+    }
+
+    #[test]
+    fn recovery_voice_requires_exact_installed_identity_and_explicit_fallback() {
+        use crate::synthesizer::{recovery_voice, VoiceRecoverySelection};
+        use okur_core::semantic_contract::ErrorCode;
+        let mut catalog = vec![
+            VoiceInfo {
+                id: "local-one".into(),
+                name: "Same".into(),
+                language: None,
+            },
+            VoiceInfo {
+                id: "local-two".into(),
+                name: "Same".into(),
+                language: None,
+            },
+            VoiceInfo {
+                id: "third".into(),
+                name: "local-one".into(),
+                language: None,
+            },
+        ];
+        assert_eq!(
+            recovery_voice(&catalog, "local-one", Some("local-two")),
+            Ok(VoiceRecoverySelection::Requested("local-one"))
+        );
+        assert_eq!(
+            recovery_voice(&catalog, "Same", None),
+            Err(ErrorCode::ProviderLost)
+        );
+        assert_eq!(
+            recovery_voice(&catalog, "removed", Some("local-two")),
+            Ok(VoiceRecoverySelection::ExplicitFallback("local-two"))
+        );
+        assert_eq!(
+            recovery_voice(&catalog, "removed", Some("missing")),
+            Err(ErrorCode::ProviderLost)
+        );
+        catalog.push(VoiceInfo {
+            id: "local-one".into(),
+            name: "duplicate ID".into(),
+            language: None,
+        });
+        assert_eq!(
+            recovery_voice(&catalog, "local-one", Some("local-two")),
+            Err(ErrorCode::InvalidVersion)
+        );
+        assert_eq!(
+            TtsManager::silent().configure_recovery_voice(&catalog, "local-two", None),
+            Err(ErrorCode::Unsupported)
+        );
     }
 
     #[test]

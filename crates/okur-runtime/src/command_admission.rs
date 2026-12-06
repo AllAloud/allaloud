@@ -3944,6 +3944,206 @@ mod tests {
         Ok(())
     }
 
+    fn semantic_reading_cursor() -> okur_core::VirtualCursor {
+        use okur_core::{AomNode, Role, VirtualBuffer, VirtualCursor};
+        let page = AomNode::new(1, Role::Document).with_children(
+            (0..8)
+                .map(|i| {
+                    AomNode::new(i + 2, Role::Paragraph).with_children(vec![AomNode::new(
+                        i + 20,
+                        Role::Text,
+                    )
+                    .with_text(format!("Logical line {} שלום😀", i + 1))])
+                })
+                .collect(),
+        );
+        VirtualCursor::new(VirtualBuffer::from_aom_owned(page))
+    }
+
+    #[test]
+    fn page_reading_continues_existing_cursor_only_on_exact_committed_marks() -> Result<(), String>
+    {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent};
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let mut cursor = semantic_reading_cursor();
+        // Begin on an actual existing line with stored speech, not page title.
+        let start = cursor
+            .buffer
+            .lines
+            .iter()
+            .position(|line| line.text.contains("Logical line 1"))
+            .checked()?;
+        cursor.move_to_line(start);
+        let expected: Vec<_> = cursor
+            .buffer
+            .lines
+            .iter()
+            .skip(start)
+            .take(5)
+            .map(|line| (line.start_offset, line.speech.clone()))
+            .collect();
+        assert_eq!(expected.len(), 5);
+        let initial = cursor.offset;
+        {
+            let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+            assert_eq!(reading.root(), root);
+            assert_eq!(reading.next_line(), start);
+            let mut tags = Vec::new();
+            for _ in 0..4 {
+                tags.push(port.submit_next_page_line(&mut reading).checked()?);
+            }
+            assert_eq!(reading.next_line(), start + 4);
+            assert_eq!(reading.cursor_offset(), initial);
+            assert_eq!(
+                port.submit_next_page_line(&mut reading),
+                Err(ErrorCode::Busy)
+            );
+            assert_eq!(reading.next_line(), start + 4);
+            for (i, (offset, text)) in expected.iter().enumerate() {
+                let prepared = port.take_dispatch().checked()?.checked()?;
+                let native = port.begin_native_call(&prepared).checked()?;
+                let tag = *tags.get(i).checked()?;
+                assert_eq!(native.tag(), tag);
+                assert_eq!(native.text(), text);
+                let mark = native.marks().first().checked()?.id;
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::InvalidOrder
+                );
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Started).checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Mark(mark)),
+                    Err(ErrorCode::Unsupported)
+                );
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark + 100)
+                        .checked()?,
+                    CallbackDisposition::InvalidOrder
+                );
+                f.sink
+                    .with_live_write_held(|| {
+                        assert_eq!(
+                            port.commit_page_line_progress(&mut reading, tag, mark),
+                            Err(ErrorCode::Busy)
+                        );
+                    })
+                    .checked()?;
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(reading.cursor_offset(), *offset);
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, tag, mark)
+                        .checked()?,
+                    CallbackDisposition::InvalidOrder
+                );
+                drop(native);
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Completed).checked()?,
+                    CallbackDisposition::Current
+                );
+                if i == 0 {
+                    tags.push(port.submit_next_page_line(&mut reading).checked()?);
+                }
+            }
+            reading.cancel();
+        }
+        assert_eq!(cursor.offset, expected.last().checked()?.0);
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn page_reading_final_cursor_fence_rejects_cancelled_or_retired_revision() -> Result<(), String>
+    {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent};
+        for document_cut in [false, true] {
+            let (mut f, port) = reading_fixture()?;
+            let work = commit_reading(&mut f)?;
+            let command = work.output_origin();
+            let root = f.context.resolved.revision.checked()?;
+            let session = port.start_reading(&command, root, root.object).checked()?;
+            work.finish(TerminalOutcome::Completed).checked()?;
+            let mut cursor = semantic_reading_cursor();
+            let start = cursor
+                .buffer
+                .lines
+                .iter()
+                .position(|line| line.text.contains("Logical line 1"))
+                .checked()?;
+            cursor.move_to_line(start);
+            let initial = cursor.offset;
+            {
+                let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+                let first = port.submit_next_page_line(&mut reading).checked()?;
+                let second = port.submit_next_page_line(&mut reading).checked()?;
+                let prepared = port.take_dispatch().checked()?.checked()?;
+                let native = port.begin_native_call(&prepared).checked()?;
+                let mark = native.marks().first().checked()?.id;
+                assert_eq!(
+                    port.callback(first, NativeEvent::Started).checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(
+                    port.commit_page_line_progress(&mut reading, first, mark)
+                        .checked()?,
+                    CallbackDisposition::Current
+                );
+                drop(native);
+                assert_eq!(
+                    port.callback(first, NativeEvent::Completed).checked()?,
+                    CallbackDisposition::Current
+                );
+                let prepared = port.take_dispatch().checked()?.checked()?;
+                let native = port.begin_native_call(&prepared).checked()?;
+                let mark = native.marks().first().checked()?.id;
+                assert_eq!(native.tag(), second);
+                assert_eq!(
+                    port.callback(second, NativeEvent::Started).checked()?,
+                    CallbackDisposition::Current
+                );
+                let document = f.sink.document_epoch();
+                let control = port.control();
+                assert_eq!(
+                    port.commit_page_line_at_boundary(&mut reading, second, mark, || {
+                        if document_cut {
+                            assert!(document.retire_if_current(second.document_epoch()).is_ok());
+                        } else {
+                            assert!(control.interrupt().is_ok());
+                        }
+                    })
+                    .checked()?,
+                    CallbackDisposition::Stale
+                );
+                assert_eq!(reading.cursor_offset(), initial);
+                assert!(control.cancellation_requested(second));
+                assert_eq!(
+                    port.submit_next_page_line(&mut reading),
+                    Err(ErrorCode::Stale)
+                );
+                drop(native);
+                assert_eq!(
+                    port.callback(second, NativeEvent::Cancelled).checked()?,
+                    CallbackDisposition::StaleRetired
+                );
+            }
+            assert_eq!(cursor.offset, initial);
+            assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        }
+        Ok(())
+    }
+
     #[test]
     fn reading_session_document_retirement_cannot_renew() -> Result<(), String> {
         use crate::speech::output_port::{CallbackDisposition, HealthEvidence, NativeEvent};
