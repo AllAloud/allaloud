@@ -535,7 +535,11 @@ pub(super) fn run(
         if restored.buffer().text != old.buffer().text {
             return Err(ErrorCode::Fault);
         }
-        drop((old, restored, end, consumer, storage, assembly, dir));
+        drop((old, restored, end));
+        drop(consumer);
+        drop(storage);
+        drop(assembly);
+        drop(dir);
         Ok::<_, ErrorCode>(source_bytes)
     })();
     let bytes = match result {
