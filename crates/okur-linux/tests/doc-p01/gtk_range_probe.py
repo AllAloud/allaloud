@@ -4,6 +4,10 @@ import re
 import subprocess
 import time
 import statistics
+import os
+import signal
+import sys
+from pathlib import Path
 
 DBUS="org.freedesktop.DBus"
 ACCESSIBLE="org.a11y.atspi.Accessible"
@@ -40,7 +44,7 @@ while time.monotonic()<deadline:
 assert len(apps)==1, apps
 stack=apps[:]
 seen=set()
-ordinary=protected=None
+ordinary=short=protected=None
 while stack:
     dest,path=stack.pop()
     if (dest,path) in seen: raise AssertionError("fixture cycle")
@@ -52,10 +56,16 @@ while stack:
         protected=(dest,path)
         continue
     if role=="text":
-        ordinary=(dest,path)
+        length=count(dest,path,TEXT,"CharacterCount")
+        if length==600000:
+            ordinary=(dest,path)
+        elif length==4:
+            short=(dest,path)
+        else:
+            raise AssertionError("unexpected ordinary text extent")
         continue
     stack.extend(children(dest,path))
-assert ordinary and protected, (bool(ordinary),bool(protected))
+assert ordinary and short and protected, (bool(ordinary),bool(short),bool(protected))
 dest,path=ordinary
 assert count(dest,path,TEXT,"CharacterCount")==600000
 pattern="\u05d0\U0001f642a\u0301"
@@ -67,3 +77,25 @@ for begin,end in ((0,1024),(299999,301023),(599000,600000),(600000,600000)):
     assert len(text.encode("utf-8"))<=4096
 print(f"PASS: actual GTK3 provider indexed navigation ({len(seen)} fixture objects), protected role recognized before text, 600000 scalars; four sampled ranges, median {statistics.median(range_times):.1f} ms, max {max(range_times):.1f} ms including gdbus subprocess")
 
+
+# Independent application mutation: the test controls only its own child PID.
+# A same-length replacement keeps the original object and native counts.
+large_mutation=bool(os.environ.get("ALLALOUD_FIXTURE_MUTATE_LARGE"))
+dest,path=ordinary if large_mutation else short
+expected_count=600000 if large_mutation else 4
+before,=ast.literal_eval(call(dest,path,TEXT+".GetText",0,4))
+assert before==pattern
+os.kill(int(sys.argv[1]),signal.SIGUSR1)
+journal=Path(os.environ["ALLALOUD_FIXTURE_JOURNAL"])
+deadline=time.monotonic()+3
+while not journal.exists() and time.monotonic()<deadline:
+    time.sleep(.02)
+assert journal.read_text().strip()=="2"
+try:
+    assert count(dest,path,TEXT,"CharacterCount")==expected_count
+except subprocess.CalledProcessError as exc:
+    print("FAIL: fixture mutation committed, subsequent provider count query failed:", exc.stderr.strip(), file=sys.stderr)
+    raise
+after,=ast.literal_eval(call(dest,path,TEXT+".GetText",0,4))
+assert after=="\u05d0\U0001f642b\u0301" and after!=before
+print(f"PASS: actual GTK same-object, same-length mutation ({expected_count} scalars); independent fixture revision journal and changed original range")

@@ -1,6 +1,21 @@
 /* Synthetic application using real GTK3 accessibility implementation. */
 #include <gtk/gtk.h>
 #include <atk/atk.h>
+#include <glib-unix.h>
+#include <signal.h>
+
+static gboolean mutate(gpointer data) {
+    GtkTextBuffer *buffer = GTK_TEXT_BUFFER(data);
+    GtkTextIter begin, end;
+    gtk_text_buffer_get_iter_at_offset(buffer, &begin, 2);
+    gtk_text_buffer_get_iter_at_offset(buffer, &end, 3);
+    gtk_text_buffer_delete(buffer, &begin, &end);
+    gtk_text_buffer_insert(buffer, &begin, "b", 1);
+    const gchar *journal = g_getenv("ALLALOUD_FIXTURE_JOURNAL");
+    if (!journal || !g_file_set_contents(journal, "2\n", -1, NULL))
+        g_error("could not record fixture mutation");
+    return G_SOURCE_REMOVE;
+}
 
 int main(int argc, char **argv) {
     gtk_init(&argc, &argv);
@@ -19,12 +34,20 @@ int main(int argc, char **argv) {
     GtkWidget *scroll = gtk_scrolled_window_new(NULL,NULL);
     gtk_container_add(GTK_CONTAINER(scroll), text);
     gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 0);
+    GtkWidget *small = gtk_text_view_new();
+    atk_object_set_name(gtk_widget_get_accessible(small), "Fixture short ordinary text");
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(small)),
+        "\327\220\360\237\231\202a\314\201", -1);
+    gtk_widget_set_size_request(small, 100, 32);
+    gtk_box_pack_start(GTK_BOX(box), small, FALSE, FALSE, 0);
     GtkWidget *password = gtk_entry_new();
     gtk_entry_set_visibility(GTK_ENTRY(password), FALSE);
     gtk_entry_set_text(GTK_ENTRY(password), "fixture-only");
     atk_object_set_name(gtk_widget_get_accessible(password), "Fixture protected entry");
     gtk_box_pack_start(GTK_BOX(box), password, FALSE, FALSE, 0);
     gtk_window_set_default_size(GTK_WINDOW(window), 400, 300);
+    g_unix_signal_add(SIGUSR1, mutate, gtk_text_view_get_buffer(GTK_TEXT_VIEW(
+        g_getenv("ALLALOUD_FIXTURE_MUTATE_LARGE") ? text : small)));
     gtk_widget_show_all(window);
     gtk_main();
     return 0;

@@ -84,6 +84,7 @@ try:
     expect_error(original,ACCESSIBLE+".GetChildAtIndex","InvalidArgs",100001)
     expect_error(original,TEXT+".GetText","InvalidArgs",0,600000)
     print(f"PASS: indexed children and bounded text samples; {(time.monotonic()-started)*1000:.1f} ms including client subprocesses")
+    subprocess.run([sys.argv[2], original], check=True, timeout=90)
     # Streaming full text coverage: independent reference hash, no giant string.
     received=hashlib.sha256()
     reference=hashlib.sha256()

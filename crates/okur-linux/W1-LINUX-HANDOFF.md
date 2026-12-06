@@ -185,3 +185,14 @@ before authoritative integration. Existing budgets and legacy replay unchanged.
   Wayland interception, shared document pipeline, or C1 native dispatch
   qualification. W3-WEB owns document-specific offset/fragment semantics;
   no waiting on a W3-TEXT agent.
+
+## Full synthetic traversal / actual GTK revision checkpoint
+
+Full 100001 indexed-reference traversal and independent full Unicode
+stream hash passed on persistent GIO connection; exact identities/order
+and sampled re-fetch verified. GTK same-length short-field mutation
+passed; large-field mutation followed by native CharacterCount timeout
+remains an explicit separate failing fixture. See tests/doc-p01/README.md.
+Reviewed W3-WEB 41e6c6f1 actual credit/request proposal; UnicodeScalar
+coordinates compatible, native allocation and initialized UTF-8 length
+handling require review. No transport or shared ABI changes.

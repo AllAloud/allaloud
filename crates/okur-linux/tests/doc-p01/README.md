@@ -123,3 +123,44 @@ and transport allocation boundaries through D0-approved seam, shared
 credit admission, real provider stall and cancellation, full large/deep
 child traversal, refetch, actual memory/latency qualification. No shared
 ABI or document queue changes; DOC-P01 remains open.
+
+## Full indexed traversal and real revision mutation checkpoint
+
+The independent persistent GIO client `range_native_probe.c` verifies all
+100,001 logical child identities and exact order, keeping only one reply
+at a time. It re-fetches three original indexes and independently hashes
+the complete 600,000-scalar text in native ranges. The first full run
+passed in 44,320.5 ms for children (mean 443.2 us, max 44,575 us). Largest
+serialized GVariant body: child 49 bytes, text 2,305 bytes. These are
+GVariant sizes after receipt, not D-Bus wire bytes, total heap, or an
+allocation bound. The 90 s full-fixture deadline is separate from the
+unchanged 2 s per-call deadline. The synthetic peer exposes references,
+not a full real-provider accessible tree or native revision lease.
+
+The GTK fixture now includes a short ordinary field and an independent
+application mutation journal. `check-gtk-ranges.sh gtk` verifies a
+same-object, same-extent replacement of one scalar in the four-scalar
+field. The large field remains 600,000 scalars for range samples. The
+separate `gtk-large-mutation` invocation modifies that large field instead.
+It failed twice: application mutation journal committed, then the next
+CharacterCount query timed out (2 s). This is an OPEN real-provider
+responsiveness regression, not a passed cancellation or revision gate.
+No timeout was increased. One initial application registration attempt
+also failed; explicit registry readiness now precedes application launch.
+Subsequent GTK short and WebKitGTK fixtures passed. Exact reason for
+large-field provider timeout not established.
+
+Review of W3-WEB 41e6c6f1: consumer-owned non-cloneable DocumentCredit,
+immutable DocumentAcquisitionRequest, reserve_page_with_scratch and
+pre/post-call validate are compatible with Linux's UnicodeScalar
+half-open coordinates. Logical UTF-8 start must be tracked independently;
+actual native source identity/revision must be retained unchanged.
+Linux requires a bound on native reply storage before decode, not just
+an allocation allowance. The current allocate_bytes(len) returns a
+fixed-length Vec with no length-commit method; variable UTF-8 length
+may only be known after a bounded native reply. Propose a checked
+initialized-length/fill API or a documented reserve-first scratch then
+exact-copy path using the same credit, with no uncharged extra copy.
+Native method timeout must not be equated to provider-side completion;
+opaque outstanding native work must be quarantined and charged until
+actual ownership ends. No shared port adoption before D0 pin.

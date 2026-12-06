@@ -5,8 +5,9 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 mode=${1:-gtk}
 case "$mode" in
     gtk) package=gtk+-3.0 ;;
+    gtk-large-mutation) package=gtk+-3.0; mode=gtk; export ALLALOUD_FIXTURE_MUTATE_LARGE=1 ;;
     webkit) package=webkit2gtk-4.1 ;;
-    *) echo "expected gtk or webkit" >&2; exit 2 ;;
+    *) echo "expected gtk, gtk-large-mutation or webkit" >&2; exit 2 ;;
 esac
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
@@ -43,10 +44,20 @@ for i in {1..50}; do
 done
 xdpyinfo >/dev/null
 export AT_SPI_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" NO_AT_BRIDGE=0 LC_ALL=C.UTF-8
+export ALLALOUD_FIXTURE_JOURNAL="$lab/revision"
 /usr/libexec/at-spi2-registryd > "$lab/registry.log" 2>&1 &
 rp=$!
+# Avoid racing application registration against registry startup.
+for i in {1..100}; do
+    kill -0 "$rp"
+    if gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner org.a11y.atspi.Registry | grep -q true; then break; fi
+    sleep .02
+done
+gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.NameHasOwner org.a11y.atspi.Registry | grep -q true
 "$lab/provider" > "$lab/provider.log" 2>&1 &
 gp=$!
-if ! python3 "$here/${mode}_range_probe.py"; then cat "$lab/provider.log" >&2; exit 1; fi
+if ! python3 "$here/${mode}_range_probe.py" "$gp"; then cat "$lab/provider.log" >&2; exit 1; fi
 LAB
 
