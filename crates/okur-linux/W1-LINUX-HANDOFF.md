@@ -482,3 +482,18 @@ existing allowance before full frame allocation via the same shared
 pool; source hashes and zero-fuzz reapplication pass. Dynamic native
 allocations/allocator/queue/handshake remain unqualified. No production
 adoption or budget increase. New hosted qualification pending.
+
+Exact atomic scratch 7b5df04d / 47600467958 all eight applicable hosted
+jobs now complete success; detailed native result recorded above.
+Strict independent XRes fixture 24da1477 / 47601404843 job
+145930231002 passed, actual gtk-focus-xres invocation and PASS log
+inspected. Thus server-issued local X client PID matched the independent
+AT-SPI daemon PID for both runner-owned windows, plus event-only A-B-A,
+protected classification and window/provider destruction. This remains
+fixture-only, with application journal XIDs, no general object/window
+mapping or positive C1 authority. Other standard jobs still pending.
+Raw lifetime 0722a95e native job 145927244231 passed (standard Windows
+still pending). Layout review 76d61829 / 47601699367 running, exact
+shared source/manifests/lock unchanged. Final inotify recheck errno24,
+128 instances limit, 116 orphan buses with one visible inotify FD and
+12 without; not safe to terminate unrelated sessions. No host changes.
