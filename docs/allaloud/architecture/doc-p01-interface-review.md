@@ -768,3 +768,48 @@ NOT broad process kills, unrelated session shutdown or global sysctl.
 Explicit host-owner authorization required for actual remediation.
 Root free ~5.9GiB; no new checkout/heavy local build. No main merge,
 production activation or modified budgets.
+
+## Second portable baseline accepted and shared reading binding published
+
+D0 independently verified d13741fb31c1140469044c12a62ac66abbd94a4c
+run47607699285 all eight enabled jobs green (ingress soak skipped).
+Accept W2 portable checkpoint. Detached charged rendering, exact
+progress receipt and pending playback-control/auxiliary drain are
+controlled portable evidence; actual native callback retention,
+scoped stop and acoustic/device behavior remain open. Agent timing
+512 samples not independently rerun. Preserve one owner, original
+ledger and reserves; Busy keeps exact event; no fabricated callback,
+terminal overtaking, implicit replay or modality arming.
+
+Exact corrected second combined cc742fd23c11e135471dcffdcc918416f8cbcd6e
+CI47605999835 all nine jobs passed including both extended workloads;
+OpenSpec47606003110 passed. D0 merged into authoritative integration
+at 518fe0fb9827cc2d4550693b195d70214e9c1d50. Production crates,
+manifests, lock, CI, agents and tests identical to qualified candidate.
+Accepted portable baseline only.
+
+D0 created integration/review-w2-w3-reading-binding from that baseline,
+merged exact W2 d13741fb and W3 94a314552d625a2e72b81013d63e8350ca690fae
+without unresolved conflict, applied W2 proposed common patch into
+actual output_port/document_window.rs at 713712ef5c2b16660cfd12b5d7b4e53744d5501b.
+Review: actual noncloneable W3 cache-charged binding shared by one
+original W2 session, exact registered lane/transfer/root/scope/
+generation/epoch, Busy preserved, independent exact revocation,
+resident/demand/unknown distinct. Binding is not native or speech
+authority; existing final fences still required. Corrected W3 source
+gate violation (explicit panic callback in Busy word test) with
+boolean observation and assertion, preserving exact negative oracle
+and unchanged reliability gate. Result f31285d8b0e5e9ad374ac37bcd5b00cb4b1b849d.
+Fmt/diff and pre-correction strict OpenSpec/reconciliation pass.
+Exact hosted CI47613171204 dispatched with command stress and separate
+OpenSpec. APPROVE f31285d8 for isolated W2/W3 reading integration
+development, pending exact compile/strict CI. No production pin or
+mandatory native repin. W2/W3 coordinate one original resident pin/
+existing VirtualCursor ownership, no whole-buffer copy or new cursor,
+actual same-transfer cancel/Busy/demand/refetch/terminal/cursor tests.
+Sentence/oversized logical unit semantics remain open. Actual native
+output and LAB-P02/C6 remain unqualified. Do not mark live continuation
+complete just because binding compiles. No main merge, activation or
+budget increase. Root dropped to 4.4GiB below 5GiB safety floor;
+stop heavy local builds/new checkouts, prioritize coordinated
+generated-artifact inventory/cleanup, no unrelated deletions.
