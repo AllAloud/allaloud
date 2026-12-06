@@ -456,3 +456,58 @@ Native 47592825654 at df2e6f5b passed strict lint and adapter/CLI
 tests, executable build in progress; prior 4105260a native result
 remains qualified. Keep evidence/source commits local until useful
 native verification completes.
+
+## Checkpoint 12 — demand/revision fixture and exact shared-fence diagnosis
+
+D0 bc581adfc2b1c1fbaf40c502cf5f14971c913c24 independently accepts
+the exhaustive native milestone. Do not repeat it for isolated adapter
+changes. Existing fixture and evidence preserved. Previously dispatched
+native 47592825654 exact df2e6f5b now completed successfully, not a new
+run requested after D0 acceptance.
+
+Isolated 66525708 / 47593461624 completed: all standard jobs green
+except macOS experimental native workspace. Its workspace and binary
+build succeeded; actual shared-credit native fixture FAIL Stale.
+Inspected artifact 15963968216: no first-denial diagnostic or native
+range error emitted; exact shared validation/authority stage unknown.
+Do not claim the original Protected or this Stale root cause solved.
+
+8d2ea39c and 043f21de add a separate requested-range/revision fixture
+using actual pinned credits and the same registered C1 owner. Three
+direct 4096-unit ranges (beginning, Unicode middle, end) each accepted
+as an explicitly partial transfer; no prior scan or claimed installed
+navigation. Provider independently writes revoking witness before
+same-length mutation and revision 2 receipt. Retire C1 immediately
+when original witness disappears, reject retained original page and
+verify ledger drain, then confirm new receipt without new content
+acquisition. Expected fail-closed host RuntimeFault accepted only
+after all specific fixture assertions pass. No renewed authority.
+Isolated dc6333f6 run 47594129303 queued/in progress; no pass claimed.
+This is native requested-range evidence candidate, not W3 directory
+or scheduler integration, first usable VirtualBuffer latency, or
+general AX revision authority.
+
+a6008fa6 bounds native text-area role/subrole/root scalar comparison
+with fixed 128-unit scratch, no heap-backed Rust scalar copy; secure,
+wrong-type, malformed, oversized and unavailable metadata rejected.
+Explicit Missing/Unsupported subrole permitted solely within this
+verified ordinary synthetic TextArea fixture. Releases owned range
+AXValue and returned CFString after exact copy before later identity
+checks; RAII still applies on error. Known explicit CF ownership and
+caller-side bounds only, no claim of opaque native memory cap. New
+native scalar tests written, not yet executed on macOS.
+
+b5f03024 moves independent root verification into the adapter, avoids
+nested duplicate native anchor checks, validates witness/policy before
+shared admission and attests actual root at original boundaries;
+content-free stage/sequence/time and current lease/epoch diagnostics
+distinguish native root vs reserve/allocate/post-call/accept failures.
+No increase to 250ms lease, deadline, or memory limits. Original
+range/bytes retained through WouldBlock; bounded owner wait instead
+of yield loop. Isolated 501486a5c00accaf7815b784e45141cd2e5eaa5b
+published and CI dispatched. Core/runtime trees verified byte-identical
+to 0321f2cc. W1 source commits retained locally rather than triggering
+another unnecessary exhaustive run; review branch contains all actual
+new source. Need exact shared-credit runtime qualification, D0-reviewed
+directory pin, production revision/opaque accounting and typed command
+servicing. No activation, main merge or extra worktree.
