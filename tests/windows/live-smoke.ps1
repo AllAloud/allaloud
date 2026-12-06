@@ -555,6 +555,23 @@ try {
             Record $phase 'failed' 'Expected one move announcement in bounded observation' @{matching_entries=$matches.Count}
             $failed=$true
         } else {Record $phase 'passed' 'One matching speech-history utterance for the fixture move; not acoustic or proof of runtime correlation'}
+        $phase='chess-rewind-effect'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Home'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'rewind' -and $_.value -eq 'e2' }).Count -eq 1 } 'explicit rewind'
+        Record $phase 'passed' 'Independent fixture restored e2 without creating a move'
+        $phase='chess-repeat-delivered'
+        $speechBefore=@(Read-Speech).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Space' 'Up' 'Space'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'move' -and $_.value -eq '2:e2e4' }).Count -eq 1 } 'second distinct move e2e4'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'move-notification' -and $_.value -eq '2:True' }).Count -eq $expectedSources } 'second move native notifications'
+        Record $phase 'passed' 'Independent fixture observed second distinct action with equal speech text'
+        $phase='chess-repeat-announced'
+        Start-Sleep -Milliseconds 1200
+        $matches=@(Read-Speech | Select-Object -Skip $speechBefore | Where-Object { $_.text -match 'White\s+pawn\s+e2\s+to\s+e4' })
+        if ($matches.Count -ne 1) {
+            Record $phase 'failed' 'Expected exactly one fresh utterance for repeated legitimate move' @{matching_entries=$matches.Count}
+            $failed=$true
+        } else {Record $phase 'passed' 'Distinct repeated move announced once; not acoustic or runtime-causality proof'}
         $phase='chess-pane-navigation'
         Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
         $nextPane=if ($Suite -eq 'ChessHidden') {'explorer'} else {'notation'}
@@ -598,13 +615,24 @@ try {
         for ($i=1; $i -le 2; $i++) {
             $current=Get-LabForeground
             if ($current.title -ne $title -or $current.process -notin @('WindowsTerminal','pwsh','conhost','OpenConsole')) { throw 'Console foreground identity mismatch' }
-            Invoke-Lab keys --allow 'WindowsTerminal,pwsh,conhost,OpenConsole' --title $title 'a' 'b' 'c' 'Enter'
+            if ($i -eq 1) {
+                Invoke-Lab keys --allow 'WindowsTerminal,pwsh,conhost,OpenConsole' --title $title 'a' 'b' 'c' 'Enter'
+            } else {
+                # Cooked console input must retain caret ownership and insert b between a and c.
+                Invoke-Lab keys --allow 'WindowsTerminal,pwsh,conhost,OpenConsole' --title $title 'a' 'c' 'Left' 'b' 'Enter'
+            }
             Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'input-match' -and $_.value -eq "${i}:True" }).Count -eq 1 } 'actual line read by console fixture'
         }
-        Record $phase 'passed' 'Independent console read both exact synthetic input lines'
+        Record $phase 'passed' 'Independent console read both exact synthetic input lines, including a caret edit'
         $phase='console-independent-output'
         Wait-Condition { @(Read-FixtureEvents | Where-Object kind -eq 'independent-output').Count -eq 2 } 'two independent application output records'
         Record $phase 'passed' 'Independent application emitted equal output for distinct input events'
+        $phase='console-burst-effect'
+        Wait-Condition {
+            (@(Read-FixtureEvents | Where-Object kind -eq 'burst-output' | ForEach-Object value) -join ',') -ceq ((1..32) -join ',')
+        } '32 ordered independent terminal emissions'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'prompt-output' -and $_.value -ceq 'Synthetic final prompt>' }).Count -eq 1 } 'final prompt emission'
+        Record $phase 'passed' 'Independent console journal recorded every burst emission and final prompt; not speech coverage'
         Record 'console-provenance' 'not-run' 'Reader-owned diagnostics versus independent output requires C1 provenance instrumentation'
         # Capture observed matching log count, not an inference about output provenance.
         Record 'console-log-observation' 'info' 'Matching synthetic output in speech history (not proof of causal provenance)' @{matching_entries=@(Read-Speech | Where-Object text -match 'Synthetic console update').Count}
@@ -984,6 +1012,28 @@ try {
             Wait-Condition { [IO.File]::ReadAllText($file).Replace("`r`n","`n") -ceq ($before.Replace("`r`n","`n") + 'abc') } 'exact Notepad saved document'
             if ([IO.File]::ReadAllText($sentinel) -cne 'Unchanged synthetic sentinel.') { throw 'Unrelated file changed' }
             Record $phase 'passed' 'Independent disk read verified exact appended text and untouched sibling'
+            $phase = 'notepad-save-dialog-cancel'
+            $savedBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
+            $beforeNames = @(Get-ChildItem -LiteralPath $testFolder -File | Sort-Object Name | ForEach-Object Name) -join '|'
+            $editorFront = Get-LabForeground
+            Invoke-Lab keys --allow $appName --title $title 'Ctrl+Shift+S'
+            try {
+                Wait-Condition {
+                    $f = Get-LabForeground
+                    $f.process -eq $appName -and $f.pid -eq $editorFront.pid -and $f.handle -ne $editorFront.handle -and $f.title -eq 'Save As'
+                } 'owned Notepad Save As dialog'
+            } catch {
+                Record $phase 'blocked' 'Expected English Save As modal not independently identified; no modal input sent'
+                throw
+            }
+            Invoke-Lab keys --allow $appName --title 'Save As' 'Escape'
+            Wait-Condition {
+                $f = Get-LabForeground
+                $f.pid -eq $editorFront.pid -and $f.handle -eq $editorFront.handle
+            } 'original Notepad window restored after cancel'
+            if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne $savedBytes) {throw 'Cancel changed saved file'}
+            if ((@(Get-ChildItem -LiteralPath $testFolder -File | Sort-Object Name | ForEach-Object Name) -join '|') -cne $beforeNames) {throw 'Cancel changed file inventory'}
+            Record $phase 'passed' 'Owned native Save As dialog cancelled, original window restored, exact file and inventory unchanged'
         } else {
             Invoke-Lab keys --allow $appName --title $title 'Down'
             Assert-Announcement 'explorer-selection' 'AllAloudSyntheticDocument' { Invoke-Lab keys --allow $appName --title $title 'Insert+Tab' }
@@ -1010,7 +1060,7 @@ try {
         $browser = if ($Suite -in @('Chrome','ChromeModes','ChromeLandmarks','ChromeAddress','LargeDocument')) { $chrome } else { $edge }
         if (!$browser) { throw "Required browser $Suite not installed" }
         $html = Join-Path $diag 'web-fixture.html'
-        '<!doctype html><html lang="en"><title>AllAloud Web CI</title><h1>Orchard heading</h1><p>Test page</p><a href="#end">Silver link</a><h2 id="end">Meadow heading</h2><button>Amber button</button><section role="region" aria-label="Cedar landmark"><p>Region content</p></section><nav aria-label="Juniper navigation"><a href="#end">Go to meadow</a></nav><main><table><caption>Quartz table</caption><tr><th>Fruit</th><th>Count</th></tr><tr><td>Pear</td><td>3</td></tr></table><ul><li>Juniper item</li><li>Maple item</li></ul><label>Indigo field<input type="text" oninput="document.title=&quot;AllAloud Web CI typed &quot;+this.value;document.getElementById(&quot;status&quot;).textContent=&quot;Cobalt update &quot;+this.value"></label><div id="status" role="status" aria-live="polite"></div><label><input type="checkbox">Ruby checkbox</label></main></html>' | Set-Content -Encoding utf8 $html
+        '<!doctype html><html lang="en"><title>AllAloud Web CI</title><h1>Orchard heading</h1><p>Test page</p><a href="#end" onclick="document.title=&quot;AllAloud Web CI linked meadow&quot;">Silver link</a><h2 id="end">Meadow heading</h2><button type="button" onclick="document.title=&quot;AllAloud Web CI submitted &quot;+document.getElementById(&quot;workflow-code&quot;).value+&quot; &quot;+document.getElementById(&quot;workflow-confirm&quot;).checked">Amber button</button><section role="region" aria-label="Cedar landmark"><p>Region content</p></section><nav aria-label="Juniper navigation"><a href="#end">Go to meadow</a></nav><main><table><caption>Quartz table</caption><tr><th>Fruit</th><th>Count</th></tr><tr><td>Pear</td><td>3</td></tr></table><ul><li>Juniper item</li><li>Maple item</li></ul><label>Indigo field<input id="workflow-code" type="text" oninput="document.title=&quot;AllAloud Web CI typed &quot;+this.value;document.getElementById(&quot;status&quot;).textContent=&quot;Cobalt update &quot;+this.value"></label><div id="status" role="status" aria-live="polite"></div><label><input id="workflow-confirm" type="checkbox" onchange="document.title=&quot;AllAloud Web CI checked &quot;+this.checked">Ruby checkbox</label></main></html>' | Set-Content -Encoding utf8 $html
         if ($Suite -eq 'LargeDocument') {
             $body = [Text.StringBuilder]::new()
             [void]$body.Append('<!doctype html><html lang="en"><title>AllAloud Web CI</title><h1>Start workload sentinel</h1>')
@@ -1116,6 +1166,27 @@ try {
             Record 'forms-input-delivered' 'passed' 'DOM input handler updated synthetic window title'
             Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Escape' 'Ctrl+Home'
             Assert-Announcement 'browse-mode-restored' 'Orchard\s+heading|Meadow\s+heading' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'h' }
+            $phase = 'web-task-link-effect'
+            Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home' 'u' 'Enter'
+            Wait-Condition {
+                $f=Get-LabForeground
+                $f.process -eq $browserName -and $f.title -match '^AllAloud Web CI linked meadow(?:\s+[-—].*)?$'
+            } 'local link activation independently observed by DOM title'
+            Record $phase 'passed' 'Actual local link action triggered its DOM handler'
+            $phase = 'web-task-checkbox-effect'
+            Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home' 'x' 'Space'
+            Wait-Condition {
+                $f=Get-LabForeground
+                $f.process -eq $browserName -and $f.title -match '^AllAloud Web CI checked true(?:\s+[-—].*)?$'
+            } 'actual checked DOM state'
+            Record $phase 'passed' 'DOM checkbox changed to true'
+            $phase = 'web-task-submit-effect'
+            Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home' 'b' 'Enter'
+            Wait-Condition {
+                $f=Get-LabForeground
+                $f.process -eq $browserName -and $f.title -match '^AllAloud Web CI submitted q true(?:\s+[-—].*)?$'
+            } 'local action with actual input and checked state'
+            Record $phase 'passed' 'Independent DOM handler confirmed exact input q and true checkbox, no network submission'
         } else {
         $phase = 'web-snapshot'
         Invoke-Lab snapshot --api ia2 --out (Join-Path $diag 'synthetic-page.ia2.json') --fixture $html

@@ -103,8 +103,12 @@
         "linux": "VTE/Konsole"
       },
       "actions": "Run fixed synthetic producer; observe two identical lines and one burst; wait for prompt",
-      "expected": "Two distinct output emissions retained; duplicate observation of one emission not doubled; bounded backlog; final prompt intact",
-      "status": "NOT_RUN"
+      "expected": "Two legitimate equal emissions remain two even if one provider observation is duplicated; bounded burst; final prompt intact. Independent provider evidence required.",
+      "status": "NOT_RUN",
+      "additional_acceptance": [
+        "ORCA-T008",
+        "ORCA-T010"
+      ]
     },
     {
       "id": "TERM-02",
@@ -128,9 +132,12 @@
         "macos": "Terminal",
         "linux": "VTE/Konsole"
       },
-      "actions": "Emit wrapped lines; move independent review to earlier line; emit another line; return to prompt",
-      "expected": "Review anchor retained; input caret unchanged; logical line order; prompt restored; no invented output",
-      "status": "NOT_RUN"
+      "actions": "Run review-mode producer in narrow terminal; review wrapped line; scroll back; start continuous reading from review; append output; return to prompt",
+      "expected": "Logical line preserved; review anchor independent of input caret; no invented output or unexpected caret movement; final prompt accessible",
+      "status": "NOT_RUN",
+      "additional_acceptance": [
+        "ORCA-T009"
+      ]
     },
     {
       "id": "TERM-04",
@@ -141,9 +148,12 @@
         "macos": "Terminal",
         "linux": "VTE/Konsole"
       },
-      "actions": "Run fixed progress overwrite; switch tabs; interrupt synthetic workload",
-      "expected": "Only current progress reported as appropriate; stale output fenced; final prompt; no unintended command",
-      "status": "NOT_RUN"
+      "actions": "Run redraw-mode producer; observe progress overwrite and alternate-screen redraw; emit background burst in another terminal; switch tabs; interrupt a separate bounded run",
+      "expected": "Current progress, alternate buffer and background epochs remain distinct; bounded refresh; final prompt accessible; no unintended command",
+      "status": "NOT_RUN",
+      "additional_acceptance": [
+        "ORCA-T010"
+      ]
     },
     {
       "id": "BB-01",
