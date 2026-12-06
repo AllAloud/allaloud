@@ -26,11 +26,11 @@ const ORACLE_NODES: usize = 2 * LARGE_PARAGRAPHS + 1;
 // An independent deterministic DOM/source oracle, computed one field at a
 // time. Each field is below the approved closed-block field limit, while
 // the entire document exceeds the unchanged 4 MiB ingress budget.
-fn expected_rich<'a>(
+fn expected_rich(
     index: usize,
     count: usize,
-    storage: &'a mut [u8; LARGE_FIELD_BYTES],
-) -> Result<&'a str, String> {
+    storage: &mut [u8; LARGE_FIELD_BYTES],
+) -> Result<&str, String> {
     if index >= count {
         return Err("extra rich paragraph".into());
     }
