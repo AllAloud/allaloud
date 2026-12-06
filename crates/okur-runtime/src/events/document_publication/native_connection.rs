@@ -399,7 +399,7 @@ impl NativeConnectionPool {
     pub async fn revoked(&self) -> Rejection {
         loop {
             let retired = self.backing.wake.notified();
-            let epoch = self.backing.sink.document.1.notified();
+            let epoch = self.backing.sink.document.0.revoked.notified();
             match self.validate() {
                 Ok(()) | Err(Rejection::WouldBlock) => {}
                 Err(reason) => {
