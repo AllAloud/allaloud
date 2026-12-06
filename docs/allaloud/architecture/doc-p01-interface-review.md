@@ -497,3 +497,68 @@ production qualification. Existing native fixture pins remain valid;
 latest W2/W3 descendants still require separate reconciliation and
 review. No active interception, main merge or release. Root free
 approximately 6.1 GiB; no heavy local build or additional checkout.
+
+## Windows linked structural acceptance and transfer-lifetime native ownership
+
+D0 independently inspected 6b87bfb7 native 47596728980 workspace logs
+145915353303 ARM64 / 145915353393 x64: both
+chromium_ia2_linked_structural_projection and chromium_ia2_linked_cancel_after_stage
+passed, as did shared linked coverage tests. Standard CI 47596726663
+all seven jobs passed. Accept this isolated linked native projection and
+staged cancellation milestone, not complete rich publication. Fixture
+explicitly projects structural occurrences and controlled textarea text,
+not all name/value/role/state semantics; fixed stack/alias oracle is not
+continuous native resource accounting. Do not repeat accepted standalone
+tests unnecessarily.
+
+Reviewed 3133160e observation receipt invalidation and 4804cf7c provider
+metadata move. Exact standard CI 47598857628 passed seven jobs. Accept
+narrow passive receipt fence and provider-layer ownership; no positive
+C1 grant. Validate callback registration completeness, original lifetime
+on replacement/stop/fault, event loss and reentrancy, permission/desktop/
+process/revision, actual native ID allocation bounds and opaque COM
+deadline/drain. Sampling cannot prove all transitions. f4b38781 native
+typed-command host fixture uses modeled input and synthetic output,
+not physical interception or W2 native acceptance. Review runs
+47600030237/47600028157 actually target isolated e92c93ccecc3d861c3c93547e51e830c894ddbaf,
+not ordinary HEAD f4b38781; pending at review.
+
+D0 archived 47599152665 / 6dc66dbd coverage artifact15966935751 and
+performance ARM64 15966860277/x64 15966580635 with SHA256 and ZIP checks.
+Both address/modes/landmarks jobs green, native compilation/workspace
+both pass; LargeDocument/Notification fail both, Firefox not reached.
+Both acceptance flags false. Exact document-focus read ARM64 41162us,
+x64 21520us, native text acquisition_us=0/deferred=true/acquired=false.
+Not comparative benchmark or end-to-end latency. Legacy full-tree
+focus-quick still 10005 nodes, conservative heap 10162216 B ARM64 /
+10182226 B x64 before inline envelope, FullFault both; no budget increase
+or truncation. Must replace legacy bulk publication with qualified W3
+path; maintain original laboratory assertions and editable field behavior.
+
+Approve a narrow ADDITIVE transfer-lifetime native ownership proposal
+for W3-WEB/W1-WINDOWS isolated development. Existing per-page scratch
+pool deliberately retains WorkerLease across backing clones and blocks
+next page until drain; cannot hold it for the entire native ancestor
+stack while acquiring subsequent pages. Need a separate scoped lease
+FROM SAME cache ledger and original TransferState, not separate budget
+or authority. W3 owns generic implementation; Windows owns COM frames.
+Reserve bounded stack/frame/identity metadata capacity before native
+acquisition; one exclusive traversal owner per original transfer,
+separate from per-page worker registration, no parallel native calls
+or new provider outstanding capacity. Preserve original key/generation/
+epoch, nonblocking validation, independent terminal wake, capacity and
+actual owner drain; page-specific scratch separately charged, no
+double spending. Retained ancestors survive admission/retry between
+pages; cancellation/retirement closes new work immediately while
+retaining charge until actual COM releases on owning apartment.
+Ensure drop order native objects before charge, no unbounded clones,
+replacement flood or cross-apartment moves. Require tests for pressure,
+duplicate owner, retry, multiple pages with ancestors, cancellation
+while pending child/old owner held, owner replacement, exact final drain
+and no false completion. Opaque native allocations remain separately
+unqualified. Existing cbe8b4e3 fixture evidence remains valid; no actual
+new transfer-lifetime API exists at reviewed W3 0d3fe10a. D0 will pin
+the exact additive revision after implementation review; do not invent
+or substitute page scratch, or modify shared sources in native lane.
+Continue independent Windows work meanwhile. No main merge/activation.
+Root free ~5.9 GiB; no heavy local build/new checkout.
