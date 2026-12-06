@@ -1764,3 +1764,96 @@ fn native_shared_persistent_busy_revocation() -> Result<(), ErrorCode> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "private provider; original persistent second page pending during native boundary"]
+fn native_shared_persistent_inflight_revocation() -> Result<(), ErrorCode> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let native = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let control = reserve_control(&t).map_err(|_| ErrorCode::Fault)?;
+    let charge = control.bytes();
+    let mut source = PersistentSource::new(native, control.clone());
+    source.watch_boundary = true;
+    let cancel = CancellationToken::new();
+    let mut cursor = Cursor::new(&source, &cancel, key);
+    let pending = acquire(&cursor, reserve(&t)?).map_err(|_| ErrorCode::Fault)?;
+    let retained = match accept(&mut t, &mut cursor, pending) {
+        Acceptance::Accepted(retained) => retained,
+        _ => return Err(ErrorCode::Fault),
+    };
+    drop(retained);
+    wait_until(|| cache(&sink).ok() == Some(baseline + charge))?;
+    assert_eq!(cursor.offset, UNITS);
+    assert_eq!(source.native.calls.get(), 1);
+    let owner = source.native.owner.as_str();
+    let controller = Builder::session()
+        .and_then(|b| b.max_receive_frame_bytes(FRAME))
+        .and_then(|b| b.method_timeout(Duration::from_secs(2)).build())
+        .map_err(|_| ErrorCode::Fault)?;
+    controller
+        .call_method(Some(owner), PATH, Some(CONTROL), "SetMode", &(4u32,))
+        .map_err(|_| ErrorCode::Fault)?;
+    let pending_count = || -> Result<u32, ErrorCode> {
+        let reply = controller
+            .call_method(
+                Some(owner),
+                PATH,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(CONTROL, "Pending"),
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        if reply.header().sender().map(|s| s.as_str()) != Some(owner) {
+            return Err(ErrorCode::Fault);
+        }
+        let value: zbus::zvariant::OwnedValue =
+            reply.body().deserialize().map_err(|_| ErrorCode::Fault)?;
+        u32::try_from(value).map_err(|_| ErrorCode::Fault)
+    };
+    let local_returned = AtomicBool::new(false);
+    let exact_boundary = source.exact_boundary.clone();
+    let credit = reserve(&t)?;
+    std::thread::scope(|threads| -> Result<(), ErrorCode> {
+        let supervisor = threads.spawn(|| -> Result<(), ErrorCode> {
+            wait_until(|| pending_count() == Ok(1))?;
+            controller
+                .call_method(Some(owner), PATH, Some(CONTROL), "EmitOneBoundary", &())
+                .map_err(|_| ErrorCode::Fault)?;
+            // Remote reply remains held until the original acquisition
+            // has actually returned and its exact event was observed.
+            wait_until(|| local_returned.load(Ordering::Acquire))?;
+            assert!(exact_boundary.load(Ordering::Acquire));
+            assert_eq!(pending_count()?, 1);
+            controller
+                .call_method(Some(owner), PATH, Some(CONTROL), "Release", &())
+                .map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(pending_count()?, 0);
+            Ok(())
+        });
+        let result = acquire(&cursor, credit);
+        local_returned.store(true, Ordering::Release);
+        supervisor.join().map_err(|_| ErrorCode::Fault)??;
+        assert!(result.is_err());
+        Ok(())
+    })?;
+    assert_eq!(t.terminal(), Some(DocumentTerminal::Superseded));
+    assert!(source.failed.get());
+    assert!(source.scope.borrow().is_none());
+    assert_eq!(cursor.offset, UNITS);
+    assert_eq!(source.native.calls.get(), 1);
+    assert!(t.reserve_page_with_scratch(allowance()?, SCRATCH).is_err());
+    drop(cursor);
+    drop(source);
+    drop(control);
+    wait_until(|| cache(&sink).ok() == Some(baseline))?;
+    drop(t);
+    final_drain(&sink)?;
+    controller.close().map_err(|_| ErrorCode::Fault)?;
+    eprintln!(
+        "PASS: persistent second native page independently pending; exact original boundary retires local owner before remote release, no cursor advance or accepted late reply; remote and shared drain verified"
+    );
+    Ok(())
+}

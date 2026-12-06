@@ -712,3 +712,18 @@ final drain required. Uses existing zbus matched one-slot stream
 and shared terminal fence; test-only worker, no new production
 scheduler. Exact hosted compile/run pending. Persistent page
 handoff 73a55581 native job still running at inspection.
+
+Signal 91b0a196 all eight applicable jobs green. Persistent 73a55581
+native145974293075 passes original three-page/Busy/no-reread,
+per-page scratch drain and revision rejection before next GetText,
+final control release. Busy revocation a384d591 / 47615747947 still
+pending at inspection. New persistent in-flight test first accepts
+and drains page, holds real second GetText at independently checked
+Pending=1, emits exact-source lifecycle signal, requires original
+observer terminal and local acquisition return BEFORE remote release,
+verifies Pending still1 then Release/Pending0, external supervisor
+checks original provider alive and pending0. No cursor advance,
+new credit or accepted late reply; final ledger drain. Targeted
+hosted run, source checks only locally. Opaque provider memory and
+arbitrary event continuity, complete allocation enforcement, shared
+provider registration and production dependency adoption remain open.

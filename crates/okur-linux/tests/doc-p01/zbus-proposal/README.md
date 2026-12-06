@@ -448,3 +448,26 @@ coverage are not comprehensively qualified. Existing native lifetime
 interface remains authoritative for production review. New exact
 native compile/run pending; no full event continuity or allocation
 enforcement claim.
+
+The exact independent signal review 91b0a196 has completed all eight
+applicable jobs successfully. Exact persistent page handoff 73a55581
+native job145974293075 passed: three native pages on original connection
+and cursor, Busy preserves acquired page without reread, page backing
+drains between pages, changed revision rejects next acquisition
+before GetText or cursor advance, final control drain. Remaining
+standard Windows job was still running at initial inspection.
+
+The persistent in-flight successor targets a different boundary:
+first native page accepted and released, second original page call
+actually pending at the peer, independent control supervisor emits
+one exact-source native lifecycle event. The original event consumer
+must commit terminal and close the same acquisition connection;
+local acquisition returns before remote Release is permitted. The
+supervisor requires exact original boundary observation, Pending=1
+after local return, then Release and Pending=0. The outer process
+supervisor independently checks original provider still alive and
+Pending=0. No new credit, accepted reply, reread or cursor advance;
+original shared ownership drains. This does not assert opaque remote
+memory cancellation or complete native allocator bounds. The new
+test is separately selected to avoid repeating already qualified
+handoff. Source checks passed; exact hosted compile/run pending.
