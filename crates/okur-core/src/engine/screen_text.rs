@@ -18,6 +18,53 @@ use crate::messages::msg;
 use crate::recognized_file::FileRecognition;
 use crate::screen_model::{ScreenLine, ScreenModel, ScreenRun, WindowText};
 
+/// Snapshot-local review rebase. Without an owner-issued object ID, only
+/// uniquely unchanged content (or an identical ordered snapshot) is safe.
+/// Focus and checked state are observations, not identity.
+fn rebase_element_line(old: &[ScreenLine], new: &[ScreenLine], index: usize) -> Option<usize> {
+    let original = old.get(index)?;
+    let content = |a: &ScreenLine, b: &ScreenLine| {
+        a.text == b.text
+            && a.role == b.role
+            && a.pieces.len() == b.pieces.len()
+            && a.pieces
+                .iter()
+                .zip(&b.pieces)
+                .all(|(a, b)| a.start == b.start && a.chars == b.chars && a.source == b.source)
+    };
+    if old.len() == new.len()
+        && old
+            .iter()
+            .zip(new)
+            .all(|(a, b)| content(a, b) && a.pieces == b.pieces)
+    {
+        return Some(index);
+    }
+    if original.text.is_empty() || old.iter().filter(|line| content(original, line)).count() != 1 {
+        return None;
+    }
+    let mut candidates = new
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| content(original, line));
+    let (index, _) = candidates.next()?;
+    candidates.next().is_none().then_some(index)
+}
+
+fn rebase_place(
+    place: Option<OkurPlace>,
+    old: &[ScreenLine],
+    new: &[ScreenLine],
+) -> Option<OkurPlace> {
+    match place {
+        Some(OkurPlace::Text { line, column }) => Some(
+            rebase_element_line(old, new, line)
+                .map_or(OkurPlace::Retired, |line| OkurPlace::Text { line, column }),
+        ),
+        other => other,
+    }
+}
+
 impl ScreenReaderEngine {
     /// The language the screen is recognized in: the setting's, else Okur's own.
     fn ocr_language(&self) -> String {
@@ -56,7 +103,24 @@ impl ScreenReaderEngine {
     /// The window's text arrived: the model's accessible text, its recognized words kept while
     /// the window is the same.
     pub(super) fn screen_text(&mut self, text: &WindowText) -> Option<String> {
+        if self.protected_edit() {
+            self.screen_model = None;
+            self.native_object_review = self.native_object_review.map(|_| OkurPlace::Retired);
+            self.okur_place = self.okur_place.map(|_| OkurPlace::Retired);
+            self.route_awaits_screen = false;
+            return None;
+        }
         let window = self.last_window_title.clone();
+        let original_elements = self
+            .screen_model
+            .as_ref()
+            .filter(|model| {
+                model.window == window
+                    && model.layout() == crate::viewer_text::ViewerLayout::Elements
+                    && model.recognized().is_empty()
+                    && self.okur_screen_lines().is_some()
+            })
+            .map(ScreenModel::lines);
         self.screen_model = Some(
             match self
                 .screen_model
@@ -67,6 +131,24 @@ impl ScreenReaderEngine {
                 None => ScreenModel::new(window, text.clone()),
             },
         );
+        if let Some(old) = original_elements {
+            let new = self
+                .screen_model
+                .as_ref()
+                .filter(|model| {
+                    model.layout() == crate::viewer_text::ViewerLayout::Elements
+                        && model.recognized().is_empty()
+                        && self.okur_screen_lines().is_some()
+                })
+                .map(ScreenModel::lines);
+            let new = new.as_deref().unwrap_or_default();
+            if !self.route_awaits_screen {
+                self.okur_place = rebase_place(self.okur_place, &old, new);
+            }
+            self.native_object_review = rebase_place(self.native_object_review, &old, new);
+        } else if self.native_object_review.is_some() {
+            self.native_object_review = Some(OkurPlace::Retired);
+        }
         // Routed before the window's text came, it is routed again by it [obs, 1010/s3]; made
         // active where nothing placed it, it is where the mouse is.
         if std::mem::take(&mut self.route_awaits_screen) {
@@ -101,6 +183,7 @@ impl ScreenReaderEngine {
             .is_some_and(|model| model.window != self.last_window_title)
         {
             self.screen_model = None;
+            self.native_object_review = self.native_object_review.map(|_| OkurPlace::Retired);
             // Background OCR stops when another window gets the focus (JAWS 2025 help).
             self.background_ocr = None;
         }

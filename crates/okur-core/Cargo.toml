@@ -16,6 +16,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 unic-langid = "0.9"
 unicode_names2 = "1"
+# UAX #29 extended grapheme boundaries; preserve original native offsets.
+unicode-segmentation = "=1.13.3"
 
 [build-dependencies]
 # build.rs reads the catalog's messages and their variables, so every call site is checked.
