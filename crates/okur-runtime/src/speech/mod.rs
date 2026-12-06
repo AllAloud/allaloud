@@ -793,13 +793,18 @@ mod tests {
         struct VoiceProbe {
             calls: Arc<Mutex<Vec<String>>>,
             fail: bool,
+            unexpected: Arc<std::sync::atomic::AtomicUsize>,
         }
         impl TtsEngine for VoiceProbe {
             fn name(&self) -> &str {
                 "Synthetic installed voice fixture"
             }
             fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
-                panic!("recovery must not speak directly")
+                self.unexpected
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(TtsError::SynthesisFailed(
+                    "unexpected synthetic speech".into(),
+                ))
             }
             fn stop(&mut self) -> Result<(), TtsError> {
                 Ok(())
@@ -826,7 +831,9 @@ mod tests {
                 false
             }
             fn get_voices(&self) -> Vec<VoiceInfo> {
-                panic!("recovery must not enumerate again")
+                self.unexpected
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Vec::new()
             }
             fn set_voice(&mut self, id: &str) -> Result<(), TtsError> {
                 self.calls
@@ -857,6 +864,7 @@ mod tests {
         ];
         for fail in [false, true] {
             let calls = Arc::new(Mutex::new(Vec::new()));
+            let unexpected = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let factory = Arc::new(Trying {
                 failing: Synthesizer::Auto,
                 tries: Mutex::default(),
@@ -866,6 +874,7 @@ mod tests {
                 Box::new(VoiceProbe {
                     calls: calls.clone(),
                     fail,
+                    unexpected: unexpected.clone(),
                 }),
                 Synthesizer::Auto,
             );
@@ -899,6 +908,7 @@ mod tests {
                 Some(vec!["local-b".into()])
             );
             assert!(factory.tries.lock().map(|c| c.is_empty()).unwrap_or(false));
+            assert_eq!(unexpected.load(std::sync::atomic::Ordering::Relaxed), 0);
             assert!(tts.applied.is_none());
             assert!(tts.voice_list.is_none());
             assert_eq!(

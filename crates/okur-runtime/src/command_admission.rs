@@ -1626,6 +1626,9 @@ impl CommandOutputOrigin {
         self.origin.command.output_policy_intent()
             == Some(okur_core::command::migration::OutputPolicyIntent::StartContinuousRead)
     }
+    pub(crate) fn speaks_on_demand(&self) -> bool {
+        self.origin.command.speaks_on_demand()
+    }
     pub(crate) fn document_epoch(&self) -> u64 {
         self.origin.snapshot.eligibility.document_epoch
     }
@@ -3958,6 +3961,57 @@ mod tests {
                 .collect(),
         );
         VirtualCursor::new(VirtualBuffer::from_aom_owned(page))
+    }
+
+    #[test]
+    fn on_demand_uses_original_explicit_reading_intent_and_mode_epoch() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, HealthEvidence, NativeEvent};
+        use okur_core::settings::{LessSpeech, SpeechMode};
+        let (mut f, port) = reading_fixture()?;
+        let previous = commit_reading(&mut f)?;
+        let old = previous.output_origin();
+        previous.finish(TerminalOutcome::Completed).checked()?;
+        port.set_speech_mode(SpeechMode::Less, LessSpeech::OnDemand)
+            .checked()?;
+        let ticket = port.health_ticket().checked()?;
+        port.report_health(
+            ticket,
+            HealthEvidence::SelectedUsable {
+                observed_at: Instant::now(),
+            },
+        )
+        .checked()?;
+        assert!(port.command_origin(&old).is_err());
+        f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+        f.eligibility.expires_at = f
+            .eligibility
+            .lease
+            .expires_at
+            .min(port.health_deadline().checked()?);
+        rearm(&mut f)?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let tag = port
+            .submit_reading(&session, "explicit on demand", &[])
+            .checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        drop(native);
+        assert_eq!(
+            port.callback(tag, NativeEvent::Completed).checked()?,
+            CallbackDisposition::Current
+        );
+        port.set_speech_mode(SpeechMode::Full, LessSpeech::OnDemand)
+            .checked()?;
+        assert!(!port.reading_session_current(&session).checked()?);
+        assert_eq!(
+            port.submit_reading(&session, "old mode", &[]),
+            Err(ErrorCode::Stale)
+        );
+        Ok(())
     }
 
     #[test]

@@ -7,8 +7,8 @@ use crate::events::{AdmittedObservation, LiveLease};
 use atomic_waker::AtomicWaker;
 use okur_core::announcement::Announcement;
 use okur_core::semantic_contract::{
-    Capability, ErrorCode, Fact, LiveMetadata, ObjectRef, ProviderFact, ProviderKind, RevisionRef,
-    ScopeState, Sensitivity, SessionId, SourceRef, SourceSequence,
+    offset_to_byte, Capability, ErrorCode, Fact, LiveMetadata, ObjectRef, OffsetUnit, ProviderFact,
+    ProviderKind, RevisionRef, ScopeState, Sensitivity, SessionId, SourceRef, SourceSequence,
 };
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -457,6 +457,44 @@ pub enum HealthEvidence {
     Unknown,
 }
 
+/// The existing user's speech policy, separate from backend availability.
+/// On-demand does not infer command authority from text or priority.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum SpeechPolicy {
+    #[default]
+    Full,
+    OnDemand,
+    Muted,
+}
+
+impl SpeechPolicy {
+    fn from_settings(
+        mode: okur_core::settings::SpeechMode,
+        less: okur_core::settings::LessSpeech,
+    ) -> Self {
+        use okur_core::settings::{LessSpeech, SpeechMode};
+        match (mode, less) {
+            (SpeechMode::Full, _) => Self::Full,
+            (SpeechMode::Less, LessSpeech::OnDemand) => Self::OnDemand,
+            (SpeechMode::Less, LessSpeech::Muted) => Self::Muted,
+        }
+    }
+
+    fn allows(self, origin: &OutputOrigin) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Muted => false,
+            Self::OnDemand => match &origin.authority {
+                Authority::Command(command)
+                | Authority::Reading {
+                    original: command, ..
+                } => command.speaks_on_demand(),
+                Authority::Observation { .. } => false,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Health {
     epoch: u64,
@@ -564,6 +602,58 @@ impl NativeDispatch {
     pub fn text(&self) -> &str {
         self.text.as_deref().unwrap_or_default()
     }
+
+    /// Convert only the registered marks of this exact, unmodified
+    /// payload. Linear in the traversed text; no extra offset table.
+    /// A backend that rewrites pronunciation/SSML needs its own
+    /// independently validated mapping; this is not a native observation.
+    pub fn native_marks(&self, unit: OffsetUnit) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let text = self.text();
+        let mut prior = 0usize;
+        let mut offset = 0u64;
+        self.marks().iter().map(move |mark| {
+            let part = text.get(prior..mark.byte_offset).unwrap_or_default();
+            offset += match unit {
+                OffsetUnit::Utf8Byte => part.len() as u64,
+                OffsetUnit::Utf16 => part.encode_utf16().count() as u64,
+                OffsetUnit::UnicodeScalar => part.chars().count() as u64,
+            };
+            prior = mark.byte_offset;
+            (mark.id, offset)
+        })
+    }
+
+    /// Map an independently observed coordinate on the exact native
+    /// utterance back to a registered mark. Never round or synthesize
+    /// progress from an arbitrary position or end-of-text notification.
+    pub fn mark_at_native_offset(
+        &self,
+        unit: OffsetUnit,
+        offset: u64,
+    ) -> Result<Option<u64>, ErrorCode> {
+        let byte = offset_to_byte(self.text(), unit, offset)?;
+        Ok(self
+            .marks()
+            .binary_search_by_key(&byte, |mark| mark.byte_offset)
+            .ok()
+            .and_then(|i| self.marks().get(i))
+            .map(|mark| mark.id))
+    }
+
+    /// Native owner calls this only after independently establishing
+    /// backend-owned resource release. Free the shared payload and
+    /// retain the exact terminal event for bounded, lossless retry.
+    /// Neither this conversion nor the terminal event proves silence.
+    pub fn release(self, terminal: NativeTerminal) -> ReleasedNativeDispatch {
+        let receipt = ReleasedNativeDispatch {
+            owner: self.owner.clone(),
+            tag: self.tag,
+            terminal,
+            acknowledged: false,
+        };
+        drop(self);
+        receipt
+    }
 }
 
 impl Drop for NativeDispatch {
@@ -582,6 +672,55 @@ impl Drop for NativeDispatch {
                 owner.work.wake();
             }
         }
+    }
+}
+
+/// Terminal evidence supplied by the actual native resource owner.
+/// Nonterminal events cannot accidentally release a payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeTerminal {
+    Completed,
+    Cancelled,
+    Failed,
+    Unknown,
+}
+
+impl NativeTerminal {
+    fn event(self) -> NativeEvent {
+        match self {
+            Self::Completed => NativeEvent::Completed,
+            Self::Cancelled => NativeEvent::Cancelled,
+            Self::Failed => NativeEvent::Failed,
+            Self::Unknown => NativeEvent::Unknown,
+        }
+    }
+}
+
+/// One native operation's bounded, content-free release receipt. This
+/// holds no speech buffer and does not create a separate callback queue.
+/// The owner must retain it until the exact ledger acknowledgement.
+#[must_use = "retain the exact release receipt until acknowledgement"]
+pub struct ReleasedNativeDispatch {
+    owner: Weak<Inner>,
+    tag: OutputTag,
+    terminal: NativeTerminal,
+    acknowledged: bool,
+}
+
+impl ReleasedNativeDispatch {
+    pub fn tag(&self) -> OutputTag {
+        self.tag
+    }
+
+    pub fn acknowledge(&mut self, port: &OutputPort) -> Result<CallbackDisposition, ErrorCode> {
+        if self.acknowledged || !self.owner.ptr_eq(&Arc::downgrade(&port.0)) {
+            return Err(ErrorCode::Stale);
+        }
+        // Busy leaves the exact original tag/event intact. Never repeat
+        // a native effect or release a replacement operation.
+        let disposition = port.callback(self.tag, self.terminal.event())?;
+        self.acknowledged = true;
+        Ok(disposition)
     }
 }
 
@@ -768,6 +907,7 @@ impl History {
 struct Ledger {
     route: Route,
     route_draining: bool,
+    speech_policy: SpeechPolicy,
     next_id: u64,
     next_probe: u64,
     last_reported_probe: u64,
@@ -1010,6 +1150,7 @@ impl OutputPort {
             ledger: Mutex::new(Ledger {
                 route,
                 route_draining: false,
+                speech_policy: SpeechPolicy::Full,
                 next_id: 1,
                 next_probe: 1,
                 last_reported_probe: 0,
@@ -1069,6 +1210,33 @@ impl OutputPort {
         })
     }
 
+    /// Trusted settings owner applies the existing speech mode. Mode
+    /// changes retire the old epoch and require fresh native evidence
+    /// before any new output. Deliberate mute is not a backend fault.
+    /// No settings persistence, input route, or alternate modality is
+    /// enabled here. Callers must serialize actual settings ownership.
+    pub fn set_speech_mode(
+        &self,
+        mode: okur_core::settings::SpeechMode,
+        less: okur_core::settings::LessSpeech,
+    ) -> Result<OutputState, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        let policy = SpeechPolicy::from_settings(mode, less);
+        if policy == ledger.speech_policy {
+            return Ok(self.0.admission.output_state());
+        }
+        if policy == SpeechPolicy::Muted {
+            self.control().mute()?;
+        } else {
+            self.control().interrupt()?;
+        }
+        ledger.speech_policy = policy;
+        ledger.health = None;
+        ledger.route_draining = true;
+        self.0.active_reading.store(0, Ordering::Release);
+        Ok(self.0.admission.output_state())
+    }
+
     /// A stale probe cannot restore an interrupted/replaced route. Usability
     /// must come from a native health probe, not configuration or acceptance.
     /// Renewal changes only the lease, never the original origin deadline.
@@ -1086,6 +1254,12 @@ impl OutputPort {
         {
             return Err(ErrorCode::Stale);
         }
+        // A successful device probe cannot override intentional mute.
+        let evidence = if ledger.speech_policy == SpeechPolicy::Muted {
+            HealthEvidence::Muted
+        } else {
+            evidence
+        };
         let (availability, proof) = match evidence {
             HealthEvidence::SelectedUsable { observed_at } => {
                 let now = Instant::now();
@@ -1592,6 +1766,7 @@ impl OutputPort {
             || origin.identity.scope.scope.session != self.0.session
             || origin.identity.sensitivity != Sensitivity::Ordinary
             || origin.route != ledger.route
+            || !ledger.speech_policy.allows(origin)
             || self.health(ledger).is_err()
         {
             return Ok(false);
@@ -1919,6 +2094,9 @@ impl OutputPort {
             .and_then(|bytes| bytes.checked_add(std::mem::size_of_val(marks)))
             .ok_or(ErrorCode::InvalidBudget)?;
         let mut ledger = self.ledger()?;
+        if !ledger.speech_policy.allows(origin) {
+            return Err(ErrorCode::Unsupported);
+        }
         self.reap_pending(&mut ledger)?;
         if let Authority::Reading { session, .. } = &origin.authority {
             if ledger
@@ -3906,6 +4084,145 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exact_terminal_receipt_retains_identity_across_busy_and_epoch_retirement(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let other = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(
+                &original,
+                Priority::Interactive,
+                "synthetic released payload",
+            )
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let charge = f
+            .port
+            .accounting()
+            .map_err(|e| e.to_string())?
+            .charged_bytes;
+        let mut receipt = native.release(NativeTerminal::Cancelled);
+        assert_eq!(receipt.tag(), tag);
+        assert_eq!(receipt.acknowledge(&other.port), Err(ErrorCode::Stale));
+        {
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            assert_eq!(receipt.acknowledge(&f.port), Err(ErrorCode::Busy));
+            assert_eq!(held.charged, charge);
+            f.port.control().interrupt().map_err(|e| e.to_string())?;
+            assert_eq!(receipt.acknowledge(&f.port), Err(ErrorCode::Busy));
+            assert_eq!(held.entries.len(), 1);
+        }
+        assert_eq!(
+            receipt.acknowledge(&f.port),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(receipt.acknowledge(&f.port), Err(ErrorCode::Stale));
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.retired, 1);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exact_native_offset_mapping_never_rounds_or_fabricates_marks() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let text = "א😀é!";
+        let marks = [
+            SpeechMark {
+                id: 11,
+                byte_offset: 0,
+            },
+            SpeechMark {
+                id: 13,
+                byte_offset: 2,
+            },
+            SpeechMark {
+                id: 17,
+                byte_offset: 6,
+            },
+            SpeechMark {
+                id: 19,
+                byte_offset: 9,
+            },
+        ];
+        let tag = f
+            .port
+            .submit_marked(&origin, Priority::Reading, text, &marks)
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        for (unit, expected) in [
+            (OffsetUnit::Utf8Byte, [0, 2, 6, 9]),
+            (OffsetUnit::Utf16, [0, 1, 3, 5]),
+            (OffsetUnit::UnicodeScalar, [0, 1, 2, 4]),
+        ] {
+            let actual: Vec<_> = native.native_marks(unit).collect();
+            assert_eq!(
+                actual,
+                marks
+                    .iter()
+                    .zip(expected)
+                    .map(|(mark, position)| (mark.id, position))
+                    .collect::<Vec<_>>()
+            );
+            for (id, position) in actual {
+                assert_eq!(native.mark_at_native_offset(unit, position), Ok(Some(id)));
+            }
+        }
+        assert_eq!(
+            native.mark_at_native_offset(OffsetUnit::Utf16, 2),
+            Err(ErrorCode::InvalidBoundary)
+        );
+        assert_eq!(
+            native.mark_at_native_offset(OffsetUnit::Utf8Byte, 3),
+            Err(ErrorCode::InvalidBoundary)
+        );
+        assert_eq!(native.mark_at_native_offset(OffsetUnit::Utf16, 4), Ok(None));
+        assert_eq!(
+            native.mark_at_native_offset(OffsetUnit::Utf8Byte, text.len() as u64),
+            Ok(None)
+        );
+        assert_eq!(
+            native.mark_at_native_offset(OffsetUnit::UnicodeScalar, 100),
+            Err(ErrorCode::InvalidBoundary)
+        );
+        // Translation alone is not progress authority.
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(11)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn unmarked_or_oversized_manifest_cannot_claim_progress() -> Result<(), String> {
         let mut f = Fixture::new()?;
         let origin = f
@@ -4262,6 +4579,124 @@ mod tests {
             f.port.callback(new, NativeEvent::Completed),
             Ok(CallbackDisposition::Current)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn speech_mode_retirement_and_muted_probe_cannot_authorize_output() -> Result<(), String>
+    {
+        use okur_core::settings::{LessSpeech, SpeechMode};
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&original, Priority::Reading, "original")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        let old_ticket = f.port.health_ticket().map_err(|e| e.to_string())?;
+        let muted = f
+            .port
+            .set_speech_mode(SpeechMode::Less, LessSpeech::Muted)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            muted.availability,
+            OutputAvailability::MutedWithoutAlternative
+        );
+        assert!(muted.epoch > tag.epoch());
+        assert!(control.cancellation_requested(tag));
+        assert_eq!(
+            f.port.report_health(
+                old_ticket,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now()
+                }
+            ),
+            Err(ErrorCode::Stale)
+        );
+        assert!(matches!(f.port.health_ticket(), Err(ErrorCode::Busy)));
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&original, Priority::Critical, "suppressed"),
+            Err(ErrorCode::Unsupported)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        let ticket = f.port.health_ticket().map_err(|e| e.to_string())?;
+        let report = f
+            .port
+            .report_health(
+                ticket,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(report, muted);
+        assert!(f.port.health_deadline().is_err());
+        assert_eq!(
+            f.port
+                .set_speech_mode(SpeechMode::Less, LessSpeech::Muted)
+                .map_err(|e| e.to_string())?,
+            muted
+        );
+        let on_demand = f
+            .port
+            .set_speech_mode(SpeechMode::Less, LessSpeech::OnDemand)
+            .map_err(|e| e.to_string())?;
+        assert!(on_demand.epoch > muted.epoch);
+        f.ready()?;
+        let fresh = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.submit(&fresh, Priority::Critical, "unsolicited"),
+            Err(ErrorCode::Unsupported)
+        );
+        let full = f
+            .port
+            .set_speech_mode(SpeechMode::Full, LessSpeech::OnDemand)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(full.availability, OutputAvailability::Unknown);
+        f.ready()?;
+        let fresh = f
+            .origin(
+                SourceSequence::FIRST
+                    .checked_next()
+                    .and_then(|s| s.checked_next())
+                    .ok_or("sequence")?,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&fresh, Priority::Critical, "fresh full")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.committed, 2);
+        assert_eq!(end.committed, end.retired);
+        assert_eq!(end.charged_bytes, 0);
         Ok(())
     }
 

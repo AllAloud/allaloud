@@ -6,8 +6,8 @@ use okur_core::semantic_contract::{ErrorCode, ObjectRef, RevisionRef, SessionId}
 use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
 use okur_runtime::speech::output_port::{
     CallbackDisposition, FencedPageReading, HealthEvidence, HistoryText, NativeDispatch,
-    NativeEvent, OutputControl, OutputOrigin, OutputPort, OutputTag, Priority, ReadingSession,
-    Route, SpeechMark,
+    NativeEvent, NativeTerminal, OutputControl, OutputOrigin, OutputPort, OutputTag, Priority,
+    ReadingSession, ReleasedNativeDispatch, Route, SpeechMark,
 };
 use std::task::Waker;
 use std::time::Instant;
@@ -261,6 +261,36 @@ pub fn released(
     drop(payload);
     // On Busy the owner retains tag/event, NOT another payload or call.
     port.callback(tag, event)
+}
+
+/// Preferred terminal path: retain this receipt on Busy, even if the
+/// source callback has returned. Do not perform another synthesis call.
+pub fn native_release(payload: NativeDispatch, terminal: NativeTerminal) -> ReleasedNativeDispatch {
+    payload.release(terminal)
+}
+
+pub fn acknowledge_release(
+    port: &OutputPort,
+    release: &mut ReleasedNativeDispatch,
+) -> Result<CallbackDisposition, ErrorCode> {
+    release.acknowledge(port)
+}
+
+pub fn configure_speech_mode(
+    port: &OutputPort,
+    mode: okur_core::settings::SpeechMode,
+    less: okur_core::settings::LessSpeech,
+) -> Result<OutputState, ErrorCode> {
+    port.set_speech_mode(mode, less)
+}
+
+pub fn bind_reading_unit<'a>(
+    port: &OutputPort,
+    session: ReadingSession,
+    cursor: &'a mut okur_core::VirtualCursor,
+    unit: okur_core::settings::SayAllUnit,
+) -> Result<FencedPageReading<'a>, ErrorCode> {
+    port.bind_page_reading_unit(session, cursor, unit)
 }
 
 /// Logical route retirement precedes physical device/voice changes.
