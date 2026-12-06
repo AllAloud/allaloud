@@ -42,7 +42,11 @@ impl From<Ia2RangeError> for FixtureError {
 
 // One owner-local continuation, with no independent authority registry.
 // The shared transaction owns actual sequence/admission/terminal state.
-pub struct FixtureCursor {
+pub struct FixtureCursor<'a> {
+    node: &'a FixtureIa2Node,
+    expected: &'a [u16],
+    cancel: &'a CancellationToken,
+    current: &'a dyn Fn() -> bool,
     key: DocumentTransferKey,
     sequence: Sequence,
     continuation: Option<DocumentContinuation>,
@@ -51,9 +55,19 @@ pub struct FixtureCursor {
     end: bool,
 }
 
-impl FixtureCursor {
-    pub fn new(key: DocumentTransferKey) -> Self {
+impl<'a> FixtureCursor<'a> {
+    pub fn new(
+        key: DocumentTransferKey,
+        node: &'a FixtureIa2Node,
+        expected: &'a [u16],
+        cancel: &'a CancellationToken,
+        current: &'a dyn Fn() -> bool,
+    ) -> Self {
         Self {
+            node,
+            expected,
+            cancel,
+            current,
             key,
             sequence: Sequence::FIRST,
             continuation: None,
@@ -72,7 +86,11 @@ impl FixtureCursor {
     }
 }
 
-pub struct PendingFixturePage {
+pub struct PendingFixturePage<'a> {
+    original_node: &'a FixtureIa2Node,
+    original_expected: &'a [u16],
+    original_cancel: &'a CancellationToken,
+    original_current: &'a dyn Fn() -> bool,
     header: DocumentPageHeader,
     original_offset: usize,
     original_utf8: usize,
@@ -81,7 +99,7 @@ pub struct PendingFixturePage {
     acquired: AcquiredDocumentBytes,
 }
 
-fn check_live(cancel: &CancellationToken, current: &impl Fn() -> bool) -> Result<(), FixtureError> {
+fn check_live(cancel: &CancellationToken, current: &dyn Fn() -> bool) -> Result<(), FixtureError> {
     if cancel.is_cancelled() {
         return Err(FixtureError::Cancelled);
     }
@@ -94,14 +112,12 @@ fn check_live(cancel: &CancellationToken, current: &impl Fn() -> bool) -> Result
 /// The fixture oracle is independently generated and revision-pinned.
 /// No arbitrary application content or clipboard is accessed.
 /// Original native position survives any rejected fragment.
-pub fn acquire_fixture_page(
-    cursor: &FixtureCursor,
-    node: &FixtureIa2Node,
+pub fn acquire_fixture_page<'a>(
+    cursor: &FixtureCursor<'a>,
     credit: DocumentCredit,
-    expected: &[u16],
-    cancel: &CancellationToken,
-    current: impl Fn() -> bool,
-) -> Result<PendingFixturePage, FixtureError> {
+) -> Result<PendingFixturePage<'a>, FixtureError> {
+    let (node, expected, cancel, current) =
+        (cursor.node, cursor.expected, cursor.cancel, cursor.current);
     let request = credit.request();
     if cursor.end
         || request.key != cursor.key
@@ -113,20 +129,22 @@ pub fn acquire_fixture_page(
     if request.scratch_bytes < FIXTURE_SCRATCH_FLOOR || request.allowance.nodes() < 1 {
         return Err(Reject::InvalidChunk.into());
     }
-    check_live(cancel, &current)?;
+    check_live(cancel, current)?;
     credit.validate()?;
     // Reserve output before any content acquisition. No growable temporary.
     let mut acquired = credit.allocate_bytes(UTF8_STORAGE)?;
-    let live = || !cancel.is_cancelled() && current();
     acquired.validate()?;
-    let extent = usize::try_from(node.text_extent(live)?).map_err(|_| FixtureError::Oracle)?;
+    let extent = usize::try_from(
+        node.text_extent(|| !cancel.is_cancelled() && current() && acquired.validate().is_ok())?,
+    )
+    .map_err(|_| FixtureError::Oracle)?;
     if extent != expected.len() || cursor.offset > extent {
         return Err(FixtureError::Oracle);
     }
     let remaining = extent - cursor.offset;
     let mut count = remaining.min(MAX_UNITS);
     let (next_offset, stats) = loop {
-        check_live(cancel, &current)?;
+        check_live(cancel, current)?;
         acquired.validate()?;
         let end = cursor
             .offset
@@ -134,9 +152,11 @@ pub fn acquire_fixture_page(
             .ok_or(FixtureError::Oracle)?;
         let start_native = i32::try_from(cursor.offset).map_err(|_| FixtureError::Oracle)?;
         let end_native = i32::try_from(end).map_err(|_| FixtureError::Oracle)?;
-        match node.read_utf16_range(start_native, end_native, live) {
+        match node.read_utf16_range(start_native, end_native, || {
+            !cancel.is_cancelled() && current() && acquired.validate().is_ok()
+        }) {
             Ok(reply) => {
-                check_live(cancel, &current)?;
+                check_live(cancel, current)?;
                 acquired.validate()?;
                 if expected.get(cursor.offset..end) != Some(&*reply) {
                     return Err(FixtureError::Oracle);
@@ -151,7 +171,7 @@ pub fn acquire_fixture_page(
             Err(error) => return Err(error.into()),
         }
     };
-    check_live(cancel, &current)?;
+    check_live(cancel, current)?;
     acquired.validate()?;
     acquired.set_reply_len(stats.utf8_bytes)?;
     let next_utf8 = cursor
@@ -173,6 +193,10 @@ pub fn acquire_fixture_page(
         })
     };
     Ok(PendingFixturePage {
+        original_node: node,
+        original_expected: expected,
+        original_cancel: cancel,
+        original_current: current,
         header: DocumentPageHeader {
             key: cursor.key,
             sequence: cursor.sequence,
@@ -188,26 +212,28 @@ pub fn acquire_fixture_page(
 }
 
 #[allow(clippy::large_enum_variant)]
-pub enum FixtureAcceptance {
+pub enum FixtureAcceptance<'a> {
     Accepted(RetainedDocumentBytes),
-    Retry(PendingFixturePage),
+    Retry(PendingFixturePage<'a>),
     Rejected(FixtureError),
 }
 
 /// No provider read on retry. Commit the native cursor only when the
 /// shared consumer accepts this exact original page. End here is merely
 /// a declared field extent, never Complete or a usable document install.
-pub fn accept_fixture_page(
+pub fn accept_fixture_page<'a>(
     transaction: &mut DocumentTransaction,
-    cursor: &mut FixtureCursor,
-    pending: PendingFixturePage,
-    cancel: &CancellationToken,
-    current: impl Fn() -> bool,
-) -> FixtureAcceptance {
-    if let Err(error) = check_live(cancel, &current) {
+    cursor: &mut FixtureCursor<'a>,
+    pending: PendingFixturePage<'a>,
+) -> FixtureAcceptance<'a> {
+    if let Err(error) = check_live(cursor.cancel, cursor.current) {
         return FixtureAcceptance::Rejected(error);
     }
     if cursor.end
+        || !std::ptr::eq(cursor.node, pending.original_node)
+        || !std::ptr::eq(cursor.expected, pending.original_expected)
+        || !std::ptr::eq(cursor.cancel, pending.original_cancel)
+        || !std::ptr::eq(cursor.current, pending.original_current)
         || cursor.key != pending.header.key
         || cursor.sequence != pending.header.sequence
         || cursor.continuation != pending.header.requested
@@ -225,6 +251,10 @@ pub fn accept_fixture_page(
         cursor.sequence
     };
     let PendingFixturePage {
+        original_node,
+        original_expected,
+        original_cancel,
+        original_current,
         header,
         original_offset,
         original_utf8,
@@ -242,6 +272,10 @@ pub fn accept_fixture_page(
             FixtureAcceptance::Accepted(bytes)
         }
         PageAcceptance::Retry(acquired) => FixtureAcceptance::Retry(PendingFixturePage {
+            original_node,
+            original_expected,
+            original_cancel,
+            original_current,
             header,
             original_offset,
             original_utf8,
