@@ -581,11 +581,13 @@ public static class AllAloudTextReviewClipboard {
     public static extern uint GetClipboardSequenceNumber();
 }
 '@
-        function Check-NativeClipboard([string]$Chord,[string]$NativeKey,[string]$Expected) {
+        function Check-NativeClipboard([string]$Chord,[string]$NativeKey,[string]$Expected,[string]$FeedbackName,[string]$FeedbackText) {
             Set-Clipboard -Value 'synthetic clipboard canary'
             $sequence=[AllAloudTextReviewClipboard]::GetClipboardSequenceNumber()
             if (!$sequence) {throw 'Original native clipboard sequence unavailable'}
             $before=@(Read-FixtureEvents).Count
+            $speechBefore=@(Read-Speech).Count
+            $started=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             Invoke-Lab keys --allow $fixtureApp --title $title $Chord
             Wait-Condition {
                 @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object {
@@ -593,15 +595,29 @@ public static class AllAloudTextReviewClipboard {
                 }).Count -eq 1
             } 'independent application clipboard chord delivery' 5
             Wait-Condition { [AllAloudTextReviewClipboard]::GetClipboardSequenceNumber() -gt $sequence } 'actual clipboard sequence advance' 5
+            # Observe fresh reader feedback before opening the clipboard in
+            # this independent oracle, to avoid contending with its read.
+            # Missing feedback is a separate failure; still check the exact
+            # clipboard contents, without repeating the application action.
+            $feedback=$false
+            try {
+                Wait-Condition {
+                    @(Read-Speech | Select-Object -Skip $speechBefore | Where-Object { $_.t_ms -ge $started -and $_.text.Trim() -ceq $FeedbackText }).Count -eq 1
+                } 'fresh original clipboard feedback' 5
+                $feedback=$true
+            } catch {}
             Wait-Condition {
                 try { (Get-Clipboard -Raw -ErrorAction Stop) -ceq $Expected } catch { $false }
             } 'actual selected clipboard content' 5
+            $feedback=$feedback -and (@(Read-Speech | Select-Object -Skip $speechBefore | Where-Object { $_.t_ms -ge $started -and $_.text.Trim() -ceq $FeedbackText }).Count -eq 1)
+            if($feedback){Record $FeedbackName 'passed' 'Fresh reader feedback and exact independent native clipboard effect; not acoustic evidence'}
+            else {Record $FeedbackName 'failed' 'Native clipboard effect occurred but expected reader feedback unavailable'}
         }
         $phase='text-review-copy'
-        Check-NativeClipboard 'Ctrl+C' 'C' 'b'
+        Check-NativeClipboard 'Ctrl+C' 'C' 'b' 'text-review-copy-feedback' 'Copied selection to clipboard'
         Check-TextState $phase 'abcd' 1 1
         $phase='text-review-cut'
-        Check-NativeClipboard 'Ctrl+X' 'X' 'b'
+        Check-NativeClipboard 'Ctrl+X' 'X' 'b' 'text-review-cut-feedback' 'cut selection to clipboard'
         Check-TextState $phase 'acd' 1 0
         Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+V'
         Check-TextState 'text-review-paste' 'abcd' 2 0
