@@ -83,15 +83,9 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
             return Err("Independent scalar root not acquired".into());
         }
         if privacy() {
-            if let Some(sample) = reader.snapshot_for_pid_guarded(pid, privacy) {
-                if !sample.password && sample.element.role == xa11y_core::Role::Button {
-                    if let Some(anchor) =
-                        reader.verified_anchor(sample.focus_generation, sample.window_generation)
-                    {
-                        if reader.fixture_scalar_root_matches(pid, anchor, privacy) {
-                            break anchor;
-                        }
-                    }
+            if let Ok(structure) = reader.structure_for_pid_guarded(pid, privacy) {
+                if reader.fixture_scalar_root_matches(pid, structure.anchor, privacy) {
+                    break structure.anchor;
                 }
             }
         }
@@ -197,24 +191,25 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         let changed = Instant::now();
         let revision_two = format!("{pid}:scalar-button:2");
         let pid_text = pid.to_string();
-        while !exact_journal(&journal, revision_two.as_bytes())
-            || !exact_journal(&directory.join("scalar-revised"), pid_text.as_bytes())
-            || fence.is_unrevoked_for(&reader, anchor)
-        {
-            if changed.elapsed() >= Duration::from_millis(700) || !allowed(pid) {
-                return Err("Independent revision/notification retirement not observed".into());
+        // The independently authored original witness revokes authority
+        // immediately. Do NOT wait for a notification or new revision.
+        while witness() {
+            if changed.elapsed() >= Duration::from_millis(500) || !allowed(pid) {
+                return Err("Independent original scalar witness not retired".into());
             }
-            reader.wait(Duration::from_millis(5));
+            reader.wait(Duration::from_millis(2));
         }
         assert!(!witness());
-        assert!(!fence.is_unrevoked_for(&reader, anchor));
-        // A still-pending request must reject; an expired request is already
-        // retired by the shared broker. Neither can read or deliver a name.
+        let retired = Instant::now();
+        // A still-pending request rejects; a deadline-retired request is
+        // already absent. Neither may acquire a name from the new object.
         let result = service.serve_pending_fixture_query();
         assert!(matches!(result, Ok(false) | Err(ErrorCode::Stale)));
         f.sink
             .invalidate_live(crate::events::LiveInvalidation::UnknownFocus);
-        match route
+        assert!(f.sink.is_closed());
+        assert!(f.sink.live_lease(ProviderInstanceId::FIRST).is_none());
+        let outcome = match route
             .poll(|_, _| {
                 delivered += 1;
                 Err(ErrorCode::Fault)
@@ -223,7 +218,39 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         {
             FocusReadPoll::Finished(outcome) if outcome != TerminalOutcome::Completed => outcome,
             other => return Err(format!("Revoked command did not retire: {other:?}")),
+        };
+        let retirement_us = retired.elapsed().as_micros();
+        // Only inspect the independent provider receipt and service the
+        // original observer. No AX content read or authority renewal.
+        while !exact_journal(&journal, revision_two.as_bytes())
+            || !exact_journal(&directory.join("scalar-revised"), pid_text.as_bytes())
+        {
+            if changed.elapsed() >= Duration::from_millis(700) || !allowed(pid) {
+                return Err("Independent new scalar revision receipt not observed".into());
+            }
+            reader.wait(Duration::from_millis(5));
         }
+        while !fence.notification_delivered_since_capture()
+            && changed.elapsed() < Duration::from_millis(700)
+            && allowed(pid)
+        {
+            reader.wait(Duration::from_millis(5));
+        }
+        let observed = fence.notification_delivered_since_capture();
+        let registered = fence.title_notification_registered();
+        let notice_status = if observed {
+            "OBSERVED"
+        } else if registered {
+            "NOT_OBSERVED"
+        } else {
+            "NOT_REGISTERED"
+        };
+        // This independent diagnostic is NEVER promoted to a notification
+        // pass when the provider did not deliver a callback.
+        println!(
+            r#"{{"event":"native_macos_notice_delivery","status":"{notice_status}","title_registration":{registered},"delivered_notification":{observed},"retirement_us":{retirement_us},"journal_revision":true}}"#
+        );
+        outcome
     } else {
         assert!(service.serve_pending_fixture_query().checked()?);
         let result = route

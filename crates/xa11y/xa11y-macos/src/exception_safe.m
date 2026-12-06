@@ -34,6 +34,49 @@ int safe_ax_copy_attribute_value(
     }
 }
 
+// Fixed structural pair only. One native round trip for the independently
+// revalidated focused element and window. No titles, values or fallback.
+// The requested array contains exactly two attributes; opaque provider
+// transport allocations are still not bounded by this wrapper.
+int safe_reader_focus_window(AXUIElementRef app, CFTypeRef *outFocus, CFTypeRef *outWindow) {
+    if (!outFocus || !outWindow) return kAXErrorIllegalArgument;
+    *outFocus = NULL;
+    *outWindow = NULL;
+    CFArrayRef attributes = NULL, values = NULL;
+    CFTypeRef focus = NULL, window = NULL;
+    @try {
+        if (!app || CFGetTypeID(app) != AXUIElementGetTypeID())
+            return kAXErrorIllegalArgument;
+        const void *names[] = { CFSTR("AXFocusedUIElement"), CFSTR("AXFocusedWindow") };
+        attributes = CFArrayCreate(kCFAllocatorDefault, names, 2, &kCFTypeArrayCallBacks);
+        if (!attributes) return kAXErrorFailure;
+        AXError status = AXUIElementCopyMultipleAttributeValues(
+            app, attributes, kAXCopyMultipleAttributeOptionStopOnError, &values);
+        if (status != kAXErrorSuccess) return status;
+        if (!values || CFGetTypeID(values) != CFArrayGetTypeID() || CFArrayGetCount(values) != 2)
+            return kAXErrorFailure;
+        CFTypeRef first = CFArrayGetValueAtIndex(values, 0);
+        CFTypeRef second = CFArrayGetValueAtIndex(values, 1);
+        if (!first || !second || CFGetTypeID(first) != AXUIElementGetTypeID() ||
+            CFGetTypeID(second) != AXUIElementGetTypeID())
+            return kAXErrorFailure;
+        focus = CFRetain(first);
+        window = CFRetain(second);
+        *outFocus = focus;
+        *outWindow = window;
+        focus = NULL;
+        window = NULL;
+        return kAXErrorSuccess;
+    } @catch (NSException *e) {
+        return -9999;
+    } @finally {
+        if (focus) CFRelease(focus);
+        if (window) CFRelease(window);
+        if (values) CFRelease(values);
+        if (attributes) CFRelease(attributes);
+    }
+}
+
 // LaunchServices identity evidence supplements the PID. NSDate is obtained
 // through the native exception boundary without expanding Rust framework
 // features; the opaque bit pattern is never used as a shared identity.

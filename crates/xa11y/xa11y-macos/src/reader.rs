@@ -4,6 +4,11 @@ use super::*;
 use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
 
 extern "C" {
+    fn safe_reader_focus_window(
+        app: AXUIElementRef,
+        focus: *mut CFTypeRef,
+        window: *mut CFTypeRef,
+    ) -> i32;
     fn safe_reader_child_count(element: AXUIElementRef, count: *mut isize) -> i32;
     fn safe_reader_child_page(
         element: AXUIElementRef,
@@ -81,6 +86,15 @@ pub struct ReaderAnchor {
     pub focus_generation: u64,
 }
 
+/// Content-free structural observation. Successful capture is NOT a
+/// positive ordinary-sensitivity, object revision, composition or input
+/// witness. C1 must remain disarmed unless these are established separately.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReaderStructure {
+    pub application_pid: i32,
+    pub anchor: ReaderAnchor,
+}
+
 fn same(a: Option<&AXElement>, b: Option<&AXElement>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => unsafe { safe_cf_equal(a.as_ptr(), b.as_ptr()) },
@@ -128,9 +142,21 @@ pub struct ReaderNoticeFence<'a> {
     reader: &'a ReaderSession,
     anchor: ReaderAnchor,
     serial: u64,
+    title_notification_registered: bool,
 }
 
 impl ReaderNoticeFence<'_> {
+    /// Registration receipt only. It is not evidence of delivery.
+    pub fn title_notification_registered(&self) -> bool {
+        self.title_notification_registered
+    }
+
+    /// Distinguish an actual delivered callback from other loss of authority.
+    /// A counter overflow revokes the fence but is not a positive receipt.
+    pub fn notification_delivered_since_capture(&self) -> bool {
+        notice_serial().is_some_and(|now| now != self.serial)
+    }
+
     pub fn is_unrevoked_for(&self, reader: &ReaderSession, anchor: ReaderAnchor) -> bool {
         std::ptr::eq(self.reader, reader)
             && self.anchor == anchor
@@ -419,6 +445,7 @@ impl ReaderSession {
             reader: self,
             anchor,
             serial,
+            title_notification_registered: self.focus_notifications & (1 << 2) != 0,
         };
         if !fence.is_unrevoked_for(self, anchor)
             || self.verified_anchor(anchor.focus_generation, anchor.window_generation)
@@ -603,24 +630,199 @@ impl ReaderSession {
             self.acquire_snapshot(expected_pid, allowed)
         };
         if result.is_none() {
-            // Failed or conflicting samples retire old focus/window leases.
-            self.previous_focus = None;
-            self.previous_window = None;
-            self.previous_pid = 0;
-            self.previous_birth = None;
-            // Do not issue more notification-removal IPC to a provider whose
-            // snapshot just failed. Retire the local source and all leases.
-            // Keep a bounded backoff for the same PID, but allow a new PID
-            // to establish its own observer immediately.
-            if self.observer.is_some() {
-                self.observer_retry_after = Some(Instant::now() + Duration::from_secs(2));
-            }
-            self.observed_focus = None;
-            self.focus_notifications = 0;
-            self.focus_retry_after = None;
-            self.release_observer();
+            self.retire_local_observation();
         }
         result
+    }
+
+    fn retire_local_observation(&mut self) {
+        self.previous_focus = None;
+        self.previous_window = None;
+        self.previous_pid = 0;
+        self.previous_birth = None;
+        // Do not perform remote notification-removal IPC after a failed
+        // acquisition or uncertain provider transition. Retire local
+        // registrations; no old scope is reusable.
+        if self.observer.is_some() {
+            self.observer_retry_after = Some(Instant::now() + Duration::from_secs(2));
+        }
+        self.observed_focus = None;
+        self.focus_notifications = 0;
+        self.focus_retry_after = None;
+        self.release_observer();
+    }
+
+    fn commit_structure(
+        &mut self,
+        pid: i32,
+        birth: Option<u64>,
+        focus: AXElement,
+        window: Option<AXElement>,
+    ) -> Option<ReaderAnchor> {
+        let process_changed = self.previous_pid != pid || self.previous_birth != birth;
+        let process_generation = if process_changed {
+            self.process_generation.checked_add(1)?
+        } else {
+            self.process_generation
+        };
+        let focus_generation =
+            if process_changed || !same(self.previous_focus.as_ref(), Some(&focus)) {
+                self.focus_generation.checked_add(1)?
+            } else {
+                self.focus_generation
+            };
+        let window_generation =
+            if process_changed || !same(self.previous_window.as_ref(), window.as_ref()) {
+                self.window_generation.checked_add(1)?
+            } else {
+                self.window_generation
+            };
+        self.process_generation = process_generation;
+        self.focus_generation = focus_generation;
+        self.window_generation = window_generation;
+        self.previous_focus = Some(focus);
+        self.previous_window = window;
+        self.previous_pid = pid;
+        self.previous_birth = birth;
+        Some(ReaderAnchor {
+            process_generation,
+            window_generation,
+            focus_generation,
+        })
+    }
+
+    /// Generic desktop structural acquisition. No AXTitle, AXDescription,
+    /// AXValue, selection, window title or text reads. The caller supplies
+    /// its actual privacy/secure-input policy. Missing positive lifetime
+    /// or conflicting identity fails closed; ordinary sensitivity remains
+    /// UNKNOWN even on success.
+    pub fn structure_guarded(
+        &mut self,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<ReaderStructure, ReaderTextError> {
+        self.structure_scoped(None, &allowed)
+    }
+
+    /// Explicit synthetic fixture variant. Refuse other provider PIDs
+    /// before acquiring any target metadata.
+    pub fn structure_for_pid_guarded(
+        &mut self,
+        pid: i32,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<ReaderStructure, ReaderTextError> {
+        self.structure_scoped(Some(pid), &allowed)
+    }
+
+    fn structure_scoped(
+        &mut self,
+        expected_pid: Option<i32>,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<ReaderStructure, ReaderTextError> {
+        use ReaderTextError::*;
+        let result = if !allowed() {
+            Err(Protected)
+        } else if expected_pid.is_some_and(|pid| {
+            !crate::reader_application_matches(pid, &["org.allaloud.validation"])
+        }) {
+            Err(Stale)
+        } else {
+            self.acquire_structure(expected_pid, allowed)
+        };
+        if result.is_err() {
+            self.retire_local_observation();
+        }
+        result
+    }
+
+    fn acquire_structure(
+        &mut self,
+        expected_pid: Option<i32>,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<ReaderStructure, ReaderTextError> {
+        use ReaderTextError::*;
+        if !reader_accessibility_trusted() {
+            return Err(PermissionDenied);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        let (pid, app) = self.focused_application().ok_or(Unavailable)?;
+        if expected_pid.is_some_and(|expected| expected != pid)
+            || crate::reader_frontmost_pid() != Some(pid)
+        {
+            return Err(Stale);
+        }
+        let birth = launch_identity(pid).ok_or(Stale)?;
+        if self.previous_pid != 0
+            && (self.previous_pid != pid || self.previous_birth != Some(birth))
+        {
+            let reused_pid = self.previous_pid == pid;
+            self.retire_local_observation();
+            if reused_pid {
+                self.observer_retry_after = None;
+                self.observed_pid = 0;
+            }
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        let (focus, window) = checked_focus_window(&app)?;
+        for native in [&app, &focus, &window] {
+            let mut owner = 0;
+            if !unsafe { safe_reader_is_element(native.as_ptr()) }
+                || unsafe { safe_ax_get_pid(native.as_ptr(), &mut owner) } != AX_ERROR_SUCCESS
+                || owner != pid
+            {
+                return Err(Stale);
+            }
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        // Negative-only: recognize explicit secure role/subrole; absent or
+        // unsupported metadata never becomes positive ordinary authority.
+        for name in ["AXRole", "AXSubrole"] {
+            if !allowed() {
+                return Err(Protected);
+            }
+            match checked_attribute(&focus, name) {
+                Ok(value) if fixture_matches_literal(&value, "AXSecureTextField")? => {
+                    return Err(Protected)
+                }
+                Ok(_) | Err(Missing | Unsupported) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        self.observe(pid, &app);
+        self.observe_focus(&focus);
+        let (current_pid, current_app) = self.focused_application().ok_or(Unavailable)?;
+        if current_pid != pid || launch_identity(pid) != Some(birth) {
+            return Err(Stale);
+        }
+        let (current_focus, current_window) = checked_focus_window(&current_app)?;
+        if !same(Some(&focus), Some(&current_focus))
+            || !same(Some(&window), Some(&current_window))
+            || crate::reader_frontmost_pid() != Some(pid)
+            || launch_identity(pid) != Some(birth)
+        {
+            return Err(Stale);
+        }
+        if !reader_accessibility_trusted() {
+            return Err(PermissionDenied);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        let anchor = self
+            .commit_structure(pid, Some(birth), focus, Some(window))
+            .ok_or(Stale)?;
+        Ok(ReaderStructure {
+            application_pid: pid,
+            anchor,
+        })
     }
 
     fn acquire_snapshot(
@@ -711,20 +913,7 @@ impl ReaderSession {
         {
             return None;
         }
-        let process_changed = self.previous_pid != pid || self.previous_birth != birth;
-        if process_changed {
-            self.process_generation = self.process_generation.checked_add(1)?;
-        }
-        if process_changed || !same(self.previous_focus.as_ref(), Some(&focus)) {
-            self.focus_generation = self.focus_generation.checked_add(1)?;
-        }
-        if process_changed || !same(self.previous_window.as_ref(), window.as_ref()) {
-            self.window_generation = self.window_generation.checked_add(1)?;
-        }
-        self.previous_focus = Some(focus);
-        self.previous_window = window;
-        self.previous_pid = pid;
-        self.previous_birth = birth;
+        self.commit_structure(pid, birth, focus, window)?;
         Some(ReaderFocus {
             element,
             application_pid: pid,
@@ -795,28 +984,30 @@ fn checked_attribute(
     Ok(value)
 }
 
-// Only the fixed focus/window attribute names are used by this fixture
-// diagnostic helper. Do not expose returned values or target content.
-fn checked_fixture_focus_attribute(
-    element: &AXElement,
-    name: &'static str,
-) -> std::result::Result<AXElement, ReaderTextError> {
-    let attribute = CFString::new(name);
-    let mut raw: CFTypeRef = std::ptr::null();
-    let status = ffi_copy_attribute_value(
-        element.as_ptr(),
-        attribute.as_concrete_TypeRef() as CFTypeRef,
-        &mut raw,
-    );
-    let value = AXElement::from_owned(raw);
+// Request exactly two structural attributes in one native call. Both
+// handles must be returned as AX elements by the exception-safe wrapper;
+// failure retires this observation, never retries separate attributes.
+fn checked_focus_window(
+    app: &AXElement,
+) -> std::result::Result<(AXElement, AXElement), ReaderTextError> {
+    let mut raw_focus = std::ptr::null();
+    let mut raw_window = std::ptr::null();
+    let status = unsafe { safe_reader_focus_window(app.as_ptr(), &mut raw_focus, &mut raw_window) };
+    let focus = AXElement::from_owned(raw_focus);
+    let window = AXElement::from_owned(raw_window);
     if status != AX_ERROR_SUCCESS {
-        eprintln!("DOC-P01 fixture focus lookup attribute={name} status={status}");
+        eprintln!("Native AX focused pair status={status}");
         return Err(text_error(status));
     }
-    if value.is_null() {
-        return Err(ReaderTextError::Missing);
+    if focus.is_null()
+        || window.is_null()
+        || !unsafe {
+            safe_reader_is_element(focus.as_ptr()) && safe_reader_is_element(window.as_ptr())
+        }
+    {
+        return Err(ReaderTextError::Malformed);
     }
-    Ok(value)
+    Ok((focus, window))
 }
 
 fn checked_count(element: &AXElement) -> std::result::Result<usize, ReaderTextError> {
@@ -1013,15 +1204,8 @@ impl ReaderSession {
         if current_pid != pid {
             return Err(("focused-pid", Stale));
         }
-        let focus = checked_fixture_focus_attribute(&app, "AXFocusedUIElement")
-            .map_err(|error| ("focus-attribute", error))?;
-        let window = checked_fixture_focus_attribute(&app, "AXFocusedWindow")
-            .map_err(|error| ("window-attribute", error))?;
-        if !unsafe {
-            safe_reader_is_element(focus.as_ptr()) && safe_reader_is_element(window.as_ptr())
-        } {
-            return Err(("element-type", Malformed));
-        }
+        let (focus, window) =
+            checked_focus_window(&app).map_err(|error| ("focus-window-pair", error))?;
         if !same(Some(old), Some(&focus)) {
             return Err(("focus-identity", Stale));
         }
@@ -2141,6 +2325,22 @@ mod tests {
         assert_eq!(serial.get(), None);
         advance_notice_serial(&serial);
         assert_eq!(serial.get(), None);
+    }
+
+    #[test]
+    fn native_structural_pair_rejects_non_element_without_retaining_handles() {
+        let value = CFString::new("not an AX element");
+        let mut focus = std::ptr::null();
+        let mut window = std::ptr::null();
+        let status = unsafe {
+            safe_reader_focus_window(
+                value.as_concrete_TypeRef() as AXUIElementRef,
+                &mut focus,
+                &mut window,
+            )
+        };
+        assert_ne!(status, AX_ERROR_SUCCESS);
+        assert!(focus.is_null() && window.is_null());
     }
 
     #[test]
