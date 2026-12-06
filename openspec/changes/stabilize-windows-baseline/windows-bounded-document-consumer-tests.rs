@@ -22,6 +22,7 @@ struct Producer<'a> {
     sink: &'a EventSink,
     acknowledged: &'a Cell<usize>,
     drained: &'a Cell<bool>,
+    drop_charge: &'a Cell<Option<usize>>,
     floor: usize,
 }
 
@@ -41,10 +42,22 @@ impl NativeTraversalCommit for Producer<'_> {
 
 impl Drop for Producer<'_> {
     fn drop(&mut self) {
-        assert!(self
+        let actual = self
             .sink
             .document_cache_usage()
-            .is_some_and(|(bytes, _)| bytes >= self.floor));
+            .expect("fixture cache ledger")
+            .0;
+        assert!(
+            actual >= self.floor,
+            "owner dropped with cache {actual} below original persistent floor {}",
+            self.floor
+        );
+        if let Some(expected) = self.drop_charge.get() {
+            assert_eq!(
+                actual, expected,
+                "traversal credit was released before native Drop"
+            );
+        }
         self.drained.set(true);
     }
 }
@@ -247,12 +260,14 @@ fn exercise(sink: &EventSink, retirement: BusyRetirement) -> Result<(), String> 
         .map_err(failure)?;
     let acknowledged = Cell::new(0);
     let drained = Cell::new(false);
+    let drop_charge = Cell::new(None);
     let owner = permit
         .bind(&first, |_| {
             Ok(Producer {
                 sink,
                 acknowledged: &acknowledged,
                 drained: &drained,
+                drop_charge: &drop_charge,
                 floor,
             })
         })
@@ -350,6 +365,7 @@ fn exercise(sink: &EventSink, retirement: BusyRetirement) -> Result<(), String> 
         consumer.take_installation().err(),
         Some(DocumentAdmissionError::Stale)
     );
+    drop_charge.set(Some(cache()?));
     consumer
         .drain_at_end(ClosedProviderEndObservation {
             source: key.source,
