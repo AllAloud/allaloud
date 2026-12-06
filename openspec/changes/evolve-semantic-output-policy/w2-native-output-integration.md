@@ -188,3 +188,202 @@ LAB-P02: W2 comment https://github.com/AllAloud/allaloud/issues/2#issuecomment-7
 records the exact correlation rule and next common-native test.
 W1-WINDOWS, W1-LINUX and W1-MAC should consume these seams only after
 D0's reconciled common pin. No active interception.
+
+## Follow-up: detached preparation and original scoped stop
+
+1738a5c3 and preceding W2 descendants: prefer
+TtsManager::prepare_fenced_speech/prepare_fenced_page_unit followed
+by single-use job.run() on the existing CPU worker. No manager borrow
+during conversion; no second queue. A class permit occupies existing
+entry and byte accounting until actual worker release. Critical and
+interactive preparation can run while ordinary rendering is stalled,
+subject to the same global and class reserves. Drop on obsolete job;
+Busy never authorizes a new native effect or refreshed origin. Use
+actual route/manager identity, original source lifetime, no text copies
+or queued detached jobs outside the ledger. Keep reducer progress
+receipt on contention; page fixture borrow is not W3 pin integration.
+
+For cancellation, after establishing the exact owned native handle,
+call TtsManager::cancel_fenced_speech with the original route and
+NativeDispatch. It checks exact invoked manager/tag and independent
+request without ledger acquisition; one stop attempt only. Do not
+reconfigure old engine until actual terminal release; no generic
+global sound cancellation, no repeated unknown effect, no inferred
+release/silence. All three W1 owners must independently qualify scoped
+stop, callbacks and selected device health. Continue LAB-P02 original
+receipt vs positive same-action pair (issue #2). Coordinate actual
+W3 window transfer binding via issue #3. No production activation.
+
+## Follow-up: actual W3 transfer fence proposal
+
+W2 8c1962ce adds exact ReadingRevocation and runtime-private original
+document fence. W3 94a31455 has the required actual charged
+DocumentReadingBinding. Common source patch w3-reading-binding-common.patch
+is submitted for D0 review; apply only after common W2/W3 reconciliation
+and compile/test exact source. Attach before first reading commitment.
+Use original root/scope/generation/document epoch, not current snapshot.
+Drive bound.revoked() within the existing supervisor's exact session
+lifetime. Preserve Busy; old terminal only cancels its own reading.
+Resident is a borrowed original pin, Demand requests original refetch,
+Unknown is not end. Native callbacks still need actual exact identity.
+Current VirtualCursor owns its buffer; D0/W3 must reconcile zero-copy
+pinned cursor ownership with the existing reducer before enabling
+live W3 progression. No invented cursor, clone or output permission.
+No active interception or production activation.
+
+## Follow-up: retained native progress and optional owner drain
+
+744314c5: after actual invoked handle identity and native observation,
+use NativeDispatch::retain_progress. Keep the exact receipt on Busy.
+For bound reading mark, acknowledge_page performs the actual final
+cursor commitment; do not call raw callback(Mark) first. Terminal
+acknowledge cannot overtake retained progress. Preserve subsequent
+actual events in the existing bounded native owner; no unbounded
+queue or overwrite. An unconsumed dropped receipt fails closed.
+Pause/resume_fenced_speech target exact original invoked manager/route
+and hold one pending request until actual Paused/Resumed observation.
+No inference from native method return, no retry on uncertain effect.
+The platform owner independently qualifies actual callback source,
+handle, ordering and control capability. Legacy fixture APIs are not
+native authorization. Exact stop and terminal release remain separate.
+
+AuxiliaryOwner is a lifecycle-only token for selected Cue/Tactile.
+Owner registration requires actual existing supervisor and scoped
+provider ownership; never infer permission, delivery or readiness
+from discovery or a token. Selection replacement/disable requests
+old owner cancellation, waits actual drain; release is explicit and
+independent of the speech ledger. Lost token blocks replacement.
+No new transport, driver, payload budget, global audio stop or C6
+delivery. Native scope/device qualification and session shutdown
+supervision still required. No production interception activation.
+
+## Common W3 window reading and isolated native notification fixture
+
+8bb66231 + ff21bca7 on openspec/implement-window-reading-output descend
+from approved f31285d8. Use BoundDocumentReading::initial_cursor_for_unit
+with original starting line and fixed Line/Paragraph/Sentence mode;
+existing cache pin owns VirtualCursor<ResidentDocumentBuffer>. Use
+prepare_next_line (next logical unit in fixed mode), exact Demand
+request_refetch, Unknown wait/resnapshot; at_verified_end only exact
+ClosedEndReceipt after committed progress and terminal drain.
+NativeProgressReceipt::acknowledge_window_line reduces the actual
+retained start mark at the original final cursor boundary, swapping
+only the exact resident Arc. Busy retains receipt; transfer watcher
+revoked() independently retires original session. Do not use raw
+submit_reading for a W3-bound session. Existing host navigation must
+coordinate cancellation and shared cursor ownership; no active live
+route adopted. No arbitrary in-line start or oversized-unit support.
+
+4081fedb exposes events::notification_output::IsolatedNotificationReduction
+for W1 native LAB-P02 fixture. Create one fresh isolated reducer and
+use its sink for actual C1 registration, CommandAdmission and original
+OutputPort. Obtain begin_observation BEFORE native acquisition; retain
+tickets with the real registration-local identity, bounded by native
+owner. Send actual LiveEnvelope through existing send_live; only
+existing positive foreground attestation may pair both. Sole reducer
+next() -> metadata() -> bind(canonical_ticket, paired_ticket) ->
+presentation.prepare(port, manager, route, stage_limit) -> job.run().
+Use exact tagged native invoke/progress/terminal API, keep receipts on
+Busy; drop original presentation after publication. No raw receipt
+construction, same-numbered foreign lane rejected. Two independent
+equal-text reports retain two output identities; paired reports only
+one with both original metadata. Actual existing TTS manager used,
+no implicit interruption from text or priority. Explicit fixture
+scope: raw notification text through existing pronunciation, not
+complete production notification rules, state-only region effects,
+or history. D0 review and actual W1 native qualification required.
+No global dedup removal, main merge or interception activation.
+
+## Native-ready notification history and exact routing
+
+357069ca: isolated NotificationPresentation::prepare_history_eligible
+requires explicit ordinary presentation eligibility plus port user
+opt-in; normal prepare excludes history. Generation sampled before
+render; clear/disable/enable cannot renew. History records only at
+final native-ready invocation, then genuine tagged observations
+update the exact entry; no history from cancelled-before-invocation.
+Windows LAB-P02 controlled C1/TtsManager regression verifies three
+distinct completed history entries for two independent identical
+reports and one attested pair. Native owner still needs actual
+registration/callback/acoustic evidence and D0-approved pin.
+
+06dd110d: acknowledge_window_line rejects misrouted foreign reader,
+session, transfer, cursor and wrong pending tag without consuming the
+valid original mark. Actual original retirement still consumes stale
+progress; Busy retains receipt. Do not use a routing error as terminal
+evidence or mutate another cursor. Existing W3 same-transfer structural
+identity exposed only crate-privately. No activation.
+
+## Resident logical offset start
+
+aad7589b adds initial_cursor_at_resident_offset for trusted reducer's
+original global logical UTF-8 offset in an exact resident W3 line.
+Validated source range and scalar boundary; same inherited containing
+sentence selector, same native progress reducer, same pin. No native
+anchor conversion or guessing missing previous-window context; Partial
+when that context is required. Existing initial_cursor_for_unit remains
+line-based. Actual combined test starts inside a sentence, compares
+remaining units to inherited renderer, and rejects invalid UTF-8
+offset. Host must establish original coordinate and resolve native
+anchor/coverage before using this seam. No production activation.
+
+## Native invocation and original transfer retirement
+
+25e498a1: payload handover does not certify native invocation.
+For native-ready dispatch not invoked, use actual unused payload
+release with NativeTerminal::Cancelled. Do not acknowledge
+Completed/Failed/Unknown before the original invocation fence;
+InvalidOrder is not retirement acknowledgement. Genuine terminal
+after actual invocation still requires exact native resource release
+and retained progress reduction. Existing combined test additionally
+qualifies transfer cancellation during preparation, before native
+invocation and at final progress; no false speech or cursor advance.
+No change to legacy fixture semantics or production activation.
+
+## Retained bind and exact operation identity
+
+2057637a: prefer receipt.pending_bind(canonical, paired).try_bind()
+for isolated notification fixture. Busy returns the original
+PendingNotificationBinding, with actual charged item and both
+original captures intact. Retry it, never take a new observation
+or dequeue another item. Ready gives original presentation;
+terminal errors are explicit refusal. Legacy bind remains
+compatible but is not a nonblocking retained-bind path. D0 approval
+of a new Windows pin required; original approved 84f38197 unchanged.
+
+NativeOperationIdentity (full original tag and manager revision)
+is supplied at the existing TtsManager final invocation/control
+boundary to TtsEngine::speak_tagged/control_tagged, even if no mark.
+Native owner binds exact actual synth/utterance/stream, invokes
+on its actual owner thread, reports actual ordered callbacks and
+releases exact backing resources independently. macOS must move
+the final manager invocation to the actual main-thread owner,
+not merely an async GCD queue submission; no synthetic empty mark,
+latest-tag inference or global stop. Platform-specific tagged
+overrides and qualification required: compatibility defaults
+delegate inherited methods but do NOT qualify actual native scope
+or callback/terminal evidence. Existing NativeDispatch, retained
+progress/terminal receipts, selected health and budget unchanged.
+No new production route or activation.
+
+## Conservative whole-unit continuation
+
+78fe0849 and successor: existing BoundDocumentReading preparation
+selects a certified partition only for a complete admitted resident
+line/paragraph larger than the stage allowance, supported ASCII
+lexical subset with no active custom dictionary or ByJaws.
+Same original pin/settings/session through every fragment. Retained
+native start mark acknowledges fragment start, not cursor advance.
+Route actual ReleasedNativeDispatch::acknowledge_window_completion
+to original bound reader/session/transaction/cursor for every bound
+window terminal. Ordinary units retain existing start-mark semantics.
+Fragmented unit checkpoint advances only on genuine Completed +
+actual release, final cursor moves only at last completion fence.
+Busy retains receipt. Do not acknowledge raw Completed for fragmented
+units, infer progress from submission, reacquire on eviction, or
+repeat partial speech. Exact original retirement cancels remaining
+unit; no cursor advance even at final terminal race. Existing
+memory/entry bounds unchanged. This is a restricted resident
+qualification, not general oversized source/native acoustic proof.
+W3 complete-unit coverage/refetch and D0 joint review required before
+nonresident rich/oversized adoption. No transport-piece speech.

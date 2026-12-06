@@ -5,10 +5,10 @@ use okur_core::announcement::Announcement;
 use okur_core::semantic_contract::{ErrorCode, ObjectRef, RevisionRef, SessionId};
 use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
 use okur_runtime::speech::output_port::{
-    AuxiliaryEvidence, AuxiliaryModality, AuxiliaryStatus, CallbackDisposition, FencedPageReading,
-    HealthEvidence, HistoryText, NativeDispatch, NativeEvent, NativeTerminal, OutputControl,
-    OutputOrigin, OutputPort, OutputTag, Priority, ReadingSession, ReleasedNativeDispatch, Route,
-    SpeechMark,
+    AuxiliaryEvidence, AuxiliaryModality, AuxiliaryOwner, AuxiliaryStatus, CallbackDisposition,
+    FencedPageReading, HealthEvidence, HistoryText, NativeDispatch, NativeEvent, NativeProgress,
+    NativeProgressReceipt, NativeTerminal, OutputControl, OutputOrigin, OutputPort, OutputTag,
+    Priority, ReadingSession, ReleasedNativeDispatch, Route, SpeechMark,
 };
 use std::task::Waker;
 use std::time::Instant;
@@ -313,6 +313,31 @@ pub fn queue_native_reading(
     manager.queue_fenced_page_unit(port, route, reading, stage_limit)
 }
 
+/// Reserve the exact logical unit while briefly borrowing the manager.
+/// The CPU worker can run this without borrowing the native engine.
+/// The exclusive fixture cursor borrow still requires reducer coordination.
+pub fn prepare_native_reading<'a, 'cursor>(
+    manager: &okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    route: Route,
+    reading: &'a mut FencedPageReading<'cursor>,
+    stage_limit: usize,
+) -> Result<okur_runtime::speech::output_port::FencedPagePreparation<'a, 'cursor>, ErrorCode> {
+    manager.prepare_fenced_page_unit(port, route, reading, stage_limit)
+}
+
+/// Only the platform's exact native owner may call this, after proving
+/// that its backend stop affects its own client/operation. No ledger
+/// lock or implicit release; retain the original payload/terminal receipt.
+pub fn cancel_native(
+    manager: &mut okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    original_route: Route,
+    payload: &mut NativeDispatch,
+) -> Result<(), ErrorCode> {
+    manager.cancel_fenced_speech(port, original_route, payload)
+}
+
 pub fn invoke_native(
     manager: &mut okur_runtime::speech::TtsManager,
     port: &OutputPort,
@@ -322,18 +347,61 @@ pub fn invoke_native(
     manager.invoke_fenced_speech(port, route, payload)
 }
 
-/// The platform first establishes the exact native operation identity;
-/// this mapping alone is not proof of playback or terminal release.
-pub fn native_start(
-    port: &OutputPort,
-    reading: &mut FencedPageReading<'_>,
+/// The platform first establishes the exact native operation identity.
+/// Keep this receipt on Busy, then reduce the same event. A successful
+/// call or latest untagged progress is not a playback observation.
+pub fn retain_native_start(
     payload: &NativeDispatch,
     native_id: u64,
-) -> Result<CallbackDisposition, ErrorCode> {
+) -> Result<NativeProgressReceipt, ErrorCode> {
     let mark = payload
         .logical_start_mark(native_id)
         .ok_or(ErrorCode::Stale)?;
-    port.commit_page_line_progress(reading, payload.tag(), mark)
+    payload.retain_progress(NativeProgress::Mark(mark))
+}
+
+pub fn reduce_native_start(
+    port: &OutputPort,
+    reading: &mut FencedPageReading<'_>,
+    receipt: &mut NativeProgressReceipt,
+) -> Result<CallbackDisposition, ErrorCode> {
+    receipt.acknowledge_page(port, reading)
+}
+
+/// Use only from the existing authorized playback-control owner.
+/// Successful method return does not acknowledge Paused/Resumed.
+pub fn pause_native(
+    manager: &mut okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    route: Route,
+    payload: &mut NativeDispatch,
+) -> Result<(), ErrorCode> {
+    manager.pause_fenced_speech(port, route, payload)
+}
+
+pub fn resume_native(
+    manager: &mut okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    route: Route,
+    payload: &mut NativeDispatch,
+) -> Result<(), ErrorCode> {
+    manager.resume_fenced_speech(port, route, payload)
+}
+
+/// Lifecycle only. Do not launch a device or sound based on discovery
+/// or this claim; real native scope, bounds and delivery are separate.
+pub fn claim_optional_owner(
+    port: &OutputPort,
+    modality: AuxiliaryModality,
+    route: Route,
+    wake: &Waker,
+) -> Result<AuxiliaryOwner, ErrorCode> {
+    let owner = port.claim_auxiliary_owner(modality, route)?;
+    owner.register_waker(wake);
+    // The actual native owner checks cancellation_requested before
+    // acquisition and while draining. Return the exact token even if
+    // cancellation raced; never drop it as a substitute for release.
+    Ok(owner)
 }
 
 /// This is independent discovery only. The current SoundOutput boolean

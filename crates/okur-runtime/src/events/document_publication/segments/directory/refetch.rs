@@ -331,6 +331,19 @@ impl ClosedRefetchCredit {
                 _ => return Err(Rejection::Stale),
             }
             build.finish(window.buffer)?
+        } else if let Some(piece) = request.descriptor.region_request {
+            let window = okur_core::linearize::build_region_window(root, piece)
+                .map_err(|_| Rejection::Unsupported)?;
+            match (window.close, request.descriptor.region_closed) {
+                (Some(local), Some(closed))
+                    if closed.region_id == piece.region_id
+                        && request.descriptor.start.utf8.checked_add(local as u64)
+                            == Some(closed.end_line)
+                        && closed.end == request.descriptor.end.utf8 => {}
+                (None, None) => {}
+                _ => return Err(Rejection::Stale),
+            }
+            build.finish(window.buffer)?
         } else if let Some(piece) = request.descriptor.table_request {
             let context = context.ok_or(Rejection::InvalidChunk)?;
             let window = okur_core::linearize::build_table_row_window(root, piece, &context)
@@ -396,6 +409,8 @@ impl ClosedRefetchCredit {
         sealed.list_closed = request.descriptor.list_closed;
         sealed.table_request = request.descriptor.table_request;
         sealed.table_closed = request.descriptor.table_closed;
+        sealed.region_request = request.descriptor.region_request;
+        sealed.region_closed = request.descriptor.region_closed;
         drop(acquisition);
         Ok(PendingClosedRefetch { request, segment })
     }

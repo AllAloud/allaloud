@@ -4,7 +4,9 @@
 //! pages, including active workers, across all transfers on the sink.
 mod coverage;
 mod native_traversal;
+mod reading_binding;
 pub use native_traversal::*;
+pub use reading_binding::*;
 mod scratch;
 mod segments;
 pub use coverage::*;

@@ -2,6 +2,7 @@ use crate::aom::{AomNode, Role};
 use crate::buffer::{BufferLine, TableCellInfo, VirtualBuffer};
 use crate::messages::msg;
 use crate::speech::SpeechFormatter;
+use std::borrow::Borrow;
 
 /// Lines a Page Down or Page Up moves the virtual cursor: JAWS's Lines Per Page, 24 by default
 /// (JAWS 2025 Settings Center help, HTML Options) [obs, 502/s7-s9].
@@ -139,8 +140,8 @@ pub struct SmartTableSaid {
 
 /// The Virtual Cursor providing reading navigation and quick key primitives over a VirtualBuffer.
 #[derive(Debug, Clone)]
-pub struct VirtualCursor {
-    pub buffer: VirtualBuffer,
+pub struct VirtualCursor<B = VirtualBuffer> {
+    pub buffer: B,
     pub offset: usize,
     pub current_node_id: Option<usize>,
     pub forms_mode_active: bool,
@@ -158,8 +159,10 @@ pub struct VirtualCursor {
     pub smart_tables: bool,
 }
 
-impl VirtualCursor {
-    pub fn new(buffer: VirtualBuffer) -> Self {
+impl<B: Borrow<VirtualBuffer>> VirtualCursor<B> {
+    /// Same cursor state and position reducers, with an immutable buffer owner.
+    /// Legacy mutable navigation remains on the default owned buffer.
+    pub fn with_buffer(buffer: B) -> Self {
         Self {
             buffer,
             offset: 0,
@@ -173,6 +176,117 @@ impl VirtualCursor {
             virtual_off: false,
             smart_tables: false,
         }
+    }
+
+    pub fn current_line_index(&self) -> usize {
+        self.buffer
+            .borrow()
+            .line_at_offset(self.offset)
+            .map(|l| l.line_index)
+            .unwrap_or(0)
+    }
+
+    /// Moves to the start of line `index`, as Say All reaches it.
+    pub fn move_to_line(&mut self, index: usize) {
+        if let Some(line) = self.buffer.borrow().lines.get(index) {
+            self.offset = line.start_offset;
+            self.current_node_id = Some(line.node_id);
+            self.selection = None;
+        }
+    }
+
+    /// Moves to `offset`, as Say All reaches the piece that starts there.
+    pub fn move_to(&mut self, offset: usize) {
+        // On a character's start: inside one (a column kept in bytes across a page whose line
+        // changed before it), Right said nothing and did not move (performance review
+        // 2026-11-02, engine finding 8).
+        let offset = self.buffer.borrow().text.floor_char_boundary(offset);
+        self.offset = offset;
+        self.current_node_id = self
+            .buffer
+            .borrow()
+            .line_at_offset(offset)
+            .map(|l| l.node_id);
+        self.selection = None;
+    }
+}
+
+impl VirtualBuffer {
+    /// The same legacy sentence pieces, borrowing all speech fragments.
+    /// A list marker is a separate piece; the first/last sentence carries
+    /// the original structural prefix/suffix. No allocation or new rules.
+    fn line_sentence_pieces<'a>(
+        &'a self,
+        line: &'a BufferLine,
+    ) -> impl Iterator<Item = (usize, [&'a str; 3])> + 'a {
+        let (mark, text, speech) = split_list_mark(line);
+        let base = line.start_offset + line.text.len().saturating_sub(text.len());
+        let (before, after) = match speech.find(text).filter(|_| !text.is_empty()) {
+            Some(at) => (
+                speech.get(..at).unwrap_or_default(),
+                speech.get(at + text.len()..).unwrap_or_default(),
+            ),
+            None => ("", ""),
+        };
+        let link = matches!(line.role, Role::Link { .. })
+            .then(|| self.node(line.node_id))
+            .flatten()
+            .and_then(|node| node.name.as_deref())
+            .filter(|name| !name.is_empty() && text.len() > name.len())
+            .filter(|name| text.starts_with(*name))
+            .map(str::len);
+        let split = link.unwrap_or(0);
+        let mut ranges = link
+            .map(|end| (0, end))
+            .into_iter()
+            .chain(
+                crate::editing::sentence_ranges(text.get(split..).unwrap_or_default())
+                    .map(move |(s, e)| (split + s, split + e)),
+            )
+            .peekable();
+        let fallback = ranges.peek().is_none() && mark.is_none();
+        let mut first = true;
+        mark.map(|m| (line.start_offset, ["", m, ""]))
+            .into_iter()
+            .chain(fallback.then_some((line.start_offset, ["", line.speech.as_str(), ""])))
+            .chain(std::iter::from_fn(move || {
+                let (start, end) = ranges.next()?;
+                let lead = if first { before } else { "" };
+                first = false;
+                let trail = if ranges.peek().is_none() { after } else { "" };
+                Some((
+                    base + start,
+                    [lead, text.get(start..end).unwrap_or_default(), trail],
+                ))
+            }))
+    }
+
+    /// Read one bounded original line's sentence pieces, without copying
+    /// speech or collecting the page. A caller must still prove committed
+    /// document coverage and reserve rendered output before copying it.
+    pub fn bounded_sentence_pieces(
+        &self,
+        index: usize,
+        max_source_bytes: usize,
+    ) -> Result<impl Iterator<Item = (usize, [&str; 3])> + '_, crate::semantic_contract::ErrorCode>
+    {
+        use crate::semantic_contract::ErrorCode;
+        let line = self.lines.get(index).ok_or(ErrorCode::Partial)?;
+        if line
+            .text
+            .len()
+            .checked_add(line.speech.len())
+            .is_none_or(|n| n > max_source_bytes)
+        {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        Ok(self.line_sentence_pieces(line))
+    }
+}
+
+impl VirtualCursor {
+    pub fn new(buffer: VirtualBuffer) -> Self {
+        Self::with_buffer(buffer)
     }
 
     /// Returns the active AOM node at the cursor's current position.
@@ -1332,29 +1446,12 @@ impl VirtualCursor {
         lines.join("\n")
     }
 
-    /// The index of the line the cursor is on.
-    pub fn current_line_index(&self) -> usize {
-        self.buffer
-            .line_at_offset(self.offset)
-            .map(|l| l.line_index)
-            .unwrap_or(0)
-    }
-
     /// Line `index` as the virtual cursor reads it, or `None` past the last line.
     pub fn line_text(&self, index: usize) -> Option<String> {
         self.buffer
             .lines
             .get(index)
             .map(|line| self.format_line_announcement(line))
-    }
-
-    /// Moves to the start of line `index`, as Say All reaches it.
-    pub fn move_to_line(&mut self, index: usize) {
-        if let Some(line) = self.buffer.lines.get(index) {
-            self.offset = line.start_offset;
-            self.current_node_id = Some(line.node_id);
-            self.selection = None;
-        }
     }
 
     /// Shared quick-navigation movement (JAWS spec §11–§17).
@@ -2046,80 +2143,19 @@ impl VirtualCursor {
             .get(lines)
             .unwrap_or_default()
             .iter()
-            .flat_map(|line| self.line_sentence_pieces(line))
+            .flat_map(|line| self.buffer.line_sentence_pieces(line))
             .map(|(at, chunks)| (at, chunks.concat()))
             .collect()
     }
 
-    /// The same legacy sentence pieces, borrowing all speech fragments.
-    /// A list marker is a separate piece; the first/last sentence carries
-    /// the original structural prefix/suffix. No allocation or new rules.
-    fn line_sentence_pieces<'a>(
-        &'a self,
-        line: &'a BufferLine,
-    ) -> impl Iterator<Item = (usize, [&'a str; 3])> + 'a {
-        let (mark, text, speech) = split_list_mark(line);
-        let base = line.start_offset + line.text.len().saturating_sub(text.len());
-        let (before, after) = match speech.find(text).filter(|_| !text.is_empty()) {
-            Some(at) => (
-                speech.get(..at).unwrap_or_default(),
-                speech.get(at + text.len()..).unwrap_or_default(),
-            ),
-            None => ("", ""),
-        };
-        let link = matches!(line.role, Role::Link { .. })
-            .then(|| self.buffer.node(line.node_id))
-            .flatten()
-            .and_then(|node| node.name.as_deref())
-            .filter(|name| !name.is_empty() && text.len() > name.len())
-            .filter(|name| text.starts_with(*name))
-            .map(str::len);
-        let split = link.unwrap_or(0);
-        let mut ranges = link
-            .map(|end| (0, end))
-            .into_iter()
-            .chain(
-                crate::editing::sentence_ranges(text.get(split..).unwrap_or_default())
-                    .map(move |(s, e)| (split + s, split + e)),
-            )
-            .peekable();
-        let fallback = ranges.peek().is_none() && mark.is_none();
-        let mut first = true;
-        mark.map(|m| (line.start_offset, ["", m, ""]))
-            .into_iter()
-            .chain(fallback.then_some((line.start_offset, ["", line.speech.as_str(), ""])))
-            .chain(std::iter::from_fn(move || {
-                let (start, end) = ranges.next()?;
-                let lead = if first { before } else { "" };
-                first = false;
-                let trail = if ranges.peek().is_none() { after } else { "" };
-                Some((
-                    base + start,
-                    [lead, text.get(start..end).unwrap_or_default(), trail],
-                ))
-            }))
-    }
-
-    /// Read one bounded original line's sentence pieces, without copying
-    /// speech or collecting the page. A caller must still prove committed
-    /// document coverage and reserve rendered output before copying it.
+    /// Borrow one existing line's sentence pieces without copying.
     pub fn bounded_sentence_pieces(
         &self,
         index: usize,
         max_source_bytes: usize,
     ) -> Result<impl Iterator<Item = (usize, [&str; 3])> + '_, crate::semantic_contract::ErrorCode>
     {
-        use crate::semantic_contract::ErrorCode;
-        let line = self.buffer.lines.get(index).ok_or(ErrorCode::Partial)?;
-        if line
-            .text
-            .len()
-            .checked_add(line.speech.len())
-            .is_none_or(|n| n > max_source_bytes)
-        {
-            return Err(ErrorCode::InvalidBudget);
-        }
-        Ok(self.line_sentence_pieces(line))
+        self.buffer.bounded_sentence_pieces(index, max_source_bytes)
     }
 
     /// Sentence `index` of `units` (Say All by sentence's), as skim reading by sentence reads
@@ -2171,17 +2207,6 @@ impl VirtualCursor {
             }
         }
         units
-    }
-
-    /// Moves to `offset`, as Say All reaches the piece that starts there.
-    pub fn move_to(&mut self, offset: usize) {
-        // On a character's start: inside one (a column kept in bytes across a page whose line
-        // changed before it), Right said nothing and did not move (performance review
-        // 2026-11-02, engine finding 8).
-        let offset = self.buffer.text.floor_char_boundary(offset);
-        self.offset = offset;
-        self.current_node_id = self.buffer.line_at_offset(offset).map(|l| l.node_id);
-        self.selection = None;
     }
 
     /// Alt+NumpadPlus and Alt+NumpadMinus: the next or prior sentence, read; at the page's end

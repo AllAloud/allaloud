@@ -3,7 +3,7 @@
 //! linearizer's context; this is not arbitrary role classification or speech
 //! authority. The worker neither owns nor reconstructs a complete field.
 use super::*;
-use okur_core::linearize::{PlainLineProgress, PlainParagraphStream};
+use okur_core::linearize::{PlainLineProgress, PlainParagraphStream, WordBoundaryStream};
 use okur_core::semantic_contract::{DocumentTextField, ObjectRef};
 
 pub struct DocumentPlainFieldBuilder {
@@ -12,6 +12,7 @@ pub struct DocumentPlainFieldBuilder {
     object: ObjectRef,
     occurrence: u64,
     stream: PlainParagraphStream,
+    words: WordBoundaryStream,
     output: Vec<u8>,
     raw_end: u64,
     normalized_end: u64,
@@ -84,6 +85,7 @@ impl LinkedDocumentConsumer<'_> {
             object,
             occurrence,
             stream: PlainParagraphStream::default(),
+            words: WordBoundaryStream::default(),
             output,
             raw_end: 0,
             normalized_end: 0,
@@ -111,6 +113,21 @@ impl DocumentPlainFieldBuilder {
             self.prepare_piece(page, index)?;
         }
         self.take_piece(page, index)
+    }
+
+    /// Same exact admitted piece, plus complete word ranges in the logical
+    /// line's UTF-8 coordinates. No word text copy or unbounded word vector.
+    /// The callback receives staging metadata only, never speech authority.
+    pub fn next_piece_with_words(
+        &mut self,
+        page: &AdmittedDocumentPage,
+        index: usize,
+        emit: impl FnMut(u64, u64, u64),
+    ) -> Result<DocumentPlainPiece<'_>, Rejection> {
+        if self.ready.is_none() {
+            self.prepare_piece(page, index)?;
+        }
+        self.take_piece_with_words(page, index, emit)
     }
 
     /// Work may be done off-engine before the final authority fence. A busy
@@ -212,6 +229,18 @@ impl DocumentPlainFieldBuilder {
         page: &AdmittedDocumentPage,
         index: usize,
     ) -> Result<DocumentPlainPiece<'_>, Rejection> {
+        self.take_piece_with_words(page, index, |_, _, _| {})
+    }
+
+    /// Deliver prepared word boundaries only after the same authority
+    /// check as the original text piece. Busy preserves both scanner and
+    /// piece state; retry never emits the same word twice.
+    pub fn take_piece_with_words(
+        &mut self,
+        page: &AdmittedDocumentPage,
+        index: usize,
+        mut emit: impl FnMut(u64, u64, u64),
+    ) -> Result<DocumentPlainPiece<'_>, Rejection> {
         if !Arc::ptr_eq(&self.state, page.state()) {
             return Err(Rejection::Stale);
         }
@@ -235,6 +264,19 @@ impl DocumentPlainFieldBuilder {
                 .ok_or(Rejection::InvalidChunk)?,
         )
         .map_err(|_| Rejection::InvalidChunk)?;
+        if self
+            .words
+            .push(text, ready.line_end, |start, end| {
+                emit(ready.line_ordinal, start, end)
+            })
+            .is_err()
+        {
+            self.failed = true;
+            return Err(Rejection::InvalidChunk);
+        }
+        if ready.line_end {
+            self.words = WordBoundaryStream::default();
+        }
         Ok(DocumentPlainPiece {
             utf8_start: ready.utf8_start,
             line_ordinal: ready.line_ordinal,

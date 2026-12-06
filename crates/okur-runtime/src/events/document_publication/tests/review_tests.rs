@@ -408,6 +408,7 @@ fn admitted_records_feed_oversized_plain_field_under_same_cache_ledger() -> Resu
     let mut native_end = 0u64;
     let mut normalized_end = 0u64;
     let mut boundaries = 0;
+    let mut word_count = 0;
     let mut hash = 0u64;
     let mut reference_hash = 0u64;
     for n in 0..300 {
@@ -500,15 +501,22 @@ fn admitted_records_feed_oversized_plain_field_under_same_cache_ledger() -> Resu
                 .prepare_piece(&page, fragment_index)
                 .map_err(|_| ErrorCode::Fault)?;
             let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+            let mut emitted_while_busy = false;
             assert!(matches!(
-                builder.take_piece(&page, fragment_index),
+                builder.take_piece_with_words(&page, fragment_index, |_, _, _| {
+                    emitted_while_busy = true;
+                }),
                 Err(Rejection::WouldBlock)
             ));
+            assert!(!emitted_while_busy, "busy must not emit words");
             drop(held);
         }
         loop {
             let piece = builder
-                .next_piece(&page, fragment_index)
+                .next_piece_with_words(&page, fragment_index, |line, start, end| {
+                    assert_eq!((line, start, end), (0, 0, 1_228_800));
+                    word_count += 1;
+                })
                 .map_err(|_| ErrorCode::Fault)?;
             assert_eq!(piece.utf8_start, normalized_end);
             assert_eq!(piece.line_ordinal, 0);
@@ -544,6 +552,7 @@ fn admitted_records_feed_oversized_plain_field_under_same_cache_ledger() -> Resu
     }
     assert_eq!(normalized_end, 1_228_800);
     assert_eq!(boundaries, 1);
+    assert_eq!(word_count, 1);
     assert_eq!(hash, reference_hash);
     let proof = consumer.accepted_coverage().map_err(|_| ErrorCode::Fault)?;
     assert_eq!(proof.proof().utf8_bytes(), raw_end);
@@ -627,6 +636,7 @@ fn linked_fragment_wrong_occurrence_never_admits() -> Result<(), ErrorCode> {
 }
 
 mod native_traversal;
+mod reading_binding;
 mod rich_pipeline;
 
 #[test]
