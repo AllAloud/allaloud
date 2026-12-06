@@ -350,6 +350,46 @@ impl BoundDocumentReading {
         ordinal: u64,
         unit: SayAllUnit,
     ) -> Result<DocumentWindowCursor, ErrorCode> {
+        self.initialize_cursor(port, session, transaction, directory, ordinal, unit, None)
+    }
+
+    /// Start at the original reducer's exact logical UTF-8 position in
+    /// an admitted resident line. This is not native-anchor resolution.
+    /// The existing sentence selector chooses the containing sentence;
+    /// unavailable previous-window context remains Partial, not a guess.
+    #[allow(clippy::too_many_arguments)]
+    pub fn initial_cursor_at_resident_offset(
+        &mut self,
+        port: &OutputPort,
+        session: &ReadingSession,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        ordinal: u64,
+        global_utf8: u64,
+        unit: SayAllUnit,
+    ) -> Result<DocumentWindowCursor, ErrorCode> {
+        self.initialize_cursor(
+            port,
+            session,
+            transaction,
+            directory,
+            ordinal,
+            unit,
+            Some(global_utf8),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn initialize_cursor(
+        &mut self,
+        port: &OutputPort,
+        session: &ReadingSession,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        ordinal: u64,
+        unit: SayAllUnit,
+        global_utf8: Option<u64>,
+    ) -> Result<DocumentWindowCursor, ErrorCode> {
         if self.next_line.is_some() {
             return Err(ErrorCode::Busy);
         }
@@ -364,9 +404,57 @@ impl BoundDocumentReading {
             segment,
             binding: Arc::downgrade(&self.binding),
         });
-        cursor.move_to_line(local_line);
+        let (start_line, sentence) = if let Some(global_utf8) = global_utf8 {
+            let buffer: &VirtualBuffer = cursor.buffer.borrow();
+            let position = cursor
+                .buffer
+                .segment
+                .closed_position()
+                .ok_or(ErrorCode::InvalidBoundary)?;
+            let local = global_utf8
+                .checked_sub(position.utf8)
+                .and_then(|offset| usize::try_from(offset).ok())
+                .ok_or(ErrorCode::InvalidBoundary)?;
+            let line = buffer
+                .lines
+                .get(local_line)
+                .ok_or(ErrorCode::InvalidBoundary)?;
+            // The reducer supplies its original logical UTF-8 position.
+            // Neither transport offsets nor guessed/provider offsets are
+            // accepted; never silently round an invalid byte boundary.
+            if local < line.start_offset
+                || local > line.end_offset
+                || local >= buffer.text.len()
+                || !buffer.text.is_char_boundary(local)
+                || buffer
+                    .lines
+                    .partition_point(|l| l.start_offset <= local)
+                    .checked_sub(1)
+                    != Some(local_line)
+            {
+                return Err(ErrorCode::InvalidBoundary);
+            }
+            let (line, sentence) = if unit == SayAllUnit::Sentence {
+                sentence_start_in(buffer, local, position.lines == 0)?
+            } else {
+                (local_line, 0)
+            };
+            let start_line = position
+                .lines
+                .checked_add(u64::try_from(line).map_err(|_| ErrorCode::InvalidBoundary)?)
+                .ok_or(ErrorCode::InvalidBoundary)?;
+            cursor.move_to(local);
+            (start_line, sentence)
+        } else {
+            cursor.move_to_line(local_line);
+            (ordinal, 0)
+        };
+        // Recheck the actual original transfer after selecting the
+        // bounded unit. Do not install a producer on a retired pin.
+        self.check(port, session, transaction)?;
         self.unit = unit;
-        self.next_line = Some(ordinal);
+        self.next_line = Some(start_line);
+        self.next_sentence = sentence;
         self.expected_cursor = Some(CursorBefore::capture(&cursor));
         Ok(cursor)
     }

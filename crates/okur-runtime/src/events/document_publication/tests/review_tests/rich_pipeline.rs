@@ -2682,11 +2682,12 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
 
     // Distinct scenarios share the real W3 pipeline, not a fabricated
     // PublishedDocumentSegment or same-numbered transfer.
-    for (unit, cancel) in [
-        (SayAllUnit::Line, false),
-        (SayAllUnit::Line, true),
-        (SayAllUnit::Paragraph, false),
-        (SayAllUnit::Sentence, false),
+    for (unit, cancel, inside) in [
+        (SayAllUnit::Line, false, false),
+        (SayAllUnit::Line, true, false),
+        (SayAllUnit::Paragraph, false, false),
+        (SayAllUnit::Sentence, false, false),
+        (SayAllUnit::Sentence, false, true),
     ] {
         let (mut f, port) = reading_fixture()?;
         let map = |e: ErrorCode| format!("semantic: {e:?}");
@@ -2703,7 +2704,7 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
         let root = key.root.object;
         let reference = root_header().with_children(vec![
             AomNode::new(1, Role::Paragraph).with_text(
-                "First שלום😀. Next sentence! The paragraph continues with words. ".repeat(3),
+                "One. Two. Three שלום😀. The paragraph continues with words. ".repeat(3),
             ),
             AomNode::new(2, Role::Heading { level: 2 }).with_text("Second café é. Final sentence!"),
         ]);
@@ -2816,16 +2817,76 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
             port.submit_reading(&session, "not a resident unit", &[]),
             Err(ErrorCode::Unsupported)
         );
-        let mut cursor = reader
-            .initial_cursor_for_unit(
-                &port,
-                &session,
-                consumer.transaction(),
-                &directory,
-                a.start.lines,
-                unit,
-            )
-            .map_err(map)?;
+        let mut skip = 0;
+        let mut cursor = if inside {
+            let ClosedLineLookup::Resident {
+                segment,
+                local_line,
+            } = reader
+                .line(
+                    &port,
+                    &session,
+                    consumer.transaction(),
+                    &directory,
+                    a.start.lines,
+                )
+                .map_err(map)?
+            else {
+                return Err("resident start".into());
+            };
+            let buffer = segment.buffer();
+            let invalid = buffer.text.find('😀').ok_or("emoji")? + 1;
+            assert!(matches!(
+                reader.initial_cursor_at_resident_offset(
+                    &port,
+                    &session,
+                    consumer.transaction(),
+                    &directory,
+                    a.start.lines,
+                    a.start.utf8 + invalid as u64,
+                    unit,
+                ),
+                Err(ErrorCode::InvalidBoundary)
+            ));
+            let mut selected = None;
+            for index in local_line..buffer.lines.len() {
+                let mut pieces = buffer.bounded_sentence_pieces(index, 16384).map_err(map)?;
+                let first = pieces.next();
+                if let Some((offset, _)) = pieces.next() {
+                    selected = Some((index, offset));
+                    skip += usize::from(first.is_some());
+                    break;
+                }
+                skip += usize::from(first.is_some());
+            }
+            let (selected_line, offset) = selected.ok_or("multi-sentence line")?;
+            let inside_offset = offset + 1;
+            assert!(buffer.text.is_char_boundary(inside_offset));
+            let cursor = reader
+                .initial_cursor_at_resident_offset(
+                    &port,
+                    &session,
+                    consumer.transaction(),
+                    &directory,
+                    a.start.lines + selected_line as u64,
+                    a.start.utf8 + inside_offset as u64,
+                    unit,
+                )
+                .map_err(map)?;
+            assert_eq!(cursor.offset, inside_offset);
+            cursor
+        } else {
+            reader
+                .initial_cursor_for_unit(
+                    &port,
+                    &session,
+                    consumer.transaction(),
+                    &directory,
+                    a.start.lines,
+                    unit,
+                )
+                .map_err(map)?
+        };
         let old_revocation = reader.revoked();
         assert!(!reader
             .at_verified_end(&port, &session, consumer.transaction(), &directory, &end)
@@ -2905,7 +2966,7 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
         let mut refetched = false;
         let mut last_mark = 0;
         for (unit_index, (ordinal, expected_offset, expected_node, expected_speech)) in
-            expected_units.into_iter().enumerate()
+            expected_units.into_iter().skip(skip).enumerate()
         {
             if ordinal == b.start.lines && !refetched {
                 refetched = true;

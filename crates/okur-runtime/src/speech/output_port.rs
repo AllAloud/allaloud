@@ -456,27 +456,40 @@ fn page_reading_piece(
 
 /// Select the legacy starting sentence without materializing the page.
 fn sentence_start(cursor: &okur_core::VirtualCursor) -> Result<(usize, usize), ErrorCode> {
-    let lines = &cursor.buffer.lines;
+    sentence_start_in(&cursor.buffer, cursor.offset, true)
+}
+
+/// Select the inherited start sentence in an already committed buffer.
+/// An unavailable preceding window is not equivalent to document start.
+fn sentence_start_in(
+    buffer: &okur_core::VirtualBuffer,
+    offset: usize,
+    starts_document: bool,
+) -> Result<(usize, usize), ErrorCode> {
+    let lines = &buffer.lines;
     let index = lines
-        .partition_point(|l| l.start_offset <= cursor.offset)
+        .partition_point(|l| l.start_offset <= offset)
         .saturating_sub(1);
-    let pieces = cursor.bounded_sentence_pieces(index, MAX_UTTERANCE_BYTES)?;
+    let pieces = buffer.bounded_sentence_pieces(index, MAX_UTTERANCE_BYTES)?;
     let within = pieces
         .enumerate()
-        .filter(|(_, (offset, _))| *offset <= cursor.offset)
+        .filter(|(_, (start, _))| *start <= offset)
         .map(|(ordinal, _)| ordinal)
         .last();
     if let Some(ordinal) = within {
         return Ok((index, ordinal));
     }
     if let Some(previous) = index.checked_sub(1) {
-        let count = cursor
+        let count = buffer
             .bounded_sentence_pieces(previous, MAX_UTTERANCE_BYTES)?
             .count();
         return count
             .checked_sub(1)
             .map(|ordinal| (previous, ordinal))
             .ok_or(ErrorCode::Partial);
+    }
+    if !starts_document {
+        return Err(ErrorCode::Partial);
     }
     Ok((index, 0))
 }
