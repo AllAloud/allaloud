@@ -1144,26 +1144,66 @@ impl ReaderSession {
         anchor: ReaderAnchor,
         allowed: impl Fn() -> bool,
     ) -> bool {
-        if !allowed()
-            || self.verified_anchor(anchor.focus_generation, anchor.window_generation)
-                != Some(anchor)
-        {
-            return false;
-        }
-        let Some(focus) = self.fixture_focus(pid, anchor.focus_generation) else {
-            return false;
-        };
+        self.fixture_credit_root_check(pid, anchor, allowed).is_ok()
+    }
+
+    /// Content-free stage classification for the isolated native fixture.
+    /// Revalidate both focus and window identities through fixture_focus;
+    /// never infer a new original anchor after a failed observation.
+    pub fn fixture_credit_root_check(
+        &self,
+        pid: i32,
+        anchor: ReaderAnchor,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<(), &'static str> {
         if !allowed() {
-            return false;
+            return Err("policy-before");
         }
-        let identifier = checked_attribute(&focus, "AXIdentifier")
-            .and_then(|value| fixture_matches_literal(&value, "allaloud.doc.credit.root"));
-        identifier == Ok(true)
-            && fixture_text_area_ordinary(&focus).is_ok()
-            && allowed()
-            && self.verified_anchor(anchor.focus_generation, anchor.window_generation)
-                == Some(anchor)
-            && allowed()
+        if self.previous_birth.is_none()
+            || anchor.process_generation == 0
+            || self.process_generation != anchor.process_generation
+            || self.window_generation != anchor.window_generation
+            || self.focus_generation != anchor.focus_generation
+        {
+            return Err("original-anchor");
+        }
+        let window = self.previous_window.as_ref().ok_or("missing-window")?;
+        let mut window_pid = 0;
+        if unsafe { safe_ax_get_pid(window.as_ptr(), &mut window_pid) } != AX_ERROR_SUCCESS
+            || window_pid != pid
+        {
+            return Err("window-owner");
+        }
+        let focus = self
+            .fixture_focus(pid, anchor.focus_generation)
+            .ok_or("focus-before")?;
+        if !allowed() {
+            return Err("policy-metadata");
+        }
+        match checked_attribute(&focus, "AXIdentifier")
+            .and_then(|value| fixture_matches_literal(&value, "allaloud.doc.credit.root"))
+        {
+            Ok(true) => {}
+            Ok(false) => return Err("root-mismatch"),
+            Err(_) => return Err("root-unavailable"),
+        }
+        fixture_text_area_ordinary(&focus).map_err(|_| "ordinary-role")?;
+        if !allowed() {
+            return Err("policy-after-metadata");
+        }
+        let after = self
+            .fixture_focus(pid, anchor.focus_generation)
+            .ok_or("focus-after")?;
+        if !same(Some(&focus), Some(&after))
+            || self.focused_pid() != Some(pid)
+            || launch_identity(pid) != self.previous_birth
+        {
+            return Err("final-native-identity");
+        }
+        if !allowed() {
+            return Err("policy-final");
+        }
+        Ok(())
     }
 
     /// DOC-P01 fixture capability probe. This is not a document revision or
