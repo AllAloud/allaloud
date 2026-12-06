@@ -460,3 +460,25 @@ fixture integration only (binding 9d460f99). No active interception,
 production enablement, new transport/scheduler, budget changes or main
 merge. General oversized rich units, native end/refetch and production
 host integration remain open.
+
+## Atomic scratch close/reserve follow-up — 2026-12-06
+
+Addresses D0's specific parent-close/sublease race review at 9d460f99.
+The original scratch pool's used count and parent-closed flag now occupy
+one atomic word, bounded by the same existing allowance. Close and
+reservation have one atomic linearization order; a reservation cannot
+win after close, and subtraction of a live lease never clears the
+closed flag. A reservation won before close remains charged until its
+owner drops, including if post-reservation validation rejects it.
+Native permission/revision and cancellation still require checks at
+actual allocation/use and final admission. This is not an atomic native
+effect fence or remote drain proof. No interface signature or budget
+change. Request D0 approval before repinning the isolated native lane.
+
+New 32-iteration concurrent parent-close/reserve regression passes,
+including previously held sublease, no new allocation after close,
+worker exclusion while backing survives and exact final cache drain.
+All four scratch tests, latest runtime 192 passed / 2 ignored, strict
+scoped Clippy, formatting, diff and OpenSpec 29/29 pass. Previous
+cded559c hosted 47596772688 all standard jobs passed. End-evidence
+checkpoint hosted 47597334594 queued. No main merge or activation.

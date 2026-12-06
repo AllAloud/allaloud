@@ -6,6 +6,11 @@
 use super::*;
 
 const ALLOCATION_OVERHEAD: usize = 32;
+// The closed bit and used bytes are ONE atomic state. The existing 32 MiB
+// budget fits even on 32-bit targets. A parent close and child reservation
+// now have a single linearization order without a blocking lock.
+const CLOSED: usize = 1usize << (usize::BITS - 1);
+const USED_MASK: usize = CLOSED - 1;
 
 pub(super) struct ScratchOwner {
     direct: Option<CacheLease>,
@@ -27,7 +32,7 @@ impl ScratchOwner {
 impl Drop for ScratchOwner {
     fn drop(&mut self) {
         if let Some(shared) = &self.shared {
-            shared.open.store(false, Ordering::Release);
+            shared.state.fetch_or(CLOSED, Ordering::AcqRel);
             shared.closed.notify_waiters();
         }
         // The original cache charge belongs to the shared backing until
@@ -36,9 +41,8 @@ impl Drop for ScratchOwner {
 }
 
 struct ScratchBacking {
-    open: AtomicBool,
+    state: AtomicUsize,
     closed: tokio::sync::Notify,
-    used: AtomicUsize,
     usable: usize,
     sink: EventSink,
     // Drop the cache charge before releasing the worker's last active
@@ -48,8 +52,30 @@ struct ScratchBacking {
 }
 
 impl ScratchBacking {
+    fn is_closed(&self) -> bool {
+        self.state.load(Ordering::Acquire) & CLOSED != 0
+    }
+
+    fn reserve(&self, charged: usize) -> Result<(), Rejection> {
+        self.state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                if old & CLOSED != 0 {
+                    return None;
+                }
+                old.checked_add(charged).filter(|next| *next <= self.usable)
+            })
+            .map(|_| ())
+            .map_err(|old| {
+                if old & CLOSED != 0 {
+                    Rejection::Stale
+                } else {
+                    Rejection::WouldBlock
+                }
+            })
+    }
+
     fn validate(&self) -> Result<(), Rejection> {
-        if !self.open.load(Ordering::Acquire) {
+        if self.is_closed() {
             return Err(Rejection::Stale);
         }
         self.worker.0.validate(&self.sink)
@@ -105,13 +131,12 @@ impl DocumentCredit {
         let usable = direct
             .bytes
             .checked_sub(arc_charge::<ScratchBacking>())
-            .filter(|bytes| *bytes >= arc_charge::<DocumentScratchLease>())
+            .filter(|bytes| *bytes >= arc_charge::<DocumentScratchLease>() && *bytes <= USED_MASK)
             .ok_or(Rejection::InvalidChunk)?;
         let lease = self._scratch.direct.take().ok_or(Rejection::InvalidChunk)?;
         let backing = Arc::new(ScratchBacking {
-            open: AtomicBool::new(true),
+            state: AtomicUsize::new(0),
             closed: tokio::sync::Notify::new(),
-            used: AtomicUsize::new(0),
             usable,
             sink: self.sink.clone(),
             _lease: lease,
@@ -127,7 +152,7 @@ impl DocumentScratchPool {
     /// usable original scratch capacity after pool metadata. Diagnostic only.
     pub fn usage(&self) -> (usize, usize) {
         (
-            self.backing.used.load(Ordering::Acquire),
+            self.backing.state.load(Ordering::Acquire) & USED_MASK,
             self.backing.usable,
         )
     }
@@ -143,7 +168,7 @@ impl DocumentScratchPool {
         if let Some(terminal) = self.backing.worker.0.terminal.get() {
             return DocumentScratchEnd::Terminal(*terminal);
         }
-        if !self.backing.open.load(Ordering::Acquire) {
+        if self.backing.is_closed() {
             return DocumentScratchEnd::ParentReleased;
         }
         tokio::select! {
@@ -161,13 +186,7 @@ impl DocumentScratchPool {
         let charged = payload
             .checked_add(arc_charge::<DocumentScratchLease>())
             .ok_or(Rejection::InvalidChunk)?;
-        self.backing
-            .used
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-                old.checked_add(charged)
-                    .filter(|next| *next <= self.backing.usable)
-            })
-            .map_err(|_| Rejection::WouldBlock)?;
+        self.backing.reserve(charged)?;
         let lease = DocumentScratchLease {
             backing: self.backing.clone(),
             charged,
@@ -193,6 +212,8 @@ impl DocumentScratchLease {
 }
 impl Drop for DocumentScratchLease {
     fn drop(&mut self) {
-        self.backing.used.fetch_sub(self.charged, Ordering::AcqRel);
+        // The low bits own at least this lease's charge; subtraction never
+        // borrows from or clears the closed bit.
+        self.backing.state.fetch_sub(self.charged, Ordering::AcqRel);
     }
 }

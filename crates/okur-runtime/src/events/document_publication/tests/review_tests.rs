@@ -876,3 +876,52 @@ fn concurrent_bulk_credit_contention_preserves_critical_service_and_progress(
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }
+
+#[test]
+fn scratch_close_reserve_race_keeps_won_backing_and_never_reopens() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (t, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    for _ in 0..32 {
+        assert_eq!(
+            sink.publish_live_contexts(generation, &[context])?,
+            generation
+        );
+        let mut credit = t
+            .reserve_page_with_scratch(page_allowance()?, 64 * 1024)
+            .map_err(|_| ErrorCode::Fault)?;
+        let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+        let already = pool.try_reserve(4096).map_err(|_| ErrorCode::Fault)?;
+        let barrier = std::sync::Barrier::new(2);
+        let raced = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                barrier.wait();
+                pool.try_reserve(4096)
+            });
+            barrier.wait();
+            drop(credit);
+            handle.join().map_err(|_| ErrorCode::Fault)
+        })?;
+        // A reservation that wins before the atomic close can remain owned.
+        // Whether the final validation rejects it or it returns a lease is
+        // deliberately not forced by scheduling.
+        match raced.as_ref() {
+            Ok(lease) => assert_eq!(lease.validate(), Err(Rejection::Stale)),
+            Err(reason) => assert_eq!(*reason, Rejection::Stale),
+        }
+        assert_eq!(already.validate(), Err(Rejection::Stale));
+        assert_eq!(pool.try_reserve(1).err(), Some(Rejection::Stale));
+        assert_eq!(
+            t.reserve_page(page_allowance()?).err(),
+            Some(Rejection::WouldBlock)
+        );
+        drop(raced);
+        drop(already);
+        assert_eq!(pool.usage().0, 0);
+        assert_eq!(pool.try_reserve(1).err(), Some(Rejection::Stale));
+        drop(pool);
+        assert_eq!(ingress(&sink)?.1, 0);
+    }
+    drop(t);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
