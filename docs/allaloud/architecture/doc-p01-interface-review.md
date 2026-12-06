@@ -152,3 +152,51 @@ reviewable W2/W3 integration patch, native seam examples, actual stress
 and terminal evidence. No broad new agents. Root free approximately
 7.4 GiB: hosted builds preferred; no simultaneous heavy local builds
 or new full checkouts. Existing 5 GiB floor and budgets remain binding.
+
+## Linux shared-credit and receive ownership follow-up
+
+Reviewed published 5afe796af52d69492274f2f4c1e5ca3766d134d6 and isolated
+472adcbbfa84efba4f78f6c0b77e465a59f827bd (direct parent 0321f2cc).
+Accept fixture integration approach: actual original credit, reserved
+UTF-8 destination, scalar and byte coverage, exact acquired page retained
+on contention, continuation advances only on acceptance. Two controlled
+source tests, not live native authority or native transport integration.
+Exact 47592648197: Linux native workspace, format/reference, RustSec
+passed; Windows failed; Linux portable and macOS jobs running at review;
+extended workloads skipped. Individual new test execution not verified
+by D0; do not claim full qualification. No integration merge.
+
+Reviewed dbbda712 aggregate zbus 5.19.0/zvariant 5.15.0 proposal.
+Approve direction for isolated integrated fixture development ONLY:
+preallocation receive reservation tied to actual shared serialized Data
+backing lifetime, including clones/slices; independent terminal signal
+on bounded receiver retirement. The synthetic 8192-byte atomic allowance
+is not a production ledger. D0 authorizes W1-LINUX/W3-WEB to propose a
+narrow nonblocking subordinate scratch lease derived from the original
+DocumentCredit, if needed for transport lifetime overlap. Alternatively
+demonstrate a strict scoped borrow with all transport/decoded owners
+drained before parent release. No independent budget, detached accounting,
+native retry or authority renewal. Parent and child accounting must
+conserve the reservation and keep it charged until actual last owner
+drops; connection-level unsolicited/control frames require separately
+reserved space within existing limits. Preserve provider-wide outstanding
+limits and local vs remote drain distinction. W3 owns shared API changes;
+D0 approves pin and serializes integration.
+
+Require native end-to-end isolated D-Bus fixture using actual credit and
+patched receive owner: accepted range/Unicode oracle, retry without
+reacquisition, retained Data clones after parent cancellation, exact
+final drain, pressure, source retirement and revision change. Qualify
+headers/handshake/ancillary/decoded/queue/metadata and allocation peaks,
+including partial broadcast and reply-routing-before-retirement race;
+no lost essential events or implicit recovery. On connection retirement
+revoke affected C1 authority, independently disarm and notify, reject
+late results and recover only from fresh verified owner. Do not attach
+unqualified pressure-retiring transport to active control path. No
+production Cargo patch/lock change approved: demonstrate narrow reviewable
+upstream proposal, compatibility/default behavior, dependency provenance
+and reproducible build/test evidence before adoption. GTK large-field
+timeout, inotify, actual provider matrix, C1 ownership and typed dispatch
+remain open. W3 current head cbe8b4e3 requires separate interface review;
+do not switch fixture pins without D0 coordination. W2 now published
+6afea046. Root free 7.1 GiB; no new checkout or heavy local build.
