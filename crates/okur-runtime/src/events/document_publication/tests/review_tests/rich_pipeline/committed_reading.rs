@@ -364,6 +364,14 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             .request_initial(&port, tx, &mut directory)
             .map_err(map)?
             .ok_or("first exact demand")?;
+        attached
+            .validate_native_demand(&port, tx, &directory, request)
+            .map_err(map)?;
+        assert_eq!(
+            with_live_writer(&f.sink, || attached
+                .validate_native_demand(&port, tx, &directory, request))?,
+            Err(ErrorCode::Busy)
+        );
         assert_eq!(
             with_live_writer(&f.sink, || attached.request_initial(
                 &port,
@@ -450,6 +458,10 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             })?;
             drop(pending);
             assert!(!attached.cancel_initial(&mut directory));
+            assert_eq!(
+                attached.validate_native_demand(&port, tx, &directory, request),
+                Err(ErrorCode::Stale)
+            );
             assert!(tx.terminal().is_none());
             let pin = match directory
                 .lookup(tx, other.anchor.range.logical_start)

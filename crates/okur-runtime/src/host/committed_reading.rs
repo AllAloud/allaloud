@@ -63,6 +63,31 @@ impl AttachedReading {
         self.pending_tag
     }
 
+    /// Validate the exact already-issued host demand without allocating
+    /// or claiming another acquisition. W3 still owns native credit and
+    /// final install authority.
+    pub fn validate_native_demand(
+        &self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        request: ClosedRefetchRequest,
+    ) -> Result<(), ErrorCode> {
+        if self.retired || self.pending_tag.is_some() || self.initial_request != Some(request) {
+            return Err(ErrorCode::Stale);
+        }
+        match self.reader.line(
+            port,
+            &self.session,
+            transaction,
+            directory,
+            request.descriptor().start.lines,
+        )? {
+            ClosedLineLookup::Demand(actual) if actual == request.descriptor() => Ok(()),
+            _ => Err(ErrorCode::Stale),
+        }
+    }
+
     /// Advance the original semantic owner by at most one bounded step.
     /// The existing W3 owner handles the returned acquisition credit;
     /// the existing W2 scheduler alone selects native dispatches.
@@ -601,6 +626,21 @@ impl HostReading {
             self.retired = true;
         }
         result
+    }
+
+    pub fn validate_native_demand(
+        &self,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+        request: ClosedRefetchRequest,
+    ) -> Result<(), ErrorCode> {
+        if self.retired || !self.binding.same_transfer(transaction) {
+            return Err(ErrorCode::Stale);
+        }
+        self.attached
+            .as_ref()
+            .ok_or(ErrorCode::Stale)?
+            .validate_native_demand(&self.port, transaction, directory, request)
     }
 
     pub fn pending_tag(&self) -> Option<OutputTag> {
