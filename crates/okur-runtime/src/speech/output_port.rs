@@ -823,11 +823,23 @@ fn valid_marks(text: &str, marks: &[SpeechMark]) -> bool {
         })
 }
 
+/// Explicit presentation form chosen by the existing semantic owner.
+/// Never infer it from text length or use it as command authority.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SpeechForm {
+    #[default]
+    Running,
+    Symbols,
+    Character,
+    Phonetic,
+}
+
 /// Native-ready pitch is frozen at the original presentation route.
 /// Only the existing TTS owner may create this plan. The logical
 /// history string is not replaced or logged by this adapter.
 #[derive(Clone, Copy)]
 pub(crate) struct NativePronunciation {
+    pub form: SpeechForm,
     pub route: Route,
     pub manager_revision: u64,
     pub level: okur_core::settings::Punctuation,
@@ -3411,7 +3423,7 @@ impl OutputPort {
             return Err(ErrorCode::InvalidBudget);
         }
         if !matches!(marks, [] | [SpeechMark { byte_offset: 0, .. }])
-            || profile.processing.numbers == okur_core::settings::NumberProcessing::ByJaws
+            || (!marks.is_empty() && profile.form != SpeechForm::Running)
         {
             return Err(ErrorCode::Unsupported);
         }
@@ -3452,13 +3464,29 @@ impl OutputPort {
                 joined.as_str()
             }
         };
-        let result = okur_core::pronounce::spoken_bounded(
-            text,
-            profile.level,
-            profile.processing,
-            dictionary,
-            stage_limit,
-        )?;
+        if text.is_empty() || text.len() > stage_limit {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        let result = match profile.form {
+            SpeechForm::Running => okur_core::pronounce::spoken_bounded(
+                text,
+                profile.level,
+                profile.processing,
+                dictionary,
+                stage_limit,
+            )?,
+            SpeechForm::Symbols => okur_core::pronounce::spoken_symbols_bounded(
+                text,
+                profile.processing,
+                dictionary,
+                stage_limit,
+            )?,
+            SpeechForm::Character => okur_core::pronounce::character(text),
+            SpeechForm::Phonetic => okur_core::pronounce::phonetic(text),
+        };
+        if result.len() > stage_limit {
+            return Err(ErrorCode::InvalidBudget);
+        }
         if result.is_empty() {
             return Err(ErrorCode::Partial);
         }
@@ -3603,19 +3631,26 @@ impl OutputPort {
         if generation.load(Ordering::Acquire) != expected {
             return Err(ErrorCode::Stale);
         }
-        let mut bytes = dictionary
-            .len()
-            .checked_mul(std::mem::size_of::<okur_core::dictionary::DictionaryEntry>())
-            .ok_or(ErrorCode::InvalidBudget)?;
-        if bytes > preparation.stage_limit {
-            return Err(ErrorCode::InvalidBudget);
-        }
-        for rule in dictionary.iter() {
-            bytes = bytes
-                .checked_add(rule.actual.capacity())
-                .and_then(|n| n.checked_add(rule.replacement.capacity()))
-                .filter(|n| *n <= preparation.stage_limit)
+        let uses_dictionary = preparation.profile.processing.use_dictionary
+            && matches!(
+                preparation.profile.form,
+                SpeechForm::Running | SpeechForm::Symbols
+            );
+        if uses_dictionary {
+            let mut bytes = dictionary
+                .len()
+                .checked_mul(std::mem::size_of::<okur_core::dictionary::DictionaryEntry>())
                 .ok_or(ErrorCode::InvalidBudget)?;
+            if bytes > preparation.stage_limit {
+                return Err(ErrorCode::InvalidBudget);
+            }
+            for rule in dictionary.iter() {
+                bytes = bytes
+                    .checked_add(rule.actual.capacity())
+                    .and_then(|n| n.checked_add(rule.replacement.capacity()))
+                    .filter(|n| *n <= preparation.stage_limit)
+                    .ok_or(ErrorCode::InvalidBudget)?;
+            }
         }
         let (mut ledger, peak) =
             self.reserve_capacity(origin, priority, preparation.stage_limit, marks, policy)?;
@@ -3628,7 +3663,11 @@ impl OutputPort {
             profile: preparation.profile,
             stage_limit: preparation.stage_limit,
             generation: Arc::downgrade(generation),
-            dictionary: dictionary.clone(),
+            dictionary: if uses_dictionary {
+                dictionary.clone()
+            } else {
+                Arc::new([])
+            },
             permit,
         })
     }
@@ -6706,6 +6745,7 @@ mod tests {
             );
             let preparation = NativePreparation {
                 profile: NativePronunciation {
+                    form: SpeechForm::Running,
                     route: origin.route,
                     manager_revision: 1,
                     level: okur_core::settings::Punctuation::All,
@@ -6810,6 +6850,7 @@ mod tests {
             .map_err(|e| e.to_string())?;
         let port = &f.port;
         let profile = NativePronunciation {
+            form: SpeechForm::Running,
             route: original.route,
             manager_revision: 1,
             level: okur_core::settings::Punctuation::All,
@@ -6960,6 +7001,7 @@ mod tests {
         let map = |e: ErrorCode| e.to_string();
         let preparation = NativePreparation {
             profile: NativePronunciation {
+                form: SpeechForm::Running,
                 route: origin.route,
                 manager_revision: 1,
                 pitch: 0,
@@ -7064,6 +7106,7 @@ mod tests {
         let map = |e: ErrorCode| e.to_string();
         let preparation = NativePreparation {
             profile: NativePronunciation {
+                form: SpeechForm::Running,
                 route: origin.route,
                 manager_revision: 1,
                 pitch: 0,
@@ -7113,6 +7156,7 @@ mod tests {
             let origin = f.origin(SourceSequence::FIRST).await.map_err(map)?;
             let port = &f.port;
             let profile = NativePronunciation {
+                form: SpeechForm::Running,
                 route: origin.route,
                 manager_revision: 1,
                 pitch: 0,
@@ -7207,6 +7251,7 @@ mod tests {
                     &[],
                     NativePreparation {
                         profile: NativePronunciation {
+                            form: SpeechForm::Running,
                             route: next,
                             manager_revision: 2,
                             ..profile
@@ -7248,6 +7293,178 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_presentation_forms_match_legacy_text_and_pitch() -> Result<(), String> {
+        use crate::speech::{SilentSynthesizers, TtsManager};
+        use crate::synthesizer::{NativeOperationIdentity, TtsEngine, TtsError, VoiceInfo};
+        use okur_core::settings::{NumberProcessing, Punctuation, Synthesizer, TextProcessing};
+        type Captured = Arc<Mutex<Option<(NativeOperationIdentity, String, i32)>>>;
+        struct Engine(Captured);
+        impl TtsEngine for Engine {
+            fn name(&self) -> &str {
+                "presentation fixture"
+            }
+            fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
+                Err(TtsError::Unsupported("tagged only".into()))
+            }
+            fn speak_tagged(
+                &mut self,
+                identity: NativeOperationIdentity,
+                text: &str,
+                mark: Option<u64>,
+                pitch: i32,
+            ) -> Result<(), TtsError> {
+                assert_eq!(mark, None);
+                *self
+                    .0
+                    .lock()
+                    .map_err(|_| TtsError::InitFailed("fixture".into()))? =
+                    Some((identity, text.to_owned(), pitch));
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn resume(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_rate(&self) -> i32 {
+                0
+            }
+            fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_volume(&self) -> u16 {
+                100
+            }
+            fn is_speaking(&self) -> bool {
+                false
+            }
+            fn get_voices(&self) -> Vec<VoiceInfo> {
+                Vec::new()
+            }
+            fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+                Ok(())
+            }
+        }
+        let captured: Captured = Arc::default();
+        let mut manager = TtsManager::with_engine(
+            Arc::new(SilentSynthesizers),
+            Box::new(Engine(captured.clone())),
+            Synthesizer::Auto,
+        );
+        manager.pitch = 2;
+        manager.indicate_caps = true;
+        manager.punctuation = Punctuation::Most;
+        manager.text = TextProcessing {
+            numbers: NumberProcessing::ByJaws,
+            ..TextProcessing::default()
+        };
+        let dictionary = [okur_core::dictionary::DictionaryEntry::new(
+            "café noir",
+            "coffee",
+        )];
+        okur_core::speech::SpeechOutput::set_dictionary(&mut manager, &dictionary);
+        let map = |e: ErrorCode| e.to_string();
+        let mut f = Fixture::new()?;
+        f.port.set_history_enabled(true).map_err(map)?;
+        let mut sequence = SourceSequence::FIRST;
+        for (form, text) in [
+            (SpeechForm::Running, "café noir שלום 42 2.5 $1,250.50 2nd"),
+            (SpeechForm::Symbols, "café noir, 2.5 MB"),
+            (SpeechForm::Character, "İ"),
+            (SpeechForm::Character, "😀"),
+            (SpeechForm::Character, " "),
+            (SpeechForm::Phonetic, "J"),
+            (SpeechForm::Phonetic, "x"),
+        ] {
+            let original = f.origin(sequence).await.map_err(map)?;
+            sequence = sequence.checked_next().ok_or("sequence")?;
+            let expected = match form {
+                SpeechForm::Running => okur_core::pronounce::spoken_in(
+                    text,
+                    manager.punctuation,
+                    manager.text,
+                    &dictionary,
+                ),
+                SpeechForm::Symbols => {
+                    okur_core::pronounce::spoken_symbols_in(text, manager.text, &dictionary)
+                }
+                SpeechForm::Character => okur_core::pronounce::character(text),
+                SpeechForm::Phonetic => okur_core::pronounce::phonetic(text),
+            };
+            let pitch = manager.pitch
+                + if matches!(form, SpeechForm::Character | SpeechForm::Phonetic) {
+                    okur_core::pronounce::character_pitch(text, true)
+                } else {
+                    0
+                };
+            let tag = manager
+                .prepare_fenced_presentation(
+                    &f.port,
+                    original.route,
+                    &original,
+                    Priority::Interactive,
+                    text,
+                    form,
+                    512,
+                )
+                .map_err(map)?
+                .run()
+                .map_err(map)?;
+            let ready = f.next().map_err(map)?;
+            let mut dispatch = f.port.begin_native_call(&ready).map_err(map)?;
+            manager
+                .invoke_fenced_speech(&f.port, original.route, &mut dispatch)
+                .map_err(map)?;
+            let (identity, actual, actual_pitch) = captured
+                .lock()
+                .map_err(|_| "fixture")?
+                .take()
+                .ok_or("invocation")?;
+            assert_eq!(identity.tag(), tag);
+            assert_eq!((actual, actual_pitch), (expected, pitch));
+            let mut receipt = dispatch.release(NativeTerminal::Completed);
+            assert_eq!(
+                receipt.acknowledge(&f.port),
+                Ok(CallbackDisposition::Current)
+            );
+            assert_eq!(f.port.accounting().map_err(map)?.charged_bytes, 0);
+        }
+        assert!(f.port.history_summaries().map_err(map)?.is_empty());
+        // Explicit voice selection retires the original manager
+        // generation, even when the new voice has a different language.
+        // This does not assert automatic per-span language detection.
+        let original = f.origin(sequence).await.map_err(map)?;
+        let job = manager
+            .prepare_fenced_presentation(
+                &f.port,
+                original.route,
+                &original,
+                Priority::Interactive,
+                "Ada",
+                SpeechForm::Character,
+                128,
+            )
+            .map_err(map)?;
+        manager
+            .set_voice("fixture-second-voice")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(job.run(), Err(ErrorCode::Stale));
+        assert_eq!(f.port.accounting().map_err(map)?.charged_bytes, 0);
+        assert!(f.port.take_dispatch().map_err(map)?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn native_ready_handover_does_not_certify_terminal_effect() -> Result<(), String> {
         let mut f = Fixture::new()?;
         let origin = f
@@ -7258,6 +7475,7 @@ mod tests {
         let map = |e: ErrorCode| e.to_string();
         let preparation = NativePreparation {
             profile: NativePronunciation {
+                form: SpeechForm::Running,
                 route: origin.route,
                 manager_revision: 1,
                 pitch: 0,
@@ -7346,6 +7564,7 @@ mod tests {
         let other = Fixture::new()?;
         let port = &f.port;
         let profile = NativePronunciation {
+            form: SpeechForm::Running,
             route: origin.route,
             manager_revision: 1,
             level: okur_core::settings::Punctuation::All,
@@ -7461,6 +7680,7 @@ mod tests {
             .map_err(|e| e.to_string())?;
         let port = &f.port;
         let profile = NativePronunciation {
+            form: SpeechForm::Running,
             route: original.route,
             manager_revision: 1,
             level: okur_core::settings::Punctuation::All,
@@ -7579,6 +7799,7 @@ mod tests {
             )]
             .into();
         let profile = NativePronunciation {
+            form: SpeechForm::Running,
             route: original.route,
             manager_revision: 1,
             level: okur_core::settings::Punctuation::All,
@@ -7759,10 +7980,21 @@ mod tests {
             (
                 "numeric",
                 "12/3/2026, $1,250.50 and 12345. ".repeat(16),
-                ordinary,
+                ordinary.clone(),
                 2048,
                 TextProcessing {
                     numbers: NumberProcessing::FullNumbers,
+                    dates: DateProcessing::ExtendedTranslation,
+                    ..TextProcessing::default()
+                },
+            ),
+            (
+                "number-words",
+                "12/3/2026, $1,250.50, 42 and 2nd. ".repeat(8),
+                ordinary,
+                2048,
+                TextProcessing {
+                    numbers: NumberProcessing::ByJaws,
                     dates: DateProcessing::ExtendedTranslation,
                     ..TextProcessing::default()
                 },
@@ -7791,6 +8023,7 @@ mod tests {
                 let generation = Arc::new(AtomicU64::new(1));
                 let preparation = NativePreparation {
                     profile: NativePronunciation {
+                        form: SpeechForm::Running,
                         route: origin.route,
                         manager_revision: 1,
                         level: Punctuation::All,
@@ -7867,6 +8100,7 @@ mod tests {
             .await
             .map_err(|e| e.to_string())?;
         let profile = NativePronunciation {
+            form: SpeechForm::Running,
             route: original.route,
             manager_revision: 1,
             level: Punctuation::All,
@@ -8895,6 +9129,7 @@ mod tests {
         let route = origin.route;
         let preparation = NativePreparation {
             profile: NativePronunciation {
+                form: SpeechForm::Running,
                 route,
                 manager_revision: 1,
                 pitch: 0,

@@ -6,7 +6,7 @@ use crate::events::document_publication::*;
 use crate::speech::SilentSynthesizers;
 use crate::synthesizer::{NativeOperationIdentity, TtsEngine, TtsError, VoiceInfo};
 use okur_core::semantic_contract::*;
-use okur_core::settings::{Punctuation, Synthesizer, TextProcessing};
+use okur_core::settings::{NumberProcessing, Punctuation, Synthesizer, TextProcessing};
 use okur_core::{AomNode, Role};
 
 #[derive(Default)]
@@ -82,6 +82,7 @@ fn error(e: impl std::fmt::Debug) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
     Complete,
+    NumberWords,
     RetireRefetch,
     RetireTerminal,
     Forgotten,
@@ -89,7 +90,8 @@ enum Case {
 
 #[test]
 fn closed_plain_line_commits_only_on_native_terminal() -> Result<(), String> {
-    run_case(Case::Complete)
+    run_case(Case::Complete)?;
+    run_case(Case::NumberWords)
 }
 
 #[test]
@@ -258,6 +260,9 @@ fn run_case(case: Case) -> Result<(), String> {
         Box::new(Engine(captured.clone())),
         Synthesizer::Auto,
     );
+    if case == Case::NumberWords {
+        manager.text.numbers = NumberProcessing::ByJaws;
+    }
     let dictionary = [okur_core::dictionary::DictionaryEntry::new("skip", "")];
     okur_core::speech::SpeechOutput::set_dictionary(&mut manager, &dictionary);
     let route = Route {
@@ -276,7 +281,10 @@ fn run_case(case: Case) -> Result<(), String> {
     let expected = okur_core::pronounce::spoken_in(
         &text,
         Punctuation::default(),
-        TextProcessing::default(),
+        TextProcessing {
+            numbers: manager.text.numbers,
+            ..TextProcessing::default()
+        },
         &dictionary,
     );
     let mut spoken = Vec::new();
@@ -405,6 +413,14 @@ fn run_case(case: Case) -> Result<(), String> {
                 let ready = port.take_dispatch().map_err(error)?.ok_or("prepared")?;
                 assert_eq!(ready.tag(), tag);
                 let mut native = port.begin_native_call(&ready).map_err(error)?;
+                // Controlled adapter-owned backing, constructed only after charging.
+                let mut backing = manager
+                    .reserve_fenced_native_backing(&port, route, &native, 512)
+                    .map_err(error)?;
+                let reserved_identity = backing.identity();
+                let retained = Arc::new(vec![0u8; 512]);
+                let weak = Arc::downgrade(&retained);
+                let delayed = retained.clone();
                 manager
                     .invoke_fenced_speech(&port, route, &mut native)
                     .map_err(error)?;
@@ -414,6 +430,7 @@ fn run_case(case: Case) -> Result<(), String> {
                     .call
                     .take()
                     .ok_or("tagged call")?;
+                assert_eq!(identity, reserved_identity);
                 assert_eq!(identity.tag(), tag);
                 assert!(!text.is_empty());
                 spoken.push(text);
@@ -434,6 +451,16 @@ fn run_case(case: Case) -> Result<(), String> {
                         .cancel_fenced_speech(&port, route, &mut native)
                         .map_err(error)?;
                     let mut receipt = native.release(NativeTerminal::Cancelled);
+                    drop(retained);
+                    assert!(weak.upgrade().is_some());
+                    assert_eq!(
+                        receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                        Err(ErrorCode::Busy)
+                    );
+                    assert_eq!(port.accounting().map_err(error)?.native_backing_bytes, 512);
+                    drop(delayed);
+                    assert!(weak.upgrade().is_none());
+                    backing.release_after_drain(identity).map_err(error)?;
                     assert_eq!(
                         receipt.acknowledge_plain_completion(&port, &mut reading, tx),
                         Ok(CallbackDisposition::StaleRetired)
@@ -444,6 +471,17 @@ fn run_case(case: Case) -> Result<(), String> {
                     break;
                 }
                 let mut receipt = native.release(NativeTerminal::Completed);
+                drop(retained);
+                assert!(weak.upgrade().is_some());
+                assert_eq!(
+                    receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                    Err(ErrorCode::Busy)
+                );
+                assert_eq!(port.accounting().map_err(error)?.native_backing_bytes, 512);
+                assert_eq!(reading.completed_through(), prior);
+                drop(delayed);
+                assert!(weak.upgrade().is_none());
+                backing.release_after_drain(identity).map_err(error)?;
                 assert_eq!(receipt.acknowledge(&port), Err(ErrorCode::Unsupported));
                 f.sink
                     .with_live_write_held(|| {
@@ -470,7 +508,7 @@ fn run_case(case: Case) -> Result<(), String> {
             other => return Err(format!("unexpected step {other:?}")),
         }
     }
-    if case == Case::Complete {
+    if matches!(case, Case::Complete | Case::NumberWords) {
         assert!(final_seen);
         assert!(spoken.len() > 1);
         assert_eq!(retained_busy, spoken.len());
