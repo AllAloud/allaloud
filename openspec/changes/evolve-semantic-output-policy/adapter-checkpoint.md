@@ -2225,3 +2225,78 @@ terminal seam; native selected route/input evidence still unproven,
 publication restriction preserved. Host owner integration pending
 D0 review of19e36d98; no production activation or release. Disk
 ~9.6GiB at inspection, existing allocated worktree, no heavy build.
+
+## D0 sixth: exact accepted common and host/native owner review
+
+D0 binding issue6 comment7465400664 accepts exact W2 edd23a17
+(CI47702037762 all8 enabled, OpenSpec47702041386 green) and
+19e36d98 (CI47701010936/OpenSpec47701013986 green). Sixth common
+1c65c13a81dd530ca816d6e35138496d31877893 exact CI47704822784
+all8 enabled green, OpenSpec47704832940 green. W2 fast-forwarded
+existing isolated checkout. No independent unapproved common merge.
+
+Reviewed exact W1-HOST 54495df05199067eead4bfca7f36714b7e744e0d
+and 58ca5b173e7b9d5016c22083d7b69fdfb1b17c48. Same original
+builder Option transfers into FencedPlainRefetch only after exact
+reserve and rejoins only after exact install/withdraw; no independent
+input-derived coordinate. Short original context; host checks exact
+transfer/tag before mark/terminal. Plain mark generic retained ack;
+terminal exact W2 plain completion; intermediate fragment terminal
+does not mint global extent; final terminal yields original W3 unit.
+End requires original verified provider receipt. Early unattached
+retirement preserves builder, native transport mark is tag.id
+translated to actual logical mark via logical_start_mark. Correct
+source seam; exact host regression observed passed on macOS
+portable job146272149375 of 47709666242, runtime310/0/3 ignored
+per W1-HOST. Successor hosted47709973205 still pending at inspection.
+Requested actual integrated host delayed backing and retirement
+coverage, same pending tag and receipt through Busy, no premature
+global completion or native drain (issue6 comment7466095724).
+Do not infer product acceptance. W3 existing published plain
+builder restricts to sole plain paragraph, so unsupported rich
+global-coordinate mapping cannot enter this seam. No speculative
+grammar change or new W3 credit interface for unused providers.
+
+Windows f22616a8 failure remains exact. Microsoft SAPI AudioOutputStream
+documentation (ee125635) explicitly distinguishes ordinary audio
+events from file output; ISpNotifySource (ee450841) Win32 event
+notification needs no window message pump. No evidence of a missed
+consumer notification or benefit from same-file-route mask/deadline
+changes. Read-only active render endpoint enumeration independently
+from missing default is appropriate; only an already supported
+explicitly selected actual endpoint/token or an authorized non-founder
+Windows native environment may qualify real tagged events and stop.
+Repository-visible self-hosted runner count zero at inspection.
+Existing OneCore driver uses default WASAPI endpoint, not an
+endpoint-free tagged substitute. Do not install drivers/change
+defaults, bypass policy, fake START/END or infer acoustics from PCM.
+Exact prerequisite communicated issue6 comment7466111370; actual
+endpoint and independent acoustic proof remain unestablished.
+
+Linux defac239 review: Wire accepts exact 225 message, 701 client/
+start, 700 mark, 702 completion or requested 703 cancel; retains
+original outstanding CANCEL reply and rejects foreign/order.
+SelectedSsip reserves SEND_CAPACITY before native construction and
+requires actual witness.released(identity,message,terminal) AND
+wire.finish before release_after_drain and original terminal.
+Conditional correct seam, not implemented concrete selected witness.
+Private two-client cancellation and descriptor/PCM evidence does
+not establish remote operation/queue/handle release. Need exact
+post-ticket native selected-route witness and original daemon-side
+operation drain evidence, bounded/nonblocking, no reentry into
+wire mutex. Keep fixed route-lifetime and per-operation capacities
+distinct; no opaque OS allocation claim. Retain original health
+ticket and sampled evidence on Busy, no fresh ticket for old sample.
+250ms lease unchanged; no extra probe speech during active native
+operation. Issue3 comment7466111604. Existing rich scratch credit
+sufficient for current Linux fixture; narrow plain scratch_pool
+only with actual provider need and W3 coordination.
+
+Mac sixth local b903408c exact numeric UTF8-range conversion staged,
+pure converter tests only, no native SDK or selected AVSpeech proof.
+Earlier publication restriction stays; no founder machine or bypass.
+W1-HOST owns actual executable attachment and qualification, native
+owners own actual selected route/terminal/backing proof. W2 completed
+assigned source review and precise blocker identification; no
+additional independent renderer work requested by D0. All production/
+main/release gates HOLD. Disk ~8.6GiB; no extra heavy local builds.
