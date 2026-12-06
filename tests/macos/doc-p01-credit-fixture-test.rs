@@ -521,6 +521,12 @@ fn doc_p01_ax_native_credit_fixture(
             sequence = sequence.checked_next().ok_or(ErrorCode::Fault)?;
             continuation = continuation.checked_next().ok_or(ErrorCode::Fault)?;
             requested = next;
+            // Between accepted pages, give the EXISTING AX owner's run
+            // loop an opportunity to service native notifications. This
+            // neither renews C1 nor schedules/retries the next request.
+            // The next iteration must independently revalidate its
+            // original native anchor and current shared generation.
+            reader.wait(Duration::from_millis(1));
         }
     }
     if pages != 270
