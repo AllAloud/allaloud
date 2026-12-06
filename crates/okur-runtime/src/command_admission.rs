@@ -1111,12 +1111,31 @@ impl CommandAdmission {
         let ticks = self
             .output_ticks(deadline)
             .ok_or(ActivationError::Exhausted)?;
-        self.0
-            .output_health_deadline
-            .store(ticks, Ordering::Release);
-        self.0
-            .output_health_epoch
-            .store(expected.epoch, Ordering::Release);
+        if self.0.output_health_epoch.load(Ordering::Acquire) == expected.epoch {
+            // Same-epoch renewal must win against the independent expiry
+            // owner. Zero means that owner has already retired the proof.
+            // A lease gap cannot be repaired by a late heartbeat.
+            let previous = self.0.output_health_deadline.load(Ordering::Acquire);
+            let now = self
+                .output_ticks(Instant::now())
+                .ok_or(ActivationError::Exhausted)?;
+            if previous <= now || ticks <= previous {
+                return Err(ActivationError::Stale);
+            }
+            self.0
+                .output_health_deadline
+                .compare_exchange(previous, ticks, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| ActivationError::Stale)?;
+        } else {
+            // W2 is the sole proof writer and holds the bounded ledger.
+            // A new epoch cannot dispatch until both proof fields publish.
+            self.0
+                .output_health_deadline
+                .store(ticks, Ordering::Release);
+            self.0
+                .output_health_epoch
+                .store(expected.epoch, Ordering::Release);
+        }
         if self.output_state() != expected || !self.output_session_alive() {
             return Err(ActivationError::Stale);
         }
@@ -1140,6 +1159,51 @@ impl CommandAdmission {
                 .output_ticks(Instant::now())
                 .is_some_and(|now| now < deadline)
             && self.0.output_word.load(Ordering::Acquire) == expected_word
+    }
+
+    /// A native owner can test the exact route proof without the
+    /// scheduler ledger. Expired proof is never physical silence.
+    pub(crate) fn output_health_current(&self, epoch: u64) -> bool {
+        let state = self.output_state();
+        state.epoch == epoch
+            && state.availability == OutputAvailability::Usable
+            && self.output_session_alive()
+            && self.output_health_covers(state.word().unwrap_or(3), Instant::now())
+    }
+
+    /// Independent selected-route timer. Claim the exact expired proof
+    /// with a CAS before revoking its epoch. Same-epoch renewal and expiry
+    /// cannot both win. Never revoke a replacement route on a stale tick.
+    pub(crate) fn expire_output_health(&self) -> Result<bool, ActivationError> {
+        let expected = self.output_state();
+        if expected.availability != OutputAvailability::Usable
+            || self.0.output_health_epoch.load(Ordering::Acquire) != expected.epoch
+        {
+            return Ok(false);
+        }
+        let previous = self.0.output_health_deadline.load(Ordering::Acquire);
+        let now = self
+            .output_ticks(Instant::now())
+            .ok_or(ActivationError::Exhausted)?;
+        if previous == 0 || now < previous || self.output_state() != expected {
+            return Ok(false);
+        }
+        if self
+            .0
+            .output_health_deadline
+            .compare_exchange(previous, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(false);
+        }
+        match self.advance_output_state(expected, OutputAvailability::Unknown) {
+            Ok(_) => Ok(true),
+            Err(ActivationError::Stale) => Ok(false),
+            Err(error) => {
+                self.emergency_stop();
+                Err(error)
+            }
+        }
     }
 
     /// The one selective-reading watermark. Only the claimed W2
@@ -1268,28 +1332,34 @@ impl CommandAdmission {
     /// refreshed C1 lease for the exact original generation/context and
     /// document epoch, and the original selected output epoch. No input
     /// activation or old command deadline is extended.
-    pub(crate) fn reading_session_authority(&self, original: &CommandOutputOrigin) -> bool {
+    pub(crate) fn reading_session_authority(
+        &self,
+        original: &CommandOutputOrigin,
+    ) -> Result<bool, ErrorCode> {
         let state = self.output_state();
         let context = original.live_context();
-        state.epoch == original.output_epoch()
-            && state.availability == OutputAvailability::Usable
-            && self.output_session_alive()
-            && !self.0.sleeping.load(Ordering::Acquire)
-            && self.0.resync_word.load(Ordering::Acquire) & 1 == 0
-            && context
-                .resolved
-                .scope
-                .provider
-                .and_then(|provider| self.0.sink.live_lease(provider))
-                .is_some_and(|lease| {
-                    lease.generation == original.generation()
-                        && lease.context == context
-                        && self
-                            .0
-                            .sink
-                            .output_observation_authority(lease, original.document_epoch())
-                })
-            && self.output_state() == state
+        // Definite invalidations win even if a C1 writer is contended.
+        if state.epoch != original.output_epoch()
+            || state.availability != OutputAvailability::Usable
+            || !self.output_session_alive()
+            || !self.output_document_current(original.document_epoch())
+            || self.0.sleeping.load(Ordering::Acquire)
+            || self.0.resync_word.load(Ordering::Acquire) & 1 != 0
+        {
+            return Ok(false);
+        }
+        let Some(provider) = context.resolved.scope.provider else {
+            return Ok(false);
+        };
+        let lease = self.0.sink.reading_live_lease(provider)?;
+        Ok(lease.is_some_and(|lease| {
+            lease.generation == original.generation()
+                && lease.context == context
+                && self
+                    .0
+                    .sink
+                    .output_observation_authority(lease, original.document_epoch())
+        }) && self.output_state() == state)
     }
 
     pub(crate) fn output_capture_lease(
@@ -3780,6 +3850,96 @@ mod tests {
             port.callback(new_tag, NativeEvent::Completed).checked()?,
             CallbackDisposition::Current
         );
+        Ok(())
+    }
+
+    #[test]
+    fn reading_session_lifecycle_contention_is_retry_not_retirement() -> Result<(), String> {
+        use crate::speech::output_port::{CallbackDisposition, NativeEvent, Priority, SpeechMark};
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let root = f.context.resolved.revision.checked()?;
+        let reading = port.start_reading(&command, root, root.object).checked()?;
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let marks = [SpeechMark {
+            id: 1,
+            byte_offset: 0,
+        }];
+        let tag = port
+            .submit_reading(&reading, "retained", &marks)
+            .checked()?;
+        let before = port.accounting().checked()?;
+        let feedback = port.command_origin(&command).checked()?;
+        let prepared = f
+            .sink
+            .with_live_write_held(|| -> Result<_, String> {
+                assert_eq!(port.reading_session_current(&reading), Err(ErrorCode::Busy));
+                assert_eq!(
+                    port.submit_reading(&reading, "busy", &[]),
+                    Err(ErrorCode::Busy)
+                );
+                assert_eq!(port.accounting().checked()?, before);
+                let prepared = port.take_dispatch().checked()?.checked()?;
+                assert_eq!(prepared.tag(), tag);
+                assert!(matches!(
+                    port.begin_native_call(&prepared),
+                    Err(ErrorCode::Busy)
+                ));
+                // A Busy reading lease does not block admission of unrelated
+                // non-reading feedback or destroy the reading inventory.
+                port.submit(&feedback, Priority::Interactive, "independent")
+                    .checked()?;
+                Ok(prepared)
+            })
+            .checked()??;
+        let native = port.begin_native_call(&prepared).checked()?;
+        assert_eq!(native.text(), "retained");
+        assert_eq!(
+            port.callback(tag, NativeEvent::Started).checked()?,
+            CallbackDisposition::Current
+        );
+        f.sink
+            .with_live_write_held(|| -> Result<(), String> {
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Mark(1)),
+                    Err(ErrorCode::Busy)
+                );
+                Ok(())
+            })
+            .checked()??;
+        assert_eq!(
+            port.callback(tag, NativeEvent::Mark(1)).checked()?,
+            CallbackDisposition::Current
+        );
+        drop(native);
+        f.sink
+            .with_live_write_held(|| -> Result<(), String> {
+                // Terminal can be retried exactly; independent cancellation
+                // must override the contention, with no stale semantic effect.
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Completed),
+                    Err(ErrorCode::Busy)
+                );
+                reading.cancel();
+                assert_eq!(
+                    port.callback(tag, NativeEvent::Completed).checked()?,
+                    CallbackDisposition::StaleRetired
+                );
+                assert_eq!(port.accounting().checked()?.entries, 1);
+                Ok(())
+            })
+            .checked()??;
+        let next = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&next).checked()?;
+        let independent = native.tag();
+        drop(native);
+        assert_eq!(
+            port.callback(independent, NativeEvent::Completed)
+                .checked()?,
+            CallbackDisposition::Current
+        );
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
         Ok(())
     }
 

@@ -1182,6 +1182,33 @@ impl EventSink {
         (!self.is_closed()).then_some(lease)
     }
 
+    /// Off-hook reading-session lease lookup. A healthy lifecycle writer
+    /// in progress is not evidence of retirement. Preserve original
+    /// inventory on Busy and retry the exact operation, never retag it.
+    pub(crate) fn reading_live_lease(
+        &self,
+        provider: ProviderInstanceId,
+    ) -> Result<Option<LiveLease>, ErrorCode> {
+        if self.is_closed() {
+            return Ok(None);
+        }
+        let state = self.live.try_read().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => ErrorCode::Busy,
+            std::sync::TryLockError::Poisoned(_) => ErrorCode::Fault,
+        })?;
+        let lease = state.lease(provider, std::time::Instant::now());
+        Ok(if self.is_closed() { None } else { lease })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_live_write_held<T>(
+        &self,
+        probe: impl FnOnce() -> T,
+    ) -> Result<T, ErrorCode> {
+        let _held = self.live.try_write().map_err(|_| ErrorCode::Busy)?;
+        Ok(probe())
+    }
+
     /// Count native-owner-confirmed reader console feedback observations.
     /// No content, hashes or native handles are retained.
     pub fn suppressed_reader_console_echoes(&self) -> u64 {

@@ -676,7 +676,7 @@ impl OutputControl {
         tag.port == self.0.incarnation
             && tag.session == self.0.session
             && self.0.native_owner.load(Ordering::Acquire) == tag.id
-            && (self.epoch() != tag.epoch
+            && (!self.0.admission.output_health_current(tag.epoch)
                 || !self.0.admission.output_document_current(tag.document_epoch)
                 || self.0.preempted_native.load(Ordering::Acquire) == tag.id
                 || {
@@ -908,15 +908,14 @@ impl OutputPort {
     }
 
     pub fn expire_health(&self) -> Result<(), ErrorCode> {
-        let mut ledger = self.ledger()?;
-        let state = self.0.admission.output_state();
-        if state.availability == OutputAvailability::Usable && self.health(&ledger).is_err() {
-            self.0
-                .admission
-                .advance_output_state(state, OutputAvailability::Unknown)
-                .map_err(|_| ErrorCode::Stale)?;
-            ledger.health = None;
-            drop(ledger);
+        // The native timer does not wait for ledger, engine, or backend.
+        // The ledger's cached health is unusable after epoch retirement.
+        if self
+            .0
+            .admission
+            .expire_output_health()
+            .map_err(|_| ErrorCode::Fault)?
+        {
             self.0.work.wake();
         }
         Ok(())
@@ -948,6 +947,7 @@ impl OutputPort {
                 h.epoch == state.epoch
                     && state.availability == OutputAvailability::Usable
                     && Instant::now() < h.expires_at
+                    && self.0.admission.output_health_current(h.epoch)
             })
             .ok_or(ErrorCode::Stale)
     }
@@ -1042,7 +1042,7 @@ impl OutputPort {
             return Err(ErrorCode::Busy);
         }
         if origin.reading_generation != self.0.admission.reading_generation()
-            || !self.authority(&ledger, &origin)
+            || !self.authority(&ledger, &origin)?
         {
             return Err(ErrorCode::Stale);
         }
@@ -1078,23 +1078,26 @@ impl OutputPort {
 
     /// Last authority read at the bounded logical commitment/dispatch
     /// boundary. Caller owns the exclusive ledger and all reservations.
-    fn authority(&self, ledger: &Ledger, origin: &OutputOrigin) -> bool {
+    fn authority(&self, ledger: &Ledger, origin: &OutputOrigin) -> Result<bool, ErrorCode> {
         if !origin.owner.ptr_eq(&Arc::downgrade(&self.0))
             || origin.identity.scope.scope.session != self.0.session
             || origin.identity.sensitivity != Sensitivity::Ordinary
             || origin.route != ledger.route
             || self.health(ledger).is_err()
         {
-            return false;
+            return Ok(false);
         }
         if let Authority::Reading { original, session } = &origin.authority {
-            return self.0.active_reading.load(Ordering::Acquire) == *session
-                && origin.reading_generation == self.0.admission.reading_generation()
-                && self.0.admission.reading_session_authority(original)
-                && self.0.active_reading.load(Ordering::Acquire) == *session;
+            if self.0.active_reading.load(Ordering::Acquire) != *session
+                || origin.reading_generation != self.0.admission.reading_generation()
+            {
+                return Ok(false);
+            }
+            let current = self.0.admission.reading_session_authority(original)?;
+            return Ok(current && self.0.active_reading.load(Ordering::Acquire) == *session);
         }
         if Instant::now() >= origin.expires_at {
-            return false;
+            return Ok(false);
         }
         let current = match &origin.authority {
             Authority::Reading { .. } => false,
@@ -1119,7 +1122,7 @@ impl OutputPort {
                     })
             }
         };
-        current && Instant::now() < origin.expires_at
+        Ok(current && Instant::now() < origin.expires_at)
     }
 
     /// The same original authority is needed for all output. Reading
@@ -1130,27 +1133,38 @@ impl OutputPort {
         ledger: &Ledger,
         origin: &OutputOrigin,
         priority: Priority,
-    ) -> bool {
-        (priority != Priority::Reading
-            || (origin.reading_generation == self.0.admission.reading_generation()
-                && !matches!(&origin.authority, Authority::Command(command) if command.is_say_all())))
-            && self.authority(ledger, origin)
+    ) -> Result<bool, ErrorCode> {
+        if priority == Priority::Reading
+            && (origin.reading_generation != self.0.admission.reading_generation()
+                || matches!(&origin.authority, Authority::Command(command) if command.is_say_all()))
+        {
+            return Ok(false);
+        }
+        self.authority(ledger, origin)
     }
 
-    fn reap_pending(&self, ledger: &mut Ledger) {
+    fn reap_pending(&self, ledger: &mut Ledger) -> Result<(), ErrorCode> {
         let mut index = 0;
         while let Some(entry) = ledger.entries.get(index) {
             let abandoned = entry.stage == Stage::Prepared
                 && self.0.prepared_owner.load(Ordering::Acquire) != entry.tag.id;
-            if abandoned
-                || (entry.stage == Stage::Pending
-                    && !self.presentation_current(ledger, &entry.origin, entry.priority))
-            {
+            let retired = if entry.stage == Stage::Pending {
+                match self.presentation_current(ledger, &entry.origin, entry.priority) {
+                    Ok(current) => !current,
+                    // Preserve inventory and let unrelated output proceed.
+                    Err(ErrorCode::Busy) => false,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                false
+            };
+            if abandoned || retired {
                 ledger.retire(index, NativeEvent::Cancelled);
             } else {
                 index += 1;
             }
         }
+        Ok(())
     }
 
     /// Advisory check for the existing Say All producer to stop acquiring
@@ -1158,7 +1172,7 @@ impl OutputPort {
     /// the final admission/dispatch fence rechecks the immutable origin.
     pub fn reading_is_current(&self, original: &OutputOrigin) -> Result<bool, ErrorCode> {
         let ledger = self.ledger()?;
-        Ok(self.presentation_current(&ledger, original, Priority::Reading))
+        self.presentation_current(&ledger, original, Priority::Reading)
     }
 
     /// Reserve capacity invisibly, allocate bounded text, validate original
@@ -1312,7 +1326,7 @@ impl OutputPort {
             .and_then(|bytes| bytes.checked_add(std::mem::size_of_val(marks)))
             .ok_or(ErrorCode::InvalidBudget)?;
         let mut ledger = self.ledger()?;
-        self.reap_pending(&mut ledger);
+        self.reap_pending(&mut ledger)?;
         if let Authority::Reading { session, .. } = &origin.authority {
             if ledger
                 .entries
@@ -1400,7 +1414,7 @@ impl OutputPort {
             text: Some(text.into()),
         };
         before_commit();
-        if !self.presentation_current(&ledger, origin, priority) {
+        if !self.presentation_current(&ledger, origin, priority)? {
             return Err(ErrorCode::Stale);
         }
         ledger.next_id = next;
@@ -1426,7 +1440,7 @@ impl OutputPort {
     /// or lost backend retains its charge until independently retired.
     pub fn take_dispatch(&self) -> Result<Option<PreparedDispatch>, ErrorCode> {
         let mut ledger = self.ledger()?;
-        self.reap_pending(&mut ledger);
+        self.reap_pending(&mut ledger)?;
         if ledger.entries.iter().any(|e| e.stage != Stage::Pending) {
             return Ok(None);
         }
@@ -1479,7 +1493,7 @@ impl OutputPort {
         if entry.stage != Stage::Prepared {
             return Err(ErrorCode::Stale);
         }
-        if entry.preempted || !self.presentation_current(&ledger, &entry.origin, entry.priority) {
+        if entry.preempted || !self.presentation_current(&ledger, &entry.origin, entry.priority)? {
             return Err(ErrorCode::CancelledBeforeDispatch);
         }
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
@@ -1526,8 +1540,8 @@ impl OutputPort {
             return Ok(CallbackDisposition::Stale);
         };
         let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
-        let current =
-            !entry.preempted && self.presentation_current(&ledger, &entry.origin, entry.priority);
+        let current = !entry.preempted
+            && self.presentation_current(&ledger, &entry.origin, entry.priority)?;
         // Non-terminal stale callbacks have no semantic effect, regardless
         // of their marker or state. Terminal inventory still drains below.
         if !current && !event.terminal() {
@@ -1663,7 +1677,7 @@ impl OutputPort {
 
     pub fn accounting(&self) -> Result<Accounting, ErrorCode> {
         let mut ledger = self.ledger()?;
-        self.reap_pending(&mut ledger);
+        self.reap_pending(&mut ledger)?;
         Ok(Accounting {
             entries: ledger.entries.len(),
             charged_bytes: ledger.charged,
@@ -2553,6 +2567,198 @@ mod tests {
             Ok(CallbackDisposition::StaleRetired)
         );
         assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn health_expiry_wakes_native_without_scheduler_lock() -> Result<(), String> {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "synthetic active")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        let old_deadline = f.port.health_deadline().map_err(|e| e.to_string())?;
+        // Renew before expiry; a timer for the earlier proof must not
+        // revoke the selected route while the new proof remains current.
+        std::thread::sleep(Duration::from_millis(40));
+        f.ready()?;
+        let renewed = f.port.health_deadline().map_err(|e| e.to_string())?;
+        assert!(renewed > old_deadline);
+        std::thread::sleep(old_deadline.saturating_duration_since(Instant::now()));
+        // On a heavily loaded host the second lease may already expire;
+        // the following actual expiration test remains authoritative.
+        if Instant::now() < renewed {
+            f.port.expire_health().map_err(|e| e.to_string())?;
+            assert_eq!(control.epoch(), tag.epoch());
+            assert!(!control.cancellation_requested(tag));
+        }
+        std::thread::sleep(renewed.saturating_duration_since(Instant::now()));
+        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        control.register_cancel_waker(&waker);
+        {
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            assert!(control.cancellation_requested(tag));
+            f.port.expire_health().map_err(|e| e.to_string())?;
+            assert!(control.epoch() > tag.epoch());
+            assert_eq!(
+                f.admission.output_state().availability,
+                OutputAvailability::Unknown
+            );
+            assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+            assert_eq!(held.entries.len(), 1);
+            assert!(held.charged > 0);
+            f.port.expire_health().map_err(|e| e.to_string())?;
+            assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        }
+        f.ready()?;
+        assert!(control.cancellation_requested(tag));
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    /// Portable boundary timing, not native/acoustic performance. Keep
+    /// measurement assertions semantic; report measured distributions
+    /// rather than making CI scheduler jitter a correctness failure.
+    #[tokio::test]
+    async fn synthetic_output_boundary_timing_and_terminal_inventory() -> Result<(), String> {
+        const SAMPLES: usize = 1000;
+        let mut capture_dispatch = Vec::with_capacity(SAMPLES);
+        let mut selective = Vec::with_capacity(SAMPLES);
+        let mut global = Vec::with_capacity(SAMPLES);
+        let mut peak_entries = 0;
+        let mut peak_charged = 0;
+        for _ in 0..SAMPLES {
+            let mut f = Fixture::new()?;
+            let control = f.port.control();
+            let started = Instant::now();
+            let original = f
+                .origin(SourceSequence::FIRST)
+                .await
+                .map_err(|e| e.to_string())?;
+            let reading = f
+                .port
+                .submit_marked(
+                    &original,
+                    Priority::Reading,
+                    "synthetic reading",
+                    &[SpeechMark {
+                        id: 1,
+                        byte_offset: 0,
+                    }],
+                )
+                .map_err(|e| e.to_string())?;
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            capture_dispatch.push(started.elapsed().as_nanos());
+            assert_eq!(
+                f.port.callback(reading, NativeEvent::Started),
+                Ok(CallbackDisposition::Current)
+            );
+            let feedback = f
+                .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+                .await
+                .map_err(|e| e.to_string())?;
+            let started = Instant::now();
+            let alert = f
+                .port
+                .submit_interrupting_reading(&feedback, Priority::Critical, "synthetic alert")
+                .map_err(|e| e.to_string())?;
+            assert!(control.cancellation_requested(reading));
+            selective.push(started.elapsed().as_nanos());
+            let inventory = f.port.accounting().map_err(|e| e.to_string())?;
+            peak_entries = peak_entries.max(inventory.entries);
+            peak_charged = peak_charged.max(inventory.charged_bytes);
+            assert_eq!(
+                f.port.callback(reading, NativeEvent::Mark(1)),
+                Ok(CallbackDisposition::Stale)
+            );
+            drop(native);
+            assert_eq!(
+                f.port.callback(reading, NativeEvent::Cancelled),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            assert_eq!(prepared.tag(), alert);
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            {
+                let held = f.port.ledger().map_err(|e| e.to_string())?;
+                let started = Instant::now();
+                control.interrupt().map_err(|e| e.to_string())?;
+                assert!(control.cancellation_requested(alert));
+                global.push(started.elapsed().as_nanos());
+                assert_eq!(held.entries.len(), 1);
+            }
+            drop(native);
+            assert_eq!(
+                f.port.callback(alert, NativeEvent::Cancelled),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            let end = f.port.accounting().map_err(|e| e.to_string())?;
+            assert_eq!(end.committed, 2);
+            assert_eq!(end.retired, end.committed);
+            assert_eq!(end.charged_bytes, 0);
+        }
+        for (name, values) in [
+            (
+                "synthetic_capture_to_logical_native_attempt",
+                &mut capture_dispatch,
+            ),
+            ("committed_selective_cut_to_cancel_check", &mut selective),
+            ("global_stop_to_cancel_check_ledger_held", &mut global),
+        ] {
+            values.sort_unstable();
+            let percentile = |p: usize| -> Result<u128, String> {
+                values
+                    .get((values.len() * p).div_ceil(100).saturating_sub(1))
+                    .copied()
+                    .ok_or("sample".into())
+            };
+            eprintln!(
+                "W2_BOUNDARY {name} n={} p50_ns={} p95_ns={} p99_ns={} max_ns={}",
+                values.len(),
+                percentile(50)?,
+                percentile(95)?,
+                percentile(99)?,
+                percentile(100)?
+            );
+        }
+        eprintln!("W2_BOUNDARY peak_entries={peak_entries} peak_charged_bytes={peak_charged} committed={} retired={} stale_progress={} leaks=0", SAMPLES * 2, SAMPLES * 2, SAMPLES);
         Ok(())
     }
 
