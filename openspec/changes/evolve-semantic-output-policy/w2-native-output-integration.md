@@ -611,3 +611,89 @@ completion/status. No inferred terminal or selected audible health.
 The existing file route does not qualify physical output. Preserve
 failure and require actual supported native event evidence; no
 further mask/deadline changes without material hypothesis.
+
+## Seventh common: native selected-output qualification runbook
+
+D0 issue6 comment7466565058 freezes the accepted host API and stops
+same-file/hosted endpoint experiments. Seventh common a34fd244
+includes W1-HOST58ca5b17, accepted af9f555f text delta and 437d36a7
+fixture delta. No mandatory adoption before exact combined CI green.
+
+Windows prerequisite is concrete, not an inference: cc8e753e exact
+47711067192 both native architectures fail before attachment,
+active_render_endpoints=0, default 0x80070490, original SAPI output
+0x8004503A. Neither actual dispatch nor active interruption ran.
+The existing repository has no repository-visible self-hosted runner.
+Do not rerun the unchanged hosted case or add devices, change system
+defaults, purchase/provision infrastructure or use the founder Mac.
+
+For operator-authorized native qualification only:
+
+1. W1-WINDOWS supplies the exact reviewed platform-only successor
+   against D0-approved common, source SHA, unchanged/reviewed lock and
+   exact native architecture. No historical branch wholesale merge.
+2. Use approved non-founder Windows x64 and ARM64 interactive sessions
+   with a supported already-active default render endpoint, installed
+   SAPI voice, original fixture application/provider and independent
+   acoustic/stop observer. Read-only endpoint inventory, actual ISpAudio
+   and token identity must pass without fallback. This is not yet
+   independently established mapping between SAPI and Core Audio IDs.
+3. Reproduce the existing windows-native-reading-executable.yml native
+   toolchain and locked build on each native architecture, not cross
+   emulation. At cc8e753e the toolchain file pins 1.99.0; use the final
+   approved candidate toolchain pin. PowerShell commands below reproduce
+   the existing workflow build and executable arguments, not provisioning:
+
+       cargo "+<approved-native-toolchain>" build --locked -p okur --bin okur --features native-preview-qualification
+       target/debug/okur.exe qualify-native-reading --render-endpoint
+       target/debug/okur.exe qualify-native-reading --render-endpoint --interrupt-after-start
+
+   Native targets x86_64-pc-windows-msvc and aarch64-pc-windows-msvc.
+   Preserve existing 90s executable deadline and actual native owner
+   gates. Capture separate completion and interruption exit status
+   and full output, exact executable hash, architecture, source
+   identity, actual endpoint and selected voice/stream evidence.
+   Do not treat a killed or timed-out process as resource drain.
+4. Completion requires real original stream START/END, original
+   reducer command exactly once, native terminal and backing drain,
+   original refetch/anchor/end proof, all charges balanced. Interruption
+   requires observed active original stream before scoped stop, exact
+   native cancellation/drain, zero completion or advanced anchor and
+   balanced inventory. Independent physical/acoustic witness is a
+   separate required receipt; status/PCM alone cannot establish it.
+5. Retain the original health ticket and timestamped observation
+   across Busy. Renew only on actual observation of same selected
+   voice/route, never insert probe utterance during active operation.
+   cc8e753e code does this for ordinary renewal. Native-loop negative
+   health currently returns error before original Session service;
+   explicit uncertain fault is not a successful stop or drain. Native
+   owner should qualify negative health during actual active dispatch:
+   revoke and use cooperative original shutdown where supported,
+   otherwise preserve explicit uncertainty and failed retirement.
+   No extension of 250ms lease or origin expiry; no inferred completion.
+6. Existing Windows linked-rich fixture has no original plain builder.
+   Its successful qualification would not establish native plain reading.
+   Native plain attaches only actual W3 builder and W1-HOST stable API;
+   intermediate terminal has no global coordinate, final exact terminal
+   supplies original global unit, verified End separately.
+
+Linux: source-only charged overlay 2d00fa85 is not compiled or run.
+The existing d9f4da66 runner allowlist is not authorization for a new
+overlay. Operator approval for exact proposed source/lock/command
+and normal native supervisor is required, without changing allowlist
+or alternative execution. Existing defac239 selected SSIP health
+method needs one retained original ticket/sample across Busy like
+Windows; the concrete witness must independently establish current
+selected route and exact message/client/terminal plus actual backend
+operation retirement before release. Local socket close, PCM quiet,
+225 acceptance and configuration are insufficient. Do not imply
+opaque daemon allocator bound. W1-LINUX owns this integration.
+
+macOS: normal authorized Apple Silicon SDK compilation and execution
+of exact approved platform-only candidate, independent modeled input
+witness and selected AVSpeech native route/terminal/drain needed.
+Earlier denied publication operation remains denied until authorized
+through normal channel. No founder Mac development or bypass.
+
+All three platform gates remain separate. No product activation,
+main merge, public release, budget change or oracle relaxation.
