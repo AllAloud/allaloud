@@ -734,3 +734,23 @@ independently pending native-call revocation tests passed. Subsequent
 MSRV-preserving scoped compiler deprecation annotation and removal
 of unused fixture mode require exact hosted confirmation. No production
 dependency adoption, shared API change or additional budget.
+
+### Scalar consistency and in-flight boundary rejection
+
+Same-connection scalar evidence now rechecks state as well as role
+and daemon credentials. The state decoder requires the exact
+two-word native body; one and three state words fail before decode.
+The controlled independent peer can return different focus state
+on its second GetState without emitting a notification; the original
+sample is rejected, not silently updated. A separate mode holds a
+real GetState reply and emits one raw boundary from the exact original
+sender/path. Independent fixture supervisor waits until the raw
+callback observed the boundary, confirms Pending=1, releases the
+reply and confirms Pending=0. Original observation is rejected.
+Provider StateCalls independently verifies one read for each invalid
+extent/held reply, two for the silent state transition. A fresh owner
+can then obtain a distinct sampled observation after remote drain.
+All these new negative cases passed on aiserver, along with 20/20
+unit tests and existing passive integration cases. This is sampled
+consistency and observed-boundary rejection, not atomic native effect
+fencing or complete event continuity. No positive C1 registration.

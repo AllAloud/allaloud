@@ -15,6 +15,8 @@ static guint revision = 1;
 static guint pending = 0;
 static guint mode = 0;
 static guint action_calls = 0;
+static guint state_calls = 0;
+static GDBusMethodInvocation *held_state = NULL;
 static GMainLoop *fixture_loop = NULL;
 static gboolean retire_fixture(gpointer data) {
     (void)data;
@@ -39,6 +41,13 @@ static gboolean deliver(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static GVariant *state_reply(gsize words, gboolean changed) {
+    guint32 state[] = { (1u << 8) | (1u << 12) | (1u << 24) | (1u << 30), 0u, 0u };
+    if (changed) state[0] &= ~(1u << 12);
+    return g_variant_new("(@au)", g_variant_new_fixed_array(G_VARIANT_TYPE_UINT32,
+        state, words, sizeof(guint32)));
+}
+
 static const char xml[] =
     "<node><interface name='org.a11y.atspi.Accessible'>"
     "<property name='ChildCount' type='i' access='read'/>"
@@ -57,6 +66,7 @@ static const char xml[] =
     "<arg type='b' direction='out'/></method></interface>"
     "<interface name='org.allaloud.FixtureControl'>"
     "<property name='ActionCalls' type='u' access='read'/>"
+    "<property name='StateCalls' type='u' access='read'/>"
     "<property name='Revision' type='u' access='read'/>"
     "<property name='Pending' type='u' access='read'/>"
     "<method name='Advance'/>"
@@ -79,6 +89,15 @@ static void method(GDBusConnection *connection, const gchar *sender,
             return;
         }
         if (!strcmp(name, "Release")) {
+            if (held_state) {
+                GDBusMethodInvocation *reply = held_state;
+                held_state = NULL;
+                g_dbus_method_invocation_return_value(reply, state_reply(2, FALSE));
+                g_object_unref(reply);
+                --pending;
+                g_dbus_method_invocation_return_value(invocation, NULL);
+                return;
+            }
             if (!held_reply) {
                 g_dbus_method_invocation_return_dbus_error(invocation,
                     "org.freedesktop.DBus.Error.InvalidArgs", "No held fixture reply");
@@ -119,6 +138,7 @@ static void method(GDBusConnection *connection, const gchar *sender,
         }
         if (!strcmp(name, "SetMode")) {
             g_variant_get(args, "(u)", &mode);
+            state_calls = 0;
             g_dbus_method_invocation_return_value(invocation, NULL);
             return;
         }
@@ -137,10 +157,31 @@ static void method(GDBusConnection *connection, const gchar *sender,
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", TRUE));
         return;
     } else if (!strcmp(name, "GetState")) {
-        guint32 state[] = { (1u << 8) | (1u << 12) | (1u << 24) | (1u << 30), 0u };
-        g_dbus_method_invocation_return_value(invocation, g_variant_new("(@au)",
-            g_variant_new_fixed_array(G_VARIANT_TYPE_UINT32, state,
-                2, sizeof(guint32))));
+        ++state_calls;
+        if (mode == 6) {
+            if (pending != 0) {
+                g_dbus_method_invocation_return_dbus_error(invocation,
+                    "org.freedesktop.DBus.Error.LimitsExceeded", "Fixture already pending");
+                return;
+            }
+            held_state = g_object_ref(invocation);
+            ++pending;
+            GError *error = NULL;
+            if (!g_dbus_connection_emit_signal(connection, NULL, ROOT,
+                "org.a11y.atspi.Event.Object", "StateChanged",
+                g_variant_new("(siiv@a{sv})", "focused", 0, 0,
+                    g_variant_new_int32(0),
+                    g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0)), &error)) {
+                g_dbus_method_invocation_return_gerror(held_state, error);
+                g_clear_error(&error);
+                g_clear_object(&held_state);
+                --pending;
+            }
+            return;
+        }
+        g_dbus_method_invocation_return_value(invocation,
+            state_reply(mode == 5 ? 1 : (mode == 8 ? 3 : 2),
+                mode == 7 && state_calls % 2 == 0));
         return;
     } else if (!strcmp(name, "GetRole")) {
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", 43u));
@@ -203,6 +244,7 @@ static GVariant *property(GDBusConnection *connection, const gchar *sender,
                           const gchar *name, GError **error, gpointer data) {
     (void)connection; (void)sender; (void)path; (void)interface; (void)error; (void)data;
     if (!strcmp(name, "ActionCalls")) return g_variant_new_uint32(action_calls);
+    if (!strcmp(name, "StateCalls")) return g_variant_new_uint32(state_calls);
     if (!strcmp(name, "Revision")) return g_variant_new_uint32(revision);
     if (!strcmp(name, "Pending")) return g_variant_new_uint32(pending);
     if (!strcmp(name, "Name")) return g_variant_new_string("Fixture button");

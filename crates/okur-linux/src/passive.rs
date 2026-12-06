@@ -369,6 +369,116 @@ mod tests {
 
     #[test]
     #[ignore = "requires an explicitly isolated dbus-run-session with persistent fixture peer"]
+    fn native_same_owner_scalar_negative_cases() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref(),
+            Ok("1")
+        );
+        assert!(
+            std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        );
+        let sender = std::env::var("ALLALOUD_FIXTURE_OWNER")?;
+        let bus = std::env::var("ALLALOUD_FIXTURE_BUS_ID")?;
+        let path = "/org/allaloud/DocumentFixture";
+        let call = |method: &str, args: &[&str]| -> Result<String, String> {
+            let result = std::process::Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--timeout",
+                    "2",
+                    "--dest",
+                    &sender,
+                    "--object-path",
+                    path,
+                    "--method",
+                    method,
+                ])
+                .args(args)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !result.status.success() {
+                return Err("fixture call failed".into());
+            }
+            String::from_utf8(result.stdout)
+                .map(|s| s.trim().to_owned())
+                .map_err(|e| e.to_string())
+        };
+        let state_calls = || {
+            call(
+                "org.freedesktop.DBus.Properties.Get",
+                &["org.allaloud.FixtureControl", "StateCalls"],
+            )
+        };
+        for (mode, expected_calls) in [("5", 1), ("8", 1), ("7", 2)] {
+            call("org.allaloud.FixtureControl.SetMode", &[mode])?;
+            let mut native = LinuxProvider::open_passive_observation(Box::new(|_| {}))?;
+            assert!(native.observe(&bus, &sender, path).is_err());
+            drop(native);
+            assert_eq!(state_calls()?, format!("(<uint32 {expected_calls}>,)"));
+        }
+        call("org.allaloud.FixtureControl.SetMode", &["6"])?;
+        let count = Arc::new(AtomicU64::new(0));
+        let observer_count = count.clone();
+        let original_sender = sender.clone();
+        let original_bus = bus.clone();
+        let mut native = LinuxProvider::open_passive_observation(Box::new(move |event| {
+            if matches!(event, RawLifetime::Boundary {bus_id,sender,path: observed}
+                if sender == original_sender && bus_id == original_bus && observed == path)
+            {
+                observer_count.fetch_add(1, Ordering::AcqRel);
+            }
+        }))?;
+        // The provider holds the actual GetState method reply, and sends
+        // one independent raw boundary from the exact original source.
+        // No control-client call occurs until the callback confirms that
+        // boundary, avoiding an artificial owner-loss before acquisition.
+        thread::scope(|threads| -> Result<(), String> {
+            let supervisor = threads.spawn(|| -> Result<(), String> {
+                let start = Instant::now();
+                while count.load(Ordering::Acquire) == 0
+                    && start.elapsed() < Duration::from_millis(700)
+                {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                if count.load(Ordering::Acquire) != 1 {
+                    return Err("missing native boundary".into());
+                }
+                let pending = || {
+                    call(
+                        "org.freedesktop.DBus.Properties.Get",
+                        &["org.allaloud.FixtureControl", "Pending"],
+                    )
+                };
+                if pending()? != "(<uint32 1>,)" {
+                    return Err("native state was not pending".into());
+                }
+                call("org.allaloud.FixtureControl.Release", &[])?;
+                if pending()? != "(<uint32 0>,)" {
+                    return Err("native state did not drain".into());
+                }
+                Ok(())
+            });
+            assert!(native.observe(&bus, &sender, path).is_err());
+            supervisor
+                .join()
+                .map_err(|_| "supervisor panicked".to_owned())??;
+            Ok(())
+        })?;
+        drop(native);
+        assert_eq!(state_calls()?, "(<uint32 1>,)");
+        call("org.allaloud.FixtureControl.SetMode", &["0"])?;
+        // Fresh, independently opened owner may obtain a new sampled
+        // observation, never reusing the stale one.
+        let mut fresh = LinuxProvider::open_passive_observation(Box::new(|_| {}))?;
+        let facts = fresh.observe(&bus, &sender, path)?;
+        assert!(facts.is_current());
+        eprintln!("PASS: one/three state words rejected, silent state transition rejected, exact-source boundary during pending GetState rejects old observation; independent remote drain and fresh sample");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly isolated dbus-run-session with persistent fixture peer"]
     fn native_raw_lifetime_boundaries() -> Result<(), Box<dyn std::error::Error>> {
         if std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref() != Ok("1")
             || std::env::var_os("DISPLAY").is_some()

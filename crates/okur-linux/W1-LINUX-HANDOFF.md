@@ -536,3 +536,13 @@ warning annotation and unused fixture mode cleanup await exact hosted
 verification. Prior XRes 24da1477 and fixed layout 76d61829 all eight
 applicable jobs now green; registry 19b61503 native job green, standard
 jobs pending. Inotify warning persists; GTK original unresolved.
+
+Same-connection scalar observation now independently rereads state
+in addition to role and credentials. Native one/three-word state
+extent rejection, silent state transition across two reads, exact
+original raw boundary during held GetState and independent remote
+Pending/drain, fresh owner after drain: all pass locally. Provider
+counts verify one read in malformed/held cases, two in silent change.
+20/20 unit tests plus five native passive opt-ins pass. This is not
+proof of uninterrupted delivery, atomic native fencing, general
+foreground/IME/security authority or complete receive accounting.
