@@ -4889,14 +4889,16 @@ fn tagged_clipboard_feedback_requires_original_native_observation() {
             self.observed && before == 17 && expected == "b"
         }
     }
-    for (cut, stamp, observed, changed, success) in [
-        (false, Some(17), true, false, true),
-        (false, Some(17), false, false, false),
-        (false, None, true, false, false),
-        (false, Some(17), true, true, false),
-        (true, Some(17), true, true, true),
-        (true, Some(17), false, true, false),
-        (true, Some(17), true, false, false),
+    for (cut, stamp, observed, changed, moved, success) in [
+        (false, Some(17), true, false, false, true),
+        (false, Some(17), false, false, false, false),
+        (false, None, true, false, false, false),
+        (false, Some(17), true, true, false, false),
+        (true, Some(17), true, true, false, true),
+        (true, Some(17), false, true, false, false),
+        (true, Some(17), true, false, false, false),
+        // Equal copied bytes at a different selected range are not evidence.
+        (false, Some(17), true, false, true, false),
     ] {
         let speech = SharedSpeech::default();
         let mut engine = ScreenReaderEngine::new(
@@ -4916,7 +4918,7 @@ fn tagged_clipboard_feedback_requires_original_native_observation() {
             line: None,
         };
         let mut focus = FocusEvent::new(Role::Edit).with_name("Editor");
-        focus.text = Some(context("abc", Some((1, 2))));
+        focus.text = Some(context("abcb", Some((1, 2))));
         engine.handle_focus_event(&focus);
         speech.take();
         let event = KeyEvent::new(
@@ -4933,15 +4935,19 @@ fn tagged_clipboard_feedback_requires_original_native_observation() {
         let result = engine.handle_accessibility_event(&AccessibilityEvent::TextReadResult {
             request,
             context: Some(if changed {
-                context("ac", if cut { None } else { Some((1, 2)) })
+                context("acb", if cut { None } else { Some((1, 2)) })
+            } else if moved {
+                let mut different = context("abcb", Some((3, 4)));
+                different.caret = 3;
+                different
             } else {
-                context("abc", Some((1, 2)))
+                context("abcb", Some((1, 2)))
             }),
         });
         assert_eq!(
             result.is_some(),
             success,
-            "cut={cut}, stamp={stamp:?}, observed={observed}, changed={changed}"
+            "cut={cut}, stamp={stamp:?}, observed={observed}, changed={changed}, moved={moved}"
         );
         assert!(engine.pending_clipboard_stamp.is_none());
     }

@@ -5,6 +5,7 @@
 #![cfg(windows)]
 
 pub mod actions;
+mod clipboard_observation;
 pub mod clock;
 pub mod com;
 pub mod desktop;
