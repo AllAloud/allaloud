@@ -14,16 +14,63 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(1);
 // existing worker publishes its position AFTER processing the message.
 // No additional queue, scheduler, provider identity or positive grant.
 #[derive(Default)]
-struct ProcessedPosition {
-    last: Mutex<zbus::message::Sequence>,
+struct ProcessedPosition<P = zbus::message::Sequence> {
+    last: Mutex<P>,
     changed: Condvar,
 }
-impl ProcessedPosition {
-    fn advance(&self, position: zbus::message::Sequence) -> bool {
-        let Ok(mut last) = self.last.lock() else {
-            return false;
+impl<P: Copy + Ord> ProcessedPosition<P> {
+    // Serialize predicate changes with the waiter's check-and-sleep.
+    // Never retain this mutex across a native call, callback or join.
+    fn retire(&self, stop: &AtomicBool) {
+        let guard = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        stop.store(true, Ordering::Release);
+        drop(guard);
+        self.changed.notify_all();
+    }
+
+    fn invalidate(&self, stop: &AtomicBool, epoch: &AtomicU64, terminal: bool) -> bool {
+        let guard = match self.last.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                let guard = poisoned.into_inner();
+                stop.store(true, Ordering::Release);
+                drop(guard);
+                self.changed.notify_all();
+                return false;
+            }
+        };
+        // Keep the vendored crate's Rust 1.88 MSRV.
+        #[allow(deprecated)]
+        let overflow = epoch
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                old.checked_add(1)
+            })
+            .is_err();
+        if terminal || overflow {
+            stop.store(true, Ordering::Release);
+        }
+        drop(guard);
+        self.changed.notify_all();
+        !overflow
+    }
+
+    fn advance(&self, position: P, stop: &AtomicBool) -> bool {
+        let mut last = match self.last.lock() {
+            Ok(last) => last,
+            Err(poisoned) => {
+                let guard = poisoned.into_inner();
+                stop.store(true, Ordering::Release);
+                drop(guard);
+                self.changed.notify_all();
+                return false;
+            }
         };
         if position <= *last {
+            // Do not leave a window between detecting uncertainty and
+            // terminal publication in the worker's outer loop.
+            stop.store(true, Ordering::Release);
+            drop(last);
+            self.changed.notify_all();
             return false;
         }
         *last = position;
@@ -34,18 +81,34 @@ impl ProcessedPosition {
 
     fn wait_through(
         &self,
-        position: zbus::message::Sequence,
+        position: P,
         stop: &AtomicBool,
         epoch: &AtomicU64,
         original: u64,
+    ) -> bool {
+        self.wait_through_inner(position, stop, epoch, original, || {})
+    }
+
+    fn wait_through_inner(
+        &self,
+        position: P,
+        stop: &AtomicBool,
+        epoch: &AtomicU64,
+        original: u64,
+        mut before_sleep: impl FnMut(),
     ) -> bool {
         let Ok(last) = self.last.lock() else {
             return false;
         };
         let Ok((last, _)) = self.changed.wait_timeout_while(last, CALL_TIMEOUT, |last| {
-            *last < position
+            let pending = *last < position
                 && !stop.load(Ordering::Acquire)
-                && epoch.load(Ordering::Acquire) == original
+                && epoch.load(Ordering::Acquire) == original;
+            // Only used by deterministic tests; production is a no-op.
+            if pending {
+                before_sleep();
+            }
+            pending
         }) else {
             return false;
         };
@@ -125,7 +188,10 @@ fn raw_signal(msg: &zbus::Message, bus_id: &str, mut notify: impl for<'a> FnMut(
     {
         let body = msg.body();
         // Only small identity-only daemon messages are decoded, borrowed.
-        if body.data().len() > 4096 {
+        if body.data().len() > 4096
+            || !body.data().fds().is_empty()
+            || body.signature() != <(&str, &str, &str) as zbus::zvariant::Type>::SIGNATURE
+        {
             notify(RawLifetime::Uncertain { bus_id });
             return;
         }
@@ -385,7 +451,7 @@ impl PassiveObservationOwner {
                 // No retry or reuse of an owner with a failed native sample.
                 // Mark retirement before closing; cleanup is on the
                 // acquisition owner, never the event/input callback.
-                self.stop.store(true, Ordering::Release);
+                self.processed.retire(&self.stop);
                 let _ = self.conn.clone().close();
                 return Err(error);
             }
@@ -533,22 +599,17 @@ pub(super) fn open_lifetime(notify: LifetimeObserver) -> Result<PassiveObservati
                                 || matches!(event, RawLifetime::Uncertain { .. }) {
                                 terminal = true;
                             }
-                            // Keep the vendored crate's declared Rust 1.88 MSRV.
-                            #[allow(deprecated)]
-                            if worker_epoch.fetch_update(Ordering::AcqRel, Ordering::Acquire,
-                                |old| old.checked_add(1)).is_err() {
+                            if !worker_processed.invalidate(&worker_stop, &worker_epoch, terminal) {
                                 terminal = true;
                             }
-                            if terminal { worker_stop.store(true, Ordering::Release); }
                             notify(event);
                         });
-                        if terminal || !worker_processed.advance(msg.recv_position()) { break; }
+                        if terminal || !worker_processed.advance(msg.recv_position(), &worker_stop) { break; }
                     }
                     Err(_) => break,
                 }
             }
-            worker_stop.store(true, Ordering::Release);
-            worker_processed.changed.notify_all();
+            worker_processed.retire(&worker_stop);
             notify(RawLifetime::TransportLost { bus_id: &id });
             drop(tx);
         })
@@ -625,8 +686,9 @@ pub(super) fn open_lifetime(notify: LifetimeObserver) -> Result<PassiveObservati
     })();
     let owner_conn = conn.clone();
     let owner_stop = stop.clone();
+    let cancel_processed = processed.clone();
     let cancel = CancelHandle::new(move || {
-        stop.store(true, Ordering::Release);
+        cancel_processed.retire(&stop);
         // Registry forgets registrations on connection close. No blocking
         // deregistration requests, Ping, or legacy snapshot cleanup.
         let _ = conn.close();
@@ -644,4 +706,77 @@ pub(super) fn open_lifetime(notify: LifetimeObserver) -> Result<PassiveObservati
         stop: owner_stop,
         processed,
     })
+}
+
+#[cfg(test)]
+mod processed_position_tests {
+    use super::*;
+
+    // Deterministic check-to-sleep race: the notifier and waiter share
+    // the same short mutex. Test both already-retired and concurrent
+    // retirement/epoch invalidation, without requiring a native session.
+    #[test]
+    fn negative_wake_before_or_during_wait() {
+        for terminal in [false, true] {
+            for early in [false, true] {
+                for _ in 0..32 {
+                    let position = ProcessedPosition::<u64>::default();
+                    let stop = AtomicBool::new(false);
+                    let epoch = AtomicU64::new(7);
+                    let invalidate = || {
+                        if terminal {
+                            position.retire(&stop);
+                        } else {
+                            assert!(position.invalidate(&stop, &epoch, false));
+                        }
+                    };
+                    let started = std::time::Instant::now();
+                    if early {
+                        invalidate();
+                        assert!(!position.wait_through(5, &stop, &epoch, 7));
+                    } else {
+                        std::thread::scope(|scope| {
+                            let (tx, rx) = std::sync::mpsc::sync_channel(0);
+                            let (position, stop, epoch) = (&position, &stop, &epoch);
+                            let waiting = scope.spawn(move || {
+                                let mut first = Some(tx);
+                                position.wait_through_inner(5, stop, epoch, 7, || {
+                                    if let Some(tx) = first.take() {
+                                        tx.send(()).unwrap();
+                                    }
+                                })
+                            });
+                            rx.recv().unwrap();
+                            invalidate();
+                            assert!(!waiting.join().unwrap());
+                        });
+                    }
+                    assert!(
+                        started.elapsed() < CALL_TIMEOUT / 2,
+                        "negative wake waited for the native deadline"
+                    );
+                    assert_eq!(stop.load(Ordering::Acquire), terminal);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stale_or_uncertain_position_never_renews_sample() {
+        let position = ProcessedPosition::<u64>::default();
+        let stop = AtomicBool::new(false);
+        let epoch = AtomicU64::new(7);
+        assert!(position.advance(4, &stop));
+        assert!(position.wait_through(4, &stop, &epoch, 7));
+        assert!(!position.advance(4, &stop));
+        assert!(stop.load(Ordering::Acquire));
+        assert!(!position.advance(3, &stop));
+        assert!(!position.wait_through(4, &stop, &epoch, 7));
+        let position = ProcessedPosition::<u64>::default();
+        let stop = AtomicBool::new(false);
+        let epoch = AtomicU64::new(u64::MAX);
+        assert!(!position.invalidate(&stop, &epoch, false));
+        assert!(stop.load(Ordering::Acquire));
+        assert!(!position.wait_through(0, &stop, &epoch, u64::MAX));
+    }
 }

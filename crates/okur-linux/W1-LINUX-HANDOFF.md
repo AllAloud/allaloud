@@ -815,3 +815,27 @@ OpenSpec29/29/fmt/diff/C/shell pass. Local inotify warning persists;
 no unauthorized host change. D0 exact d9f4da66 retirement pin remains
 unapproved for Linux at inspection; source-verified patch preserved.
 No positive authority, production dependency adoption or main merge.
+
+D0 e03a2e08 formally accepts bcc5aecb and approves exact d9f4da66.
+Retirement fixture runner d03ba836 / review6a079692 / 47622548798
+now applies exact pre-reviewed patch against that pin, only two
+affected native cases; pending at inspection. Separate passive
+ae135f62 exact hosted native145995231050 passed, standard jobs
+still running at inspection.
+
+Corrected passive wake race: predicate-affecting epoch/stop changes
+and receive position updates serialize on the same short mutex
+used for condition-variable check-and-sleep. Publish negative
+invalidation/wake before callback, cancellation before native close
+and join; no lock held over callback or native operation. Poison,
+duplicate/regressed position and epoch overflow retire before
+returning; daemon lifecycle shape requires exact borrowed tuple/no
+FD. Tests use actual synchronization implementation and opaque
+position substitute u64: 128 early and deterministic check-to-sleep
+epoch/terminal cases plus stale/overflow rejection, 2/2 passed
+in tiny extracted Rust test crate on server (0.02s), not full
+native compilation. Targeted exact hosted full-crate tests and
+affected private native bus/registry-loss cases dispatched.
+No claim of arbitrary stream gap detection, atomic authority,
+opaque native allocation bound, production adoption or new
+scheduler/budget. OpenSpec29/fmt/diff pass; no heavy local rebuild.
