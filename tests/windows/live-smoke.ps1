@@ -1,4 +1,4 @@
-param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm','Profiles','OwnUi','Notification','Switch','Crash','Settings','Electron','Tauri','ChromeLandmarks','EdgeLandmarks','ChromeAddress','EdgeAddress','Protected','Chess','ChessHidden','Emergency','Console','Keyboard','FirefoxProviders')][string]$Suite='Desktop',[string]$FixtureExecutable='')
+param([ValidateSet('Desktop','Chrome','Edge','Performance','Advanced','Recovery','Notepad','Explorer','ChromeModes','EdgeModes','LargeDocument','Storm','Profiles','OwnUi','Notification','Switch','Crash','Settings','Electron','Tauri','ChromeLandmarks','EdgeLandmarks','ChromeAddress','EdgeAddress','Protected','Chess','ChessHidden','Emergency','Console','Keyboard','TextReview','FirefoxProviders')][string]$Suite='Desktop',[string]$FixtureExecutable='')
 $ErrorActionPreference = 'Stop'
 $diag = (New-Item -ItemType Directory -Force "diagnostics/$Suite").FullName
 $root = (Get-Location).Path
@@ -522,6 +522,93 @@ try {
         $phase='keyboard-reader-command-no-edit'
         if (@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object kind -eq 'text').Count) { throw 'Reader title chord modified application text' }
         Record $phase 'passed' 'Reader title feedback without synthetic application text mutation'
+    } elseif ($Suite -eq 'TextReview') {
+        $phase='text-review-ready'
+        $title='AllAloud Text Review CI'
+        $fixtureProcess=Start-TestFixture 'text-review-fixture.ps1'
+        Wait-Front $title
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'ready' -and $_.pid -eq $fixtureProcess.Id }).Count -eq 1 } 'text fixture ready'
+        Record $phase 'passed' 'Independent native RichEdit and read-only fixture ready'
+        $initial="First line`nA😀é אב نَ`nLast line"
+        # Each checkpoint has a new independent event, from the exact owned PID.
+        # SelectionStart/Length are native UTF-16 coordinates; nonempty ranges
+        # do not assert an active endpoint when the control does not expose it.
+        function Check-TextState([string]$Name,[string]$Text,[int]$Start,[int]$Length,[string]$Control='edit') {
+            $script:phase=$Name
+            $before=@(Read-FixtureEvents).Count
+            Invoke-Lab keys --allow $fixtureApp --title $title 'F8'
+            Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'snapshot' -and $_.pid -eq $fixtureProcess.Id }).Count -ge 1 } $Name
+            $snapshots=@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'snapshot' -and $_.pid -eq $fixtureProcess.Id })
+            if ($snapshots.Count -ne 1 -or $snapshots[0].control -cne $Control) {throw 'Checkpoint count or native focus mismatch'}
+            $actual=$snapshots[0].value | ConvertFrom-Json
+            if ($actual.text -cne $Text) {throw 'Exact native text mismatch'}
+            if ($Start -ge 0 -and $actual.start_utf16 -ne $Start) {throw 'Native UTF-16 selection start mismatch'}
+            if ($Length -ge 0 -and $actual.length_utf16 -ne $Length) {throw 'Native UTF-16 selection length mismatch'}
+            if ($Start -ge 0 -and $Length -ge 0 -and $actual.selected -cne $Text.Substring($Start,$Length)) {throw 'Actual selected text mismatch'}
+            Record $Name 'passed' 'Independent native control state matched' @{
+                fixture_event_id=$snapshots[0].event_id; text_utf16=$Text.Length
+                start_utf16=$actual.start_utf16; length_utf16=$actual.length_utf16
+                active_endpoint_known=($actual.length_utf16 -eq 0)
+            }
+        }
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Home'
+        Check-TextState 'text-review-start' $initial 0 0
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+End'
+        Check-TextState 'text-review-end' $initial $initial.Length 0
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+A'
+        Check-TextState 'text-review-unicode-select' $initial 0 $initial.Length
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Backspace'
+        Check-TextState 'text-review-unicode-delete' '' 0 0
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Z'
+        Check-TextState 'text-review-undo' $initial -1 -1
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Y'
+        Check-TextState 'text-review-redo' '' 0 0
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Z' 'Ctrl+A' 'a' 'b' 'c' 'd'
+        Check-TextState 'text-review-replace' 'abcd' 4 0
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Home' 'Right' 'Right' 'Shift+Right'
+        Check-TextState 'text-review-extend' 'abcd' 2 1
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Shift+Left'
+        Check-TextState 'text-review-reduce' 'abcd' 2 0
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Shift+Left'
+        Check-TextState 'text-review-reverse' 'abcd' 1 1
+        $phase='text-review-copy'
+        Set-Clipboard -Value 'synthetic clipboard canary'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+C'
+        Wait-Condition { (Get-Clipboard -Raw) -ceq 'b' } 'actual selected text copied' 5
+        Check-TextState $phase 'abcd' 1 1
+        $phase='text-review-cut'
+        Set-Clipboard -Value 'synthetic clipboard canary'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+X'
+        Wait-Condition { (Get-Clipboard -Raw) -ceq 'b' } 'actual selected text cut' 5
+        Check-TextState $phase 'acd' 1 0
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+V'
+        Check-TextState 'text-review-paste' 'abcd' 2 0
+        Set-Clipboard -Value 'synthetic clipboard cleared'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Delete'
+        Check-TextState 'text-review-delete-forward' 'abd' 2 0
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Shift+Left'
+        Check-TextState 'text-review-backward-range' 'abd' 1 1
+        $before=@(Read-Speech).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Backspace'
+        Check-TextState 'text-review-delete-backward' 'ad' 1 0
+        $phase='text-review-deletion-feedback'
+        try {
+            Wait-Condition { @(Read-Speech | Select-Object -Skip $before | Where-Object { $_.text.Trim() -ceq 'b' }).Count -ge 1 } 'reader spoke removed b' 5
+            Record $phase 'passed' 'Matching fresh reader speech record after independently observed deletion; not acoustic proof'
+        } catch {Record $phase 'failed' 'Expected removed character feedback unavailable'; $failed=$true}
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Home'
+        Check-TextState 'text-review-before-review' 'ad' 0 0
+        $before=@(Read-Speech).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Insert+NumpadMinus' 'Right' 'NumpadPlus'
+        Check-TextState 'text-review-independent-native-state' 'ad' 0 0
+        $phase='text-review-review-feedback'
+        try {
+            Wait-Condition { @(Read-Speech | Select-Object -Skip $before | Where-Object { $_.text.Trim() -ceq 'd' }).Count -ge 1 } 'review moved to d' 5
+            Record $phase 'passed' 'Review feedback reached d while native caret stayed at start'
+        } catch {Record $phase 'failed' 'Expected independent review movement feedback unavailable'; $failed=$true}
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' 'a' 'Delete' 'Backspace'
+        Check-TextState 'text-review-readonly' 'Immutable synthetic text' -1 -1 'readonly'
+        if (@(Read-FixtureEvents | Where-Object kind -eq 'unexpected-change').Count) {throw 'Read-only text was mutated'}
     } elseif ($Suite -in @('Chess','ChessHidden')) {
         $phase='chess-fixture-ready'
         $title='AllAloud Chess CI'
