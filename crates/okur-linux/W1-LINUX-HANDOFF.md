@@ -856,3 +856,21 @@ dependency regression included but not compiled. Error clones,
 Notify/tracing and other allocation owners remain unqualified.
 No additional budget, new scheduler, production adoption or
 positive authority. No repeat of accepted isolated milestones.
+
+Exact retirement 6a079692 / 47622548798 all8 applicable jobs
+green; passive receive order ae135f62 all8 green. Wake successor
+d2116891 native146000117874 passed both synchronization tests,
+20 enabled units, actual scalar/negative and bus/registry loss
+(25/50/50ms including supervisor delay). Full workflow7/8:
+Windows source ratchet failed on three new vendored test unwraps,
+not a Windows platform execution regression. e7ce90f2 removes
+them without relaxing gate, actual source count1151/1151 and
+extracted wake tests2/2 pass; review07843ae7 dispatched.
+New targeted pending-map review applies teardown patch only
+with approved retirement pin, actual private three-call reverse
+reply correlation, subsequent three held calls independent
+retirement under live writer before local timeout/remote Release,
+independent provider Pending0 and final shared drain. No
+production concurrent acquisition/scheduler or new budget.
+Source/C/shell/fmt/OpenSpec29 pass, hosted pending. Do not repeat
+accepted retirement cases or infer comprehensive native bounds.

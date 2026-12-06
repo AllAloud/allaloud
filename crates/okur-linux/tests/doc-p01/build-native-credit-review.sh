@@ -53,12 +53,21 @@ patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/control-zbus.patch"
 patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/queue-zbus.patch"
 (cd "$lab/zbus"; sha256sum -c "$p/signal-zbus-source.sha256")
 patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/signal-zbus.patch"
+if test "${ALLALOUD_PENDING_DRAIN_REVIEW:-0}" = 1; then
+    test "$retirement" = 1
+    (cd "$lab/zbus"; sha256sum -c "$p/teardown-zbus-source.sha256")
+    patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/teardown-zbus.patch"
+fi
 cp "$here/shared-credit-review.rs" "$here/native-source-review.rs" "$lab/crates/okur-runtime/src/events/"
 if test "$common" = 1; then
     cp "$here/w3-connection-binding-review.rs" "$lab/crates/okur-runtime/src/events/"
     if test "$retirement" = 1; then
         (cd "$lab/crates/okur-runtime/src/events"; sha256sum -c "$here/w3-retirement-binding-source.sha256")
         patch --fuzz=0 -d "$lab/crates/okur-runtime/src/events" -p1 < "$here/w3-retirement-binding.patch"
+        if test "${ALLALOUD_PENDING_DRAIN_REVIEW:-0}" = 1; then
+            cp "$here/w3-pending-drain-review.rs" "$lab/crates/okur-runtime/src/events/"
+            printf '\ninclude!("w3-pending-drain-review.rs");\n' >> "$lab/crates/okur-runtime/src/events/w3-connection-binding-review.rs"
+        fi
     fi
 else
     cp "$here/native-credit-review.rs" "$here/connection-control-review.rs" "$lab/crates/okur-runtime/src/events/"

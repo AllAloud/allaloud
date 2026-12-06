@@ -88,3 +88,24 @@ Separate outstanding native platform gates: GTK 600k unbroken-line
 mutation provider stall; inotify per-user exhaustion on aiserver
 requires host-owner-approved scoped remediation. Preserve prior
 failure evidence and unchanged deadlines.
+
+## Native pending-map qualification successor
+
+The exact d9f4da66 retirement candidate 6a079692 completed all
+eight applicable hosted jobs. New optional isolated runner mode
+ALLALOUD_PENDING_DRAIN_REVIEW=1 applies the exact teardown patch
+only on that approved retirement pin, and selects a distinct
+three-call transport regression. The private peer holds at most
+three ordinary GetText calls and releases in reverse arrival
+order. Each caller must receive its own Unicode scalar; then
+three subsequent actual pending calls remain held while the
+original pre-reserved negative retirement fires under a live
+writer. All local callers must fail before the two-second native
+deadline and before remote Release, then original provider
+Pending=0 is independently confirmed and common charge drains.
+This is bounded private test concurrency, not a production
+parallel acquisition policy, new scheduler or general provider
+authority. No new budget. Dependency unit regression remains
+unexecuted; this targets actual dependency map completion and
+terminal cleanup in the original native connection. Source/C
+syntax/format/OpenSpec checks passed, hosted compile/run pending.

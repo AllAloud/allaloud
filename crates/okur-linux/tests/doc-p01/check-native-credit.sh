@@ -36,6 +36,9 @@ fi
 if test "${ALLALOUD_W3_RETIREMENT_REVIEW:-0}" = 1; then
     cases=(native_w3_shared_binding_busy_control_refusal native_w3_shared_retirement_full_partitions)
 fi
+if test "${ALLALOUD_PENDING_DRAIN_REVIEW:-0}" = 1; then
+    cases=(native_w3_pending_map_correlation_and_drain)
+fi
 for case in "${cases[@]}"; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"
     env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
@@ -98,7 +101,7 @@ try:
         else:
             assert not journal.exists()
         print("Independent supervisor: one native action call, expected application effect journal status.")
-    if sys.argv[3]=="native_shared_persistent_inflight_revocation":
+    if sys.argv[3] in ("native_shared_persistent_inflight_revocation","native_w3_pending_map_correlation_and_drain"):
         pending=subprocess.check_output(["gdbus","call","--session","--timeout","2",
             "--dest",env["ALLALOUD_FIXTURE_OWNER"],"--object-path","/org/allaloud/DocumentFixture",
             "--method","org.freedesktop.DBus.Properties.Get","org.allaloud.FixtureControl","Pending"],text=True)

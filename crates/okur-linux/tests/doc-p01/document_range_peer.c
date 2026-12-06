@@ -30,6 +30,9 @@ typedef struct {
 } Delayed;
 
 static Delayed *held_reply = NULL;
+/* Only for the bounded isolated serial-correlation fixture. */
+static Delayed *held_batch[3] = {NULL, NULL, NULL};
+static guint held_count = 0;
 
 static gboolean deliver(gpointer data) {
     Delayed *reply = data;
@@ -90,6 +93,15 @@ static void method(GDBusConnection *connection, const gchar *sender,
             return;
         }
         if (!strcmp(name, "Release")) {
+            if (held_count != 0) {
+                while (held_count != 0) {
+                    Delayed *reply = held_batch[--held_count];
+                    held_batch[held_count] = NULL;
+                    deliver(reply);
+                }
+                g_dbus_method_invocation_return_value(invocation, NULL);
+                return;
+            }
             if (held_state) {
                 GDBusMethodInvocation *reply = held_state;
                 held_state = NULL;
@@ -223,12 +235,19 @@ static void method(GDBusConnection *connection, const gchar *sender,
                     "org.freedesktop.DBus.Error.LimitsExceeded", "Fixture already has a pending reply");
                 return;
             }
-            if (mode == 1 || mode == 4) {
+            if (mode == 9 && held_count >= G_N_ELEMENTS(held_batch)) {
+                g_string_free(text, TRUE);
+                g_dbus_method_invocation_return_dbus_error(invocation,
+                    "org.freedesktop.DBus.Error.LimitsExceeded", "Fixture batch full");
+                return;
+            }
+            if (mode == 1 || mode == 4 || mode == 9) {
                 Delayed *reply = g_new(Delayed, 1);
                 reply->invocation = g_object_ref(invocation);
                 reply->text = g_string_free(text, FALSE);
                 ++pending;
                 if (mode == 4) held_reply = reply;
+                else if (mode == 9) held_batch[held_count++] = reply;
                 else g_timeout_add(500, deliver, reply);
             } else {
                 g_dbus_method_invocation_return_value(invocation, g_variant_new("(s)", text->str));
