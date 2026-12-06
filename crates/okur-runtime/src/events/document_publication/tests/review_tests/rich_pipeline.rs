@@ -839,6 +839,15 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
     let credit = consumer
         .reserve_page(page_allowance()?, 256 * 1024)
         .map_err(|_| ErrorCode::Fault)?;
+    let traversal = consumer
+        .transaction()
+        .reserve_native_traversal(
+            DocumentTraversalAllowance::new(16 * 1024, 32).map_err(|_| ErrorCode::Fault)?,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let traversal = traversal
+        .bind(&credit, |_| Ok(()))
+        .map_err(|_| ErrorCode::Fault)?;
     let request = credit.request();
     let mut acquired = credit
         .allocate_bytes(payload.len())
@@ -976,6 +985,11 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         assembly.confirm_provider_end(consumer.transaction(), proof, wrong),
         Err(Rejection::Protected)
     ));
+    assert!(matches!(
+        assembly.confirm_provider_end(consumer.transaction(), proof, end_observation),
+        Err(Rejection::WouldBlock)
+    ));
+    drop(traversal);
     let end = assembly
         .confirm_provider_end(consumer.transaction(), proof, end_observation)
         .map_err(|_| ErrorCode::Fault)?;

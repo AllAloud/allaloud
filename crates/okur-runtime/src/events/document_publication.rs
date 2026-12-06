@@ -3,6 +3,8 @@
 //! ledger; no independent channel. The document cache ledger covers retained
 //! pages, including active workers, across all transfers on the sink.
 mod coverage;
+mod native_traversal;
+pub use native_traversal::*;
 mod scratch;
 mod segments;
 pub use coverage::*;
@@ -104,6 +106,7 @@ struct TransferState {
     commit: Mutex<()>,
     revoked: tokio::sync::Notify,
     worker_active: AtomicBool,
+    native_traversal: AtomicUsize,
     directory_created: AtomicBool,
     _lease: TransferLease,
     _metadata: CacheLease,
@@ -271,6 +274,7 @@ impl EventSink {
             commit: Mutex::new(()),
             revoked: tokio::sync::Notify::new(),
             worker_active: AtomicBool::new(false),
+            native_traversal: AtomicUsize::new(native_traversal::UNCLAIMED),
             directory_created: AtomicBool::new(false),
             _lease: lease,
             _metadata: metadata,
@@ -466,6 +470,12 @@ impl DocumentTransaction {
     ) -> Result<DocumentCredit, Rejection> {
         self.state.validate(&self.sink)?;
         if self.terminal().is_some() {
+            return Err(Rejection::Stale);
+        }
+        // A transfer that opted into a traversal owner may not restart
+        // forward acquisition after that owner's actual drain. Refetch uses
+        // the distinct fresh-query path and does not revive this owner.
+        if self.state.native_traversal.load(Ordering::Acquire) == native_traversal::DRAINED {
             return Err(Rejection::Stale);
         }
         let (sequence, continuation) = self.order.next_page().ok_or(Rejection::Stale)?;

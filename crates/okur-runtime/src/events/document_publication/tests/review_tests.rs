@@ -626,6 +626,7 @@ fn linked_fragment_wrong_occurrence_never_admits() -> Result<(), ErrorCode> {
     Ok(())
 }
 
+mod native_traversal;
 mod rich_pipeline;
 
 #[test]

@@ -555,3 +555,38 @@ the passing runtime suite; exact hosted CI requested. Prior wide-list
 fixture-only pending D0/native qualification. General oversized rows,
 other open rich units, native owner/refetch/host and allocator proof
 remain open. Complete disabled; no activation or main merge.
+
+## Transfer-lifetime native traversal reservation — 2026-12-06
+
+Implements the narrow D0 authorization 0353942d for isolated native-owner
+integration. DocumentTransaction::reserve_native_traversal takes a checked
+DocumentTraversalAllowance (bytes and handle capacity, existing global
+cache and native-token ceilings). A non-cloneable unbound permit may be
+handed to the native owner thread; bind requires the original page credit
+before native storage construction and revalidates after construction.
+The bound DocumentNativeTraversal<T> is thread-local and owns T ahead of
+its reservation in drop order. The adapter must account for actual frame/
+identity storage, release native handles synchronously in its own apartment,
+and not detach or clone uncharged native ownership. Opaque COM allocation/
+deadline/drain remains unqualified.
+
+The owner registration is exclusive and one-shot for the original transfer;
+no new forward acquisition after its drain. Native mutable access borrows
+both owner and original page credit, preserving the existing worker exclusion.
+The traversal charge remains across page admission and retry without blocking
+the next page worker. Cancellation and epoch revocation wake independently
+of actual native drain. A new transfer cannot reuse the old credit/owner.
+End-evidence confirmation rejects while the traversal owner remains alive.
+Distinct fresh refetch queries do not revive the original forward owner.
+
+Three new traversal regressions and the extended rich end-evidence test
+pass: pressure rollback, duplicate owner, foreign credit, two accepted
+pages with preserved owner, retry without reacquisition, constructor-time
+cancellation, exact drop-order and charge checks, independent cancellation
+wake, no same-transfer restart, new-transfer isolation, end receipt only
+after actual owner drain. All 31 document publication tests, 199 runtime
+tests (2 ignored), 800 unchanged core tests (3 ignored), scoped strict
+Clippy, format/diff and OpenSpec 29/29 pass. No production native pin
+adopted; W1-WINDOWS requires D0's exact revision approval before using
+this seam. No additional budget, native parallel-call permission,
+Complete terminal, activation or main merge.
