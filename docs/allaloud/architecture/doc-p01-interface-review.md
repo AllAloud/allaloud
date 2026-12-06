@@ -974,3 +974,49 @@ production source/manifest/CI deltas before adoption. Firefox,
 LAB-P02, actual startup/restart reliability, positive C1 authority,
 native accounting and physical acceptance remain open. Root8.8GiB
 at review; no heavy build/new checkout, main merge or activation.
+
+## Retained native rich refetch result pin
+
+D0 reviewed exact db35c0beab8b35f8f1c9d342703c477eac69f5b7,
+including changed refetch/segment sealing code and regression assertions.
+Previous d319f780f859bc3d251b6bb9471900ea8019fb86 run47619773996
+all seven standard jobs green. Exact db35c0be run47621112603 at
+review: Linux/macOS native workspace, format/reference and RustSec
+green; Windows and both neutral suites pending, stress/soak skipped.
+Agent local runtime211/2 ignored, DOC-P01 43/43 and scoped Clippy
+reported, not independently rerun.
+
+APPROVE db35c0be as an isolated development pin for W1-MAC retained
+native rich recovery (Windows may opt in if needed, no mandatory
+repin). Keep original transfer, descriptor, acquisition/build/scratch
+reservations and actual owner witness. stage/stage_table move original
+root/context/explicit Permission into ClosedRefetchWork; prepare keeps
+raw owner on preflight WouldBlock, performs bounded shape/capacity
+and original digest/extent checks before retaining unique rendered
+result. try_finish revalidates before sealing, preserves rendered
+result on WouldBlock, no additional query/render. Nonretryable failure
+drops payload before credit; caller explicitly abandons demand.
+Installation independently fences original directory descriptor/serial
+and retains pending segment on Retry. Existing consuming compatibility
+finish still loses result on Busy; not suitable for retrying native
+adapter. Permission at staging is observation, not ongoing authority;
+owner must independently verify original native revision/permission/
+registration on retry and before final publication. Keep actual backing
+leases through last release. No additional authority, new worker or
+budget. Qualify native early/late/install Busy and cancellation,
+denial, original source change during retained wait, exact table
+header context, no repeat acquisition, drain and no resurrection.
+Exact full hosted result pending; approval is development only.
+
+This pin includes intervening W3 changes since259aaee0: bounded
+oversized plain piece history/replay, native connection ownership and
+retirement, experimental sealed-charge compaction. Prior hosted
+success and source review of refetch do not certify all these changes
+for production. compact_closed_charge uses twice estimated retained
+capacity with64KiB floor; remains provisional, not measured complete
+allocation accounting. Preserve original budgets, no claim of
+arbitrary rich nesting or whole-unit oversized rendering. W2/W3
+must qualify original logical unit semantics without fragment speech
+or fabricated boundaries, explicit unsupported if necessary.
+No wholesale integration merge or activation. Root6.2GiB; avoid
+heavy local builds/new checkout and coordinate generated storage.
