@@ -525,6 +525,10 @@ impl ObservationCapture {
         receipt: AdmittedObservation,
         correlated: Option<Self>,
     ) -> Result<OutputOrigin, ErrorCode> {
+        let owner = self.owner.upgrade().ok_or(ErrorCode::Stale)?;
+        if !owner.admission.output_receipt_belongs(&receipt) {
+            return Err(ErrorCode::Stale);
+        }
         let (generation, document_epoch, metadata, paired_metadata) = receipt.parts();
         self.validate(generation, document_epoch, metadata)?;
         let mut expires_at = self.expires_at.min(self.lease.expires_at);
@@ -4293,6 +4297,26 @@ mod tests {
     impl Fixture {
         fn new() -> Result<Self, String> {
             let (sink, receiver) = EventSink::bounded(8, || {});
+            let (admission, port, source, context) = Self::configure(&sink)?;
+            let f = Self {
+                sink,
+                receiver,
+                admission,
+                port,
+                source,
+                context,
+            };
+            assert_eq!(
+                f.admission.output_state().availability,
+                OutputAvailability::Unknown
+            );
+            f.ready()?;
+            Ok(f)
+        }
+
+        fn configure(
+            sink: &EventSink,
+        ) -> Result<(CommandAdmission, OutputPort, SourceRef, LiveContext), String> {
             let scope = Scope {
                 provider: Some(ProviderInstanceId::FIRST),
                 process: Some(ProcessIncarnation::FIRST),
@@ -4351,20 +4375,7 @@ mod tests {
                 },
             )
             .map_err(|e| e.to_string())?;
-            let f = Self {
-                sink,
-                receiver,
-                admission,
-                port,
-                source,
-                context,
-            };
-            assert_eq!(
-                f.admission.output_state().availability,
-                OutputAvailability::Unknown
-            );
-            f.ready()?;
-            Ok(f)
+            Ok((admission, port, source, context))
         }
         fn ready(&self) -> Result<(), String> {
             let ticket = self.port.health_ticket().map_err(|e| e.to_string())?;
@@ -4379,11 +4390,18 @@ mod tests {
             Ok(())
         }
         fn metadata(&self, sequence: SourceSequence) -> LiveMetadata {
+            Self::metadata_for(self.source, self.context, sequence)
+        }
+        fn metadata_for(
+            source: SourceRef,
+            context: LiveContext,
+            sequence: SourceSequence,
+        ) -> LiveMetadata {
             LiveMetadata {
                 schema: LIVE_VERSION,
-                source: self.source,
+                source,
                 source_seq: sequence,
-                scope: self.context.resolved.scope,
+                scope: context.resolved.scope,
                 matching: ScopeMatch::Window,
                 observed_at: MonoInstant {
                     clock: ClockId::FIRST,
@@ -4428,6 +4446,263 @@ mod tests {
         fn next(&self) -> Result<PreparedDispatch, ErrorCode> {
             self.port.take_dispatch()?.ok_or(ErrorCode::Stale)
         }
+    }
+
+    #[tokio::test]
+    async fn observation_receipt_cannot_cross_identically_numbered_runtime_lanes(
+    ) -> Result<(), String> {
+        let first = Fixture::new()?;
+        let mut second = Fixture::new()?;
+        let map = |e: ErrorCode| e.to_string();
+        let sequence = SourceSequence::FIRST;
+        let capture = first
+            .port
+            .begin_observation(first.source, sequence)
+            .map_err(map)?;
+        let original = second
+            .port
+            .begin_observation(second.source, sequence)
+            .map_err(map)?;
+        let metadata = second.metadata(sequence);
+        assert_eq!(first.metadata(sequence), metadata);
+        let envelope = crate::events::LiveEnvelope::new(
+            original.lease.generation,
+            metadata,
+            okur_core::event::AccessibilityEvent::AppNotification {
+                text: "same numeric identity".into(),
+                politeness: okur_core::event::Politeness::Assertive,
+                app: None,
+            },
+        )
+        .map_err(map)?;
+        assert!(matches!(
+            second.sink.send_live(
+                envelope,
+                &second.context.resolved,
+                Some(original.document_epoch)
+            ),
+            Admission::Accepted(_)
+        ));
+        let mut item = second.receiver.recv_scoped().await.ok_or("receipt")?;
+        assert!(matches!(
+            capture.admitted(item.take_output_receipt().ok_or("receipt")?, None),
+            Err(ErrorCode::Stale)
+        ));
+        assert!(item.take_output_receipt().is_none());
+        assert_eq!(first.port.accounting().map_err(map)?.committed, 0);
+        assert_eq!(second.port.accounting().map_err(map)?.committed, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn isolated_notification_reducer_retains_independent_and_attested_receipts(
+    ) -> Result<(), String> {
+        use crate::events::{notification_output::IsolatedNotificationReduction, LiveEnvelope};
+        use crate::speech::{SilentSynthesizers, TtsManager};
+        use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
+        use okur_core::event::{AccessibilityEvent, LiveRegionEvent, Politeness};
+        struct Recording(Arc<Mutex<Vec<String>>>);
+        impl TtsEngine for Recording {
+            fn name(&self) -> &str {
+                "Notification recording fixture"
+            }
+            fn speak(&mut self, text: &str, interrupt: bool) -> Result<(), TtsError> {
+                assert!(!interrupt);
+                self.0
+                    .lock()
+                    .map_err(|_| TtsError::InitFailed("fixture".into()))?
+                    .push(text.to_owned());
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn resume(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_rate(&self) -> i32 {
+                0
+            }
+            fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_volume(&self) -> u16 {
+                100
+            }
+            fn is_speaking(&self) -> bool {
+                false
+            }
+            fn get_voices(&self) -> Vec<VoiceInfo> {
+                Vec::new()
+            }
+            fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+                Ok(())
+            }
+        }
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut manager = TtsManager::with_engine(
+            Arc::new(SilentSynthesizers),
+            Box::new(Recording(calls.clone())),
+            okur_core::settings::Synthesizer::Auto,
+        );
+        let mut reducer = IsolatedNotificationReduction::new(|| {});
+        let sink = reducer.sink().clone();
+        let (_admission, port, source, context) = Fixture::configure(&sink)?;
+        let map = |e: ErrorCode| e.to_string();
+        let ticket = port.health_ticket().map_err(map)?;
+        port.report_health(
+            ticket,
+            HealthEvidence::SelectedUsable {
+                observed_at: Instant::now(),
+            },
+        )
+        .map_err(map)?;
+        let route = Route {
+            backend_revision: 1,
+            settings_revision: 1,
+        };
+        let mut sequence = SourceSequence::FIRST;
+        let mut tags = Vec::new();
+        for paired in [false, false, true] {
+            let primary = port.begin_observation(source, sequence).map_err(map)?;
+            let mut metadata = Fixture::metadata_for(source, context, sequence);
+            metadata.matching = ScopeMatch::ObjectRevision;
+            metadata.target = context.resolved.object;
+            metadata.revision = context.resolved.revision;
+            metadata.causal = Some(CausalId::FIRST);
+            let mut extra = None;
+            let (envelope, expected_primary, expected_paired, capture) = if paired {
+                let next = sequence.checked_next().ok_or("next")?;
+                let second = port.begin_observation(source, next).map_err(map)?;
+                let other = LiveMetadata {
+                    source_seq: next,
+                    observed_at: MonoInstant {
+                        clock: ClockId::FIRST,
+                        nanos: next.get(),
+                    },
+                    enqueued_at: MonoInstant {
+                        clock: ClockId::FIRST,
+                        nanos: next.get(),
+                    },
+                    ..metadata
+                };
+                let mut region = LiveRegionEvent::new("same move", Politeness::Assertive);
+                region.atomic = true;
+                region.region_id = Some("fixture".into());
+                let first = LiveEnvelope::new(
+                    primary.lease.generation,
+                    metadata,
+                    AccessibilityEvent::LiveRegion(region),
+                )
+                .map_err(map)?;
+                let last = LiveEnvelope::new(
+                    second.lease.generation,
+                    other,
+                    AccessibilityEvent::AppNotification {
+                        text: "same move".into(),
+                        politeness: Politeness::Assertive,
+                        app: None,
+                    },
+                )
+                .map_err(map)?;
+                extra = Some(primary);
+                sequence = next;
+                (
+                    LiveEnvelope::owner_attested_pair(first, last).map_err(|_| "pair")?,
+                    other,
+                    Some(metadata),
+                    second,
+                )
+            } else {
+                (
+                    LiveEnvelope::new(
+                        primary.lease.generation,
+                        metadata,
+                        AccessibilityEvent::AppNotification {
+                            text: "same move".into(),
+                            politeness: Politeness::Assertive,
+                            app: None,
+                        },
+                    )
+                    .map_err(map)?,
+                    metadata,
+                    None,
+                    primary,
+                )
+            };
+            assert!(matches!(
+                sink.send_live(envelope, &context.resolved, Some(capture.document_epoch)),
+                Admission::Accepted(_)
+            ));
+            let receipt = reducer.next().await.map_err(map)?.ok_or("receipt")?;
+            assert_eq!(
+                receipt.metadata().map_err(map)?,
+                (expected_primary, expected_paired)
+            );
+            let mut presentation = receipt.bind(capture, extra).map_err(map)?;
+            assert_eq!(presentation.identity().observation, Some(expected_primary));
+            assert_eq!(
+                presentation.identity().correlated_observation,
+                expected_paired
+            );
+            let dropped = presentation
+                .prepare(&port, &manager, route, 128)
+                .map_err(map)?;
+            drop(dropped);
+            assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+            let tag = presentation
+                .prepare(&port, &manager, route, 128)
+                .map_err(map)?
+                .run()
+                .map_err(map)?;
+            assert!(matches!(
+                presentation.prepare(&port, &manager, route, 128),
+                Err(ErrorCode::Stale)
+            ));
+            tags.push(tag);
+            drop(presentation);
+            let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+            assert_eq!(ready.tag(), tag);
+            let mut native = port.begin_native_call(&ready).map_err(map)?;
+            manager
+                .invoke_fenced_speech(&port, route, &mut native)
+                .map_err(map)?;
+            assert_eq!(native.text(), "same move");
+            let mut started = native
+                .retain_progress(NativeProgress::Started)
+                .map_err(map)?;
+            assert_eq!(started.acknowledge(&port), Ok(CallbackDisposition::Current));
+            let mut terminal = native.release(NativeTerminal::Completed);
+            assert_eq!(
+                terminal.acknowledge(&port),
+                Ok(CallbackDisposition::Current)
+            );
+            sequence = sequence.checked_next().ok_or("sequence")?;
+        }
+        assert!(tags.windows(2).all(|pair| matches!(pair, [a,b] if a != b)));
+        assert_eq!(
+            &*calls.lock().map_err(|_| "calls")?,
+            &["same move", "same move", "same move"]
+        );
+        let accounting = port.accounting().map_err(map)?;
+        assert_eq!(
+            (
+                accounting.committed,
+                accounting.completed,
+                accounting.charged_bytes
+            ),
+            (3, 3, 0)
+        );
+        Ok(())
     }
 
     #[tokio::test]

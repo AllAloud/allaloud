@@ -1,6 +1,7 @@
 //! A system's accessibility events: the focus, menus, text and values, as the engine takes them.
 
 pub mod document_publication;
+pub mod notification_output;
 
 use crate::event_budget::{event_bytes, MeasuredQueryFacts, QueueBudget, Reservation};
 use crate::live_state::LiveState;
@@ -463,6 +464,8 @@ pub(crate) struct QueuedEvent {
     pub(crate) live_metadata: Option<LiveMetadata>,
     pub(crate) live_generation: Option<u64>,
     pub(crate) paired_region: Option<Box<PairedRegion>>,
+    // Populated only by the actual receiver after scoped reduction.
+    receipt_lane: Option<Weak<RwLock<LiveState>>>,
     _reservation: Reservation,
     mouse: Option<MouseCell>,
 }
@@ -471,6 +474,7 @@ pub(crate) struct QueuedEvent {
 /// identities from the actual receiver-validated item. Native adapters
 /// cannot construct it from a guessed event or a matching string.
 pub struct AdmittedObservation {
+    lane: Weak<RwLock<LiveState>>,
     generation: u64,
     document_epoch: u64,
     metadata: LiveMetadata,
@@ -478,6 +482,10 @@ pub struct AdmittedObservation {
 }
 
 impl AdmittedObservation {
+    pub(crate) fn belongs_to(&self, sink: &EventSink) -> bool {
+        self.lane.ptr_eq(&Arc::downgrade(&sink.live))
+    }
+
     pub(crate) fn parts(self) -> (u64, u64, LiveMetadata, Option<LiveMetadata>) {
         (
             self.generation,
@@ -495,6 +503,7 @@ impl QueuedEvent {
     #[allow(dead_code)]
     pub(crate) fn take_output_receipt(&mut self) -> Option<AdmittedObservation> {
         Some(AdmittedObservation {
+            lane: self.receipt_lane.take()?,
             generation: self.live_generation?,
             document_epoch: self.scope?,
             metadata: self.live_metadata.take()?,
@@ -650,6 +659,9 @@ impl EventReceiver {
                 live = item.live_metadata.is_some(),
                 "runtime event dequeued"
             );
+            if item.live_metadata.is_some() {
+                item.receipt_lane = Some(Arc::downgrade(&self.live));
+            }
             return Some(item);
         }
         None
@@ -1727,6 +1739,7 @@ impl EventSink {
                     live_metadata,
                     live_generation,
                     paired_region,
+                    receipt_lane: None,
                     _reservation: reservation,
                     mouse,
                 });

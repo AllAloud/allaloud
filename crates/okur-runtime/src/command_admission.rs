@@ -1258,6 +1258,13 @@ impl CommandAdmission {
             .register_output_cancel_waker(waker);
     }
 
+    pub(crate) fn output_receipt_belongs(
+        &self,
+        receipt: &crate::events::AdmittedObservation,
+    ) -> bool {
+        receipt.belongs_to(&self.0.sink)
+    }
+
     pub(crate) fn output_document_current(&self, expected: u64) -> bool {
         self.0.sink.document_epoch().accepts(Some(expected))
     }
