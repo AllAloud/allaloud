@@ -153,3 +153,46 @@ of reducer output, acoustic delivery or active native action. Portable
 classifier 7/7, OpenSpec 29/29, formatting and shell syntax passed; new
 native build/test and fixture execution pending. No new Cargo dependency
 or shared contract changes. No local development builds.
+
+## DOC-P01 — native AX acquisition checkpoint
+
+Binding contract: 4366c9f0c33423074961c8d6c831540131ab0634,
+docs/allaloud/architecture/bounded-document-publication.md; issue #3.
+W3-WEB owns document transaction and transport. W3-TEXT reviews offset
+mapping; D0 approves the common producer/consumer interface.
+
+Native capability implementation 1d35207e64add79b8b8a0a0727fa99e652a38c4d:
+AXUIElementGetAttributeValueCount and explicitly sliced
+AXUIElementCopyAttributeValues (at most 64 immediate child handles).
+Validate returned array length and element/PID identity, then recheck
+the count and original fixture focus. No recursive tree construction.
+AXNumberOfCharacters and AXStringForRange (at most 4096 UTF-16 units),
+with exact-length validation and strict UTF-16 decoding; no AXValue
+fallback, no lossy surrogate substitution. Check permission, fixture
+identity and caller cancellation before acquisition and before return.
+These are fixture-only capability primitives, not production credit
+reservations or a separate transfer protocol.
+
+Independent AppKit fixture constructs a 1,100,000 UTF-16-unit text
+field in the provider; reader only requests beginning/middle/end
+markers, including combining, surrogate and Hebrew sequences. It tests
+split-surrogate rejection, oversized request rejection, pre-acquisition
+cancellation, and a bounded window child request plus end-of-count.
+Diagnostics report extent acquisition time, maximum sampled fragment
+time, string capacity and child-page acquisition time. Opaque native
+allocation sizes, true retained aggregate high water, full logical
+coverage, deep/wide tree oracles, revision-pinned eviction/refetch and
+in-flight cancellation are not yet qualified. Count and unchanged
+focus alone cannot establish content revision; arbitrary AX providers
+may lack a verifiable native revision. Fixture immutability is not
+native revision attestation. No full-tree event, truncation, larger
+budget, private document queue or production fallback added.
+
+Next common checkpoint: accept W3-WEB/D0's pinned credit and terminal
+interface before live provider continuation, reservation accounting,
+original C0 transfer key and bounded publication integration. Extend
+native fixtures to cover wide/deep structure, revision transitions,
+cancellation after acquisition and full independent coverage. Existing
+W1 migration and native tests remain separate; DOC-P01 remains OPEN.
+Portable classifier 8/8 and strict OpenSpec 29/29 passed; new native
+capability scenario not yet executed.
