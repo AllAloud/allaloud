@@ -522,3 +522,36 @@ pin per 66ad1450; this new list seam is proposed, not a new native pin.
 No production Complete/activation, budget changes or main merge.
 General large tables, arbitrarily oversized individual rich units,
 native refetch/end/host and actual allocation qualification remain open.
+
+## Tall-table row windows — 2026-12-06
+
+The original Builder table entry/exit, cell rendering, header resolution and
+finalization now serve both the ordinary full table and bounded row windows.
+The isolated wide-table path requires independent original-revision evidence
+of direct-row count, maximum columns and first column header/absence per
+column before announcement. The bounded column context is immutable and
+checked against actual row traversal. Unsupported dimensions, non-row
+children, oversized individual rows and inconsistent evidence fail closed.
+
+Original row numbers and cell speech/text/header fields are retained in
+a charged row payload, not a counterfeit full TableGrid. The directory
+supports resident cell, demand for an evicted row, missing cell in a
+verified resident ragged row and unknown for forgotten row coverage.
+Original row request, global table closure and digest of AOM plus column
+context survive eviction. Refetch requires fresh independently observed
+original row and column context, not a consumed forward token. Existing
+root/context/staging/build/cache/ingress reservations are unchanged.
+
+Core 3,000-row reference oracle including late column header matches
+all text, lines, words, paragraphs, spans, cells and table indexes.
+Runtime 12,001 nodes / 3,000 row windows with late header and ragged
+last row matches original oracle, directory capacity two, exact final
+row eviction/refetch and altered header rejection; peak charge
+18,955,736 B (not RSS). Core 800 passed/3 ignored, runtime 196 passed/
+2 ignored. Scoped strict Clippy passed before a test-only correction;
+fmt/diff/OpenSpec 29/29 pass. Local catalog rebuild timed out after
+the passing runtime suite; exact hosted CI requested. Prior wide-list
+0d3fe10a standard CI 47599790136 green. New table observation remains
+fixture-only pending D0/native qualification. General oversized rows,
+other open rich units, native owner/refetch/host and allocator proof
+remain open. Complete disabled; no activation or main merge.

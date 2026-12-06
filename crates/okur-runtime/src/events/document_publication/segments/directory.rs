@@ -49,6 +49,8 @@ struct Entry {
     closed_digest: Option<[u8; 32]>,
     list_request: Option<okur_core::linearize::ListWindowRequest>,
     list_closed: Option<okur_core::linearize::ClosedListExtent>,
+    table_request: Option<okur_core::linearize::TableWindowRequest>,
+    table_closed: Option<okur_core::linearize::ClosedTableExtent>,
     resident: Option<Arc<PublishedDocumentSegment>>,
 }
 
@@ -341,6 +343,8 @@ impl DocumentDirectory {
                     || entry.closed_digest != pending.pending.segment.closed_digest
                     || entry.list_request != pending.pending.segment.list_request
                     || entry.list_closed != pending.pending.segment.list_closed
+                    || entry.table_request != pending.pending.segment.table_request
+                    || entry.table_closed != pending.pending.segment.table_closed
             })
         {
             return DirectoryInstallation::Rejected(Rejection::Stale);
@@ -391,6 +395,8 @@ impl DocumentDirectory {
                     closed_digest: segment.closed_digest,
                     list_request: segment.list_request,
                     list_closed: segment.list_closed,
+                    table_request: segment.table_request,
+                    table_closed: segment.table_closed,
                     resident: Some(segment),
                 });
                 None

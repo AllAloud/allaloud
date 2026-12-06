@@ -14,6 +14,8 @@ pub struct ClosedWindowDescriptor {
     pub end: ClosedBlockPosition,
     pub list_request: Option<okur_core::linearize::ListWindowRequest>,
     pub list_closed: Option<okur_core::linearize::ClosedListExtent>,
+    pub table_request: Option<okur_core::linearize::TableWindowRequest>,
+    pub table_closed: Option<okur_core::linearize::ClosedTableExtent>,
 }
 
 impl Entry {
@@ -25,6 +27,8 @@ impl Entry {
             end: self.closed_end?,
             list_request: self.list_request,
             list_closed: self.list_closed,
+            table_request: self.table_request,
+            table_closed: self.table_closed,
         })
     }
 }
@@ -221,5 +225,66 @@ fn next_offset(
             .iter()
             .copied()
             .find(|offset| eligible(*offset)),
+    }
+}
+
+/// Row/column coordinates are original one-based table coordinates, never
+/// row indices in a partial TableGrid. A pin is not action/output authority.
+#[allow(clippy::large_enum_variant)]
+pub enum ClosedTableCellLookup {
+    Resident {
+        segment: Arc<PublishedDocumentSegment>,
+        cell_index: usize,
+    },
+    Demand(ClosedWindowDescriptor),
+    MissingCell,
+    Unknown {
+        row: usize,
+        col: usize,
+    },
+}
+
+impl DocumentDirectory {
+    /// Look up a streamed table cell without skipping absent row coverage.
+    /// A resident ragged row can prove MissingCell; an evicted/forgotten
+    /// row cannot. This is not the legacy whole-table cursor.
+    pub fn closed_table_cell(
+        &self,
+        transaction: &DocumentTransaction,
+        table_id: usize,
+        row: usize,
+        col: usize,
+    ) -> Result<ClosedTableCellLookup, Rejection> {
+        self.validate(transaction)?;
+        if !self.closed_mode {
+            return Err(Rejection::Unsupported);
+        }
+        if row == 0 || col == 0 {
+            return Err(Rejection::InvalidChunk);
+        }
+        let Some(entry) = self.entries.iter().find(|entry| {
+            entry
+                .table_request
+                .is_some_and(|request| request.table_id == table_id && request.ordinal == row - 1)
+        }) else {
+            return Ok(ClosedTableCellLookup::Unknown { row, col });
+        };
+        let descriptor = entry.descriptor().ok_or(Rejection::InvalidChunk)?;
+        let Some(segment) = &entry.resident else {
+            return Ok(ClosedTableCellLookup::Demand(descriptor));
+        };
+        let data = segment.table_row().ok_or(Rejection::InvalidChunk)?;
+        let index = col - 1;
+        match data.cells.get(index) {
+            Some(cell) if cell.row == row && cell.col == col && data.table_id == table_id => {
+                self.validate(transaction)?;
+                Ok(ClosedTableCellLookup::Resident {
+                    segment: segment.clone(),
+                    cell_index: index,
+                })
+            }
+            Some(_) => Err(Rejection::InvalidChunk),
+            None => Ok(ClosedTableCellLookup::MissingCell),
+        }
     }
 }

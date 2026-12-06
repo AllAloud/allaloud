@@ -123,6 +123,15 @@ impl DocumentBuildCredit {
         range: DocumentSegmentRange,
         buffer: VirtualBuffer,
     ) -> Result<PendingDocumentSegment, Rejection> {
+        self.finish_with_row(range, buffer, None)
+    }
+
+    fn finish_with_row(
+        self,
+        range: DocumentSegmentRange,
+        buffer: VirtualBuffer,
+        row: Option<PublishedTableRow>,
+    ) -> Result<PendingDocumentSegment, Rejection> {
         self.validate()?;
         if range.logical_start >= range.logical_end
             || !range.first.belongs_to(self.state.key.scope)
@@ -152,6 +161,12 @@ impl DocumentBuildCredit {
                         .checked_sub(std::mem::size_of::<VirtualBuffer>())?,
                 )
             })
+            .and_then(|bytes| {
+                bytes.checked_add(match row.as_ref() {
+                    Some(row) => row.retained_heap_bytes()?,
+                    None => 0,
+                })
+            })
             .and_then(|bytes| bytes.checked_add(ARC_OVERHEAD))
             .ok_or(Rejection::InvalidChunk)?;
         if retained > self.retained.bytes {
@@ -178,6 +193,9 @@ impl DocumentBuildCredit {
                 closed_digest: None,
                 list_request: None,
                 list_closed: None,
+                table_request: None,
+                table_closed: None,
+                table_row: row,
                 _lease: lease,
             }),
         })
@@ -197,6 +215,9 @@ pub struct PublishedDocumentSegment {
     closed_digest: Option<[u8; 32]>,
     list_request: Option<okur_core::linearize::ListWindowRequest>,
     list_closed: Option<okur_core::linearize::ClosedListExtent>,
+    table_request: Option<okur_core::linearize::TableWindowRequest>,
+    table_closed: Option<okur_core::linearize::ClosedTableExtent>,
+    table_row: Option<PublishedTableRow>,
     _lease: CacheLease,
 }
 impl PublishedDocumentSegment {
@@ -220,8 +241,49 @@ impl PublishedDocumentSegment {
     pub fn closed_list(&self) -> Option<okur_core::linearize::ClosedListExtent> {
         self.list_closed
     }
+    pub fn table_row(&self) -> Option<&PublishedTableRow> {
+        self.table_row.as_ref()
+    }
+    pub fn closed_table(&self) -> Option<okur_core::linearize::ClosedTableExtent> {
+        self.table_closed
+    }
     pub fn buffer(&self) -> &VirtualBuffer {
         &self.buffer
+    }
+}
+
+/// Original global table row, existing TableCellInfo with window-local
+/// offsets. Do not treat it as a complete legacy TableGrid.
+pub struct PublishedTableRow {
+    pub table_id: usize,
+    pub aria_grid: bool,
+    pub caption: Option<String>,
+    pub cells: Vec<okur_core::buffer::TableCellInfo>,
+}
+impl PublishedTableRow {
+    fn retained_heap_bytes(&self) -> Option<usize> {
+        let mut bytes = self
+            .cells
+            .capacity()
+            .checked_mul(std::mem::size_of::<okur_core::buffer::TableCellInfo>())?
+            .checked_add(32)?;
+        for value in self
+            .caption
+            .iter()
+            .chain(self.cells.iter().flat_map(|cell| {
+                [
+                    Some(&cell.text),
+                    Some(&cell.speech),
+                    cell.row_header.as_ref(),
+                    cell.col_header.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+            }))
+        {
+            bytes = bytes.checked_add(value.capacity())?.checked_add(32)?;
+        }
+        Some(bytes)
     }
 }
 

@@ -7,8 +7,9 @@
 //! refetch and production allocation proof remain open.
 use super::*;
 use okur_core::linearize::{
-    ClosedBlockPosition, ListWindowProgress, CLOSED_BLOCK_MAX_FIELD, CLOSED_BLOCK_MAX_NODES,
-    CLOSED_BLOCK_MAX_STRINGS, CLOSED_BLOCK_RETAINED_RESERVATION, CLOSED_BLOCK_SCRATCH_RESERVATION,
+    ClosedBlockPosition, ListWindowProgress, TableWindowProgress, CLOSED_BLOCK_MAX_FIELD,
+    CLOSED_BLOCK_MAX_NODES, CLOSED_BLOCK_MAX_STRINGS, CLOSED_BLOCK_RETAINED_RESERVATION,
+    CLOSED_BLOCK_SCRATCH_RESERVATION,
 };
 use okur_core::semantic_contract::DocumentTextField;
 use okur_core::AomNode;
@@ -23,7 +24,7 @@ const OPEN_UNIT_BYTES: usize = 1024 * 1024;
 pub struct ClosedDocumentAssembly {
     state: Arc<TransferState>,
     root: Option<AomNode>,
-    open_list: Option<OpenList>,
+    open_container: Option<OpenContainer>,
     position: ClosedBlockPosition,
     next_sequence: Option<Sequence>,
     next_continuation: Option<DocumentContinuation>,
@@ -44,7 +45,7 @@ struct Prepared {
     source_bytes: u64,
     header: DocumentPageHeader,
     root_left: bool,
-    open_list: Option<OpenList>,
+    open_container: Option<OpenContainer>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,7 +100,7 @@ impl DocumentDirectory {
         Ok(ClosedDocumentAssembly {
             state: self.state.clone(),
             root: None,
-            open_list: None,
+            open_container: None,
             position: ClosedBlockPosition::default(),
             next_sequence: Some(Sequence::FIRST),
             next_continuation: None,
@@ -144,16 +145,33 @@ struct PageCursor {
 /// Original outer list context, bounded independently of the item count.
 /// The installed copy advances only when a window commits.
 #[derive(Clone)]
-struct OpenList {
+struct OpenContainer {
     node: AomNode,
     object: ObjectRef,
     occurrence: u64,
     total: usize,
     ordinal: usize,
-    progress: ListWindowProgress,
+    progress: ContainerProgress,
     closed: bool,
 }
-impl OpenList {
+#[derive(Clone)]
+enum ContainerProgress {
+    List(ListWindowProgress),
+    Table(TableWindowProgress),
+}
+impl OpenContainer {
+    fn child_role(&self) -> okur_core::Role {
+        match &self.progress {
+            ContainerProgress::List(_) => okur_core::Role::ListItem,
+            ContainerProgress::Table(_) => okur_core::Role::TableRow,
+        }
+    }
+    fn context_bytes(&self) -> Option<usize> {
+        match &self.progress {
+            ContainerProgress::List(_) => Some(0),
+            ContainerProgress::Table(table) => table.context().retained_heap_bytes(),
+        }
+    }
     fn final_item(&self) -> bool {
         self.ordinal + 1 == self.total
     }
@@ -171,7 +189,7 @@ struct StagedUnit {
     root: Option<AomNode>,
     first_object: Option<ObjectRef>,
     block: Option<AomNode>,
-    list: Option<OpenList>,
+    list: Option<OpenContainer>,
     stack: Vec<(u64, AomNode)>,
     root_left: bool,
     _lease: CacheLease,
@@ -192,7 +210,7 @@ impl StagedUnit {
         first_header: DocumentPageHeader,
         first_record: usize,
         start: u64,
-        list: Option<&OpenList>,
+        list: Option<&OpenContainer>,
     ) -> Result<Self, Rejection> {
         let lease = CacheBudget::reserve(&transaction.state._lease.0, OPEN_UNIT_BYTES)?;
         let mut stack = Vec::new();
@@ -274,7 +292,7 @@ impl StagedUnit {
                                 || enter.parent_occurrence != Some(list.occurrence)
                                 || enter.position.parent != Some(list.object)
                                 || enter.position.ordinal != list.ordinal as u64
-                                || node.role != okur_core::Role::ListItem
+                                || node.role != list.child_role()
                             {
                                 return Err(Rejection::Unsupported);
                             }
@@ -288,23 +306,51 @@ impl StagedUnit {
                                 return Err(Rejection::Unsupported);
                             }
                             self.first_object = Some(enter.position.object);
-                            // Only a known, genuinely wide top-level list uses
-                            // the streamed path. Small closed units stay intact.
-                            if node.role == okur_core::Role::List
+                            // Only attested large top-level containers use
+                            // the streamed path. Keep small closed units intact.
+                            if matches!(node.role, okur_core::Role::List | okur_core::Role::Table)
                                 && enter
                                     .known_children
                                     .is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
                             {
                                 let total = usize::try_from(
-                                    page.attested_wide_list_items(
-                                        enter.occurrence,
-                                        enter.position.object,
-                                    )
-                                    .ok_or(Rejection::Unsupported)?,
+                                    enter.known_children.ok_or(Rejection::InvalidChunk)?,
                                 )
                                 .map_err(|_| Rejection::Unsupported)?;
-                                self.list = Some(OpenList {
-                                    progress: ListWindowProgress::new(node.id, total, position),
+                                let progress = if node.role == okur_core::Role::List {
+                                    if page.attested_wide_list_items(
+                                        enter.occurrence,
+                                        enter.position.object,
+                                    ) != enter.known_children
+                                    {
+                                        return Err(Rejection::Unsupported);
+                                    }
+                                    ContainerProgress::List(ListWindowProgress::new(
+                                        node.id, total, position,
+                                    ))
+                                } else {
+                                    let (rows, context) = page
+                                        .attested_wide_table(
+                                            enter.occurrence,
+                                            enter.position.object,
+                                        )
+                                        .ok_or(Rejection::Unsupported)?;
+                                    if Some(rows) != enter.known_children {
+                                        return Err(Rejection::InvalidChunk);
+                                    }
+                                    ContainerProgress::Table(
+                                        TableWindowProgress::new(
+                                            node.id,
+                                            total,
+                                            context.headers().len(),
+                                            position,
+                                            context.clone(),
+                                        )
+                                        .map_err(|_| Rejection::Unsupported)?,
+                                    )
+                                };
+                                self.list = Some(OpenContainer {
+                                    progress,
                                     node,
                                     object: enter.position.object,
                                     occurrence: enter.occurrence,
@@ -451,7 +497,7 @@ impl ClosedDocumentAssembly {
                 header,
                 start,
                 self.next_occurrence,
-                self.open_list.as_ref(),
+                self.open_container.as_ref(),
             )?);
         }
         let stage = self.staged.as_mut().ok_or(Rejection::InvalidChunk)?;
@@ -600,7 +646,7 @@ impl ClosedDocumentAssembly {
             let contexts = [
                 self.root.as_ref(),
                 stage.root.as_ref(),
-                self.open_list.as_ref().map(|list| &list.node),
+                self.open_container.as_ref().map(|list| &list.node),
                 stage.list.as_ref().map(|list| &list.node),
             ];
             let persistent = contexts
@@ -613,6 +659,13 @@ impl ClosedDocumentAssembly {
                     )?)
                 })
                 .ok_or(Rejection::InvalidChunk)?;
+            let persistent = [self.open_container.as_ref(), stage.list.as_ref()]
+                .into_iter()
+                .flatten()
+                .try_fold(persistent, |total, container| {
+                    total.checked_add(container.context_bytes()?)
+                })
+                .ok_or(Rejection::InvalidChunk)?;
             if persistent > ROOT_CONTEXT_BYTES {
                 return Err(Rejection::InvalidChunk);
             }
@@ -621,6 +674,8 @@ impl ClosedDocumentAssembly {
             let mut next_list = None;
             let mut list_request = None;
             let mut list_closed = None;
+            let mut table_request = None;
+            let mut table_closed = None;
             let mut position = self.position;
             let (mut segment, start, digest) = if let Some(list) = &stage.list {
                 let mut list = list.clone();
@@ -634,29 +689,68 @@ impl ClosedDocumentAssembly {
                     .try_reserve_exact(1)
                     .map_err(|_| Rejection::WouldBlock)?;
                 root.children.push(node);
-                let digest = super::refetch::closed_digest(&root)?;
-                let piece = list
-                    .progress
-                    .request(first)
-                    .ok_or(Rejection::InvalidChunk)?;
-                let window = okur_core::linearize::build_list_window(root, piece)
-                    .map_err(|_| Rejection::Unsupported)?;
-                let placement = list
-                    .progress
-                    .installed(piece, &window)
-                    .map_err(|_| Rejection::InvalidChunk)?;
-                if list.closed != placement.closed.is_some() {
+                let (segment, start, digest, closed) = match &mut list.progress {
+                    ContainerProgress::List(progress) => {
+                        let digest = super::refetch::closed_digest(&root)?;
+                        let piece = progress.request(first).ok_or(Rejection::InvalidChunk)?;
+                        let window = okur_core::linearize::build_list_window(root, piece)
+                            .map_err(|_| Rejection::Unsupported)?;
+                        let placement = progress
+                            .installed(piece, &window)
+                            .map_err(|_| Rejection::InvalidChunk)?;
+                        position = placement.end;
+                        list_request = Some(piece);
+                        list_closed = placement.closed;
+                        (
+                            build.finish(window.buffer)?,
+                            placement.start,
+                            digest,
+                            placement.closed.is_some(),
+                        )
+                    }
+                    ContainerProgress::Table(progress) => {
+                        let piece = progress.request(first).ok_or(Rejection::InvalidChunk)?;
+                        let context = progress.context().clone();
+                        let digest = super::refetch::table_digest(&root, &context)?;
+                        let window =
+                            okur_core::linearize::build_table_row_window(root, piece, &context)
+                                .map_err(|_| Rejection::Unsupported)?;
+                        let placement = progress
+                            .installed(piece, &window, &context)
+                            .map_err(|_| Rejection::InvalidChunk)?;
+                        position = placement.end;
+                        table_request = Some(piece);
+                        table_closed = placement.closed;
+                        let row = PublishedTableRow {
+                            table_id: window.table_id,
+                            aria_grid: window.aria_grid,
+                            caption: window.caption,
+                            cells: window.cells,
+                        };
+                        let pending = build.credit.finish_with_row(
+                            build.request.anchor.range,
+                            window.buffer,
+                            Some(row),
+                        )?;
+                        (
+                            RequestedDocumentSegment {
+                                request: build.request,
+                                pending,
+                            },
+                            placement.start,
+                            digest,
+                            placement.closed.is_some(),
+                        )
+                    }
+                };
+                if list.closed != closed {
                     return Err(Rejection::InvalidChunk);
                 }
-                position = placement.end;
-                list_request = Some(piece);
-                list_closed = placement.closed;
                 if !list.closed {
                     list.ordinal += 1;
                     next_list = Some(list);
                 }
-                let segment = build.finish(window.buffer)?;
-                (segment, placement.start, digest)
+                (segment, start, digest)
             } else {
                 if let Some(block) = block {
                     root.children
@@ -678,6 +772,8 @@ impl ClosedDocumentAssembly {
             sealed.closed_digest = Some(digest);
             sealed.list_request = list_request;
             sealed.list_closed = list_closed;
+            sealed.table_request = table_request;
+            sealed.table_closed = table_closed;
             sealed.closed_sequence = Some(header.sequence);
             sealed.closed_extent = Some(ClosedWindowExtent {
                 first: stage.first_header,
@@ -692,7 +788,7 @@ impl ClosedDocumentAssembly {
             Ok((segment, position, source_bytes, stage.end, next_list))
         })();
         match result {
-            Ok((segment, position, source_bytes, end_occurrence, open_list)) => {
+            Ok((segment, position, source_bytes, end_occurrence, open_container)) => {
                 let stage = self.staged.take().ok_or(Rejection::InvalidChunk)?;
                 self.pending = Some(Prepared {
                     segment,
@@ -702,7 +798,7 @@ impl ClosedDocumentAssembly {
                     end_occurrence,
                     header,
                     root_left: stage.root_left,
-                    open_list,
+                    open_container,
                 });
                 Ok(())
             }
@@ -756,7 +852,7 @@ impl ClosedDocumentAssembly {
             let streamed = page.records().iter().any(|record| matches!(record,
                 DocumentPageRecord::Enter(enter) if enter.parent_occurrence == Some(0)
                 && enter.known_children.is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
-                && page.aom_headers().iter().any(|header| header.occurrence == enter.occurrence && header.node.role == okur_core::Role::List)));
+                && page.aom_headers().iter().any(|header| header.occurrence == enter.occurrence && matches!(header.node.role, okur_core::Role::List | okur_core::Role::Table))));
             if !complete || units != 1 || streamed {
                 return Err(Rejection::Unsupported);
             }
@@ -798,7 +894,7 @@ impl ClosedDocumentAssembly {
         self.staged = None;
         self.page_cursor = None;
         self.root = None;
-        self.open_list = None;
+        self.open_container = None;
         Ok(())
     }
 
@@ -825,7 +921,7 @@ impl ClosedDocumentAssembly {
             source_bytes,
             header,
             root_left,
-            open_list,
+            open_container,
         } = prepared;
         let request = segment.request;
         match directory.install_inner(transaction, segment, true) {
@@ -835,10 +931,10 @@ impl ClosedDocumentAssembly {
                 }
                 self.position = position;
                 self.next_occurrence = end_occurrence;
-                if open_list.is_none() {
+                if open_container.is_none() {
                     self.next_child += 1; // <= next_occurrence, already checked
                 }
-                self.open_list = open_list;
+                self.open_container = open_container;
                 self.source_bytes = source_bytes;
                 if root_left {
                     self.final_sequence = Some(header.sequence);
@@ -854,7 +950,7 @@ impl ClosedDocumentAssembly {
                     source_bytes,
                     header,
                     root_left,
-                    open_list,
+                    open_container,
                 });
                 ClosedBlockInstallation::Retry
             }
@@ -886,7 +982,7 @@ impl ClosedDocumentAssembly {
         if self.pending.is_some()
             || self.staged.is_some()
             || self.page_cursor.is_some()
-            || self.open_list.is_some()
+            || self.open_container.is_some()
             || self.next_sequence.is_some()
             || structural.final_sequence() != final_sequence
             || proof.key() != self.state.key

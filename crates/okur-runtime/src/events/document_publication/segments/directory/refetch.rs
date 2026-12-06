@@ -43,6 +43,26 @@ pub(super) fn closed_digest(root: &okur_core::AomNode) -> Result<[u8; 32], Rejec
     Ok(writer.0.finalize().into())
 }
 
+pub(super) fn table_digest(
+    root: &okur_core::AomNode,
+    context: &okur_core::linearize::TableColumnContext,
+) -> Result<[u8; 32], Rejection> {
+    let mut digest = Sha256::new();
+    digest.update(closed_digest(root)?);
+    digest.update((context.headers().len() as u64).to_le_bytes());
+    for header in context.headers() {
+        match header {
+            Some(text) => {
+                digest.update([1]);
+                digest.update((text.len() as u64).to_le_bytes());
+                digest.update(text.as_bytes());
+            }
+            None => digest.update([0]),
+        }
+    }
+    Ok(digest.finalize().into())
+}
+
 /// A demand selected by the existing directory, not a provider token.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ClosedRefetchRequest {
@@ -229,6 +249,26 @@ impl ClosedRefetchCredit {
         observation: ClosedRefetchObservation,
         root: okur_core::AomNode,
     ) -> Result<PendingClosedRefetch, Rejection> {
+        self.finish_inner(observation, root, None)
+    }
+
+    /// Fresh owner-observed column context, under the same original query
+    /// credit; the original digest includes exact header/absence evidence.
+    pub fn finish_table(
+        self,
+        observation: ClosedRefetchObservation,
+        root: okur_core::AomNode,
+        context: okur_core::linearize::TableColumnContext,
+    ) -> Result<PendingClosedRefetch, Rejection> {
+        self.finish_inner(observation, root, Some(context))
+    }
+
+    fn finish_inner(
+        self,
+        observation: ClosedRefetchObservation,
+        root: okur_core::AomNode,
+        context: Option<okur_core::linearize::TableColumnContext>,
+    ) -> Result<PendingClosedRefetch, Rejection> {
         self.validate()?;
         let key = self.request.request.key;
         if observation.source != key.source
@@ -250,7 +290,23 @@ impl ClosedRefetchCredit {
         if !self.allowance().accepts(shape.nodes, retained) {
             return Err(Rejection::InvalidChunk);
         }
-        if closed_digest(&root)? != self.digest {
+        let actual_digest = match (&context, self.request.descriptor.table_request) {
+            (Some(context), Some(_)) => table_digest(&root, context)?,
+            (None, None) => closed_digest(&root)?,
+            _ => return Err(Rejection::InvalidChunk),
+        };
+        let retained = retained
+            .checked_add(match &context {
+                Some(context) => context
+                    .retained_heap_bytes()
+                    .ok_or(Rejection::InvalidChunk)?,
+                None => 0,
+            })
+            .ok_or(Rejection::InvalidChunk)?;
+        if !self.allowance().accepts(shape.nodes, retained) {
+            return Err(Rejection::InvalidChunk);
+        }
+        if actual_digest != self.digest {
             // Same-length changes also reject. Do not refresh the original
             // revision or descriptor on receipt. Require owner resolution.
             return Err(Rejection::Stale);
@@ -275,6 +331,34 @@ impl ClosedRefetchCredit {
                 _ => return Err(Rejection::Stale),
             }
             build.finish(window.buffer)?
+        } else if let Some(piece) = request.descriptor.table_request {
+            let context = context.ok_or(Rejection::InvalidChunk)?;
+            let window = okur_core::linearize::build_table_row_window(root, piece, &context)
+                .map_err(|_| Rejection::Unsupported)?;
+            match (window.close, request.descriptor.table_closed) {
+                (Some(local), Some(closed))
+                    if closed.table_id == window.table_id
+                        && request.descriptor.start.utf8.checked_add(local as u64)
+                            == Some(closed.end_line)
+                        && closed.end == request.descriptor.end.utf8 => {}
+                (None, None) => {}
+                _ => return Err(Rejection::Stale),
+            }
+            let row = PublishedTableRow {
+                table_id: window.table_id,
+                aria_grid: window.aria_grid,
+                caption: window.caption,
+                cells: window.cells,
+            };
+            let pending = build.credit.finish_with_row(
+                build.request.anchor.range,
+                window.buffer,
+                Some(row),
+            )?;
+            RequestedDocumentSegment {
+                request: build.request,
+                pending,
+            }
         } else {
             build.build_closed_block(root, request.descriptor.anchor.range.logical_start == 0)?
         };
@@ -310,6 +394,8 @@ impl ClosedRefetchCredit {
         sealed.closed_digest = Some(digest);
         sealed.list_request = request.descriptor.list_request;
         sealed.list_closed = request.descriptor.list_closed;
+        sealed.table_request = request.descriptor.table_request;
+        sealed.table_closed = request.descriptor.table_closed;
         drop(acquisition);
         Ok(PendingClosedRefetch { request, segment })
     }

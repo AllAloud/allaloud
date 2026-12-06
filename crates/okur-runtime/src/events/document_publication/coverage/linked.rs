@@ -34,6 +34,7 @@ pub struct StructuredDocumentPage {
     headers: Vec<DocumentAomHeader>,
     header_bytes: usize,
     wide_list: Option<WideListObservation>,
+    wide_table: Option<WideTableObservation>,
 }
 /// Native owner-supplied original AOM metadata, separate from logical text
 /// fragments and parent/child records. No substitute role or synthetic id.
@@ -50,6 +51,13 @@ struct WideListObservation {
     occurrence: u64,
     object: ObjectRef,
     items: u64,
+}
+
+struct WideTableObservation {
+    occurrence: u64,
+    object: ObjectRef,
+    rows: u64,
+    context: okur_core::linearize::TableColumnContext,
 }
 
 fn page_charge(bytes: usize, records: usize, headers: usize, header_bytes: usize) -> Option<usize> {
@@ -91,6 +99,7 @@ impl AcquiredDocumentBytes {
             headers: Vec::new(),
             header_bytes: 0,
             wide_list: None,
+            wide_table: None,
         })
     }
 }
@@ -184,6 +193,7 @@ impl StructuredDocumentPage {
     ) -> Result<(), Rejection> {
         self.acquired.validate()?;
         if self.wide_list.is_some()
+            || self.wide_table.is_some()
             || items < okur_core::linearize::CLOSED_BLOCK_MAX_NODES as u64
             || !self.records.iter().any(|record| {
                 matches!(record,
@@ -203,6 +213,64 @@ impl StructuredDocumentPage {
             occurrence,
             object,
             items,
+        });
+        Ok(())
+    }
+
+    /// Owner has independently inspected direct rows, maximum columns and
+    /// first header/absence per column under the original revision. Context
+    /// allocation belongs to original acquisition scratch until moved here.
+    pub fn attest_wide_table(
+        &mut self,
+        occurrence: u64,
+        object: ObjectRef,
+        rows: u64,
+        context: okur_core::linearize::TableColumnContext,
+    ) -> Result<(), Rejection> {
+        self.acquired.validate()?;
+        if self.wide_table.is_some()
+            || self.wide_list.is_some()
+            || rows < okur_core::linearize::CLOSED_BLOCK_MAX_NODES as u64
+            || context.headers().is_empty()
+            || !self.records.iter().any(|record| {
+                matches!(record,
+                DocumentPageRecord::Enter(enter) if enter.occurrence == occurrence
+                && enter.position.object == object && enter.parent_occurrence == Some(0)
+                && enter.known_children == Some(rows))
+            })
+            || !self.headers.iter().any(|header| {
+                header.occurrence == occurrence
+                    && header.object == object
+                    && header.node.role == okur_core::Role::Table
+            })
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        let next = self
+            .header_bytes
+            .checked_add(
+                context
+                    .retained_heap_bytes()
+                    .ok_or(Rejection::InvalidChunk)?,
+            )
+            .ok_or(Rejection::InvalidChunk)?;
+        if next > self.acquired.credit._scratch.direct_bytes()
+            || page_charge(
+                self.acquired.bytes.capacity(),
+                self.records.capacity(),
+                self.headers.capacity(),
+                next,
+            )
+            .is_none_or(|bytes| bytes > self.acquired.credit.allowance().bytes())
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.header_bytes = next;
+        self.wide_table = Some(WideTableObservation {
+            occurrence,
+            object,
+            rows,
+            context,
         });
         Ok(())
     }
@@ -237,6 +305,7 @@ pub struct AdmittedDocumentPage {
     records: Vec<DocumentPageRecord>,
     headers: Vec<DocumentAomHeader>,
     wide_list: Option<WideListObservation>,
+    wide_table: Option<WideTableObservation>,
     retained: RetainedDocumentBytes,
     header: DocumentPageHeader,
     state: Arc<TransferState>,
@@ -259,6 +328,17 @@ impl AdmittedDocumentPage {
         self.wide_list
             .filter(|entry| entry.occurrence == occurrence && entry.object == object)
             .map(|entry| entry.items)
+    }
+
+    pub(crate) fn attested_wide_table(
+        &self,
+        occurrence: u64,
+        object: ObjectRef,
+    ) -> Option<(u64, &okur_core::linearize::TableColumnContext)> {
+        self.wide_table
+            .as_ref()
+            .filter(|entry| entry.occurrence == occurrence && entry.object == object)
+            .map(|entry| (entry.rows, &entry.context))
     }
 
     pub fn records(&self) -> &[DocumentPageRecord] {
@@ -494,6 +574,7 @@ impl LinkedDocumentConsumer<'_> {
             headers,
             header_bytes,
             wide_list,
+            wide_table,
         } = page;
         match self.transaction.accept_bytes(&header, nodes, acquired) {
             PageAcceptance::Accepted(retained) => {
@@ -502,6 +583,7 @@ impl LinkedDocumentConsumer<'_> {
                     records,
                     headers,
                     wide_list,
+                    wide_table,
                     retained,
                     header,
                     state: self.transaction.state.clone(),
@@ -517,6 +599,7 @@ impl LinkedDocumentConsumer<'_> {
                         headers,
                         header_bytes,
                         wide_list,
+                        wide_table,
                     },
                 ));
                 StructuredAdmission::Retry

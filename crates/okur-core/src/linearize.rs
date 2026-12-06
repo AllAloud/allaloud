@@ -13,9 +13,11 @@
 mod bounded_lines;
 mod closed_block;
 mod streamed_list;
+mod streamed_table;
 pub use bounded_lines::{PlainLineProgress, PlainParagraphStream};
 pub use closed_block::*;
 pub use streamed_list::*;
+pub use streamed_table::*;
 
 use crate::aom::{AomNode, Role};
 use crate::buffer::{
@@ -1749,12 +1751,7 @@ impl<'a> Builder<'a> {
             .max()
             .unwrap_or(0);
         let aria_grid = attr(node, "aria_role") == Some("grid");
-        let start = if aria_grid {
-            msg::grid_entry(cols, rows.len()).render()
-        } else {
-            msg::table_entry(cols, rows.len()).render()
-        };
-        let start_offset = self.emit_boundary(node.id, node.role.clone(), &start);
+        let start_offset = self.emit_table_start(node, cols, rows.len(), aria_grid);
 
         let mut caption = None;
         // UIA names a table by its caption; without a caption element, the name is the caption.
@@ -1778,96 +1775,8 @@ impl<'a> Builder<'a> {
                 }
                 continue;
             }
-            self.buffer.mark_readable(child.id);
             let row_index = grid.len() + 1;
-            let mut row_cells = Vec::new();
-            for cell in child.children.iter().filter(|c| c.role == Role::TableCell) {
-                self.flush();
-                let before = self.buffer.lines.len();
-                self.buffer.mark_readable(cell.id);
-                self.push_own_text(cell);
-                for c in &cell.children {
-                    self.visit(c, Some(cell));
-                }
-                self.flush();
-                let offset = match self.buffer.lines.get(before) {
-                    Some(line) => line.start_offset,
-                    None => self.emit(cell.id, Role::TableCell, "", String::new()),
-                };
-                self.end_paragraph_since(before);
-                // One the page answers clicks on says so after its text: "Date | clickable",
-                // and in table navigation "Balance | $999,741.00 | clickable | Column 5 of 5"
-                // [obs, round-aria24, 2695/s2, 2706/s1]. JAWS says it of a table's cell, not
-                // of a clickable division (292/s8), nor of a cell holding a link, which is
-                // what is clicked (2708/s1). Clicks it takes from a listener above it count
-                // when the listener is its row's or table's, not the page's (GitHub's tables)
-                // [obs, 3154/s1-s6].
-                fn holds_link(node: &AomNode) -> bool {
-                    node.children
-                        .iter()
-                        .any(|c| matches!(c.role, Role::Link { .. }) || holds_link(c))
-                }
-                let clickable = attr(cell, "clickable") == Some("true")
-                    || (attr(cell, "click_ancestor") == Some("true")
-                        && (attr(child, "clickable") == Some("true")
-                            || attr(node, "clickable") == Some("true")));
-                if clickable && !holds_link(cell) {
-                    let last = self
-                        .buffer
-                        .lines
-                        .len()
-                        .checked_sub(1)
-                        .filter(|&i| i >= before);
-                    if let Some(line) = last.and_then(|i| self.buffer.lines.get_mut(i)) {
-                        line.speech.push('\n');
-                        line.speech.push_str(msg::state_clickable().as_str());
-                    }
-                }
-                let text = self
-                    .buffer
-                    .lines
-                    .get(before..)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|l| l.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let speech = self
-                    .buffer
-                    .lines
-                    .get(before..)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|l| l.speech.as_str())
-                    .collect::<Vec<_>>()
-                    .join(
-                        "
-",
-                    );
-                self.buffer.spans.push(BufferSpan {
-                    start_offset: offset,
-                    end_offset: self.offset(),
-                    node_id: cell.id,
-                    role: Role::TableCell,
-                });
-                let scope = attr(cell, "scope");
-                row_cells.push(TableCellInfo {
-                    node_id: cell.id,
-                    offset,
-                    row: row_index,
-                    col: row_cells.len() + 1,
-                    row_span: 1,
-                    col_span: 1,
-                    is_header: attr(cell, "tag") == Some("th"),
-                    is_col_header: scope == Some("col"),
-                    is_row_header: scope == Some("row"),
-                    col_header: None,
-                    row_header: None,
-                    text,
-                    speech,
-                });
-            }
-            grid.push(row_cells);
+            grid.push(self.visit_table_row(node, child, row_index));
         }
         // Resolve each data cell's column and row headers.
         let col_headers: Vec<Option<String>> = (0..cols)
@@ -1879,27 +1788,11 @@ impl<'a> Builder<'a> {
             })
             .collect();
         for row in &mut grid {
-            let row_header = row
-                .iter()
-                .find(|cell| cell.is_row_header)
-                .map(|cell| cell.text.clone());
-            for (c, cell) in row.iter_mut().enumerate() {
-                if !cell.is_col_header {
-                    cell.col_header = col_headers.get(c).cloned().flatten();
-                }
-                if !cell.is_row_header {
-                    cell.row_header = row_header.clone();
-                }
-            }
+            Self::resolve_table_row_headers(row, &col_headers);
         }
 
         self.flush();
-        let end = if aria_grid {
-            msg::grid_end()
-        } else {
-            msg::table_end()
-        };
-        let end_line = self.emit_boundary(node.id, node.role.clone(), end.as_str());
+        let end_line = self.emit_table_end(node, aria_grid);
         self.buffer.bounded.push((start_offset, end_line));
         let end_offset = self.offset();
         self.buffer.table_offsets.push(start_offset);
@@ -1920,6 +1813,142 @@ impl<'a> Builder<'a> {
             node_id: node.id,
             role: Role::Table,
         });
+    }
+
+    fn emit_table_start(
+        &mut self,
+        node: &AomNode,
+        cols: usize,
+        rows: usize,
+        aria_grid: bool,
+    ) -> usize {
+        let start = if aria_grid {
+            msg::grid_entry(cols, rows).render()
+        } else {
+            msg::table_entry(cols, rows).render()
+        };
+        self.emit_boundary(node.id, node.role.clone(), &start)
+    }
+
+    fn emit_table_end(&mut self, node: &AomNode, aria_grid: bool) -> usize {
+        let end = if aria_grid {
+            msg::grid_end()
+        } else {
+            msg::table_end()
+        };
+        self.emit_boundary(node.id, node.role.clone(), end.as_str())
+    }
+
+    fn visit_table_row(
+        &mut self,
+        node: &AomNode,
+        child: &AomNode,
+        row_index: usize,
+    ) -> Vec<TableCellInfo> {
+        self.buffer.mark_readable(child.id);
+        let mut row_cells = Vec::new();
+        for cell in child.children.iter().filter(|c| c.role == Role::TableCell) {
+            self.flush();
+            let before = self.buffer.lines.len();
+            self.buffer.mark_readable(cell.id);
+            self.push_own_text(cell);
+            for c in &cell.children {
+                self.visit(c, Some(cell));
+            }
+            self.flush();
+            let offset = match self.buffer.lines.get(before) {
+                Some(line) => line.start_offset,
+                None => self.emit(cell.id, Role::TableCell, "", String::new()),
+            };
+            self.end_paragraph_since(before);
+            // One the page answers clicks on says so after its text: "Date | clickable",
+            // and in table navigation "Balance | $999,741.00 | clickable | Column 5 of 5"
+            // [obs, round-aria24, 2695/s2, 2706/s1]. JAWS says it of a table's cell, not
+            // of a clickable division (292/s8), nor of a cell holding a link, which is
+            // what is clicked (2708/s1). Clicks it takes from a listener above it count
+            // when the listener is its row's or table's, not the page's (GitHub's tables)
+            // [obs, 3154/s1-s6].
+            fn holds_link(node: &AomNode) -> bool {
+                node.children
+                    .iter()
+                    .any(|c| matches!(c.role, Role::Link { .. }) || holds_link(c))
+            }
+            let clickable = attr(cell, "clickable") == Some("true")
+                || (attr(cell, "click_ancestor") == Some("true")
+                    && (attr(child, "clickable") == Some("true")
+                        || attr(node, "clickable") == Some("true")));
+            if clickable && !holds_link(cell) {
+                let last = self
+                    .buffer
+                    .lines
+                    .len()
+                    .checked_sub(1)
+                    .filter(|&i| i >= before);
+                if let Some(line) = last.and_then(|i| self.buffer.lines.get_mut(i)) {
+                    line.speech.push('\n');
+                    line.speech.push_str(msg::state_clickable().as_str());
+                }
+            }
+            let text = self
+                .buffer
+                .lines
+                .get(before..)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let speech = self
+                .buffer
+                .lines
+                .get(before..)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| l.speech.as_str())
+                .collect::<Vec<_>>()
+                .join(
+                    "
+",
+                );
+            self.buffer.spans.push(BufferSpan {
+                start_offset: offset,
+                end_offset: self.offset(),
+                node_id: cell.id,
+                role: Role::TableCell,
+            });
+            let scope = attr(cell, "scope");
+            row_cells.push(TableCellInfo {
+                node_id: cell.id,
+                offset,
+                row: row_index,
+                col: row_cells.len() + 1,
+                row_span: 1,
+                col_span: 1,
+                is_header: attr(cell, "tag") == Some("th"),
+                is_col_header: scope == Some("col"),
+                is_row_header: scope == Some("row"),
+                col_header: None,
+                row_header: None,
+                text,
+                speech,
+            });
+        }
+        row_cells
+    }
+
+    fn resolve_table_row_headers(row: &mut [TableCellInfo], col_headers: &[Option<String>]) {
+        let row_header = row
+            .iter()
+            .find(|cell| cell.is_row_header)
+            .map(|cell| cell.text.clone());
+        for (c, cell) in row.iter_mut().enumerate() {
+            if !cell.is_col_header {
+                cell.col_header = col_headers.get(c).cloned().flatten();
+            }
+            if !cell.is_row_header {
+                cell.row_header = row_header.clone();
+            }
+        }
     }
 
     /// Records a container span (and dialog range) from its start line to the current end.

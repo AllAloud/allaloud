@@ -1868,3 +1868,349 @@ fn wide_list_requires_owner_observed_item_count_before_publication() -> Result<(
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }
+
+#[test]
+fn tall_table_streams_with_late_header_and_exact_row_refetch() -> Result<(), ErrorCode> {
+    use okur_core::linearize::TableColumnContext;
+    const ROWS: u64 = 3000;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut directory = t.reserve_directory(2).map_err(|_| ErrorCode::Fault)?;
+    let mut assembly = directory
+        .reserve_closed_assembly(&t)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut storage = t
+        .reserve_coverage_storage(16)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    let table_object = ObjectRef {
+        token: root.token.checked_next().ok_or(ErrorCode::Fault)?,
+        ..root
+    };
+    let mut producer = FixtureProducer {
+        root,
+        next_occurrence: 2,
+        token: table_object.token,
+        byte_offset: 0,
+    };
+    let table = AomNode::new(1, Role::Table).with_name("Records");
+    let mut reference = root_header();
+    let mut full_table = table.clone();
+    // Independent test-only oracle for owner observations. No production
+    // full tree construction or reuse of request fields as observations.
+    let mut id = 2usize;
+    for ordinal in 0..ROWS {
+        let mut row = node(&mut id, Role::TableRow);
+        row.children.push(attribute(
+            attribute(
+                node(&mut id, Role::TableCell).with_text(format!("Row {ordinal}")),
+                "scope",
+                "row",
+            ),
+            "tag",
+            "th",
+        ));
+        let mut cell = node(&mut id, Role::TableCell).with_text(format!("B {ordinal} e\u{301}😀"));
+        if ordinal == 5 {
+            cell.text = Some("Column B".into());
+            cell = attribute(attribute(cell, "scope", "col"), "tag", "th");
+        }
+        row.children.push(cell);
+        if ordinal + 1 != ROWS {
+            row.children
+                .push(node(&mut id, Role::TableCell).with_text(format!("C {ordinal}")));
+        }
+        full_table.children.push(row);
+    }
+    reference.children.push(full_table.clone());
+    let full = VirtualBuffer::from_aom_owned(reference);
+    let full_grid = full.tables.first().ok_or(ErrorCode::Fault)?;
+    let columns = (0..full_grid.cols)
+        .map(|col| {
+            full_grid
+                .cells
+                .iter()
+                .filter_map(|row| row.get(col))
+                .find(|cell| cell.is_col_header)
+                .map(|cell| cell.text.clone())
+        })
+        .collect::<Vec<_>>();
+    let mut continuation = ContinuationId::FIRST;
+    let mut oracle = Oracle::default();
+    let mut resident = VecDeque::new();
+    let mut final_proof = None;
+    let mut last_range = None;
+    let mut last_row = None;
+    let mut all_cells = Vec::new();
+    for (ordinal, row) in full_table.children.into_iter().enumerate() {
+        assert_eq!(
+            sink.publish_live_contexts(generation, &[context])?,
+            generation
+        );
+        let first = ordinal == 0;
+        let last = ordinal + 1 == ROWS as usize;
+        let start = if first { 0 } else { producer.next_occurrence };
+        let credit = consumer
+            .reserve_page(page_allowance()?, 256 * 1024)
+            .map_err(|_| ErrorCode::Fault)?;
+        let request = credit.request();
+        if last {
+            last_row = Some(row.clone());
+        }
+        let mut payload = Vec::new();
+        if first {
+            fields(&root_header(), &mut payload);
+            fields(&table, &mut payload);
+        }
+        payload_tree(&row, &mut payload);
+        let mut acquired = credit
+            .allocate_bytes(payload.len())
+            .map_err(|_| ErrorCode::Fault)?;
+        acquired.bytes_mut().copy_from_slice(&payload);
+        let mut page = acquired
+            .allocate_records(32)
+            .map_err(|_| ErrorCode::Fault)?;
+        page.reserve_aom_headers(8).map_err(|_| ErrorCode::Fault)?;
+        producer.byte_offset = 0;
+        if first {
+            assert!(producer
+                .enter(
+                    &mut page,
+                    root_header(),
+                    DocumentNodePosition {
+                        object: root,
+                        parent: None,
+                        ordinal: 0,
+                    },
+                    0,
+                    None,
+                    1
+                )?
+                .is_empty());
+            assert!(producer
+                .enter(
+                    &mut page,
+                    table.clone(),
+                    DocumentNodePosition {
+                        object: table_object,
+                        parent: Some(root),
+                        ordinal: 0,
+                    },
+                    1,
+                    Some(0),
+                    full_grid.rows as u64
+                )?
+                .is_empty());
+            page.attest_wide_table(
+                1,
+                table_object,
+                full_grid.rows as u64,
+                TableColumnContext::new(columns.clone())?,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        }
+        producer.subtree(&mut page, row, table_object, 1, ordinal as u64)?;
+        if last {
+            page.push(DocumentPageRecord::Leave {
+                object: table_object,
+                occurrence: 1,
+            })
+            .map_err(|_| ErrorCode::Fault)?;
+            page.push(DocumentPageRecord::Leave {
+                object: root,
+                occurrence: 0,
+            })
+            .map_err(|_| ErrorCode::Fault)?;
+        }
+        let header = DocumentPageHeader {
+            key,
+            sequence: request.sequence,
+            requested: request.continuation,
+            next: (!last).then_some(DocumentContinuation {
+                key,
+                id: continuation,
+                native_range: None,
+            }),
+        };
+        assert!(matches!(
+            consumer.stage(header, page),
+            StructuredStage::Ready
+        ));
+        let page = match consumer.accept_pending() {
+            StructuredAdmission::Accepted(page) => page,
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(
+            assembly.ingest_page(consumer.transaction(), &page),
+            Ok(ClosedPageProgress::UnitReady)
+        );
+        assert!(!assembly.needs_same_page());
+        assembly
+            .prepare_staged(consumer.transaction(), &mut directory)
+            .map_err(|_| ErrorCode::Fault)?;
+        if last {
+            let proof = consumer.accepted_coverage().map_err(|_| ErrorCode::Fault)?;
+            assert!(assembly.coverage(consumer.transaction(), proof).is_err());
+            final_proof = Some(proof);
+        }
+        drop(page);
+        match assembly.install(consumer.transaction(), &mut directory) {
+            ClosedBlockInstallation::Installed { retired } => drop(retired),
+            ClosedBlockInstallation::Retry => {
+                let old = resident.pop_front().ok_or(ErrorCode::Fault)?;
+                drop(directory.evict(old));
+                assert!(directory.forget(old));
+                assert!(matches!(
+                    assembly.install(consumer.transaction(), &mut directory),
+                    ClosedBlockInstallation::Installed { .. }
+                ));
+            }
+            _ => return Err(ErrorCode::Fault),
+        }
+        let pin = match directory
+            .lookup(consumer.transaction(), start)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            DocumentWindowLookup::Resident(pin) => pin,
+            _ => return Err(ErrorCode::Fault),
+        };
+        let base = pin.closed_position().ok_or(ErrorCode::Fault)?;
+        oracle.push(pin.buffer(), base)?;
+        let data = pin.table_row().ok_or(ErrorCode::Fault)?;
+        assert_eq!(data.caption, full_grid.caption);
+        assert_eq!(data.aria_grid, full_grid.aria_grid);
+        assert!(pin.buffer().tables.is_empty());
+        all_cells.push(
+            data.cells
+                .iter()
+                .cloned()
+                .map(|mut cell| {
+                    cell.offset += base.utf8 as usize;
+                    cell
+                })
+                .collect::<Vec<_>>(),
+        );
+        if let Some(closed) = pin.closed_table() {
+            assert!(last);
+            assert_eq!(closed.start as usize, full_grid.start_offset);
+            assert_eq!(closed.end as usize, full_grid.end_offset);
+            assert_eq!(closed.end_line as usize, full_grid.end_line);
+            oracle.spans.push(BufferSpan {
+                start_offset: closed.start as usize,
+                end_offset: closed.end as usize,
+                node_id: closed.table_id,
+                role: Role::Table,
+            });
+        } else {
+            assert!(!last);
+        }
+        resident.push_back(pin.range());
+        if last {
+            last_range = Some(pin.range());
+        }
+        continuation = continuation.checked_next().ok_or(ErrorCode::Fault)?;
+    }
+    assert_eq!(all_cells, full_grid.cells);
+    // The reconstructed full grid is test-only; row windows never pretend
+    // to be whole legacy grids.
+    oracle.tables.push(full_grid.clone());
+    oracle.compare(&full);
+    let proof = final_proof.ok_or(ErrorCode::Fault)?;
+    let receipt = assembly
+        .coverage(consumer.transaction(), proof)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(receipt.nodes(), 12001);
+    assert_eq!(receipt.nodes(), producer.next_occurrence);
+    assert_eq!(receipt.position(), oracle.position);
+    let range = last_range.ok_or(ErrorCode::Fault)?;
+    let desc = directory
+        .closed_descriptor(consumer.transaction(), range.logical_start)
+        .map_err(|_| ErrorCode::Fault)?
+        .ok_or(ErrorCode::Fault)?;
+    assert!(matches!(
+        directory.closed_table_cell(consumer.transaction(), 1, 1, 1),
+        Ok(ClosedTableCellLookup::Unknown { .. })
+    ));
+    assert!(matches!(
+        directory.closed_table_cell(consumer.transaction(), 1, ROWS as usize, 3),
+        Ok(ClosedTableCellLookup::MissingCell)
+    ));
+    assert!(matches!(
+        directory.closed_table_cell(consumer.transaction(), 1, ROWS as usize, 2),
+        Ok(ClosedTableCellLookup::Resident { cell_index: 1, .. })
+    ));
+    let original = directory.evict(range).ok_or(ErrorCode::Fault)?;
+    assert!(
+        matches!(directory.closed_table_cell(consumer.transaction(), 1, ROWS as usize, 2),
+        Ok(ClosedTableCellLookup::Demand(known)) if known == desc)
+    );
+    let mut fresh = root_header();
+    fresh
+        .children
+        .push(table.with_children(vec![last_row.ok_or(ErrorCode::Fault)?]));
+    let observation = || ClosedRefetchObservation {
+        source: key.source,
+        before: context.resolved,
+        after: context.resolved,
+        range,
+        sensitivity: Sensitivity::Ordinary,
+    };
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), desc)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            256 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let wrong = TableColumnContext::new(vec![None, Some("Column X".into()), None])?;
+    assert!(matches!(
+        credit.finish_table(observation(), fresh.clone(), wrong),
+        Err(Rejection::Stale)
+    ));
+    assert!(directory.abandon_closed_refetch(request));
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), desc)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            256 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let pending = credit
+        .finish_table(observation(), fresh, TableColumnContext::new(columns)?)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        directory.install_closed_refetch(consumer.transaction(), pending),
+        ClosedRefetchInstallation::Installed
+    ));
+    let restored = match directory.closed_table_cell(consumer.transaction(), 1, ROWS as usize, 2) {
+        Ok(ClosedTableCellLookup::Resident { segment, .. }) => segment,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(
+        original.table_row().ok_or(ErrorCode::Fault)?.cells,
+        restored.table_row().ok_or(ErrorCode::Fault)?.cells
+    );
+    assert_eq!(original.closed_table(), restored.closed_table());
+    let (_, high) = sink.document_cache_usage().ok_or(ErrorCode::Fault)?;
+    assert!(high <= DOCUMENT_CACHE_BYTES);
+    drop((original, restored, consumer));
+    assert!(t.cancellation().cancel());
+    drop((directory, assembly, storage, t));
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    eprintln!(
+        "tall table: {} nodes, {} windows, {} B charged peak",
+        receipt.nodes(),
+        ROWS,
+        high
+    );
+    Ok(())
+}
