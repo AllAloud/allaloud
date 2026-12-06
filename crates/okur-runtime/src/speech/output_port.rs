@@ -1086,6 +1086,72 @@ fn render_class(priority: Priority) -> usize {
     }
 }
 
+/// Independent CPU preparation, not a native owner or a queued task.
+/// Borrowed input remains owned by the semantic producer; the bounded
+/// settings Arc is charged by the exact reservation. No engine borrow.
+#[must_use = "run or drop this charged preparation"]
+pub struct FencedSpeechPreparation<'a> {
+    origin: &'a OutputOrigin,
+    priority: Priority,
+    text: &'a str,
+    marks: &'a [SpeechMark],
+    policy: AdmissionPolicy,
+    profile: NativePronunciation,
+    stage_limit: usize,
+    generation: Weak<AtomicU64>,
+    dictionary: Arc<[okur_core::dictionary::DictionaryEntry]>,
+    permit: RenderPermit, // last: dictionary is released before charge
+}
+
+impl FencedSpeechPreparation<'_> {
+    pub fn run(self) -> Result<OutputTag, ErrorCode> {
+        let Self {
+            origin,
+            priority,
+            text,
+            marks,
+            policy,
+            profile,
+            stage_limit,
+            generation,
+            dictionary,
+            permit,
+        } = self;
+        let port = OutputPort(permit.owner.clone());
+        if !generation
+            .upgrade()
+            .is_some_and(|current| current.load(Ordering::Acquire) == profile.manager_revision)
+        {
+            // Explicit ordering on early failure, too.
+            drop(dictionary);
+            return Err(ErrorCode::Stale);
+        }
+        let result = OutputPort::render_pronounced(
+            &[text],
+            NativePreparation {
+                profile,
+                dictionary: &dictionary,
+                stage_limit,
+            },
+        );
+        drop(dictionary);
+        let rendered = result?;
+        let ledger = port.ledger()?;
+        port.finish_payload(
+            ledger,
+            origin,
+            priority,
+            stage_limit,
+            marks,
+            policy,
+            Some(permit),
+            rendered,
+            Some((&generation, profile.manager_revision)),
+            || {},
+        )
+    }
+}
+
 struct RenderReservation {
     id: u64,
     priority: Priority,
@@ -2360,9 +2426,29 @@ impl OutputPort {
         preparation: NativePreparation<'_>,
         mut policy: AdmissionPolicy,
     ) -> Result<OutputTag, ErrorCode> {
+        policy = Self::pronounced_policy(origin, chunks, marks, preparation, policy)?;
+        let stage_limit = preparation.stage_limit;
+        self.submit_payload_at_boundary(
+            origin,
+            priority,
+            stage_limit,
+            marks,
+            policy,
+            || Self::render_pronounced(chunks, preparation),
+            || {},
+        )
+    }
+
+    fn pronounced_policy(
+        origin: &OutputOrigin,
+        chunks: &[&str],
+        marks: &[SpeechMark],
+        preparation: NativePreparation<'_>,
+        mut policy: AdmissionPolicy,
+    ) -> Result<AdmissionPolicy, ErrorCode> {
         let NativePreparation {
             profile,
-            dictionary,
+            dictionary: _,
             stage_limit,
         } = preparation;
         if origin.identity.sensitivity != Sensitivity::Ordinary {
@@ -2400,37 +2486,93 @@ impl OutputPort {
             pitch: profile.pitch,
             manager_revision: profile.manager_revision,
         });
-        self.submit_payload_at_boundary(
+        Ok(policy)
+    }
+
+    fn render_pronounced(
+        chunks: &[&str],
+        preparation: NativePreparation<'_>,
+    ) -> Result<Box<str>, ErrorCode> {
+        let NativePreparation {
+            profile,
+            dictionary,
+            stage_limit,
+        } = preparation;
+        let joined;
+        let text = match chunks {
+            [single] => *single,
+            _ => {
+                joined = chunks.concat();
+                joined.as_str()
+            }
+        };
+        let result = okur_core::pronounce::spoken_bounded(
+            text,
+            profile.level,
+            profile.processing,
+            dictionary,
+            stage_limit,
+        )?;
+        if result.is_empty() {
+            return Err(ErrorCode::Partial);
+        }
+        Ok(result.into_boxed_str())
+    }
+
+    // Reserve before cloning a settings Arc. Only a bounded current
+    // dictionary can be retained by an independent render worker.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_detached<'a>(
+        &self,
+        origin: &'a OutputOrigin,
+        priority: Priority,
+        text: &'a str,
+        marks: &'a [SpeechMark],
+        preparation: NativePreparation<'_>,
+        dictionary: &Arc<[okur_core::dictionary::DictionaryEntry]>,
+        generation: &Arc<AtomicU64>,
+    ) -> Result<FencedSpeechPreparation<'a>, ErrorCode> {
+        let policy = Self::pronounced_policy(
+            origin,
+            &[text],
+            marks,
+            preparation,
+            AdmissionPolicy::default(),
+        )?;
+        let expected = preparation.profile.manager_revision;
+        if generation.load(Ordering::Acquire) != expected {
+            return Err(ErrorCode::Stale);
+        }
+        let mut bytes = dictionary
+            .len()
+            .checked_mul(std::mem::size_of::<okur_core::dictionary::DictionaryEntry>())
+            .ok_or(ErrorCode::InvalidBudget)?;
+        if bytes > preparation.stage_limit {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        for rule in dictionary.iter() {
+            bytes = bytes
+                .checked_add(rule.actual.capacity())
+                .and_then(|n| n.checked_add(rule.replacement.capacity()))
+                .filter(|n| *n <= preparation.stage_limit)
+                .ok_or(ErrorCode::InvalidBudget)?;
+        }
+        let (mut ledger, peak) =
+            self.reserve_capacity(origin, priority, preparation.stage_limit, marks, policy)?;
+        let permit = self.reserve_render(&mut ledger, origin, priority, peak)?;
+        drop(ledger);
+        Ok(FencedSpeechPreparation {
             origin,
             priority,
-            stage_limit,
+            text,
             marks,
             policy,
-            || {
-                // Multiple borrowed fragments (sentence prefix/body/suffix)
-                // are joined only within the already reserved scratch.
-                let joined;
-                let text = match chunks {
-                    [single] => *single,
-                    _ => {
-                        joined = chunks.concat();
-                        joined.as_str()
-                    }
-                };
-                let result = okur_core::pronounce::spoken_bounded(
-                    text,
-                    profile.level,
-                    profile.processing,
-                    dictionary,
-                    stage_limit,
-                )?;
-                if result.is_empty() {
-                    return Err(ErrorCode::Partial);
-                }
-                Ok(result.into_boxed_str())
-            },
-            || {},
-        )
+            profile: preparation.profile,
+            stage_limit: preparation.stage_limit,
+            generation: Arc::downgrade(generation),
+            dictionary: dictionary.clone(),
+            permit,
+        })
     }
 
     /// A bounded manifest of semantic progress markers for this exact
@@ -2588,6 +2730,50 @@ impl OutputPort {
         render: impl FnOnce() -> Result<Box<str>, ErrorCode>,
         before_commit: impl FnOnce(),
     ) -> Result<OutputTag, ErrorCode> {
+        let (mut ledger, peak) =
+            self.reserve_capacity(origin, priority, text_bytes, marks, policy)?;
+        if policy.native_plan.is_some() {
+            let permit = self.reserve_render(&mut ledger, origin, priority, peak)?;
+            drop(ledger);
+            let rendered = render()?;
+            let ledger = self.ledger()?;
+            self.finish_payload(
+                ledger,
+                origin,
+                priority,
+                text_bytes,
+                marks,
+                policy,
+                Some(permit),
+                rendered,
+                None,
+                before_commit,
+            )
+        } else {
+            let rendered = render()?;
+            self.finish_payload(
+                ledger,
+                origin,
+                priority,
+                text_bytes,
+                marks,
+                policy,
+                None,
+                rendered,
+                None,
+                before_commit,
+            )
+        }
+    }
+
+    fn reserve_capacity(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text_bytes: usize,
+        marks: &[SpeechMark],
+        policy: AdmissionPolicy,
+    ) -> Result<(MutexGuard<'_, Ledger>, usize), ErrorCode> {
         if text_bytes == 0 || text_bytes > MAX_UTTERANCE_BYTES {
             return Err(ErrorCode::InvalidBudget);
         }
@@ -2683,49 +2869,71 @@ impl OutputPort {
         if ledger.occupied() >= slots || ledger.charged + peak_charge > bytes {
             return Err(ErrorCode::Busy);
         }
-        // A stalled reading/background conversion cannot monopolize the
-        // interactive and critical preparation slots. Same-class requests
-        // are bounded by a single permit; all charges share one ledger.
+        Ok((ledger, peak_charge))
+    }
+
+    fn reserve_render(
+        &self,
+        ledger: &mut Ledger,
+        origin: &OutputOrigin,
+        priority: Priority,
+        peak_charge: usize,
+    ) -> Result<RenderPermit, ErrorCode> {
         let class = render_class(priority);
         let owner = self.0.render_owner.get(class).ok_or(ErrorCode::Fault)?;
-        let permit;
-        let rendered;
-        if policy.native_plan.is_some() {
-            if ledger.rendering.get(class).is_some_and(Option::is_some) {
-                return Err(ErrorCode::Busy);
-            }
-            if !self.presentation_current(&ledger, origin, priority)? {
-                return Err(ErrorCode::Stale);
-            }
-            let id = ledger.next_render;
-            ledger.next_render = id.checked_add(1).ok_or(ErrorCode::Fault)?;
-            *ledger.rendering.get_mut(class).ok_or(ErrorCode::Fault)? = Some(RenderReservation {
-                id,
-                priority,
-                charge: peak_charge,
-                reading_session: match &origin.authority {
-                    Authority::Reading { session, .. } => Some(*session),
-                    _ => None,
-                },
-            });
-            ledger.charged += peak_charge;
-            owner.store(id, Ordering::Release);
-            permit = Some(RenderPermit {
-                owner: self.0.clone(),
-                id,
-                class,
-            });
-            drop(ledger);
-            // All allocations and expensive transformation outside the
-            // lock. The permit outlives the returned payload on failure.
-            rendered = render()?;
-            ledger = self.ledger()?;
+        if ledger.rendering.get(class).is_some_and(Option::is_some) {
+            return Err(ErrorCode::Busy);
+        }
+        if !self.presentation_current(ledger, origin, priority)? {
+            return Err(ErrorCode::Stale);
+        }
+        let id = ledger.next_render;
+        ledger.next_render = id.checked_add(1).ok_or(ErrorCode::Fault)?;
+        *ledger.rendering.get_mut(class).ok_or(ErrorCode::Fault)? = Some(RenderReservation {
+            id,
+            priority,
+            charge: peak_charge,
+            reading_session: match &origin.authority {
+                Authority::Reading { session, .. } => Some(*session),
+                _ => None,
+            },
+        });
+        ledger.charged += peak_charge;
+        owner.store(id, Ordering::Release);
+        Ok(RenderPermit {
+            owner: self.0.clone(),
+            id,
+            class,
+        })
+    }
+
+    // The worker's rendered payload is dropped before its permit on any
+    // failed final fence. No native call or expensive renderer here.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_payload(
+        &self,
+        mut ledger: MutexGuard<'_, Ledger>,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text_bytes: usize,
+        marks: &[SpeechMark],
+        policy: AdmissionPolicy,
+        permit: Option<RenderPermit>,
+        rendered: Box<str>,
+        manager_generation: Option<(&Weak<AtomicU64>, u64)>,
+        before_commit: impl FnOnce(),
+    ) -> Result<OutputTag, ErrorCode> {
+        if let Some(permit) = &permit {
             if !ledger
                 .rendering
-                .get(class)
+                .get(permit.class)
                 .and_then(Option::as_ref)
-                .is_some_and(|r| r.id == id)
-                || owner.load(Ordering::Acquire) != id
+                .is_some_and(|r| r.id == permit.id)
+                || !self
+                    .0
+                    .render_owner
+                    .get(permit.class)
+                    .is_some_and(|owner| owner.load(Ordering::Acquire) == permit.id)
                 || !ledger.speech_policy.allows(origin)
                 || policy.native_plan.is_some_and(|plan| {
                     ledger
@@ -2735,9 +2943,6 @@ impl OutputPort {
             {
                 return Err(ErrorCode::Stale);
             }
-        } else {
-            permit = None;
-            rendered = render()?;
         }
         if rendered.is_empty()
             || rendered.len() > text_bytes
@@ -2777,7 +2982,11 @@ impl OutputPort {
             },
             route: origin.route,
         };
-        let charge = reserved_charge - (text_bytes - rendered.len());
+        let charge = text_bytes
+            .checked_add(ENTRY_CHARGE)
+            .and_then(|n| n.checked_add(std::mem::size_of_val(marks)))
+            .ok_or(ErrorCode::InvalidBudget)?
+            - (text_bytes - rendered.len());
         let entry = Entry {
             tag,
             origin: origin.clone(),
@@ -2797,6 +3006,14 @@ impl OutputPort {
         if !self.presentation_current(&ledger, origin, priority)? {
             return Err(ErrorCode::Stale);
         }
+        if let Some((generation, expected)) = manager_generation {
+            if !generation
+                .upgrade()
+                .is_some_and(|current| current.load(Ordering::Acquire) == expected)
+            {
+                return Err(ErrorCode::Stale);
+            }
+        }
         if let Some(plan) = policy.native_plan {
             ledger.native_manager_revision = Some(plan.manager_revision);
         }
@@ -2805,7 +3022,9 @@ impl OutputPort {
             // lock. Transfer its charged slot to the committed payload.
             // Clear owner before reaping; dropping the old token cannot
             // affect a future reservation.
-            owner.store(0, Ordering::Release);
+            if let Some(owner) = self.0.render_owner.get(permit.class) {
+                owner.store(0, Ordering::Release);
+            }
             ledger.reap_render(&self.0.render_owner);
             drop(permit);
         }
@@ -4957,6 +5176,67 @@ mod tests {
             ),
             (0, 0, 0, 2)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn detached_pronunciation_reservation_rejects_changed_generation_and_releases_on_drop(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let port = &f.port;
+        let generation = Arc::new(AtomicU64::new(1));
+        let dictionary: Arc<[okur_core::dictionary::DictionaryEntry]> =
+            vec![okur_core::dictionary::DictionaryEntry::new(
+                "hello",
+                "greetings",
+            )]
+            .into();
+        let profile = NativePronunciation {
+            route: original.route,
+            manager_revision: 1,
+            level: okur_core::settings::Punctuation::All,
+            processing: okur_core::settings::TextProcessing::default(),
+            pitch: 0,
+        };
+        let preparation = NativePreparation {
+            profile,
+            dictionary: &dictionary,
+            stage_limit: 512,
+        };
+        let make = || {
+            port.prepare_detached(
+                &original,
+                Priority::Interactive,
+                "hello!",
+                &[],
+                preparation,
+                &dictionary,
+                &generation,
+            )
+        };
+        let dropped = make().map_err(|e| e.to_string())?;
+        assert_eq!(Arc::strong_count(&dictionary), 2);
+        assert_eq!(port.accounting().map_err(|e| e.to_string())?.rendering, 1);
+        assert!(matches!(make(), Err(ErrorCode::Busy)));
+        drop(dropped);
+        assert_eq!(Arc::strong_count(&dictionary), 1);
+        assert_eq!(
+            port.accounting().map_err(|e| e.to_string())?,
+            Accounting::default()
+        );
+        let changed = make().map_err(|e| e.to_string())?;
+        generation.store(2, Ordering::Release);
+        assert_eq!(changed.run(), Err(ErrorCode::Stale));
+        assert_eq!(Arc::strong_count(&dictionary), 1);
+        assert_eq!(
+            port.accounting().map_err(|e| e.to_string())?,
+            Accounting::default()
+        );
+        assert!(matches!(make(), Err(ErrorCode::Stale)));
         Ok(())
     }
 

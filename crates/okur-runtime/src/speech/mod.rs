@@ -37,7 +37,7 @@ fn next_manager_revision() -> u64 {
 pub struct TtsManager {
     /// Where its synthesizers come from: the platform's.
     synthesizers: Arc<dyn SynthesizerFactory>,
-    manager_revision: u64,
+    manager_revision: Arc<std::sync::atomic::AtomicU64>,
     engine: Box<dyn TtsEngine>,
     // A temporary audition owns a separate engine; restoring the configured
     // voice must not destroy the sample while it is still rendering.
@@ -137,7 +137,7 @@ impl TtsManager {
     ) -> Self {
         Self {
             synthesizers,
-            manager_revision: next_manager_revision(),
+            manager_revision: Arc::new(std::sync::atomic::AtomicU64::new(next_manager_revision())),
             engine,
             preview: None,
             kind: engine_type,
@@ -162,7 +162,10 @@ impl TtsManager {
     /// One restart of the current provider, then a platform-specific alternate.
     /// Never silently recover to No Speech unless it was explicitly selected.
     pub(crate) fn restart(&mut self) -> bool {
-        self.manager_revision = next_manager_revision();
+        self.manager_revision.store(
+            next_manager_revision(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.failed_in_a_row = 0;
         if self.cancel_preview().is_err() {
             return false;
@@ -264,7 +267,10 @@ impl TtsManager {
 
     /// Sets speech rate (-10 to 10).
     pub fn set_rate(&mut self, rate: i32) -> Result<(), TtsError> {
-        self.manager_revision = next_manager_revision();
+        self.manager_revision.store(
+            next_manager_revision(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.engine.set_rate(rate)
     }
 
@@ -275,7 +281,10 @@ impl TtsManager {
 
     /// Sets volume (0 to 100).
     pub fn set_volume(&mut self, volume: u16) -> Result<(), TtsError> {
-        self.manager_revision = next_manager_revision();
+        self.manager_revision.store(
+            next_manager_revision(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.engine.set_volume(volume)
     }
 
@@ -304,7 +313,10 @@ impl TtsManager {
 
     /// Sets active voice by identifier.
     pub fn set_voice(&mut self, voice_id: &str) -> Result<(), TtsError> {
-        self.manager_revision = next_manager_revision();
+        self.manager_revision.store(
+            next_manager_revision(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.engine.set_voice(voice_id)
     }
 
@@ -337,7 +349,10 @@ impl TtsManager {
         // Invalidate the legacy applied-settings/catalog cache rather
         // than claiming that its earlier selection is still installed.
         // Keep the requested persistent settings untouched.
-        self.manager_revision = next_manager_revision();
+        self.manager_revision.store(
+            next_manager_revision(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.applied = None;
         self.voice_list = None;
         self.voice = None;
@@ -370,7 +385,9 @@ impl TtsManager {
         Ok(output_port::NativePreparation {
             profile: output_port::NativePronunciation {
                 route,
-                manager_revision: self.manager_revision,
+                manager_revision: self
+                    .manager_revision
+                    .load(std::sync::atomic::Ordering::Acquire),
                 level: self.punctuation,
                 processing: self.text,
                 pitch: self.pitch,
@@ -400,6 +417,33 @@ impl TtsManager {
             text,
             marks,
             self.fenced_preparation(route, !marks.is_empty(), stage_limit)?,
+        )
+    }
+
+    /// Reserve a single-use CPU preparation while borrowing the native
+    /// owner briefly. The resulting job has no engine borrow and can run
+    /// independently; its exact manager revision must still be current
+    /// at final publication. The caller owns the source text/mark lifetime.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_fenced_speech<'a>(
+        &self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        origin: &'a output_port::OutputOrigin,
+        priority: output_port::Priority,
+        text: &'a str,
+        marks: &'a [output_port::SpeechMark],
+        stage_limit: usize,
+    ) -> Result<output_port::FencedSpeechPreparation<'a>, okur_core::semantic_contract::ErrorCode>
+    {
+        port.prepare_detached(
+            origin,
+            priority,
+            text,
+            marks,
+            self.fenced_preparation(route, !marks.is_empty(), stage_limit)?,
+            &self.dictionary,
+            &self.manager_revision,
         )
     }
 
@@ -441,7 +485,8 @@ impl TtsManager {
         dispatch.invoke_prepared(
             port,
             route,
-            self.manager_revision,
+            self.manager_revision
+                .load(std::sync::atomic::Ordering::Acquire),
             |text, mark, pitch| match mark {
                 Some(id) => self.engine.speak_marked(text, id, pitch, false),
                 None => self.engine.speak_pitched(text, pitch, false),
@@ -479,7 +524,10 @@ impl TtsManager {
         voice: &okur_core::settings::VoiceSettings,
         text: &str,
     ) -> Result<(), TtsError> {
-        self.manager_revision = next_manager_revision();
+        self.manager_revision.store(
+            next_manager_revision(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.cancel_preview()?;
         self.engine.stop()?;
         let mut preview = self.synthesizers.make(voice.synthesizer)?;
@@ -520,7 +568,10 @@ impl TtsManager {
 
     /// Replaces the active engine; the next voice settings are applied to it in full.
     pub fn set_engine(&mut self, engine: Box<dyn TtsEngine>) {
-        self.manager_revision = next_manager_revision();
+        self.manager_revision.store(
+            next_manager_revision(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.engine = engine;
         self.applied = None;
     }
@@ -528,7 +579,10 @@ impl TtsManager {
 
 impl okur_core::speech::SpeechOutput for TtsManager {
     fn set_dictionary(&mut self, entries: &[okur_core::dictionary::DictionaryEntry]) {
-        self.manager_revision = next_manager_revision();
+        self.manager_revision.store(
+            next_manager_revision(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.dictionary = entries.into();
     }
 
@@ -651,7 +705,10 @@ impl okur_core::speech::SpeechOutput for TtsManager {
 impl TtsManager {
     /// Sets the voice of one context: what differs from the voice last applied.
     fn apply(&mut self, voice: &okur_core::settings::VoiceSettings) {
-        self.manager_revision = next_manager_revision();
+        self.manager_revision.store(
+            next_manager_revision(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.pitch = voice.pitch;
         self.punctuation = voice.punctuation;
         self.indicate_caps = voice.indicate_caps;

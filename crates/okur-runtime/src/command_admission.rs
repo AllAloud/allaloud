@@ -4186,6 +4186,58 @@ mod tests {
             );
             assert_eq!(reading.next_line(), next_line);
             assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+            if !fail {
+                // A charged detached ordinary preparation owns no TTS
+                // manager borrow. The SAME owner can prepare and invoke
+                // essential feedback before that job returns.
+                let ordinary = owner
+                    .prepare_fenced_speech(
+                        &port,
+                        route,
+                        &feedback,
+                        Priority::Background,
+                        "ordinary pending",
+                        &[],
+                        512,
+                    )
+                    .checked()?;
+                let occupied = port.accounting().checked()?;
+                assert_eq!((occupied.rendering, occupied.committed), (1, 0));
+                let urgent = owner
+                    .prepare_fenced_speech(
+                        &port,
+                        route,
+                        &feedback,
+                        Priority::Critical,
+                        "urgent!",
+                        &[],
+                        512,
+                    )
+                    .checked()?;
+                assert_eq!(port.accounting().checked()?.rendering, 2);
+                let urgent = std::thread::scope(|scope| scope.spawn(move || urgent.run()).join())
+                    .map_err(|_| "worker")?
+                    .checked()?;
+                let ready = port.take_dispatch().checked()?.checked()?;
+                assert_eq!(ready.tag(), urgent);
+                let mut native = port.begin_native_call(&ready).checked()?;
+                owner
+                    .invoke_fenced_speech(&port, route, &mut native)
+                    .checked()?;
+                let mut release = native.release(NativeTerminal::Completed);
+                assert_eq!(
+                    release.acknowledge(&port).checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(
+                    port.accounting().checked()?.charged_bytes,
+                    occupied.charged_bytes
+                );
+                assert_eq!(calls.lock().checked()?.len(), 1);
+                calls.lock().checked()?.clear();
+                drop(ordinary);
+                assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+            }
             let tag = owner
                 .queue_fenced_page_unit(&port, route, &mut reading, 512)
                 .checked()?;
@@ -4294,7 +4346,21 @@ mod tests {
                 );
                 // A later profile mutation cannot silently reuse the
                 // original route binding or advance a reading unit.
+                let stale_job = owner
+                    .prepare_fenced_speech(
+                        &port,
+                        route,
+                        &feedback,
+                        Priority::Interactive,
+                        "old profile",
+                        &[],
+                        512,
+                    )
+                    .checked()?;
+                assert_eq!(port.accounting().checked()?.rendering, 1);
                 owner.set_rate(4).checked()?;
+                assert_eq!(stale_job.run(), Err(ErrorCode::Stale));
+                assert_eq!(port.accounting().checked()?.charged_bytes, 0);
                 let next = reading.next_line();
                 assert_eq!(
                     owner.queue_fenced_page_unit(&port, route, &mut reading, 512),
