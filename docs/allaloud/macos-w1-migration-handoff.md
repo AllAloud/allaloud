@@ -1061,3 +1061,74 @@ generic revision authority from AX notification silence, or new budget.
 No main merge, activation, physical Mac, heavy local build or accepted
 exhaustive standalone rerun. Local format/overlay format, shell syntax,
 classifier13/13, strict OpenSpec29/29 and diff PASS; disk6.0GiB.
+
+## Checkpoint 20 continuation — isolated native linked publication build
+
+Owner explicitly authorized disk recovery. At 4.5GiB free, verified no
+active Rust builds, process references, recent writes (120min), or
+mounts on the independent BlindBase desktop build cache. Removed only
+2361 rebuildable .rlib/.rmeta files (2.93GiB measured logical size)
+from its native-target/debug/deps and downloaded APT archives;
+preserved source, test executables, independent acceptance evidence,
+databases, models and all agent worktrees. Root recovered to7.5GiB.
+Future BlindBase native build regenerates intermediates. No other
+agent source or test executable modified. Free space subsequently
+declined to6.1GiB as other host activity continued; no heavy local
+build, download or new worktree in W1-MAC.
+
+D0 exact259aaee0 approved isolated MAC linked/traversal integration;
+b225cbdb accepted second portable baseline and separately approved
+f31285d8 isolated W2/W3 reading binding, not a mandatory MAC repin.
+Keep MAC core/runtime exactly259aaee0 in the new isolated review.
+
+e0c0e97f CI47613095898 failed locked dependency resolution before
+compilation. Correction e2f43b54 restores EXACT previously qualified
+native dependency closure (objc2 0.6.4; objc2-app-kit, objc2-foundation,
+objc2-core-foundation 0.3.2; objc2-encode 4.1.0;
+objc2-exception-helper 0.1.1; dispatch2 0.3.1) absent from the
+approved common lock. Original common package entries preserved
+except native workspace dependency edge; no package upgrades.
+CI47613712335 native strict lint PASS, locked lab build failed only
+E0505 consumer borrowing coverage storage in tuple destruction.
+a41cd1fb fixes explicit order: release old/restored/end pins,
+consumer, storage, assembly, directory. Exact163bb805
+CI47614043726 native strict lint AND locked lab build PASS.
+Actual fixture step FAIL before provider launch, missing isolated
+overlay tests/macos/build-fixture.sh. Artifact15972676792 inspected;
+no native traversal, directory/refetch or qualification claim.
+
+d517ff48 strengthen actual native root drop proof: explicitly release
+retained root while original traversal reservation is still charged,
+sample after actual native release and compare post-owner-drop
+ledger. First root binding now also checks exact original page
+credit during native acquisition. After eviction assert exact
+descriptor Demand and matching original directory Refetch; restore
+text, range, position, lines, words, paragraphs and spans, verify
+AllResident. Failed acquisition explicitly retires original receipt
+and shared authority, ensures one noncomplete terminal and exact
+cache/ingress drain. No extra ledger or deadline adjustment. Direct
+page scratch remains direct because structured header API requires
+it; no simultaneous spending of a converted subordinate pool and
+direct scratch. No opaque AX/CF allocation cap claimed.
+
+c401d98a/38efa92b add independent linked same-length revision
+control: retain actual prepared original refetch and evicted pin,
+provider journal retires BEFORE same-length native paragraph change,
+permanently retire original receipt and C1, reject old prepared
+refetch and directory lookup, preserve charge for retained pin until
+actual drain, observe independent r2 receipt, verify unique
+noncomplete terminal and cache/ingress zero. Host result uses existing
+expected revision retirement path. No new content after witness loss,
+no recovery as a replacement revision. Separate control does not
+substitute for normal complete linked traversal. Restore previously
+qualified build-fixture.sh in isolated overlay; locked script build;
+original linked and revision controls both execute on hosted ARM64
+with existing PID-bound cooperative exit/no-overlap oracle.
+
+Exact0665ee11ad38d6334d6fab1a8f14a9fd13abcf3d CI47614462021
+published and running. All source changes committed and reachable
+through review ref; core/runtime trees exactly approved259aaee0.
+Local fmt, overlay fmt, classifier13/13, OpenSpec29/29, diff PASS.
+Native linked runtime remains unqualified pending actual execution;
+original long-line failure remains preserved; no production authority,
+live install, active interception, output, main merge or physical Mac.
