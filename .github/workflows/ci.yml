@@ -200,3 +200,43 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Extended actual shared admission offers
         run: cargo test --locked -p okur-runtime --lib extended_command_admission_soak -- --ignored --nocapture
+  # Isolated review-only passive lifetime qualification.
+  doc-p01-linux-raw-lifetime:
+    name: DOC-P01 Linux raw lifetime fixture
+    if: github.ref == 'refs/heads/review/linux-passive-scalar'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Install native fixture prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libglib2.0-dev libglib2.0-bin libdbus-1-dev libxkbcommon-dev libatspi2.0-dev at-spi2-core dbus dbus-x11 pkg-config gcc
+      - name: Build and execute passive native lifecycle regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p okur-linux --lib -j 2
+          cargo test --locked -p okur-linux --lib --no-run --message-format=json > "$RUNNER_TEMP/linux-build.json"
+          binary=$(python3 - "$RUNNER_TEMP/linux-build.json" <<'PY'
+          import json,sys
+          found=[]
+          for line in open(sys.argv[1]):
+              event=json.loads(line)
+              if event.get("reason")=="compiler-artifact" and event.get("target",{}).get("name")=="okur_linux" and event.get("profile",{}).get("test") and event.get("executable"):
+                  found.append(event["executable"])
+          assert len(found)==1,found
+          print(found[0])
+          PY
+          )
+          test -x "$binary"
+          timeout 40s bash crates/okur-linux/tests/doc-p01/check-passive.sh "$binary"
+          timeout 40s bash crates/okur-linux/tests/doc-p01/check-bus-loss.sh "$binary"
+          timeout 40s bash crates/okur-linux/tests/doc-p01/check-bus-loss.sh "$binary" registry
+          timeout 40s bash crates/okur-linux/tests/doc-p01/check-bus-loss.sh "$binary" registry-alias
