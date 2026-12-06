@@ -762,3 +762,19 @@ observer through teardown; provisional, not full accounting.
 W3/C1 negative retirement/teardown coordination requested.
 Exact hosted compile/run pending; no heavy local build or
 production adoption.
+
+W3 d9f4da66 retirement capability reviewed: pre-reserved exact
+transfer/charged control handle, signal_loss closes original
+partitions and commits ProviderLost without live lock, no positive
+authority. Existing terminal Notify/tracing still needs complete
+allocation qualification; native close/join after fence. Requested
+D0 exact successor approval (coordination 7453060346); no repin.
+Current approved 0c4a876f common review6706d1b5 running. Source
+inspection identified missing inherent NativeSource.current in
+shared extracted helper (old trait impl excluded). Corrected,
+and tightened actual fixture method-return sender/serial presence,
+no FD/frame extent, exact borrowed string extent/signature and
+fixed scalar revision receipt without generic OwnedValue decode.
+Original serial correlation remains dependency-owned; no general
+delivery continuity or allocator bound. Corrected native review
+submitted; do not claim previous pending compile passed.

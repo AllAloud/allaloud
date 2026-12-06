@@ -112,3 +112,33 @@ monotonic provider-level negative retirement interface and actual
 teardown ownership review. No additional scheduler or transport;
 test-only observer worker follows earlier isolated pattern.
 Exact hosted compilation/execution required; no production adoption.
+
+## Native receipt and retirement successor review
+
+Reviewed W3 d9f4da66e438377cec9c2ea7a9b4e3bfc5a77e97 directly.
+Its NativeConnectionRetirement is a fixed negative-only capability,
+created through pool.reserve_retirement(&original_credit) before
+native work, retaining the exact original TransferState and a
+charged control lease. signal_loss retires both original partitions
+and commits ProviderLost on the existing terminal fence, without
+the shared live-state read. It cannot acquire payload or renew
+authority. Existing transfer termination includes Notify/tracing;
+no complete allocator-free claim. Native close/join remains outside
+the commit fence. Replace the fixture's cancellation-only observer
+with that exact capability after D0 approves its successor pin;
+keep actual storage/teardown ownership through drain. Do not use
+the unapproved interface on 0c4a876f. Coordination 7453060346.
+
+Source review found the witness helper remained in the historical
+NativeSource trait impl excluded by the common-pin runner. Moved
+it into the shared native source helper so both paths resolve the
+same original source/revision. Tightened bounded native receipts:
+original method-return envelope, unique sender, reply-serial
+presence, no attached descriptors, existing frame extent, exact
+borrowed string signature and serialized extent, fixed u32
+revision variant shape/byte order instead of generic owned-value
+decoding. The original dependency pending map correlates replies
+by serial; these checks do not replace that map or establish
+receive-order continuity, arbitrary delayed-reply correlation or
+complete metadata allocation accounting. Corrected approved-pin
+hosted native compilation still required.

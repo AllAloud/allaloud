@@ -170,11 +170,7 @@ impl Drop for Scope {
 }
 impl FixtureSource for NativeSource {
     fn current(&self) -> Witness<'_> {
-        Witness {
-            bus: &self.bus,
-            sender: &self.owner,
-            revision: self.revision.get(),
-        }
+        NativeSource::current(self)
     }
     fn read(
         &self,
