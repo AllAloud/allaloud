@@ -33,6 +33,10 @@ test "${#sources[@]}" -eq 1 && test -d "${sources[0]}"
 cp -a "${sources[0]}" "$lab/zvariant"
 (cd "$lab/zvariant"; sha256sum -c "$p/aggregate-zvariant-source.sha256")
 patch --fuzz=0 -d "$lab/zvariant" -p1 < "$p/aggregate-zvariant.patch"
+(cd "$lab/zbus"; sha256sum -c "$p/layout-zbus-source.sha256")
+(cd "$lab/zvariant"; sha256sum -c "$p/layout-zvariant-source.sha256")
+patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/layout-zbus.patch"
+patch --fuzz=0 -d "$lab/zvariant" -p1 < "$p/layout-zvariant.patch"
 cp "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$lab/crates/okur-runtime/src/events/"
 cp "$here/native-command-review.rs" "$lab/crates/okur-runtime/src/"
 cat >> "$lab/crates/okur-runtime/src/events/shared-credit-review.rs" <<'RS'

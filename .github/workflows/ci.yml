@@ -203,7 +203,7 @@ jobs:
   # Isolated review-ref job only; not a common or production CI change.
   doc-p01-linux-native-credit-review:
     name: DOC-P01 Linux native shared-credit fixture
-    if: github.ref == 'refs/heads/review/doc-p01-linux-fixture-dc09f2af'
+    if: github.ref == 'refs/heads/review/doc-p01-linux-layout-dc09f2af'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
