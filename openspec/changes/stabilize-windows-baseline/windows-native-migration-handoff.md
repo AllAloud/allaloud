@@ -76,3 +76,13 @@ two consecutive native matrices; intermittent gates remain open.
   consumed on allocate/accept, no new credit or early commit workaround.
   Opaque COM/provider allocation and production revision/protection remain
   unqualified. Coordination issue #3; notification issue #2.
+
+
+## 2026-12-06 retained native refetch continuation
+
+- Correction A 3ec67ec475a7da33a3d49ce1884df5e6c126ab59: strict CI 47670180088 passed; native 47670183402 both workspace jobs passed all five retained-refetch and three bounded-consumer tests (108 passed, 0 failed, 7 ignored each). Overall native product gate failed.
+- Correction B 64645709ab862ba51cf23e62cb36c288d61a38a5: exact owner-lifetime assertions passed all eight named regressions on x64 job 146155442947 and ARM64 job 146155443007 in native 47672749837. Strict CI 47672746622 rejected expect(); corrected without weakening missing-ledger or exact-equality assertions. Windows strict gate/clippy/tests succeeded in 47673042716, but format job failed. Rustfmt correction staged 37c63458; isolated synthetic ref 65b0de7b. Local full cargo fmt --all --check passed.
+- Staged native fixture f8633f0639ee47f684e2a8c68c71f32f223ee193 uses the previously accepted actual Chromium IA2 large-document original native first-window reacquisition with WindowsRetainedRefetch. Original native identities, text digest, one acquisition, exact original demand, no replay, retained Busy work, and exact ledger across native owner destruction are checked. Permission and revision remain fixture-scoped; Busy is injected at verifier, not actual independent shared-writer contention. No production authority claim.
+- Final isolated compiled-source candidate 0db8b47ddfb68eac018dfc60842dbaa7d4d74ada on review/windows-native-retained-refetch, local formatting passed. Strict CI 47673819062 and native 47673821750 pending at checkpoint; no claim of native success for this exact candidate. Previous matrix failures retained.
+- Native 47670183402 continues to fail LargeDocument and independent equal-text notifications; Firefox foreground/DOM readiness blocked. D0 661636a1 independently records HOLD, legacy large-document budget exhaustion, intermittent ARM64 EdgeAddress and Firefox startup failures, and physical/acoustic/coexistence gates outstanding. W1-HOST d0cb332b remains unaccepted. No production/shared-host change, no budget or oracle change, no release.
+- Coordination: https://github.com/AllAloud/allaloud/issues/3#issuecomment-7460896159 and https://github.com/AllAloud/allaloud/issues/2#issuecomment-7460896413. Exact common pin and qualification-only shared-writer seam require D0 review. Actual committed host attachment remains W1-HOST-owned. No further standalone repeats merely to obtain a green overall product gate.
