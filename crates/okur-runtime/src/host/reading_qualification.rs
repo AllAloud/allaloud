@@ -152,25 +152,87 @@ impl KeyboardHook for ControlledHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command_admission::{CommandAdmission, ReaderMode};
+    use crate::command_admission::{
+        CommandAdmission, Eligibility, OutputAvailability, ReaderMode, TerminalOutcome,
+    };
     use crate::command_profile::CommandProfile;
+    use crate::events::{LiveContext, ProviderHealth};
     use crate::host::SharedFocusOutput;
     use crate::speech::output_port::{FocusOutput, HealthEvidence, Route};
     use crate::EventSink;
     use okur_core::command::Command;
-    use okur_core::semantic_contract::ProviderInstanceId;
+    use okur_core::semantic_contract::*;
     use okur_core::settings::KeyboardSettings;
     use std::time::Instant;
 
+    // The test needs one actual registered lane, not two additional
+    // complete fixtures just to obtain Copy context facts. Keep the large
+    // fixed input inventory's by-value startup in a separate stack frame;
+    // the production hook retains it boxed. No stack-limit change.
+    #[inline(never)]
+    fn start_modeled_hook(
+        hook: &mut dyn KeyboardHook,
+        admission: &CommandAdmission,
+    ) -> Result<(), String> {
+        hook.start_shared(
+            admission
+                .claim_input_owner()
+                .map_err(|e| format!("{e:?}"))?,
+        )
+        .map_err(|e| e.to_string())
+    }
+
     #[test]
     fn modeled_gesture_is_exactly_one_actual_reducer_commit() -> Result<(), String> {
-        // Independent controlled facts from the existing typed fixture;
-        // native platform qualification must supply real facts instead.
-        let (reference, _, _, _native) = crate::command_admission::tests::typed_reading_fixture()?;
+        // Controlled fixture facts, not native authority or output evidence.
+        let scope = Scope {
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            root: Some(RootIncarnation::FIRST),
+            document: Some(DocumentGeneration::FIRST),
+            focus: Some(FocusGeneration::FIRST),
+            ..Scope::session(SessionId::FIRST)
+        };
+        let target = ObjectRef {
+            scope: ObjectScope {
+                session: scope.session,
+                provider: ProviderInstanceId::FIRST,
+                process: ProcessIncarnation::FIRST,
+                window: WindowIncarnation::FIRST,
+                root: scope.root,
+                generation: ObjectGeneration::FIRST,
+            },
+            token: ObjectToken::FIRST,
+        };
+        let context = LiveContext {
+            resolved: ScopeState {
+                scope,
+                object: Some(target),
+                revision: Some(RevisionRef {
+                    object: target,
+                    revision: Revision::FIRST,
+                }),
+                text_revision: None,
+            },
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable: Fact::Known(false),
+            health: ProviderHealth::Healthy,
+        };
         let (sink, _rx) = EventSink::bounded(8, || {});
         let generation = sink
-            .publish_live_contexts(0, &[reference.context])
+            .publish_live_contexts(0, &[context])
             .map_err(|e| format!("{e:?}"))?;
+        sink.register_live_source(
+            generation,
+            SourceRef {
+                session: scope.session,
+                provider: scope.provider,
+                source: SourceId::FIRST,
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
         let profile = CommandProfile::inherited(1, KeyboardSettings::default())
             .map_err(|e| format!("{e:?}"))?;
         let admission = CommandAdmission::new_typed_reading(sink.clone(), profile)
@@ -183,7 +245,7 @@ mod tests {
             .register_command_waker(std::task::Waker::noop())
             .map_err(|e| format!("{e:?}"))?;
         let (mut output, connection) = FocusOutput::new(
-            reference.context.resolved.scope.session,
+            scope.session,
             Route {
                 backend_revision: 1,
                 settings_revision: 1,
@@ -200,17 +262,16 @@ mod tests {
         )
         .map_err(|e| e.to_string())?;
         let (mut hook, input) = ControlledReadingInput::pair();
-        let witness = reference.eligibility.native;
+        let witness = NativeWitness {
+            input_epoch: 1,
+            layout_revision: 1,
+            scope,
+        };
         assert_eq!(
             input.offer_say_all(witness, Composition::Idle),
             Err(ErrorCode::Busy)
         );
-        hook.start_shared(
-            admission
-                .claim_input_owner()
-                .map_err(|e| format!("{e:?}"))?,
-        )
-        .map_err(|e| e.to_string())?;
+        start_modeled_hook(hook.as_mut(), &admission)?;
         let mut reducer = admission.claim_reducer().map_err(|e| format!("{e:?}"))?;
         let lease = sink
             .live_lease(ProviderInstanceId::FIRST)
@@ -223,13 +284,17 @@ mod tests {
         admission
             .publish(
                 preparation,
-                crate::command_admission::Eligibility {
+                Eligibility {
                     observed_at: Instant::now(),
                     lease,
                     expires_at,
                     document_epoch: sink.document_epoch().current(),
                     mode: ReaderMode::BrowseDocument,
-                    ..reference.eligibility
+                    native: witness,
+                    composition: Composition::Idle,
+                    output: OutputAvailability::Usable,
+                    focus_read_supported: false,
+                    native_activate_supported: false,
                 },
             )
             .map_err(|e| format!("{e:?}"))?;
@@ -248,8 +313,13 @@ mod tests {
         assert_eq!(work.id(), id);
         assert_eq!(work.intent().command, &Command::SayAll);
         assert!(reducer.take_next().is_none());
-        work.finish(crate::command_admission::TerminalOutcome::CancelledBeforeExecution)
+        work.finish(TerminalOutcome::CancelledBeforeExecution)
             .map_err(|e| format!("{e:?}"))?;
+        let terminal = reducer.take_terminal().ok_or("missing actual terminal")?;
+        assert_eq!(terminal.id, id);
+        assert_eq!(terminal.outcome, TerminalOutcome::CancelledBeforeExecution);
+        assert!(reducer.take_terminal().is_none());
+        assert!(admission.accounting().balanced());
         hook.stop().map_err(|e| e.to_string())?;
         assert!(!hook.is_active());
         assert_eq!(
