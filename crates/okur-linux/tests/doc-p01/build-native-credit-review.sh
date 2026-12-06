@@ -43,6 +43,8 @@ patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/header-zbus.patch"
 patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/control-zbus.patch"
 (cd "$lab/zbus"; sha256sum -c "$p/queue-zbus-source.sha256")
 patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/queue-zbus.patch"
+(cd "$lab/zbus"; sha256sum -c "$p/signal-zbus-source.sha256")
+patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/signal-zbus.patch"
 cp "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$lab/crates/okur-runtime/src/events/"
 cp "$here/native-command-review.rs" "$lab/crates/okur-runtime/src/"
 cp "$here/connection-control-review.rs" "$lab/crates/okur-runtime/src/events/"

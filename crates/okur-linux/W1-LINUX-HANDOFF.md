@@ -670,3 +670,16 @@ instead of default64 then shrink. Source-verified queue patch and
 format/diff/OpenSpec pass. No full allocator capacity/enforcement
 claim. Hosted successor pending. Server root recovered above build
 threshold at start but fluctuates; no heavy local build.
+
+Independent signal backing proposal: typed preallocation callback uses
+checked primary header type only for subordinate storage selection.
+16KiB carved from existing provisional 128KiB control charge, no
+additional ledger/page allowance. Actual native signal Data holds
+control through final release; non-signal replies still use page
+scratch. New native fixture exhausts page pool, receives exact-source
+StateChanged on same socket, checks no page charge, retires original
+transfer and verifies independent retained page/signal drain. Exact
+patch/hash and syntax/fmt/OpenSpec29 pass; hosted pending. No claims
+of arbitrary event continuity, full native enforcement or positive
+foreground grant. Prior connection-control accepted isolated native
+job remains green, single-use/initial-queue successor pending.

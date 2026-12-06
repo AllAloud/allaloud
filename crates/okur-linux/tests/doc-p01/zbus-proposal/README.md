@@ -358,3 +358,32 @@ behavior. Exact patch reapplication passed. Successor native cases
 verify the single-use and constructor-count behavior. This does not
 bound all dynamic subscriptions, future queue growth or allocator
 overhead, and is not production dependency adoption.
+
+## Independent signal backing within the connection reservation
+
+The additive signal-zbus.patch passes the already checked primary
+header message type to a backward-compatible typed reservation
+callback before full-frame allocation. A type is not sender or
+semantic authority. Existing callback implementations default to the
+same reservation behavior. The isolated connection adapter carves
+16KiB out of its existing experimental 128KiB control capacity for
+signal backing, with checked atomic subordinate allocation and final
+Data-owner release. The remaining provisional control capacity is
+112KiB; no global or page allowance increase. Non-signal replies still
+require page scratch. Existing bounded receive terminal-on-pressure
+behavior remains; no separate transport, queue or scheduler.
+
+New independently supervised private fixture: hold actual native
+document backing, exhaust remaining page scratch (even one-byte
+subordinate reservation denied), issue one actual native StateChanged
+signal from the exact original provider, verify sender/path/member
+and unchanged page usage on the same connection, retain signal Data
+through original transfer retirement and page drain. Final signal
+owner releases remaining original control lease. Source SHA checks
+and zero-fuzz reapplication, C syntax, fmt/diff/OpenSpec passed.
+Native compile/run pending. This is limited isolated signal backing,
+not complete control-frame classification, event-driven production
+revocation or arbitrary congestion proof. Header type alone does not
+distinguish benign/malformed/foreign signals; an oversized/overflowing
+frame or delivery failure remains terminal. Persistent control replies
+and actual per-page handoff still require shared-interface review.

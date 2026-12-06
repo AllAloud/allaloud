@@ -21,6 +21,9 @@ fi
 if test "${ALLALOUD_CONTROL_REVIEW:-0}" = 1; then
     cases=(native_shared_connection_control_lifetime native_shared_connection_control_failure native_shared_connection_control_multiple native_shared_connection_control_default)
 fi
+if test "${ALLALOUD_SIGNAL_REVIEW:-0}" = 1; then
+    cases=(native_shared_control_signal_pressure)
+fi
 for case in "${cases[@]}"; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"
     env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
