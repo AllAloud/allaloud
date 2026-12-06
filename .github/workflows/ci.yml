@@ -203,7 +203,7 @@ jobs:
   # Isolated review-ref job only; not a common or production CI change.
   doc-p01-linux-native-credit-review:
     name: DOC-P01 Linux native shared-credit fixture
-    if: github.ref == 'refs/heads/review/doc-p01-linux-w3-retirement'
+    if: github.ref == 'refs/heads/review/doc-p01-linux-pending-drain'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -227,5 +227,6 @@ jobs:
           ALLALOUD_ATOMIC_SCRATCH_ONLY: "1"
           ALLALOUD_W3_BINDING_REVIEW: "1"
           ALLALOUD_W3_RETIREMENT_REVIEW: "1"
+          ALLALOUD_PENDING_DRAIN_REVIEW: "1"
           ALLALOUD_FIXTURE_PIN: "d9f4da66e438377cec9c2ea7a9b4e3bfc5a77e97"
         run: bash crates/okur-linux/tests/doc-p01/build-native-credit-review.sh
