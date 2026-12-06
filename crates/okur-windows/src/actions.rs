@@ -1968,8 +1968,15 @@ mod windows_actions {
         fn clipboard_change_stamp(&self) -> Option<u64> {
             let mut slot = self.clipboard_origin.try_lock().ok()?;
             *slot = None;
-            let origin =
-                crate::clipboard_observation::ClipboardOrigin::capture(self.events.as_ref()?)?;
+            let Some(origin) =
+                crate::clipboard_observation::ClipboardOrigin::capture(self.events.as_ref()?)
+            else {
+                tracing::debug!(
+                    reason = "original-native-edit-target-unavailable",
+                    "clipboard feedback refused"
+                );
+                return None;
+            };
             *slot = Some(origin);
             Some(origin.stamp())
         }
@@ -1983,11 +1990,16 @@ mod windows_actions {
             else {
                 return false;
             };
-            origin.stamp() == before
-                && self
-                    .events
-                    .as_ref()
-                    .is_some_and(|events| origin.verify(events, expected))
+            if origin.stamp() != before {
+                tracing::debug!(
+                    reason = "original-stamp-mismatch",
+                    "clipboard feedback refused"
+                );
+                return false;
+            }
+            self.events
+                .as_ref()
+                .is_some_and(|events| origin.verify(events, expected))
         }
 
         fn drag_mouse(&self, from: (i32, i32), to: (i32, i32)) -> bool {
@@ -2091,7 +2103,7 @@ pub fn capture_foreground_page() -> Result<okur_core::AomNode, crate::PlatformEr
 
 /// How long [`clipboard_text`] waits for the clipboard: well within the time the keyboard
 /// hook, which asks for it, may take over a key.
-const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+pub(crate) const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The clipboard's Unicode text (CF_UNICODETEXT), if it holds any and answers within
 /// [`CLIPBOARD_WAIT`]. Read on a thread of its own: text put on the clipboard for later

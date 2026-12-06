@@ -594,6 +594,10 @@ impl ScreenReaderEngine {
                 .as_ref()
                 .is_some_and(|actions| actions.correlates_text_reads())
         {
+            tracing::debug!(
+                reason = "original-selection-empty",
+                "clipboard feedback refused"
+            );
             return None;
         }
         if let (false, Some(actions)) = (copied.is_empty(), self.actions.as_ref()) {
@@ -611,10 +615,20 @@ impl ScreenReaderEngine {
                         .is_some_and(|old| crate::editing::selected_removal_observed(old, context)),
                     _ => false,
                 };
-                if !exact_text_effect
-                    || !clipboard_stamp
-                        .is_some_and(|stamp| actions.clipboard_copy_observed(stamp, &copied))
+                if !exact_text_effect {
+                    tracing::debug!(
+                        reason = "original-text-or-range-effect-mismatch",
+                        "clipboard feedback refused"
+                    );
+                    return None;
+                }
+                if !clipboard_stamp
+                    .is_some_and(|stamp| actions.clipboard_copy_observed(stamp, &copied))
                 {
+                    tracing::debug!(
+                        reason = "original-native-clipboard-effect-unverified",
+                        "clipboard feedback refused"
+                    );
                     return None;
                 }
             } else {

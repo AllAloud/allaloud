@@ -2,6 +2,7 @@
 //! This is a narrow legacy native-control witness, not C0 object authority.
 //! Virtual/browser fields sharing a HWND have no proof here and remain silent.
 use okur_runtime::EventSink;
+use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::{HGLOBAL, HWND, LPARAM, WPARAM},
     System::{
@@ -18,6 +19,11 @@ use windows::Win32::{
 };
 
 const MAX_UNITS: usize = 262_144;
+
+fn refused(reason: &'static str) -> bool {
+    tracing::debug!(reason, "clipboard feedback refused");
+    false
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct NativeEditTarget {
@@ -144,10 +150,10 @@ impl ClipboardOrigin {
             || expected.encode_utf16().count() >= MAX_UNITS
             || !self.target.current(events)
         {
-            return false;
+            return refused("original-target-or-bounded-expectation-unavailable");
         }
         let Some(fence) = ClipboardFence::observe(self, events) else {
-            return false;
+            return refused("original-target-sequence-or-owner-unavailable");
         };
         // The existing single-flight clipboard worker compares bounded raw
         // UTF-16 in place, never returns or logs an unrelated clipboard value.
@@ -163,6 +169,7 @@ struct ClipboardFence {
     origin: ClipboardOrigin,
     owner: isize,
     sequence: u32,
+    expires: Instant,
 }
 
 impl ClipboardFence {
@@ -180,12 +187,13 @@ impl ClipboardFence {
             origin,
             owner: owner.0 as isize,
             sequence,
+            expires: Instant::now() + super::actions::CLIPBOARD_WAIT,
         };
         fence.current(events).then_some(fence)
     }
 
     fn current(self, events: &EventSink) -> bool {
-        if !self.origin.target.current(events) {
+        if Instant::now() >= self.expires || !self.origin.target.current(events) {
             return false;
         }
         // SAFETY: read-only metadata; never acquire foreign clipboard content.
@@ -199,14 +207,30 @@ impl ClipboardFence {
 
     fn compare(self, events: &EventSink, expected: &str) -> bool {
         if !self.current(events) || !self.origin.target.ordinary() || !self.current(events) {
-            return false;
+            return refused("protected-unknown-or-retired-original-target");
         }
         // SAFETY: the clipboard is opened and closed on this one worker.
         // Validate exact owner, target and sequence while holding its lock,
         // then compare in-place without allocating unrelated payload.
         unsafe {
-            if OpenClipboard(None).is_err() {
-                return false;
+            // A competing clipboard reader can transiently hold the lock.
+            // Retry only read-only lock acquisition, within the original
+            // deadline and exact owner/sequence. Never retry the native key.
+            let mut opened = false;
+            for attempt in 0..3 {
+                if !self.current(events) {
+                    return refused("original-fence-retired-before-open");
+                }
+                if OpenClipboard(None).is_ok() {
+                    opened = true;
+                    break;
+                }
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if !opened {
+                return refused("clipboard-lock-busy");
             }
             let matched = (|| -> Option<bool> {
                 if !self.current(events) {
@@ -233,7 +257,11 @@ impl ClipboardFence {
             })()
             .unwrap_or(false);
             let _ = CloseClipboard();
-            matched && self.current(events)
+            if matched && self.current(events) {
+                true
+            } else {
+                refused("bounded-clipboard-content-or-final-fence-mismatch")
+            }
         }
     }
 }
