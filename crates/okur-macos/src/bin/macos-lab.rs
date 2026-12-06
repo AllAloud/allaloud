@@ -15,6 +15,12 @@ fn run() -> i32 {
     use xa11y_macos::{ReaderSession, ReaderTextError};
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("--fixture-document-ranges") {
+        return match (args.next().and_then(|v| v.parse::<i32>().ok()), args.next()) {
+            (Some(pid), None) if pid > 0 => fixture_document_ranges(pid),
+            _ => 2,
+        };
+    }
     if command.as_deref() == Some("--fixture-recovery") {
         let pid = args.next().and_then(|value| value.parse::<i32>().ok());
         let directory = args.next().map(std::path::PathBuf::from);
@@ -605,6 +611,109 @@ fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
     println!(r#"{{"event":"shared_focus_scope","passed":{recovered}}}"#);
     println!(r#"{{"event":"provider_restart","passed":{recovered}}}"#);
     if recovered {
+        0
+    } else {
+        1
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn fixture_document_ranges(pid: i32) -> i32 {
+    use std::time::{Duration, Instant};
+    use xa11y_macos::{ReaderSession, ReaderTextError};
+    if !okur_macos::lab_fixture_allowed(pid) {
+        return 2;
+    }
+    if !xa11y_macos::reader_accessibility_trusted() {
+        println!(r#"{{"status":"permission-blocked","permission":"accessibility"}}"#);
+        return 77;
+    }
+    let Ok(mut session) = ReaderSession::new() else {
+        return 1;
+    };
+    let allowed = || okur_macos::lab_text_allowed(pid) && okur_macos::lab_fixture_frontmost(pid);
+    let started = Instant::now();
+    let sample = loop {
+        if started.elapsed() >= Duration::from_secs(8) {
+            return 1;
+        }
+        if let Some(sample) = session.snapshot_for_pid_guarded(pid, allowed) {
+            if sample.element.role == xa11y_core::Role::TextArea {
+                break sample;
+            }
+        }
+        session.wait(Duration::from_millis(80));
+    };
+    let generation = sample.focus_generation;
+    let count_start = Instant::now();
+    let extent = match session.fixture_text_extent(pid, generation, allowed) {
+        Ok(n) => n,
+        Err(ReaderTextError::Unsupported) => {
+            println!(r#"{{"event":"doc_p01_range_probe","status":"UNSUPPORTED"}}"#);
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("DOC-P01 extent: {e:?}");
+            return 1;
+        }
+    };
+    let extent_us = count_start.elapsed().as_micros();
+    if extent != 1_100_000 {
+        return 1;
+    }
+    let mut max_us = 0;
+    let mut max_capacity = 0;
+    // Independent expected synthetic offsets, including surrogate and
+    // combining sequences. These are demand samples, not full coverage.
+    for (offset, expected) in [(0, "BEGIN"), (550000, "A😀e\u{301}אב"), (1099997, "END")] {
+        let began = Instant::now();
+        let fragment = match session.fixture_text_fragment(
+            pid,
+            generation,
+            extent,
+            offset,
+            expected.encode_utf16().count(),
+            allowed,
+        ) {
+            Ok(s) => s,
+            Err(ReaderTextError::Unsupported) => {
+                println!(r#"{{"event":"doc_p01_range_probe","status":"UNSUPPORTED"}}"#);
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("DOC-P01 range: {e:?}");
+                return 1;
+            }
+        };
+        max_us = max_us.max(began.elapsed().as_micros());
+        max_capacity = max_capacity.max(fragment.capacity());
+        if fragment != expected {
+            return 1;
+        }
+    }
+    let malformed = session
+        .fixture_text_fragment(pid, generation, extent, 550001, 1, allowed)
+        .is_err();
+    let oversized = session.fixture_text_fragment(pid, generation, extent, 0, 4097, allowed)
+        == Err(ReaderTextError::Oversize);
+    let cancelled = session.fixture_text_fragment(pid, generation, extent, 0, 5, || false)
+        == Err(ReaderTextError::Protected);
+    let child_started = Instant::now();
+    let child_result = session.fixture_child_page(pid, generation, 0, 1, allowed);
+    let child_us = child_started.elapsed().as_micros();
+    let children = match child_result {
+        Ok((total, 1)) if total > 0 => {
+            session.fixture_child_page(pid, generation, total, 1, allowed) == Ok((total, 0))
+                && session.fixture_child_page(pid, generation, 0, 65, allowed)
+                    == Err(ReaderTextError::Oversize)
+        }
+        _ => false,
+    };
+    println!("{{\"event\":\"doc_p01_child_probe\",\"passed\":{children},\"first_page_us\":{child_us},\"max_requested_handles\":1}}");
+    let passed = malformed && oversized && cancelled && children;
+    println!("{{\"event\":\"doc_p01_range_probe\",\"status\":\"{}\",\"extent_utf16\":{extent},\"extent_us\":{extent_us},\"max_fragment_us\":{max_us},\"max_string_capacity\":{max_capacity},\"split_rejected\":{malformed},\"oversize_rejected\":{oversized},\"cancelled_before_acquisition\":{cancelled},\"full_coverage\":false,\"revision_pinned\":false}}",
+        if passed { "PASS" } else { "FAIL" });
+    if passed {
         0
     } else {
         1

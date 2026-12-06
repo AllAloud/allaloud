@@ -4,6 +4,14 @@ use super::*;
 use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
 
 extern "C" {
+    fn safe_reader_child_count(element: AXUIElementRef, count: *mut isize) -> i32;
+    fn safe_reader_child_page(
+        element: AXUIElementRef,
+        offset: isize,
+        count: isize,
+        values: *mut CFArrayRef,
+    ) -> i32;
+    fn safe_reader_copy_utf16(value: CFTypeRef, count: isize, out: *mut u16) -> bool;
     fn safe_reader_launch_identity(pid: i32, identity: *mut u64) -> bool;
     fn safe_reader_is_element(value: CFTypeRef) -> bool;
     fn safe_reader_string_length(value: CFTypeRef) -> isize;
@@ -1052,6 +1060,175 @@ impl ReaderSession {
             length,
             line,
         })
+    }
+
+    /// DOC-P01 fixture capability probe. This is not a document revision or
+    /// continuation authority. The fixture must independently hold its content
+    /// stable. Do not use the extent as proof of unchanged content.
+    pub fn fixture_text_extent(
+        &self,
+        pid: i32,
+        generation: u64,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<usize, ReaderTextError> {
+        use ReaderTextError::*;
+        if !allowed() {
+            return Err(Protected);
+        }
+        let focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        if ax_string(focus.as_ptr(), "AXRole").as_deref() != Some("AXTextArea")
+            || ax_string(focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField")
+        {
+            return Err(Unsupported);
+        }
+        let count = checked_count(&focus)?;
+        if !allowed() {
+            return Err(Protected);
+        }
+        let after = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        if !same(Some(&focus), Some(&after)) {
+            return Err(Stale);
+        }
+        Ok(count)
+    }
+
+    /// A caller-bounded scalar-safe range acquisition, without AXValue fallback.
+    /// Reject split surrogate ranges rather than truncating or altering text.
+    /// The caller must hold the native allocation reservation before calling;
+    /// this standalone fixture method does not implement shared credits.
+    pub fn fixture_text_fragment(
+        &self,
+        pid: i32,
+        generation: u64,
+        extent: usize,
+        start: usize,
+        length: usize,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<String, ReaderTextError> {
+        use ReaderTextError::*;
+        if length == 0 || length > 4096 || start.checked_add(length).is_none_or(|end| end > extent)
+        {
+            return Err(Oversize);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        let focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        if ax_string(focus.as_ptr(), "AXRole").as_deref() != Some("AXTextArea")
+            || ax_string(focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField")
+        {
+            return Err(Unsupported);
+        }
+        if checked_count(&focus)? != extent {
+            return Err(Stale);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        let offset = isize::try_from(start).map_err(|_| Malformed)?;
+        let count = isize::try_from(length).map_err(|_| Malformed)?;
+        let range = AXElement::from_owned(unsafe { safe_ax_value_create_cf_range(offset, count) });
+        if range.is_null() {
+            return Err(Unavailable);
+        }
+        let value =
+            parameterized(&focus, "AXStringForRange", range.as_ptr()).map_err(text_error)?;
+        if !allowed() {
+            return Err(Protected);
+        }
+        let mut units = vec![0u16; length];
+        if !unsafe { safe_reader_copy_utf16(value.as_ptr(), count, units.as_mut_ptr()) } {
+            return Err(Malformed);
+        }
+        let text = String::from_utf16(&units).map_err(|_| Malformed)?;
+        let current = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        if !same(Some(&focus), Some(&current)) || checked_count(&current)? != extent {
+            return Err(Stale);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        Ok(text)
+    }
+
+    /// Probe a window's immediate children in bounded batches. Retain only
+    /// one native array; no complete recursive tree or provider token registry.
+    /// Count is a measurement, not evidence of stable revision or completeness.
+    pub fn fixture_child_page(
+        &self,
+        pid: i32,
+        generation: u64,
+        offset: usize,
+        limit: usize,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<(usize, usize), ReaderTextError> {
+        use ReaderTextError::*;
+        if limit == 0 || limit > 64 {
+            return Err(Oversize);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        let _focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        let window = self.previous_window.as_ref().ok_or(Stale)?;
+        let mut count = 0;
+        let status = unsafe { safe_reader_child_count(window.as_ptr(), &mut count) };
+        if status != AX_ERROR_SUCCESS {
+            return Err(text_error(status));
+        }
+        let total = usize::try_from(count).map_err(|_| Malformed)?;
+        if offset > total {
+            return Err(Stale);
+        }
+        let requested = limit.min(total - offset);
+        if !allowed() {
+            return Err(Protected);
+        }
+        if requested > 0 {
+            let mut array = std::ptr::null();
+            let status = unsafe {
+                safe_reader_child_page(
+                    window.as_ptr(),
+                    isize::try_from(offset).map_err(|_| Malformed)?,
+                    isize::try_from(requested).map_err(|_| Malformed)?,
+                    &mut array,
+                )
+            };
+            let owned = AXElement::from_owned(array as CFTypeRef);
+            if status != AX_ERROR_SUCCESS {
+                return Err(text_error(status));
+            }
+            if owned.is_null()
+                || unsafe { safe_cf_get_type_id(array) != safe_cf_array_get_type_id() }
+                || usize::try_from(unsafe { safe_cf_array_get_count(array) }).ok()
+                    != Some(requested)
+            {
+                return Err(Malformed);
+            }
+            for i in 0..requested {
+                let child = unsafe {
+                    safe_cf_array_get_value(array, isize::try_from(i).map_err(|_| Malformed)?)
+                };
+                let mut owner = 0;
+                if !unsafe { safe_reader_is_element(child) }
+                    || unsafe { safe_ax_get_pid(child, &mut owner) } != AX_ERROR_SUCCESS
+                    || owner != pid
+                {
+                    return Err(Malformed);
+                }
+            }
+        }
+        let mut after = 0;
+        if unsafe { safe_reader_child_count(window.as_ptr(), &mut after) } != AX_ERROR_SUCCESS
+            || after != count
+            || self.fixture_focus(pid, generation).is_none()
+        {
+            return Err(Stale);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        Ok((total, requested))
     }
 
     /// Qualification only: read a bounded native line in the independently

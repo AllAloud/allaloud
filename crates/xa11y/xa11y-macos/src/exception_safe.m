@@ -11,6 +11,7 @@
 #import <AppKit/AppKit.h>
 #include <math.h>
 #include <stdint.h>
+#include <limits.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -97,6 +98,37 @@ int safe_ax_copy_multiple_attribute_values(
         *values = NULL;
         return -9999;
     }
+}
+
+// DOC-P01: only count metadata and explicitly bounded native slices.
+int safe_reader_child_count(AXUIElementRef element, CFIndex *count) {
+    @try {
+        *count = 0;
+        return AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute, count);
+    } @catch (NSException *e) { (void)e; return -9999; }
+}
+
+int safe_reader_child_page(AXUIElementRef element, CFIndex offset,
+    CFIndex count, CFArrayRef *values) {
+    @try {
+        *values = NULL;
+        if (offset < 0 || count <= 0 || count > 64 || offset > LONG_MAX - count)
+            return kAXErrorIllegalArgument;
+        return AXUIElementCopyAttributeValues(element, kAXChildrenAttribute,
+            offset, count, values);
+    } @catch (NSException *e) { (void)e; return -9999; }
+}
+
+// Preserve the exact UTF-16 code units; do not let a lossy conversion
+// replace a split surrogate with U+FFFD.
+bool safe_reader_copy_utf16(CFTypeRef value, CFIndex count, UniChar *out) {
+    @try {
+        if (!out || count < 0 || count > 4096 ||
+            !value || CFGetTypeID(value) != CFStringGetTypeID() ||
+            CFStringGetLength((CFStringRef)value) != count) return false;
+        CFStringGetCharacters((CFStringRef)value, CFRangeMake(0, count), out);
+        return true;
+    } @catch (NSException *e) { (void)e; return false; }
 }
 
 // Reader traversal: never fetch a provider's unbounded child array.

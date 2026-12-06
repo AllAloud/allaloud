@@ -27,7 +27,7 @@ if test -x target/release/macos-lab; then
   codesign --verify --strict dist/allaloud-macos-arm64/macos-lab
 fi
 if test -d dist/AllAloudValidation.app; then cp -R dist/AllAloudValidation.app dist/allaloud-macos-arm64/; fi
-cp tests/macos/browser-fixture.html tests/macos/run-fixture-scenario.sh tests/macos/run-recovery-scenario.sh tests/macos/run-typed-focus-scenario.sh dist/allaloud-macos-arm64/
+cp tests/macos/browser-fixture.html tests/macos/run-fixture-scenario.sh tests/macos/run-recovery-scenario.sh tests/macos/run-typed-focus-scenario.sh tests/macos/run-document-range-scenario.sh dist/allaloud-macos-arm64/
 cp LICENSE NOTICE dist/allaloud-macos-arm64/
 cp docs/licenses/objc2-upstream-LICENSE.md dist/allaloud-macos-arm64/LICENSE-objc2-upstream.md
 cp crates/xa11y/LICENSE dist/allaloud-macos-arm64/LICENSE-xa11y

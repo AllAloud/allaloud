@@ -107,6 +107,21 @@ def typed_focus_status(rows):
     ) else "FAIL"
 
 
+def document_range_status(rows):
+    status = event_status(rows, "doc_p01_range_probe", "status")
+    if status != "PASS":
+        return status
+    event = next(row for row in reversed(rows) if row.get("event") == "doc_p01_range_probe")
+    return "PASS" if (
+        event.get("extent_utf16") == 1100000
+        and all(event.get(key) is True for key in
+                ("split_rejected", "oversize_rejected", "cancelled_before_acquisition"))
+        and event.get("full_coverage") is False
+        and event.get("revision_pinned") is False
+        and event_status(rows, "doc_p01_child_probe") == "PASS"
+    ) else "FAIL"
+
+
 def summarize(directory):
     fixture = records(directory / "macos-fixture.jsonl")
     tap = records(directory / "macos-tap.jsonl")
@@ -117,6 +132,9 @@ def summarize(directory):
             fixture, "large_document", "bounded_fragment_status"
         ),
         "Listen-only tap lifecycle": tap_status(tap),
+        "DOC-P01 AX range capability (not document completion)": document_range_status(
+            records(directory / "macos-document-ranges.jsonl")
+        ),
         "Passive C1 native focus ingress": typed_focus_status(
             records(directory / "macos-typed-focus.jsonl")
         ),

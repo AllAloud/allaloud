@@ -89,6 +89,19 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(summary.typed_focus_status(rows), "FAIL")
         self.assertEqual(summary.typed_focus_status(None), "NOT RUN")
 
+    def test_document_range_capability_does_not_claim_full_coverage(self):
+        rows = [{"event": "doc_p01_range_probe", "status": "PASS", "extent_utf16": 1100000,
+                 "split_rejected": True, "oversize_rejected": True,
+                 "cancelled_before_acquisition": True, "full_coverage": False,
+                 "revision_pinned": False}]
+        self.assertEqual(summary.document_range_status(rows), "FAIL")
+        rows.append({"event": "doc_p01_child_probe", "passed": True})
+        self.assertEqual(summary.document_range_status(rows), "PASS")
+        rows[0]["revision_pinned"] = True
+        self.assertEqual(summary.document_range_status(rows), "FAIL")
+        self.assertEqual(summary.document_range_status(
+            [{"event": "doc_p01_range_probe", "status": "UNSUPPORTED"}]), "UNSUPPORTED")
+
     def test_report_never_promotes_physical_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

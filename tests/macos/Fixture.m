@@ -54,14 +54,6 @@
     if (lineIndex != NSNotFound && lineIndex + 1 < arguments.count) {
         self.lineFile = arguments[lineIndex + 1];
     }
-    NSUInteger readyIndex = [arguments indexOfObject:@"--ready-file"];
-    if (readyIndex != NSNotFound && readyIndex + 1 < arguments.count) {
-        NSString *pid = [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier];
-        if (![pid writeToFile:arguments[readyIndex + 1] atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
-            [NSApp terminate:nil];
-            return;
-        }
-    }
     NSUInteger recoveryIndex = [arguments indexOfObject:@"--recovery-exit-file"];
     if (recoveryIndex != NSNotFound && recoveryIndex + 1 < arguments.count) {
         NSString *signal = arguments[recoveryIndex + 1];
@@ -72,6 +64,31 @@
                 [NSApp terminate:nil];
             }
         }];
+    }
+    if ([arguments containsObject:@"--document-range-fixture"]) {
+        // 1,100,000 ASCII units plus a known multi-unit marker. Construct
+        // synthetic content only in the provider, never in the reader.
+        NSMutableString *document = [[@"" stringByPaddingToLength:1100000
+            withString:@"x" startingAtIndex:0] mutableCopy];
+        [document replaceCharactersInRange:NSMakeRange(0, 5) withString:@"BEGIN"];
+        [document replaceCharactersInRange:NSMakeRange(550000, 7) withString:@"A😀e\u0301אב"];
+        [document replaceCharactersInRange:NSMakeRange(1099997, 3) withString:@"END"];
+        text.string = document;
+        [self.window makeFirstResponder:text];
+        [text setSelectedRange:NSMakeRange(0,0)];
+        // The fixture is immutable until it exits. This is NOT evidence
+        // that arbitrary AX providers supply a revision-pinned snapshot.
+        [NSTimer scheduledTimerWithTimeInterval:25.0 repeats:NO block:^(NSTimer *timer) {
+            (void)timer; [NSApp terminate:nil];
+        }];
+    }
+    NSUInteger readyIndex = [arguments indexOfObject:@"--ready-file"];
+    if (readyIndex != NSNotFound && readyIndex + 1 < arguments.count) {
+        NSString *pid = [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier];
+        if (![pid writeToFile:arguments[readyIndex + 1] atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
+            [NSApp terminate:nil];
+            return;
+        }
     }
     if ([arguments containsObject:@"--recovery-fixture"]) {
         [NSTimer scheduledTimerWithTimeInterval:20.0 repeats:NO block:^(NSTimer *timer) {
