@@ -21,6 +21,7 @@ pub mod instance;
 pub mod key_input;
 pub mod lowered_process;
 pub mod mouse_point;
+pub mod native_context;
 pub mod notification_listener;
 pub mod ocr;
 pub mod process;
