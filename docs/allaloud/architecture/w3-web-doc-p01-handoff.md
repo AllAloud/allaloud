@@ -423,3 +423,40 @@ approximately 6 GiB available; no other lane artifacts removed.
 Actual native pinned refetch/authority, general oversized rich containers,
 provider-end/Complete, host integration and production acceptance remain
 open. This does not enable production document acquisition or interception.
+
+## Closed provider-end evidence and root-only documents — 2026-12-06
+
+Added an isolated owner-end observation seam that binds independently
+observed native exhaustion, original source, pre/post resolved revision,
+permission and sensitivity, final sequence, node and UTF-8 extent counts
+to the actual accepted structural proof and installed semantic coverage.
+The receipt is tied to the exact live transfer instance, cache charged,
+and issued only under the common lifecycle/commit fence after native
+worker drain. It is not a production native-owner attestation or output
+authority. The caller must independently observe these facts, never echo
+the request or treat next=None as native exhaustion.
+
+Directory coverage status separates verified logical end from actual
+resident coverage. It returns demand for the first evicted interval and
+unknown for the first forgotten interval. Gap-aware structure search can
+report the verified end only after traversing committed adjacent intervals
+from a known original range. Invented origins cannot produce end.
+Cancellation invalidates the receipt. Complete terminal remains disabled
+pending actual native authority/refetch and host integration.
+
+The existing closed-unit builder and assembly also support the original
+empty or title-only document root without manufacturing a child or
+normalizing its semantics differently. Root-only input follows actual
+admission, staging, reserved build and fenced install. Tests compare
+text, lines, words and paragraphs with the existing whole-document
+oracle. Extended rich-pipeline tests verify wrong end/count/sensitivity
+rejection, all-resident versus evicted/forgotten status, verified end,
+invented origin rejection and cancellation. Five rich-pipeline tests
+passed; latest runtime 191 passed / 2 ignored, no failures; scoped strict
+Clippy, formatting, diff and OpenSpec 29/29 pass. Prior 62065fc8 standard
+hosted CI passed. cded559c hosted CI was still running at local review.
+D0 approved additive scratch interface at 62065fc8 for isolated Linux
+fixture integration only (binding 9d460f99). No active interception,
+production enablement, new transport/scheduler, budget changes or main
+merge. General oversized rich units, native end/refetch and production
+host integration remain open.

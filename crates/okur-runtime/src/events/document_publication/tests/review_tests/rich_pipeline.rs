@@ -928,6 +928,74 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .map_err(|_| ErrorCode::Fault)?;
     assert_eq!(receipt.nodes(), 25);
     assert_eq!(receipt.position(), b.end);
+    let end_observation = ClosedProviderEndObservation {
+        source: key.source,
+        before: context.resolved,
+        after: context.resolved,
+        permission: Permission::Granted,
+        sensitivity: Sensitivity::Ordinary,
+        final_sequence: header.sequence,
+        observed_nodes: receipt.nodes(),
+        observed_utf8_bytes: payload.len() as u64,
+        root_exhausted: true,
+    };
+    let wrong = ClosedProviderEndObservation {
+        root_exhausted: false,
+        ..end_observation
+    };
+    assert!(matches!(
+        assembly.confirm_provider_end(consumer.transaction(), proof, wrong),
+        Err(Rejection::InvalidChunk)
+    ));
+    let wrong = ClosedProviderEndObservation {
+        observed_nodes: receipt.nodes() - 1,
+        ..end_observation
+    };
+    assert!(matches!(
+        assembly.confirm_provider_end(consumer.transaction(), proof, wrong),
+        Err(Rejection::InvalidChunk)
+    ));
+    let wrong = ClosedProviderEndObservation {
+        sensitivity: Sensitivity::Unknown,
+        ..end_observation
+    };
+    assert!(matches!(
+        assembly.confirm_provider_end(consumer.transaction(), proof, wrong),
+        Err(Rejection::Protected)
+    ));
+    let end = assembly
+        .confirm_provider_end(consumer.transaction(), proof, end_observation)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        directory.closed_coverage_status(consumer.transaction(), &end),
+        Ok(ClosedCoverageStatus::AllResident)
+    ));
+    assert!(matches!(
+        directory.next_closed_structure_to_end(
+            consumer.transaction(),
+            &end,
+            b.anchor.range,
+            0,
+            ClosedStructure::Heading(None)
+        ),
+        Ok(None)
+    ));
+    let invented = DocumentSegmentRange {
+        logical_start: receipt.nodes(),
+        logical_end: receipt.nodes() + 1,
+        ..b.anchor.range
+    };
+    assert!(matches!(
+        directory.next_closed_structure_to_end(
+            consumer.transaction(),
+            &end,
+            invented,
+            0,
+            ClosedStructure::Heading(None)
+        ),
+        Ok(Some(ClosedStructureLookup::Unknown { .. }))
+    ));
+
     let mut refetch_root = root_header();
     refetch_root
         .children
@@ -981,6 +1049,12 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
     assert!(
         matches!(directory.closed_line(consumer.transaction(), b.start.lines),
         Ok(ClosedLineLookup::Demand(known)) if known == b)
+    );
+    assert!(
+        matches!(directory.closed_coverage_status(consumer.transaction(), &end), Ok(ClosedCoverageStatus::Demand(known)) if known == b)
+    );
+    assert!(
+        matches!(directory.next_closed_structure_to_end(consumer.transaction(), &end, a.anchor.range, 0, ClosedStructure::Table), Ok(Some(ClosedStructureLookup::Demand(known))) if known == b)
     );
     // Fresh fixture owner query, not a reused forward continuation.
     let observation = || ClosedRefetchObservation {
@@ -1120,6 +1194,10 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .finish(observation(), refetch_root)
         .map_err(|_| ErrorCode::Fault)?;
     assert!(directory.forget(b.anchor.range));
+    assert!(
+        matches!(directory.closed_coverage_status(consumer.transaction(), &end), Ok(ClosedCoverageStatus::Unknown { occurrence }) if occurrence == b.anchor.range.logical_start)
+    );
+
     assert!(matches!(
         directory.install_closed_refetch(consumer.transaction(), pending),
         ClosedRefetchInstallation::Rejected(Rejection::Stale)
@@ -1157,6 +1235,12 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         held_bytes
     );
     assert_eq!(credit.validate(), Err(Rejection::Stale));
+    assert!(matches!(
+        directory.closed_coverage_status(consumer.transaction(), &end),
+        Err(Rejection::Stale)
+    ));
+    drop(end);
+
     let first_observation = ClosedRefetchObservation {
         source: key.source,
         before: context.resolved,
@@ -1183,5 +1267,102 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
     );
     drop(pin);
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[test]
+fn root_only_document_preserves_title_and_empty_coverage() -> Result<(), ErrorCode> {
+    for name in [None, Some("Fixture title".to_owned())] {
+        let (sink, _rx, context, generation) = fixture()?;
+        let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+        let mut directory = t.reserve_directory(2).map_err(|_| ErrorCode::Fault)?;
+        let mut assembly = directory
+            .reserve_closed_assembly(&t)
+            .map_err(|_| ErrorCode::Fault)?;
+        let mut storage = t
+            .reserve_coverage_storage(4)
+            .map_err(|_| ErrorCode::Fault)?;
+        let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+        let root = key.root.object;
+        let mut reference = root_header();
+        reference.name = name;
+        let mut pieces = Vec::new();
+        let mut next = 1;
+        let mut token = root.token;
+        split_node(
+            &mut pieces,
+            reference.clone(),
+            DocumentNodePosition {
+                object: root,
+                parent: None,
+                ordinal: 0,
+            },
+            0,
+            None,
+            0,
+            &mut next,
+            &mut token,
+        )?;
+        let total = pieces.len();
+        let mut continuation = ContinuationId::FIRST;
+        for (i, piece) in pieces.into_iter().enumerate() {
+            assert_eq!(
+                sink.publish_live_contexts(generation, &[context])?,
+                generation
+            );
+            let last = i + 1 == total;
+            let page = admit_piece(
+                &mut consumer,
+                piece,
+                (!last).then_some(DocumentContinuation {
+                    key,
+                    id: continuation,
+                    native_range: None,
+                }),
+            )?;
+            let progress = assembly
+                .ingest_page(consumer.transaction(), &page)
+                .map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(
+                progress,
+                if last {
+                    ClosedPageProgress::UnitReady
+                } else {
+                    ClosedPageProgress::NeedPage
+                }
+            );
+            continuation = continuation.checked_next().ok_or(ErrorCode::Fault)?;
+        }
+        assembly
+            .prepare_staged(consumer.transaction(), &mut directory)
+            .map_err(|_| ErrorCode::Fault)?;
+        assert!(matches!(
+            assembly.install(consumer.transaction(), &mut directory),
+            ClosedBlockInstallation::Installed { .. }
+        ));
+        let proof = consumer.accepted_coverage().map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(
+            assembly
+                .coverage(consumer.transaction(), proof)
+                .map_err(|_| ErrorCode::Fault)?
+                .nodes(),
+            1
+        );
+        let pin = match directory
+            .lookup(consumer.transaction(), 0)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            DocumentWindowLookup::Resident(pin) => pin,
+            _ => return Err(ErrorCode::Fault),
+        };
+        let full = VirtualBuffer::from_aom_owned(reference);
+        assert_eq!(pin.buffer().text, full.text);
+        assert_eq!(pin.buffer().lines, full.lines);
+        assert_eq!(pin.buffer().words, full.words);
+        assert_eq!(pin.buffer().paragraphs, full.paragraphs);
+        drop(consumer);
+        drop((pin, assembly, directory, storage, t));
+        assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    }
     Ok(())
 }

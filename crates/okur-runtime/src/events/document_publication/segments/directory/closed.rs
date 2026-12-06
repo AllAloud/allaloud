@@ -155,6 +155,10 @@ struct StagedUnit {
 }
 
 impl StagedUnit {
+    fn ready(&self) -> bool {
+        self.block.is_some() || (self.root_left && self.start == 0 && self.end == 1)
+    }
+
     fn new(
         transaction: &DocumentTransaction,
         first_header: DocumentPageHeader,
@@ -319,12 +323,7 @@ impl ClosedDocumentAssembly {
             return Err(Rejection::Stale);
         }
         self.state.validate(&transaction.sink)?;
-        if self.pending.is_some()
-            || self
-                .staged
-                .as_ref()
-                .is_some_and(|stage| stage.block.is_some())
-        {
+        if self.pending.is_some() || self.staged.as_ref().is_some_and(StagedUnit::ready) {
             return Err(Rejection::WouldBlock);
         }
         let header = page.header();
@@ -377,7 +376,9 @@ impl ClosedDocumentAssembly {
             if drained && header.next.is_none() && !stage.root_left {
                 return Err(Rejection::InvalidChunk);
             }
-            let progress = if stage.block.is_some() {
+            let progress = if stage.block.is_some()
+                || (stage.root_left && stage.start == 0 && stage.end == 1)
+            {
                 ClosedPageProgress::UnitReady
             } else if stage.root_left {
                 if stage.start == 0 || stage.end != stage.start || stage.source_bytes != 0 {
@@ -453,7 +454,10 @@ impl ClosedDocumentAssembly {
             return Err(Rejection::WouldBlock);
         }
         let stage = self.staged.as_ref().ok_or(Rejection::InvalidChunk)?;
-        let block = stage.block.as_ref().ok_or(Rejection::WouldBlock)?;
+        if !stage.ready() {
+            return Err(Rejection::WouldBlock);
+        }
+        let block = stage.block.as_ref();
         let header = stage.last_header.ok_or(Rejection::InvalidChunk)?;
         let first = stage.start == 0;
         let anchor = DocumentWindowAnchor {
@@ -494,10 +498,12 @@ impl ClosedDocumentAssembly {
             }
             // The original staged AOM and construction copy are separately charged.
             let mut root = context.clone();
-            root.children
-                .try_reserve_exact(1)
-                .map_err(|_| Rejection::WouldBlock)?;
-            root.children.push(block.clone());
+            if let Some(block) = block {
+                root.children
+                    .try_reserve_exact(1)
+                    .map_err(|_| Rejection::WouldBlock)?;
+                root.children.push(block.clone());
+            }
             let digest = super::refetch::closed_digest(&root)?;
             let mut segment = build.build_closed_block(root, first)?;
             let mut position = self.position;
@@ -683,6 +689,10 @@ impl ClosedDocumentAssembly {
                 ClosedBlockInstallation::Rejected(reason)
             }
         }
+    }
+
+    pub(super) fn same_transfer(&self, transaction: &DocumentTransaction) -> bool {
+        Arc::ptr_eq(&self.state, &transaction.state)
     }
 
     /// Only actually installed sequential semantic windows count, even when

@@ -1,6 +1,8 @@
 //! Bounded resident-window directory for the existing document scheduler.
 //! No task, queue, independent credit ledger, or implicit provider refetch.
 mod closed;
+mod end;
+pub use end::*;
 mod navigation;
 mod refetch;
 pub use closed::*;

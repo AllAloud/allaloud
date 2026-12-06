@@ -135,7 +135,7 @@ pub fn inspect_closed_node_header(node: &AomNode, root: bool) -> Result<usize, E
 /// Allocation-free preflight. The caller must already own input credit;
 /// it is not permission to acquire an unbounded native tree first.
 pub fn inspect_closed_document_block(root: &AomNode) -> Result<ClosedBlockShape, ErrorCode> {
-    if root.role != Role::Document || root.children.len() != 1 {
+    if root.role != Role::Document || root.children.len() > 1 {
         return Err(ErrorCode::Unsupported);
     }
     let mut stack: [Option<(&AomNode, usize)>; CLOSED_BLOCK_MAX_NODES] =
@@ -216,13 +216,16 @@ pub fn inspect_closed_document_block(root: &AomNode) -> Result<ClosedBlockShape,
 
 /// Build a bounded closed window with the same Builder, title policy,
 /// formatting, role speech, tables, list nesting and indexes as legacy.
-/// Root is the real document header plus exactly one complete child.
+/// Root is the real document header plus at most one complete child.
 /// Its partial nature must be carried by the caller's directory.
 pub fn build_closed_document_block(
     root: AomNode,
     include_title: bool,
 ) -> Result<VirtualBuffer, ErrorCode> {
     inspect_closed_document_block(&root)?;
+    if root.children.is_empty() && !include_title {
+        return Err(ErrorCode::Unsupported);
+    }
     let buffer = super::build_owned_with_title(root, include_title);
     // A leading empty logical line can depend on the previous window's
     // flat-text separator state. Do not publish a falsely shifted window.
