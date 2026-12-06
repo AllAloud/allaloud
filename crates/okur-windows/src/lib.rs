@@ -31,6 +31,8 @@ pub mod mouse_point;
 #[cfg(test)]
 mod native_command_fixture;
 pub mod native_context;
+#[cfg(test)]
+mod native_traversal_fixture;
 pub mod notification_listener;
 pub mod ocr;
 pub mod process;
