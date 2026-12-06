@@ -1368,6 +1368,11 @@ fn qualify_published_plain_history(
             .plain_history_metadata_charge(consumer.transaction())
             .map_err(|_| ErrorCode::Fault)?;
         assert!(metadata_charge > 0 && metadata_charge < DOCUMENT_CACHE_BYTES);
+        // Original x64 reservation was 944 bytes per checkpoint plus
+        // fixed margin. Require a substantial reduction without assuming
+        // an identical physical struct layout on every architecture.
+        assert!(metadata_charge <= metadata_capacity * 640 + 32);
+
         eprintln!(
             "replay history: {metadata_capacity} fixed slots, {metadata_charge} bytes reserved"
         );
@@ -1627,9 +1632,15 @@ fn qualify_published_plain_history(
         };
         assert_eq!((reader.extent().start, reader.extent().end), (0, total));
         let mut acquisitions = 0usize;
+        let mut recoveries = 0usize;
+        let mut acquisition_bytes = 0usize;
+        let mut tested_busy = false;
+        let replay_started = std::time::Instant::now();
+        let mut first_demand_elapsed = None;
         for pass in 0..2 {
             let mut actual_hash = 0u64;
             let mut actual_bytes = 0u64;
+            let mut retained: Option<PlainRefetchCredit> = None;
             loop {
                 // The fixture native owner keeps the SAME original
                 // live context observed; no revision or generation renewal.
@@ -1642,11 +1653,85 @@ fn qualify_published_plain_history(
                     .map_err(|_| ErrorCode::Fault)?
                 {
                     PlainUnitInput::Demand(desc) => {
-                        let pending = fetch(builder_ref, desc)?;
+                        let demand_started = std::time::Instant::now();
+                        let reused = if let Some(credit) = retained.as_mut() {
+                            if !tested_busy {
+                                let guard = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+                                let old_request = credit.request();
+                                let old_charge =
+                                    sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+                                assert_eq!(
+                                    builder_ref.reuse_plain_fragment(
+                                        consumer.transaction(),
+                                        credit,
+                                        desc
+                                    ),
+                                    Err(Rejection::WouldBlock)
+                                );
+                                assert_eq!(credit.request(), old_request);
+                                assert_eq!(
+                                    sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+                                    old_charge
+                                );
+                                drop(guard);
+                                tested_busy = true;
+                            }
+                            match builder_ref.reuse_plain_fragment(
+                                consumer.transaction(),
+                                credit,
+                                desc,
+                            ) {
+                                Ok(()) => true,
+                                Err(Rejection::Unsupported) => false,
+                                _ => return Err(ErrorCode::Fault),
+                            }
+                        } else {
+                            false
+                        };
+                        if !reused {
+                            // The old actual native owner must drain before
+                            // another fragment reserves the same worker.
+                            drop(retained.take());
+                            let mut credit = builder_ref
+                                .reserve_plain_refetch(
+                                    consumer.transaction(),
+                                    desc,
+                                    page_allowance()?,
+                                    64 * 1024,
+                                )
+                                .map_err(|_| ErrorCode::Fault)?;
+                            let original = source_for(credit.request().fragment())?;
+                            credit
+                                .native_destination()
+                                .map_err(|_| ErrorCode::Fault)?
+                                .1
+                                .copy_from_slice(original.as_bytes());
+                            credit
+                                .set_reply_len(original.len())
+                                .map_err(|_| ErrorCode::Fault)?;
+                            acquisitions += 1;
+                            acquisition_bytes += original.len();
+                            retained = Some(credit);
+                        }
+                        let credit = retained.as_mut().ok_or(ErrorCode::Fault)?;
+                        assert!(matches!(credit.native_destination(), Err(Rejection::Stale)));
+                        let pending = credit
+                            .finish_retaining_fragment(&PlainRefetchObservation {
+                                source: key.source,
+                                before: context.resolved,
+                                after: context.resolved,
+                                permission: Permission::Granted,
+                                sensitivity: Sensitivity::Ordinary,
+                                extent: credit.request().fragment(),
+                            })
+                            .map_err(|_| ErrorCode::Fault)?;
                         builder_ref
                             .install_plain_refetch(consumer.transaction(), &pending)
                             .map_err(|_| ErrorCode::Fault)?;
-                        acquisitions += 1;
+                        recoveries += 1;
+                        if first_demand_elapsed.is_none() {
+                            first_demand_elapsed = Some(demand_started.elapsed());
+                        }
                         continue;
                     }
                     PlainUnitInput::Slice { text, start, end } => {
@@ -1680,6 +1765,8 @@ fn qualify_published_plain_history(
                     Ok((metadata_capacity, 2))
                 );
             }
+            drop(retained);
+            assert_eq!(ingress(&sink)?.1, 0);
             assert_eq!(actual_hash, reference_hash);
             assert_eq!(actual_bytes, total);
             assert_eq!(reader.next_offset(), total);
@@ -1690,12 +1777,20 @@ fn qualify_published_plain_history(
                     .map_err(|_| ErrorCode::Fault)?;
             }
         }
-        assert_eq!(acquisitions, 2 * (metadata_capacity - 2));
+        assert_eq!(recoveries, 2 * (metadata_capacity - 2));
+        assert_eq!(acquisitions, 2 * pages);
+        assert_eq!(acquisition_bytes, 2 * pages * text.len());
+        assert!(tested_busy);
         assert_eq!(
             binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
             Err(Rejection::InvalidChunk)
         );
-        eprintln!("complete two-pass original unit: {} bytes per pass, {} authenticated checkpoints, {} distinct demand recoveries, two resident owners between demands",total,metadata_capacity,acquisitions);
+        eprintln!("complete two-pass original unit: {total} bytes per pass, {metadata_capacity} checkpoints, {recoveries} demand recoveries, {acquisitions} fragment queries, {acquisition_bytes} acquisition bytes; two resident directory owners between demands");
+        eprintln!(
+            "controlled replay first recovered content: {:?}; both passes: {:?}",
+            first_demand_elapsed,
+            replay_started.elapsed()
+        );
         drop((reader, binding, lane));
     } else {
         // Closing metadata proves the whole unit, not just the final slice.
@@ -1901,8 +1996,92 @@ fn qualify_published_plain_history(
     ));
 
     assert_eq!(end.validate(consumer.transaction()), Ok(()));
+    if replay {
+        // Independently retire the original transfer while its actual
+        // frozen acquisition and prepared adjacent result remain charged.
+        // Neither cancellation nor a late Busy may grant another query.
+        let first_desc = match builder_ref
+            .published_piece(consumer.transaction(), 1)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            PlainHistoryLookup::Demand(desc) => desc,
+            _ => return Err(ErrorCode::Fault),
+        };
+        let second_desc = match builder_ref
+            .published_piece(consumer.transaction(), 2)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            PlainHistoryLookup::Demand(desc) => desc,
+            _ => return Err(ErrorCode::Fault),
+        };
+        let mut credit = builder_ref
+            .reserve_plain_refetch(
+                consumer.transaction(),
+                first_desc,
+                page_allowance()?,
+                64 * 1024,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        credit
+            .native_destination()
+            .map_err(|_| ErrorCode::Fault)?
+            .1
+            .copy_from_slice(text.as_bytes());
+        credit
+            .set_reply_len(text.len())
+            .map_err(|_| ErrorCode::Fault)?;
+        let observation = PlainRefetchObservation {
+            source: key.source,
+            before: context.resolved,
+            after: context.resolved,
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            extent: credit.request().fragment(),
+        };
+        let pending = credit
+            .finish_retaining_fragment(&observation)
+            .map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(
+            builder_ref.reuse_plain_fragment(consumer.transaction(), &mut credit, second_desc),
+            Err(Rejection::WouldBlock)
+        );
+        builder_ref
+            .install_plain_refetch(consumer.transaction(), &pending)
+            .map_err(|_| ErrorCode::Fault)?;
+        drop(pending);
+        builder_ref
+            .reuse_plain_fragment(consumer.transaction(), &mut credit, second_desc)
+            .map_err(|_| ErrorCode::Fault)?;
+        credit.prepare(&observation).map_err(|_| ErrorCode::Fault)?;
+        let request = credit.request();
+        let charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        let guard = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+        assert!(matches!(
+            credit.finish_retaining_fragment(&observation),
+            Err(Rejection::WouldBlock)
+        ));
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            charge
+        );
+        assert!(consumer.transaction().cancellation().cancel());
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            charge
+        );
+        drop(guard);
+        assert!(matches!(
+            credit.finish_retaining_fragment(&observation),
+            Err(Rejection::Stale)
+        ));
+        assert!(matches!(credit.native_destination(), Err(Rejection::Stale)));
+        assert!(builder_ref.abandon_plain_refetch(request));
+        drop(credit);
+        assert_eq!(ingress(&sink)?.1, 0);
+    } else {
+        assert!(consumer.transaction().cancellation().cancel());
+    }
     drop(consumer);
-    assert!(t.cancellation().cancel());
     let first = first_pin.ok_or(ErrorCode::Fault)?;
     let last = final_pin.ok_or(ErrorCode::Fault)?;
     assert_eq!(first.validate(&t), Err(Rejection::Stale));
@@ -1955,7 +2134,10 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
         token: root.token.checked_next().ok_or(ErrorCode::Fault)?,
         ..root
     };
-    let text = "alpha abcdefgh😀ijkl - 3.5%";
+    let text = &format!(
+        "alpha abcdefgh😀ijkl - 3.5% {} next e\u{301} finish",
+        "x".repeat(151)
+    );
     let credit = consumer
         .reserve_page(page_allowance()?, 64 * 1024)
         .map_err(|_| ErrorCode::Fault)?;
@@ -2044,7 +2226,7 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
         _ => return Err(ErrorCode::Fault),
     };
     let mut builder = consumer
-        .reserve_published_plain_field_with_history(&page, 1, 7, 32)
+        .reserve_published_plain_field_with_history(&page, 1, 7, 64)
         .map_err(|_| ErrorCode::Fault)?;
     loop {
         let pin = builder
@@ -2059,15 +2241,32 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
         AomNode::new(0, Role::Document)
             .with_children(vec![AomNode::new(1, Role::Paragraph).with_text(text)]),
     );
-    assert_eq!(reference.lines.len(), 1);
-    let units = std::iter::once((PlainLogicalUnit::Line(0), text)).chain(
-        reference
-            .words
-            .iter()
-            .enumerate()
-            .map(|(i, w)| (PlainLogicalUnit::Word(i as u64), w.text.as_str())),
-    );
-    for (unit, expected) in units {
+    assert!(reference.lines.len() > 1);
+    let units = reference
+        .lines
+        .iter()
+        .map(|line| {
+            (
+                PlainLogicalUnit::Line(line.line_index as u64),
+                line.text.as_str(),
+                line.start_offset,
+                line.end_offset,
+                Some(line.line_index),
+            )
+        })
+        .chain(reference.words.iter().map(|w| {
+            (
+                PlainLogicalUnit::Word(w.word_index as u64),
+                w.text.as_str(),
+                w.start_offset,
+                w.end_offset,
+                reference
+                    .line_at_offset(w.start_offset)
+                    .map(|line| line.line_index),
+            )
+        }));
+    for (unit, expected, global_start, global_end, global_line) in units {
+        let global_line = global_line.ok_or(ErrorCode::Fault)?;
         let mut reader = match binding
             .open_plain_unit(&lane, consumer.transaction(), &builder, unit)
             .map_err(|_| ErrorCode::Fault)?
@@ -2075,6 +2274,22 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
             PlainUnitOpen::Ready(reader) => reader,
             _ => return Err(ErrorCode::Fault),
         };
+        let mapping = binding
+            .plain_global_unit(&lane, consumer.transaction(), &reader)
+            .map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(
+            (
+                mapping.key,
+                mapping.object,
+                mapping.occurrence,
+                mapping.unit
+            ),
+            (key, child, 1, unit)
+        );
+        assert_eq!(
+            (mapping.start, mapping.end, mapping.line),
+            (global_start as u64, global_end as u64, global_line as u64)
+        );
         assert_eq!(
             binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
             Err(Rejection::InvalidChunk)
@@ -2098,6 +2313,10 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
                     .map_err(|_| ErrorCode::Fault)?;
             }
             assert_eq!(actual, expected);
+            assert_eq!(
+                binding.plain_global_unit(&lane, consumer.transaction(), &reader),
+                Ok(mapping)
+            );
             assert_eq!(reader.next_offset(), reader.extent().end);
             if pass == 0 {
                 let guard = consumer
@@ -2160,6 +2379,10 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
         Err(Rejection::Stale)
     );
     assert_eq!(reader.next_offset(), 0);
+    assert_eq!(
+        binding.plain_global_unit(&lane, consumer.transaction(), &reader),
+        Err(Rejection::Stale)
+    );
     assert_eq!(
         binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
         Err(Rejection::Stale)

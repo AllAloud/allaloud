@@ -47,6 +47,7 @@ struct Entry {
     closed_position: Option<okur_core::linearize::ClosedBlockPosition>,
     closed_end: Option<okur_core::linearize::ClosedBlockPosition>,
     closed_digest: Option<[u8; 32]>,
+    original_nodes: Option<OriginalNodeMap>,
     list_request: Option<okur_core::linearize::ListWindowRequest>,
     list_closed: Option<okur_core::linearize::ClosedListExtent>,
     table_request: Option<okur_core::linearize::TableWindowRequest>,
@@ -347,6 +348,7 @@ impl DocumentDirectory {
                     || entry.closed_position != pending.pending.segment.closed_position
                     || entry.closed_end != pending.pending.segment.closed_end
                     || entry.closed_digest != pending.pending.segment.closed_digest
+                    || entry.original_nodes != pending.pending.segment.original_nodes
                     || entry.list_request != pending.pending.segment.list_request
                     || entry.list_closed != pending.pending.segment.list_closed
                     || entry.table_request != pending.pending.segment.table_request
@@ -403,6 +405,7 @@ impl DocumentDirectory {
                     closed_position: segment.closed_position,
                     closed_end: segment.closed_end,
                     closed_digest: segment.closed_digest,
+                    original_nodes: segment.original_nodes,
                     list_request: segment.list_request,
                     list_closed: segment.list_closed,
                     table_request: segment.table_request,

@@ -401,6 +401,32 @@
   "Parity": [
     "recorded-parity"
   ],
+  "TextReview": [
+    "reader-startup",
+    "graceful-stop",
+    "text-review-ready",
+    "text-review-start",
+    "text-review-end",
+    "text-review-unicode-select",
+    "text-review-unicode-delete",
+    "text-review-undo",
+    "text-review-redo",
+    "text-review-replace",
+    "text-review-extend",
+    "text-review-reduce",
+    "text-review-reverse",
+    "text-review-copy",
+    "text-review-cut",
+    "text-review-paste",
+    "text-review-delete-forward",
+    "text-review-backward-range",
+    "text-review-delete-backward",
+    "text-review-deletion-feedback",
+    "text-review-before-review",
+    "text-review-independent-native-state",
+    "text-review-review-feedback",
+    "text-review-readonly"
+  ],
   "Keyboard": [
     "reader-startup",
     "graceful-stop",

@@ -99,6 +99,7 @@ pub struct ClosedRefetchObservation {
 pub struct ClosedRefetchCredit {
     request: ClosedRefetchRequest,
     digest: [u8; 32],
+    original_nodes: Option<OriginalNodeMap>,
     acquisition: DocumentCredit,
     build: RequestedDocumentBuild,
 }
@@ -166,14 +167,15 @@ impl DocumentDirectory {
         if self.next_request() != Some(request.request) {
             return Err(Rejection::Stale);
         }
-        let digest = self
+        let entry = self
             .entries
             .iter()
             .find(|entry| {
                 entry.resident.is_none() && entry.descriptor() == Some(request.descriptor)
             })
-            .and_then(|entry| entry.closed_digest)
             .ok_or(Rejection::Stale)?;
+        let digest = entry.closed_digest.ok_or(Rejection::Stale)?;
+        let original_nodes = entry.original_nodes;
         // Reserve using the common carrier without issuing any old native
         // continuation. Its internal sequence is never an admission key.
         let acquisition =
@@ -188,6 +190,7 @@ impl DocumentDirectory {
         Ok(ClosedRefetchCredit {
             request,
             digest,
+            original_nodes,
             acquisition,
             build,
         })
@@ -604,6 +607,7 @@ impl ClosedRefetchWork {
             acquisition,
             build,
             digest,
+            original_nodes,
         } = self.credit.take().ok_or(Rejection::Stale)?;
         let mut segment = RequestedDocumentSegment {
             request: build.request,
@@ -622,6 +626,7 @@ impl ClosedRefetchWork {
         sealed.closed_extent = Some(request.descriptor.extent);
         sealed.closed_sequence = Some(request.descriptor.extent.last.sequence);
         sealed.closed_digest = Some(digest);
+        sealed.original_nodes = original_nodes;
         sealed.list_request = request.descriptor.list_request;
         sealed.list_closed = request.descriptor.list_closed;
         sealed.table_request = request.descriptor.table_request;

@@ -5,10 +5,12 @@
 //! mapping for field-local coordinates. No guessed global cursor.
 use super::*;
 use crate::events::document_publication::{
-    DocumentPlainFieldBuilder, PlainLogicalUnit, PlainPieceDescriptor, PlainUnitExtent,
-    PlainUnitInput, PlainUnitOpen, PlainUnitReader,
+    DocumentCredit, DocumentPlainFieldBuilder, PendingPlainRefetch, PlainLogicalUnit,
+    PlainPieceDescriptor, PlainRefetchCredit, PlainRefetchObservation, PlainRefetchRequest,
+    PlainUnitExtent, PlainUnitInput, PlainUnitOpen, PlainUnitReader,
 };
 use okur_core::pronounce::WholeUnitBarrier;
+use okur_core::semantic_contract::DocumentPageAllowance;
 
 #[allow(clippy::large_enum_variant)]
 pub enum PlainReadingOpen<'a> {
@@ -466,7 +468,7 @@ impl BoundPlainUnitReading<'_> {
                     self.selected = Some(text);
                     if self.audible_seen < self.audible_count {
                         self.freeze_fragment(self.scan)?;
-                        return self.publish_retained(port);
+                        return Ok(PlainReadingStep::Working);
                     }
                     // Last audible fragment remains charged while the
                     // exact silent suffix is consumed. No fake terminal.
@@ -485,9 +487,193 @@ impl BoundPlainUnitReading<'_> {
                         return Err(ErrorCode::Stale);
                     }
                     self.freeze_fragment(self.extent().end)?;
-                    self.publish_retained(port)
+                    Ok(PlainReadingStep::Working)
                 }
             }
+        }
+    }
+}
+
+/// Exclusive attachment of the existing W3 recovery owners to the
+/// exact active W2 reader. No independent cache, query queue or
+/// document authority. A native owner must validate its own provider
+/// observation and keep actual acquisition within the borrowed reply.
+pub struct FencedPlainRefetch<'a, 'session> {
+    reading: &'a mut BoundPlainUnitReading<'session>,
+    port: &'a OutputPort,
+    transaction: &'a DocumentTransaction,
+    builder: &'a mut DocumentPlainFieldBuilder,
+    request: PlainRefetchRequest,
+    credit: Option<PlainRefetchCredit>,
+    pending: Option<PendingPlainRefetch>,
+    observation: Option<PlainRefetchObservation>,
+    acquisition_started: bool,
+    reported_len: Option<usize>,
+    installed: bool,
+}
+
+impl<'session> BoundPlainUnitReading<'session> {
+    /// Reserve recovery only for the exact original missing input,
+    /// never for Unknown, arbitrary descriptor or a renewed origin.
+    pub fn reserve_refetch<'a>(
+        &'a mut self,
+        port: &'a OutputPort,
+        transaction: &'a DocumentTransaction,
+        builder: &'a mut DocumentPlainFieldBuilder,
+        descriptor: PlainPieceDescriptor,
+        allowance: DocumentPageAllowance,
+        scratch_bytes: usize,
+    ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
+        self.owner.check(port, self.session, transaction)?;
+        if !matches!(self.phase, Phase::Preflight | Phase::Rendering)
+            || self.pending.is_some()
+            || self.prepared.is_some()
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        if !matches!(self.owner.binding.plain_input(
+            &port.0.admission, transaction, builder, &mut self.reader,
+        ).map_err(rejection)?, PlainUnitInput::Demand(expected) if expected == descriptor)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let credit = builder
+            .reserve_plain_refetch(transaction, descriptor, allowance, scratch_bytes)
+            .map_err(rejection)?;
+        let request = credit.request();
+        Ok(FencedPlainRefetch {
+            reading: self,
+            port,
+            transaction,
+            builder,
+            request,
+            credit: Some(credit),
+            pending: None,
+            observation: None,
+            acquisition_started: false,
+            reported_len: None,
+            installed: false,
+        })
+    }
+}
+
+impl FencedPlainRefetch<'_, '_> {
+    pub fn request(&self) -> PlainRefetchRequest {
+        self.request
+    }
+
+    fn check(&self) -> Result<(), ErrorCode> {
+        self.reading
+            .owner
+            .check(self.port, self.reading.session, self.transaction)
+    }
+
+    /// Advisory original authority check immediately before the
+    /// actual native provider call; no output ledger held across it.
+    /// The native owner independently supplies before/after evidence.
+    pub fn native_destination(&mut self) -> Result<(&DocumentCredit, &mut [u8]), ErrorCode> {
+        if self.acquisition_started
+            || self.reported_len.is_some()
+            || self.pending.is_some()
+            || self.installed
+        {
+            return Err(ErrorCode::Stale);
+        }
+        self.check()?;
+        let destination = self
+            .credit
+            .as_mut()
+            .ok_or(ErrorCode::Stale)?
+            .native_destination()
+            .map_err(rejection)?;
+        self.acquisition_started = true;
+        Ok(destination)
+    }
+
+    /// Even contention in the reading fence must not reopen a
+    /// destination after the original native owner reports its reply.
+    pub fn set_reply_len(&mut self, initialized: usize) -> Result<(), ErrorCode> {
+        if !self.acquisition_started
+            || self
+                .reported_len
+                .is_some_and(|original| original != initialized)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        self.reported_len = Some(initialized);
+        self.check()?;
+        self.credit
+            .as_mut()
+            .ok_or(ErrorCode::Stale)?
+            .set_reply_len(initialized)
+            .map_err(rejection)
+    }
+
+    pub fn prepare(&mut self, observation: &PlainRefetchObservation) -> Result<(), ErrorCode> {
+        if self.reported_len.is_none() || self.pending.is_some() || self.installed {
+            return Err(ErrorCode::Stale);
+        }
+        if self
+            .observation
+            .is_some_and(|original| original != *observation)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        self.observation = Some(*observation);
+        self.check()?;
+        self.credit
+            .as_mut()
+            .ok_or(ErrorCode::Stale)?
+            .prepare(observation)
+            .map_err(rejection)
+    }
+
+    /// Seal the existing retained W3 reply. Busy preserves the same
+    /// credit or immutable prepared piece; no acquisition retry.
+    pub fn finish(&mut self) -> Result<(), ErrorCode> {
+        self.check()?;
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        if self.installed {
+            return Err(ErrorCode::Stale);
+        }
+        let observation = self
+            .observation
+            .as_ref()
+            .ok_or(ErrorCode::InvalidBoundary)?;
+        let pending = self
+            .credit
+            .as_mut()
+            .ok_or(ErrorCode::Stale)?
+            .finish(observation)
+            .map_err(rejection)?;
+        self.pending = Some(pending);
+        drop(self.credit.take());
+        Ok(())
+    }
+
+    /// Only the original W3 request can install the recovered piece.
+    /// Post-install contention retains the installed state for retry,
+    /// never reinstalls or converts cache admission to reading progress.
+    pub fn install(&mut self) -> Result<(), ErrorCode> {
+        self.check()?;
+        if !self.installed {
+            let pending = self.pending.as_ref().ok_or(ErrorCode::InvalidBoundary)?;
+            self.builder
+                .install_plain_refetch(self.transaction, pending)
+                .map_err(rejection)?;
+            self.installed = true;
+            drop(self.pending.take());
+        }
+        self.check()
+    }
+}
+
+impl Drop for FencedPlainRefetch<'_, '_> {
+    fn drop(&mut self) {
+        if !self.installed {
+            self.builder.abandon_plain_refetch(self.request);
         }
     }
 }
@@ -559,3 +745,6 @@ impl ReleasedNativeDispatch {
         Ok(disposition)
     }
 }
+
+#[cfg(test)]
+mod tests;

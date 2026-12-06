@@ -272,6 +272,9 @@ jobs:
       - name: Protected input qualification
         if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
         run: ./tests/windows/live-smoke.ps1 -Suite Protected
+      - name: Unicode native editing and independent review
+        if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
+        run: ./tests/windows/live-smoke.ps1 -Suite TextReview
       - name: Notification live acceptance
         if: steps.verify.outcome == 'success' && !cancelled() && matrix.group == 'controls'
         run: ./tests/windows/live-smoke.ps1 -Suite Notification

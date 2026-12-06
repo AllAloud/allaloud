@@ -387,6 +387,7 @@ impl TtsManager {
         }
         Ok(output_port::NativePreparation {
             profile: output_port::NativePronunciation {
+                form: output_port::SpeechForm::Running,
                 route,
                 manager_revision: self
                     .manager_revision
@@ -445,6 +446,47 @@ impl TtsManager {
             text,
             marks,
             self.fenced_preparation(route, !marks.is_empty(), stage_limit)?,
+            &self.dictionary,
+            &self.manager_revision,
+        )
+    }
+
+    /// Existing semantic owner selects character/phonetic/symbol
+    /// presentation explicitly. The same original detached preparation,
+    /// manager revision and ledger apply. No implicit history eligibility,
+    /// typing echo policy, command authority or marked reading progress.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_fenced_presentation<'a>(
+        &self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        origin: &'a output_port::OutputOrigin,
+        priority: output_port::Priority,
+        text: &'a str,
+        form: output_port::SpeechForm,
+        stage_limit: usize,
+    ) -> Result<output_port::FencedSpeechPreparation<'a>, okur_core::semantic_contract::ErrorCode>
+    {
+        let mut preparation = self.fenced_preparation(route, false, stage_limit)?;
+        preparation.profile.form = form;
+        if matches!(
+            form,
+            output_port::SpeechForm::Character | output_port::SpeechForm::Phonetic
+        ) {
+            preparation.profile.pitch = self
+                .pitch
+                .saturating_add(okur_core::pronounce::character_pitch(
+                    text,
+                    self.indicate_caps,
+                ))
+                .clamp(-10, 10);
+        }
+        port.prepare_detached(
+            origin,
+            priority,
+            text,
+            &[],
+            preparation,
             &self.dictionary,
             &self.manager_revision,
         )

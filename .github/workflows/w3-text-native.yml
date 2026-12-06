@@ -1,0 +1,95 @@
+# Isolated W3-TEXT engineering qualification, not a release or main activation.
+name: W3-TEXT native editing qualification
+on:
+  push:
+    branches: ["openspec/implement-preview-text-review"]
+    paths:
+      - 'crates/**'
+      - 'Cargo.lock'
+      - 'tests/windows/text-review-fixture.ps1'
+      - 'tests/windows/live-smoke.ps1'
+      - '.github/workflows/w3-text-native.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: w3-text-native-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  native:
+    name: Text review (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse fixture and harness
+        shell: pwsh
+        run: |
+          foreach ($file in @('tests/windows/text-review-fixture.ps1','tests/windows/live-smoke.ps1')) {
+            $tokens=$null
+            $errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { $errors | Format-List; throw 'PowerShell parse errors' }
+          }
+      - name: Native Rust toolchain
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw 'Unexpected Rust host' }
+      - name: Locked native release build
+        run: cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked --release --bin okur --bin okur-ui --bin okur-lab
+      - name: Seal and verify exact native binaries
+        id: verify
+        run: |
+          ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Create
+          ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - name: Independent Unicode text and review effects
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite TextReview
+      - name: Protected field and diagnostic redaction
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Protected
+      - name: Notepad navigation
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Notepad
+      - name: Browser mode and editor
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite ChromeModes
+      - name: Seal current-attempt diagnostic evidence
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: text-review-${{ matrix.arch }}
+          path: diagnostics/
+          if-no-files-found: error
+          retention-days: 14

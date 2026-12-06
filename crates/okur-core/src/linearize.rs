@@ -1946,6 +1946,7 @@ impl<'a> Builder<'a> {
     fn emit_container_start(&mut self, node: &AomNode, start: &str) -> usize {
         let start_offset = self.emit_boundary(node.id, node.role.clone(), start);
         match &node.role {
+            Role::BlockQuote => self.buffer.block_quotes.push(start_offset),
             Role::Landmark { landmark_type } => {
                 self.buffer.landmarks.push(start_offset);
                 if landmark_type == "main" && self.buffer.main_region.is_none() {
