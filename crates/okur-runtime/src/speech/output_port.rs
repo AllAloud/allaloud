@@ -5708,6 +5708,147 @@ mod tests {
         Ok(())
     }
 
+    /// Content-free timing evidence from the actual bounded renderer,
+    /// C1 observation admission and existing scheduler. Not native
+    /// playback, allocator measurements or a real-time acceptance gate.
+    #[tokio::test]
+    #[ignore = "explicit portable output performance qualification"]
+    async fn bounded_pronunciation_timing_fixture() -> Result<(), String> {
+        use okur_core::dictionary::DictionaryEntry;
+        use okur_core::settings::{DateProcessing, NumberProcessing, Punctuation, TextProcessing};
+        const SAMPLES: usize = 128;
+        let dictionary: Arc<[DictionaryEntry]> = (0..12)
+            .map(|i| DictionaryEntry::new(format!("unused{i}"), "unmatched"))
+            .chain(std::iter::once(DictionaryEntry::new(
+                "total",
+                "aggregate amount",
+            )))
+            .collect::<Vec<_>>()
+            .into();
+        let ordinary: Arc<[DictionaryEntry]> = Vec::new().into();
+        let cases = [
+            (
+                "short",
+                "heading level 2, next item!".to_owned(),
+                ordinary.clone(),
+                256,
+                TextProcessing::default(),
+            ),
+            (
+                "unicode",
+                "שלום😀 café é! ".repeat(32),
+                ordinary.clone(),
+                2048,
+                TextProcessing::default(),
+            ),
+            (
+                "dictionary",
+                "total getElementById. ".repeat(32),
+                dictionary,
+                2048,
+                TextProcessing::default(),
+            ),
+            (
+                "numeric",
+                "12/3/2026, $1,250.50 and 12345. ".repeat(16),
+                ordinary,
+                2048,
+                TextProcessing {
+                    numbers: NumberProcessing::FullNumbers,
+                    dates: DateProcessing::ExtendedTranslation,
+                    ..TextProcessing::default()
+                },
+            ),
+        ];
+        let percentile = |samples: &mut [u128], percent: usize| -> Result<u128, String> {
+            samples.sort_unstable();
+            let index = (samples.len() * percent).div_ceil(100).saturating_sub(1);
+            samples
+                .get(index)
+                .copied()
+                .ok_or_else(|| "sample".to_owned())
+        };
+        for (label, text, dictionary, stage_limit, processing) in cases {
+            let expected =
+                okur_core::pronounce::spoken_in(&text, Punctuation::All, processing, &dictionary);
+            let mut prepare_ns = Vec::with_capacity(SAMPLES);
+            let mut dispatch_ns = Vec::with_capacity(SAMPLES);
+            let mut peak = 0;
+            for _ in 0..SAMPLES {
+                let mut f = Fixture::new()?;
+                let origin = f
+                    .origin(SourceSequence::FIRST)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let generation = Arc::new(AtomicU64::new(1));
+                let preparation = NativePreparation {
+                    profile: NativePronunciation {
+                        route: origin.route,
+                        manager_revision: 1,
+                        level: Punctuation::All,
+                        processing,
+                        pitch: 0,
+                    },
+                    dictionary: &dictionary,
+                    stage_limit,
+                };
+                let started = Instant::now();
+                let job = f
+                    .port
+                    .prepare_detached(
+                        &origin,
+                        Priority::Interactive,
+                        &text,
+                        &[],
+                        preparation,
+                        &dictionary,
+                        &generation,
+                    )
+                    .map_err(|e| format!("{label}: {e}"))?;
+                let charge = f
+                    .port
+                    .accounting()
+                    .map_err(|e| e.to_string())?
+                    .charged_bytes;
+                peak = peak.max(charge);
+                let tag = job.run().map_err(|e| format!("{label}: {e}"))?;
+                prepare_ns.push(started.elapsed().as_nanos());
+                let dispatch_started = Instant::now();
+                let ready = f.next().map_err(|e| e.to_string())?;
+                let mut native = f
+                    .port
+                    .begin_native_call(&ready)
+                    .map_err(|e| e.to_string())?;
+                native
+                    .invoke_prepared(&f.port, origin.route, 1, |spoken, mark, _| {
+                        assert_eq!(spoken, expected);
+                        assert_eq!(mark, None);
+                        Ok(())
+                    })
+                    .map_err(|e| e.to_string())?;
+                dispatch_ns.push(dispatch_started.elapsed().as_nanos());
+                let mut release = native.release(NativeTerminal::Completed);
+                assert_eq!(release.tag(), tag);
+                assert_eq!(
+                    release.acknowledge(&f.port),
+                    Ok(CallbackDisposition::Current)
+                );
+                assert_eq!(
+                    f.port
+                        .accounting()
+                        .map_err(|e| e.to_string())?
+                        .charged_bytes,
+                    0
+                );
+            }
+            eprintln!("W2_BENCH {label} samples={SAMPLES} input_bytes={} output_bytes={} logical_peak_bytes={peak} prepare_ns_p50={} p95={} p99={} dispatch_ns_p50={} p95={} p99={}",
+                text.len(), expected.len(), percentile(&mut prepare_ns, 50)?, percentile(&mut prepare_ns, 95)?,
+                percentile(&mut prepare_ns, 99)?, percentile(&mut dispatch_ns, 50)?,
+                percentile(&mut dispatch_ns, 95)?, percentile(&mut dispatch_ns, 99)?);
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn pronounced_preparation_respects_protection_and_existing_shared_budget(
     ) -> Result<(), String> {
