@@ -1639,7 +1639,7 @@ mod com {
                         // Exhausted scratch is not verified end-of-tree.
                         return Err(Ia2RangeError::InvalidBudget);
                     }
-                    let child = frame.node.child_at(frame.next_child, &current)?;
+                    let child = frame.node.child_at(frame.next_child, current)?;
                     if self
                         .storage
                         .as_ref()
@@ -1673,7 +1673,7 @@ mod com {
                 } else {
                     // Verify extent at native end, rather than assume a
                     // previous count establishes complete coverage.
-                    if frame.node.child_count(&current)? != frame.enter.child_count {
+                    if frame.node.child_count(current)? != frame.enter.child_count {
                         return Err(Ia2RangeError::Stale);
                     }
                     FixtureIa2Record::Leave {
