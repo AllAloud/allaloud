@@ -3563,7 +3563,17 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                         CallbackDisposition::Current
                     );
                     assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+                    let anchor = reader
+                        .completed_window_anchor(&port, &session, consumer.transaction(), tag)
+                        .map_err(map)?;
                     if rendered == expected {
+                        let anchor = anchor.ok_or("final mapped original anchor")?;
+                        let desc = if ordinal < b.start.lines { a } else { b };
+                        assert_eq!(anchor.key, key);
+                        assert_eq!(anchor.local_utf8, expected_offset);
+                        assert_eq!(anchor.global_utf8, desc.start.utf8 + expected_offset as u64);
+                        assert_eq!(anchor.global_line, ordinal);
+                        assert_eq!(Some(anchor.original.node_id), expected_node);
                         assert_eq!(
                             (cursor.offset, cursor.current_node_id),
                             (expected_offset, expected_node)
@@ -3572,6 +3582,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                         assert!(std::ptr::eq(current, pin.buffer()));
                         break;
                     }
+                    assert_eq!(anchor, None);
                     assert_eq!((cursor.offset, cursor.current_node_id), before);
                     if fragments == 1 {
                         // Same source remains pinned even when evicted
@@ -3817,6 +3828,12 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                 (expected_offset, expected_node)
             );
             assert_eq!(
+                reader
+                    .completed_window_anchor(&port, &session, consumer.transaction(), tag)
+                    .map_err(map)?,
+                None
+            );
+            assert_eq!(
                 terminal
                     .acknowledge_window_completion(
                         &port,
@@ -3828,6 +3845,16 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                     .map_err(map)?,
                 CallbackDisposition::Current
             );
+            let anchor = reader
+                .completed_window_anchor(&port, &session, consumer.transaction(), tag)
+                .map_err(map)?
+                .ok_or("ordinary mapped original anchor")?;
+            let desc = if ordinal < b.start.lines { a } else { b };
+            assert_eq!(anchor.key, key);
+            assert_eq!(anchor.local_utf8, expected_offset);
+            assert_eq!(anchor.global_utf8, desc.start.utf8 + expected_offset as u64);
+            assert_eq!(anchor.global_line, ordinal);
+            assert_eq!(Some(anchor.original.node_id), expected_node);
         }
         if !matches!(cancel, CancelAt::Never | CancelAt::SilentRuns) {
             assert!(!port.reading_session_current(&session).map_err(map)?);
