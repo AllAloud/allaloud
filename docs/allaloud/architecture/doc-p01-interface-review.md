@@ -562,3 +562,64 @@ the exact additive revision after implementation review; do not invent
 or substitute page scratch, or modify shared sources in native lane.
 Continue independent Windows work meanwhile. No main merge/activation.
 Root free ~5.9 GiB; no heavy local build/new checkout.
+
+## Second combined native-ready W2/W3 review candidate
+
+Reviewed df62bc11/e13cb344/b6657e3b: existing TtsManager and renderer,
+single-use invocation under exact manager/route and original output
+origin, native call outside ledger, unknown effect retires exact
+operation without replay; callback identity/actual release remain
+native-owner obligations. Accept controlled TtsEngine fixture and
+independent optional modality discovery approach. NoSpeak/preview,
+unsupported marks/ByJaws/multipart capabilities stay explicit;
+discovery is not delivery/alternative arming. Previous 848b6724
+47598863482 eight enabled jobs green; exact b6657e3b OpenSpec
+47602543083 green, 47602540500 standard/stress pending at review.
+Agent 789 core/228 runtime passes not rerun by D0.
+
+Important next correction/qualification: bounded pronunciation runs
+under the output ledger try-lock in submit_payload_at_boundary, with
+logical peak-charge check before render but no independently retained
+preparation lease. It excludes other ledger users during conversion,
+even though independent atomic cancellation may still revoke authority.
+64*stage_limit+8192 is a provisional accounting estimate, not actual
+allocation or CPU latency proof. Essential retained-entry reserves
+do not guarantee essential render availability. Measure worst
+supported dictionary/Unicode/numeric expansion, contention, Busy
+receipt retention, urgent feedback and native terminal processing.
+W2 should move expensive render outside short ledger guard using
+a charged single-use RAII preparation reservation in the SAME ledger
+and original route/manager/authority, then revalidate and commit,
+preserving exact reserves, cancellation and resource release; no
+unbounded prepared queue, new scheduler, budget increase, truncation
+or implicit replay. Coordinate logical unit demand/splitting with W3
+rather than rejecting ordinary long reading without recovery.
+Preserve native ownership through actual cancel/release, no acoustic
+claims, no legacy/fenced mixed owner activation.
+
+D0 created separate review branch integration/review-w2-w3-native-ready
+at cc052a649ef5cd0ec42edce1f42002210e7692f2 from accepted D0 0353942d,
+W2 b6657e3b131403f675951f1a9563959199e67523 and
+W3 3cb47061eb1c5e82e03daaaf04abda64430457e8. Both merges clean;
+W2 cursor/editing/dictionary/pronounce/command/speech/synthesizer
+sources exact; W3 document/linearizer/contracts exact except previously
+qualified unified epoch wake path in document_publication.rs.
+Format/diff, strict OpenSpec 29/29, reconciliation passed. Full
+hosted CI 47603125973 with both optional workloads and separate
+OpenSpec dispatched. Not a qualified common pin; original D0 baseline
+and native fixture pins stay valid. No new worktree or local heavy build.
+
+Reviewed W3 native_traversal.rs at 3cb47061: existing cache reservation,
+exclusive one-shot transfer registration, noncloneable unbound permit,
+thread-local bound native state dropped before permit, original
+page-credit identity check, separate per-page worker, cancellation
+wake, end receipt waits actual drain. Approve exact 3cb47061 for
+ISOLATED Windows transfer-lifetime fixture integration only, subject
+to hosted qualification 47602058584 (queued at review). No native
+allocation or COM release proof from generic wrapper; caller must
+bound actual capacities, prevent uncharged native clones/escape,
+drain partial construction, use original credit pre/post each call,
+test stale outstanding page, cancellation and replacement. No
+production grant or whole-rich-pipeline acceptance. Continue actual
+shared native adapters and W3 demand/cursor integration. No main
+merge, activation, release or budget increase. Root free ~6.0 GiB.
