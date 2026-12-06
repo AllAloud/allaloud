@@ -2178,3 +2178,50 @@ not established by portable tests. Marked multi-run capitals,
 automatic language span evidence and general pathological >stage runs
 remain explicit limitations, not preview prerequisites inferred here.
 Release HOLD, no production activation or product gate claim.
+
+## D0 fifth: owned original continuation delivery
+
+D0 issue6 comment7464396237 requires owned continuation as critical
+path; recovered unpublished narrow four-file implementation on
+5afea688. Published exact19e36d980fdb21a4cea644b49baea8d593635b57
+after full runtime303 PASS / 0 failed / 3 ignored, strict scoped
+Clippy/fmt/diff, all four actual plain-line regressions at1MiB stack.
+Original bounded history, sequential global anchor/end and native
+backing tests retained. Owned unit has exact weak authority and
+active-unit token; short-lived PlainReadingContext for each poll.
+Owned recovery transfers original W3 builder from host Option slot
+only after successful reserve, same exact serial and frozen reply;
+Busy preserves original ownership, wrong routing refuses, explicit
+install/withdraw rejoins same empty slot, loss fails closed. No
+self-reference, second scheduler/cursor, new W3 owner or budget.
+Four-slot replay fixture 38 demands -> 6 original queries +32 exact
+reuses (closure recovery separate), same five audible fragments.
+W1-HOST/D0 handoff issue6 comment7464841401; OpenSpec47701013986 PASS,
+exact CI47701010936 dispatched, no acceptance before completed run.
+
+Fifth common ce3c240ea7d4f4b3494a9b78779221b465006f75 exact
+CI47697901736 all8 enabled green. Clean isolated W2 merge93e58ebb,
+strict core/runtime Clippy and formatting passed. Combined local
+core/runtime test-build reached180s limit during concurrent server
+qualification; not counted as test failure or pass. Scoped exact
+runtime rerun309 PASS / 0 failed / 3 ignored, four plain-line
+regressions at1MiB stack PASS. Scoped exact core rerun824 PASS / 0 failed / 3 ignored.
+No common/main branch edit or native repin.
+
+Native Windows evidence reviewed from cf80cb02/f22616a8: plain
+render_sample requests no file-stream events; selected native owner
+corrected destination event interest and independently verified
+actual voice queue registration. Exact47701014309 failed both x64
+and ARM64: notify=queued=0x240000006, max queued0/signals0, neither
+START nor END, despite actual PCM position136536 from0 and successful
+native status/completion event. Default endpoint absent0x80070490,
+original GetOutputStream0x8004503A. The successful sample file
+render does not qualify actual lifecycle events; no proof of precise
+driver cause or acoustic effect. Communicated evidence and supported
+native destination requirement to D0/W1-WINDOWS issue6 comment7464950304.
+No native edit, policy bypass, invented event or increased deadline.
+W1-MAC local40d580fd review acknowledges exact separate plain mark/
+terminal seam; native selected route/input evidence still unproven,
+publication restriction preserved. Host owner integration pending
+D0 review of19e36d98; no production activation or release. Disk
+~9.6GiB at inspection, existing allocated worktree, no heavy build.
