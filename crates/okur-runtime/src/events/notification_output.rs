@@ -69,6 +69,20 @@ impl<'a> NotificationReceipt<'a> {
         ))
     }
 
+    /// Retain both original captures together with the actual charged
+    /// ingress item. No refreshed capture or second queue on contention.
+    pub fn pending_bind(
+        self,
+        capture: ObservationCapture,
+        paired: Option<ObservationCapture>,
+    ) -> PendingNotificationBinding<'a> {
+        PendingNotificationBinding {
+            receipt: self,
+            capture,
+            paired,
+        }
+    }
+
     /// Native owner supplies BOTH exact pre-acquisition capture tickets
     /// when positive C1 correlation created a pair. No fresh capture
     /// after dequeue or text/timing correlation. The existing reduction
@@ -94,6 +108,59 @@ impl<'a> NotificationReceipt<'a> {
             origin,
             committed: false,
         })
+    }
+}
+
+/// The sole reducer remains borrowed until the exact original binding
+/// succeeds or is explicitly abandoned. A nonblocking Busy returns
+/// all original ownership intact, with the ingress charge retained.
+#[must_use = "retain original binding on Busy or explicitly abandon"]
+pub struct PendingNotificationBinding<'a> {
+    receipt: NotificationReceipt<'a>,
+    capture: ObservationCapture,
+    paired: Option<ObservationCapture>,
+}
+
+#[allow(clippy::large_enum_variant)]
+pub enum NotificationBindStep<'a> {
+    Busy(PendingNotificationBinding<'a>),
+    Ready(NotificationPresentation<'a>),
+}
+
+impl<'a> PendingNotificationBinding<'a> {
+    pub fn try_bind(self) -> Result<NotificationBindStep<'a>, ErrorCode> {
+        let Self {
+            mut receipt,
+            capture,
+            paired,
+        } = self;
+        let sink = receipt.sink;
+        let guard = match sink.try_begin_reduction(
+            receipt.item.live_generation.ok_or(ErrorCode::Stale)?,
+            receipt.item.scope,
+        ) {
+            Ok(guard) => guard,
+            Err(ErrorCode::Busy) => {
+                return Ok(NotificationBindStep::Busy(Self {
+                    receipt,
+                    capture,
+                    paired,
+                }))
+            }
+            Err(error) => return Err(error),
+        };
+        let admitted = receipt.item.take_output_receipt().ok_or(ErrorCode::Stale)?;
+        let origin = capture.admitted(admitted, paired)?;
+        drop(guard);
+        if sink.is_closed() {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(NotificationBindStep::Ready(NotificationPresentation {
+            _sink: sink,
+            item: receipt.item,
+            origin,
+            committed: false,
+        }))
     }
 }
 

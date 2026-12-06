@@ -4713,7 +4713,20 @@ mod tests {
                 receipt.metadata().map_err(map)?,
                 (expected_primary, expected_paired)
             );
-            let mut presentation = receipt.bind(capture, extra).map_err(map)?;
+            use crate::events::notification_output::NotificationBindStep;
+            let pending = receipt.pending_bind(capture, extra);
+            let pending = sink
+                .with_live_write_held(|| pending.try_bind())
+                .map_err(map)?
+                .map_err(map)?;
+            let NotificationBindStep::Busy(pending) = pending else {
+                return Err("binding did not retain on Busy".into());
+            };
+            assert_eq!(port.accounting().map_err(map)?.committed, tags.len() as u64);
+            let NotificationBindStep::Ready(mut presentation) = pending.try_bind().map_err(map)?
+            else {
+                return Err("binding still Busy".into());
+            };
             assert_eq!(presentation.identity().observation, Some(expected_primary));
             assert_eq!(
                 presentation.identity().correlated_observation,

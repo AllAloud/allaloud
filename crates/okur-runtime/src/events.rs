@@ -828,6 +828,29 @@ impl EventSink {
         epoch: Option<u64>,
     ) -> Result<ReductionGuard<'_>, ErrorCode> {
         let state = self.live.read().map_err(|_| ErrorCode::Fault)?;
+        self.begin_reduction_with_state(generation, epoch, state)
+    }
+
+    /// Same original reduction fence, without waiting behind a live
+    /// writer. A Busy result does not claim or consume any receipt.
+    pub(crate) fn try_begin_reduction(
+        &self,
+        generation: u64,
+        epoch: Option<u64>,
+    ) -> Result<ReductionGuard<'_>, ErrorCode> {
+        let state = self.live.try_read().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => ErrorCode::Busy,
+            std::sync::TryLockError::Poisoned(_) => ErrorCode::Fault,
+        })?;
+        self.begin_reduction_with_state(generation, epoch, state)
+    }
+
+    fn begin_reduction_with_state(
+        &self,
+        generation: u64,
+        epoch: Option<u64>,
+        state: std::sync::RwLockReadGuard<'_, LiveState>,
+    ) -> Result<ReductionGuard<'_>, ErrorCode> {
         if self.is_closed()
             || state.generation != generation
             || !state.fresh(std::time::Instant::now())
