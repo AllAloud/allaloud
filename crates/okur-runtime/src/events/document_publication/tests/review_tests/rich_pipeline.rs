@@ -2690,12 +2690,21 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
     let _entered = runtime.enter();
     // Distinct scenarios share the real W3 pipeline, not a fabricated
     // PublishedDocumentSegment or same-numbered transfer.
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum CancelAt {
+        Never,
+        Preparation,
+        Invocation,
+        Progress,
+    }
     for (unit, cancel, inside) in [
-        (SayAllUnit::Line, false, false),
-        (SayAllUnit::Line, true, false),
-        (SayAllUnit::Paragraph, false, false),
-        (SayAllUnit::Sentence, false, false),
-        (SayAllUnit::Sentence, false, true),
+        (SayAllUnit::Line, CancelAt::Never, false),
+        (SayAllUnit::Line, CancelAt::Preparation, false),
+        (SayAllUnit::Line, CancelAt::Invocation, false),
+        (SayAllUnit::Line, CancelAt::Progress, false),
+        (SayAllUnit::Paragraph, CancelAt::Never, false),
+        (SayAllUnit::Sentence, CancelAt::Never, false),
+        (SayAllUnit::Sentence, CancelAt::Never, true),
     ] {
         let (mut f, port) = reading_fixture()?;
         let map = |e: ErrorCode| format!("semantic: {e:?}");
@@ -3051,6 +3060,24 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
             let before_buffer: &VirtualBuffer = cursor.buffer.borrow();
             let before_ptr = std::ptr::from_ref(before_buffer);
             if unit_index == 0 {
+                // An insufficient stage allowance is an explicit refusal,
+                // not an empty unit or partial speech. Retry uses the same
+                // original source and session without advancing.
+                assert!(matches!(
+                    reader.prepare_next_line(
+                        &port,
+                        &session,
+                        consumer.transaction(),
+                        &directory,
+                        &cursor,
+                        &manager,
+                        route,
+                        1,
+                    ),
+                    Err(ErrorCode::InvalidBudget)
+                ));
+                assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+                assert_eq!((cursor.offset, cursor.current_node_id), before);
                 let dropped = match reader
                     .prepare_next_line(
                         &port,
@@ -3087,11 +3114,42 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                 WindowReadingStep::Ready(job) => job,
                 _ => return Err("prepare".into()),
             };
+            if cancel == CancelAt::Preparation {
+                let held = port.accounting().map_err(map)?;
+                assert_eq!((held.rendering, held.committed), (1, 0));
+                assert!(consumer.transaction().cancellation().cancel());
+                assert_eq!(
+                    port.accounting().map_err(map)?.charged_bytes,
+                    held.charged_bytes
+                );
+                assert_eq!(job.run(), Err(ErrorCode::Stale));
+                assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+                assert!(port.take_dispatch().map_err(map)?.is_none());
+                assert!(calls.lock().map_err(|_| "calls")?.is_none());
+                assert_eq!((cursor.offset, cursor.current_node_id), before);
+                break;
+            }
             let tag = job.run().map_err(map)?;
             assert_eq!((cursor.offset, cursor.current_node_id), before);
             let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
             assert_eq!(ready.tag(), tag);
             let mut native = port.begin_native_call(&ready).map_err(map)?;
+            if cancel == CancelAt::Invocation {
+                assert!(consumer.transaction().cancellation().cancel());
+                assert_eq!(
+                    manager.invoke_fenced_speech(&port, route, &mut native),
+                    Err(ErrorCode::CancelledBeforeDispatch)
+                );
+                assert!(calls.lock().map_err(|_| "calls")?.is_none());
+                assert_eq!((cursor.offset, cursor.current_node_id), before);
+                let mut release = native.release(NativeTerminal::Cancelled);
+                assert_eq!(
+                    release.acknowledge(&port).map_err(map)?,
+                    CallbackDisposition::StaleRetired
+                );
+                assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+                break;
+            }
             // Exact real selected manager call; successful return is not
             // progress. The controlled native owner reports actual tags.
             manager
@@ -3162,13 +3220,13 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                 })
                 .map_err(map)?;
             assert_eq!((cursor.offset, cursor.current_node_id), before);
-            let mut terminal = native.release(if cancel {
+            let mut terminal = native.release(if cancel == CancelAt::Progress {
                 NativeTerminal::Cancelled
             } else {
                 NativeTerminal::Completed
             });
             assert_eq!(terminal.acknowledge(&port), Err(ErrorCode::Busy));
-            if cancel {
+            if cancel == CancelAt::Progress {
                 let cancellation = consumer.transaction().cancellation();
                 assert_eq!(
                     progress
@@ -3218,7 +3276,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                 CallbackDisposition::Current
             );
         }
-        if cancel {
+        if cancel != CancelAt::Never {
             assert!(!port.reading_session_current(&session).map_err(map)?);
             rearm(&mut f)?;
             let work = commit_reading(&mut f)?;
