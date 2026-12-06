@@ -1,0 +1,224 @@
+{
+  "schema": 1,
+  "provenance": "Independently authored synthetic scenarios; never captured from private applications.",
+  "tasks": [
+    {
+      "id": "EDIT-01",
+      "priority": "P0",
+      "acceptance": "AC-AA-APP-01",
+      "applications": {
+        "windows": "Notepad",
+        "macos": "TextEdit",
+        "linux": "GTK/Qt editor"
+      },
+      "actions": "Open alpha.txt; navigate to second line; append a new line abc; save; reopen",
+      "expected": "alpha.txt contains exactly the original two lines and abc; beta.txt unchanged; correct active document; speech identifies second line",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "FILE-01",
+      "priority": "P0",
+      "acceptance": "AC-AA-APP-01",
+      "applications": {
+        "windows": "Explorer",
+        "macos": "Finder",
+        "linux": "GTK/Qt file manager"
+      },
+      "actions": "Open synthetic folder; select alpha.txt; rename gamma.txt; cancel delete; reopen",
+      "expected": "gamma.txt equals original alpha bytes; alpha absent; beta unchanged; delete cancelled; correct selection and restored focus",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "DIALOG-01",
+      "priority": "P0",
+      "acceptance": "AC-AA-APP-01",
+      "applications": {
+        "windows": "Windows standard dialog",
+        "macos": "macOS native dialog",
+        "linux": "GTK/Qt dialog"
+      },
+      "actions": "Open a save-copy dialog; change filename; cancel; reopen and save gamma.txt",
+      "expected": "Cancel creates no file; second action creates exact copy; focus returns to originating window",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "WEB-01",
+      "priority": "P0",
+      "acceptance": "AC-AA-VAL-APP",
+      "applications": {
+        "windows": "Edge and Chrome and Firefox",
+        "macos": "Safari and Chromium and Firefox",
+        "linux": "Firefox and Chromium"
+      },
+      "actions": "Open local fixture; navigate heading/link/table; fill field; toggle checkbox; submit local form",
+      "expected": "Focus and destination exact; submitted value abc and checkbox true; no network; headings and table headers spoken",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "DOC-01",
+      "priority": "P1",
+      "acceptance": "AC-AA-APP-02",
+      "applications": {
+        "windows": "Word",
+        "macos": "Pages",
+        "linux": "LibreOffice Writer"
+      },
+      "actions": "Open synthetic text in supported document format; navigate heading; edit paragraph; save copy; review comments/revisions if fixture available",
+      "expected": "Copy contains exact edits; original unchanged; unavailable annotations explicitly blocked",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "SHEET-01",
+      "priority": "P1",
+      "acceptance": "AC-AA-APP-03",
+      "applications": {
+        "windows": "Excel",
+        "macos": "Numbers",
+        "linux": "LibreOffice Calc"
+      },
+      "actions": "Navigate header/cell; edit allowed formula; attempt protected edit",
+      "expected": "Exact coordinates and value; protected cell unchanged; no false success",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "SLIDE-01",
+      "priority": "P1",
+      "acceptance": "AC-AA-APP-04",
+      "applications": {
+        "windows": "PowerPoint",
+        "macos": "Keynote",
+        "linux": "LibreOffice Impress"
+      },
+      "actions": "Navigate two slides; edit second title and reorder copy",
+      "expected": "Copy order and title exact; original unchanged",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "TERM-01",
+      "priority": "P0",
+      "acceptance": "AC-AA-APP-07",
+      "applications": {
+        "windows": "Windows Terminal/conhost",
+        "macos": "Terminal",
+        "linux": "VTE/Konsole"
+      },
+      "actions": "Run fixed synthetic producer; observe two identical lines and one burst; wait for prompt",
+      "expected": "Two legitimate equal emissions remain two even if one provider observation is duplicated; bounded burst; final prompt intact. Independent provider evidence required.",
+      "status": "NOT_RUN",
+      "additional_acceptance": [
+        "ORCA-T008",
+        "ORCA-T010"
+      ]
+    },
+    {
+      "id": "TERM-02",
+      "priority": "P0",
+      "acceptance": "AC-AA-APP-07",
+      "applications": {
+        "windows": "Windows Terminal/conhost",
+        "macos": "Terminal",
+        "linux": "VTE/Konsole"
+      },
+      "actions": "Type ac then Left then b; submit; run harmless command; recall history; complete a known local filename",
+      "expected": "Submitted abc; native caret/selection/history preserved; only one command executed per explicit submit; no doubled input echo",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "TERM-03",
+      "priority": "P0",
+      "acceptance": "AC-AA-APP-07",
+      "applications": {
+        "windows": "Windows Terminal/conhost",
+        "macos": "Terminal",
+        "linux": "VTE/Konsole"
+      },
+      "actions": "Run review-mode producer in narrow terminal; review wrapped line; scroll back; start continuous reading from review; append output; return to prompt",
+      "expected": "Logical line preserved; review anchor independent of input caret; no invented output or unexpected caret movement; final prompt accessible",
+      "status": "NOT_RUN",
+      "additional_acceptance": [
+        "ORCA-T009"
+      ]
+    },
+    {
+      "id": "TERM-04",
+      "priority": "P1",
+      "acceptance": "AC-AA-APP-07",
+      "applications": {
+        "windows": "Windows Terminal/conhost",
+        "macos": "Terminal",
+        "linux": "VTE/Konsole"
+      },
+      "actions": "Run redraw-mode producer; observe progress overwrite and alternate-screen redraw; emit background burst in another terminal; switch tabs; interrupt a separate bounded run",
+      "expected": "Current progress, alternate buffer and background epochs remain distinct; bounded refresh; final prompt accessible; no unintended command",
+      "status": "NOT_RUN",
+      "additional_acceptance": [
+        "ORCA-T010"
+      ]
+    },
+    {
+      "id": "BB-01",
+      "priority": "P0",
+      "acceptance": "AC-AA-BB",
+      "applications": {
+        "windows": "BlindBase",
+        "macos": "BlindBase",
+        "linux": "BlindBase"
+      },
+      "actions": "Import synthetic game; move board cursor without committing; navigate notation forward/backward",
+      "expected": "Board cursor and game ply independently correct; no unintended move; focus and app key ownership preserved",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "BB-02",
+      "priority": "P0",
+      "acceptance": "AC-AA-BB",
+      "applications": {
+        "windows": "BlindBase",
+        "macos": "BlindBase",
+        "linux": "BlindBase"
+      },
+      "actions": "Step e4, d5, exd5; back to d5; forward exd5; explicitly reread last move",
+      "expected": "Capture removes black pawn; white pawn d5; separate exd5 actions each heard once; deliberate reread works; no duplicate from one action",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "BB-03",
+      "priority": "P0",
+      "acceptance": "AC-AA-BB",
+      "applications": {
+        "windows": "BlindBase",
+        "macos": "BlindBase",
+        "linux": "BlindBase"
+      },
+      "actions": "Switch board, notation, captured pieces and explorer; repeat with notation hidden; type in editable control",
+      "expected": "Correct pane/square/move; captured black pawn reported; bracket shortcuts not consumed in edit field",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "BB-04",
+      "priority": "P0",
+      "acceptance": "AC-AA-BB",
+      "applications": {
+        "windows": "BlindBase",
+        "macos": "BlindBase",
+        "linux": "BlindBase"
+      },
+      "actions": "Import two synthetic games; select Beta; filter Alpha; open matching game; cancel a modal",
+      "expected": "Correct stable game identity and result count; modal dismissal restores focus; no database change",
+      "status": "NOT_RUN"
+    },
+    {
+      "id": "BB-05",
+      "priority": "P1",
+      "acceptance": "AC-AA-BB",
+      "applications": {
+        "windows": "BlindBase",
+        "macos": "BlindBase",
+        "linux": "BlindBase"
+      },
+      "actions": "Enable configured local engine in synthetic position; select line; switch position; stop engine",
+      "expected": "Engine line belongs to current position; stale output not announced as current; ordinary navigation remains available",
+      "status": "NOT_RUN"
+    }
+  ]
+}

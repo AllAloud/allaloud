@@ -13,5 +13,12 @@ for ($i=1;$i -le 2;$i++) {
     [Console]::WriteLine('Synthetic console update')
     Write-FixtureEvent 'independent-output' 'console' ([string]$i)
 }
+# Distinct application emissions; no dynamic command evaluation.
+for ($i=1; $i -le 32; $i++) {
+    [Console]::WriteLine(('Synthetic burst {0:D2}' -f $i))
+    Write-FixtureEvent 'burst-output' 'console' ([string]$i)
+}
+[Console]::WriteLine('Synthetic final prompt>')
+Write-FixtureEvent 'prompt-output' 'console' 'Synthetic final prompt>'
 # Keep the fixture alive until the harness has observed the second result.
 Start-Sleep -Seconds 5

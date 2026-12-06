@@ -505,6 +505,7 @@ mod windows_actions {
         mouse_thread: Option<std::thread::JoinHandle<()>>,
         events: Option<EventSink>,
         page_target: std::sync::Mutex<Option<PageTarget>>,
+        clipboard_origin: std::sync::Mutex<Option<crate::clipboard_observation::ClipboardOrigin>>,
     }
 
     impl WindowsActions {
@@ -537,6 +538,7 @@ mod windows_actions {
                 mouse_thread,
                 events: own_events,
                 page_target: std::sync::Mutex::new(None),
+                clipboard_origin: std::sync::Mutex::new(None),
             }
         }
 
@@ -1964,14 +1966,40 @@ mod windows_actions {
         }
 
         fn clipboard_change_stamp(&self) -> Option<u64> {
-            use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
-            // SAFETY: content-free, read-only window-station metadata.
-            let stamp = unsafe { GetClipboardSequenceNumber() };
-            (stamp != 0).then_some(u64::from(stamp))
+            let mut slot = self.clipboard_origin.try_lock().ok()?;
+            *slot = None;
+            let Some(origin) =
+                crate::clipboard_observation::ClipboardOrigin::capture(self.events.as_ref()?)
+            else {
+                tracing::debug!(
+                    reason = "original-native-edit-target-unavailable",
+                    "clipboard feedback refused"
+                );
+                return None;
+            };
+            *slot = Some(origin);
+            Some(origin.stamp())
         }
 
         fn clipboard_copy_observed(&self, before: u64, expected: &str) -> bool {
-            super::observed_clipboard_copy(before, expected)
+            let Some(origin) = self
+                .clipboard_origin
+                .try_lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+            else {
+                return false;
+            };
+            if origin.stamp() != before {
+                tracing::debug!(
+                    reason = "original-stamp-mismatch",
+                    "clipboard feedback refused"
+                );
+                return false;
+            }
+            self.events
+                .as_ref()
+                .is_some_and(|events| origin.verify(events, expected))
         }
 
         fn drag_mouse(&self, from: (i32, i32), to: (i32, i32)) -> bool {
@@ -2075,7 +2103,7 @@ pub fn capture_foreground_page() -> Result<okur_core::AomNode, crate::PlatformEr
 
 /// How long [`clipboard_text`] waits for the clipboard: well within the time the keyboard
 /// hook, which asks for it, may take over a key.
-const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+pub(crate) const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The clipboard's Unicode text (CF_UNICODETEXT), if it holds any and answers within
 /// [`CLIPBOARD_WAIT`]. Read on a thread of its own: text put on the clipboard for later
@@ -2083,12 +2111,14 @@ const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(150
 /// keyboard hook that asks (performance review 2026-10-23, P2); such a read finishes, or not,
 /// on its own thread.
 pub fn clipboard_text() -> Option<String> {
-    clipboard_text_with_limit(None)
+    read_clipboard_once(read_clipboard_text)
 }
 
-/// Existing single in-flight clipboard acquisition; the feedback path adds a
-/// native-size bound before mapping or copying the clipboard payload.
-fn clipboard_text_with_limit(max_units: Option<usize>) -> Option<String> {
+/// One existing clipboard worker guard for both explicit reads and bounded
+/// original-target feedback comparisons. No second acquisition lane.
+pub(crate) fn read_clipboard_once<T: Send + 'static>(
+    read: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
     use std::sync::atomic::{AtomicBool, Ordering};
     // One read at a time: a hung owner kept each read's thread, and the clipboard open in it,
     // for every press (performance review 2026-11-02, live path finding 13).
@@ -2101,7 +2131,7 @@ fn clipboard_text_with_limit(max_units: Option<usize>) -> Option<String> {
     let spawned = std::thread::Builder::new()
         .name("clipboard read".to_owned())
         .spawn(move || {
-            let text = read_clipboard_text(max_units);
+            let text = read();
             READING.store(false, Ordering::SeqCst);
             let _ = tx.send(text);
         });
@@ -2118,59 +2148,8 @@ fn clipboard_text_with_limit(max_units: Option<usize>) -> Option<String> {
     }
 }
 
-/// Verify ordinary application-owned copy feedback without rewriting the
-/// clipboard, retrying the native action or inferring a C0 typed receipt.
-/// A delayed render, missing owner, different process, concurrent clipboard
-/// mutation or unavailable read is not a successful observation.
-fn observed_clipboard_copy(before: u64, expected: &str) -> bool {
-    use windows::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    const MAX_UNITS: usize = 262_144;
-    if expected.is_empty() || expected.encode_utf16().count() >= MAX_UNITS {
-        return false;
-    }
-    let pid = |window| {
-        let mut pid = 0u32;
-        // SAFETY: metadata only; invalid windows return no process identity.
-        let thread = unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
-        (thread != 0 && pid != 0).then_some(pid)
-    };
-    // SAFETY: read-only native foreground and clipboard metadata.
-    let (front, focus, sequence, owner) = unsafe {
-        (
-            GetForegroundWindow(),
-            crate::event_capture::keyboard_focus_window(),
-            GetClipboardSequenceNumber(),
-            GetClipboardOwner().ok(),
-        )
-    };
-    if sequence == 0 || u64::from(sequence) <= before || front.is_invalid() || focus.is_invalid() {
-        return false;
-    }
-    let Some(owner) = owner else {
-        return false;
-    };
-    let Some(process) = pid(front) else {
-        return false;
-    };
-    if pid(owner) != Some(process) || pid(focus) != Some(process) {
-        return false;
-    }
-    let matched =
-        clipboard_text_with_limit(Some(MAX_UNITS)).is_some_and(|actual| actual == expected);
-    // SAFETY: confirm the same foreground, focus and clipboard owner/sequence
-    // after bounded acquisition; do not infer a new generation from equality.
-    matched
-        && unsafe {
-            GetForegroundWindow() == front
-                && crate::event_capture::keyboard_focus_window() == focus
-                && GetClipboardSequenceNumber() == sequence
-                && GetClipboardOwner().ok() == Some(owner)
-        }
-}
-
 /// The clipboard's Unicode text, read on the calling thread.
-fn read_clipboard_text(max_units: Option<usize>) -> Option<String> {
+fn read_clipboard_text() -> Option<String> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -2182,9 +2161,6 @@ fn read_clipboard_text(max_units: Option<usize>) -> Option<String> {
         let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|data| {
             let block = HGLOBAL(data.0);
             let units = GlobalSize(block) / 2;
-            if max_units.is_some_and(|limit| units > limit) {
-                return None;
-            }
             let ptr = GlobalLock(block).cast::<u16>();
             if ptr.is_null() {
                 return None;
