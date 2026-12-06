@@ -6,11 +6,12 @@
 use super::*;
 use crate::document_ia2_fixture::STRUCTURAL_FIELDS;
 use crate::document_text_probe::{decode_fixture_utf8, MAX_PROBE_UTF16};
+use crate::retained_refetch::{AcquiredRefetch, RefetchStep, WindowsRetainedRefetch};
 use okur_core::semantic_contract::{DocumentTextField, FragmentCoordinate, OffsetUnit};
 use okur_runtime::events::document_publication::{
     ClosedBlockInstallation, ClosedCoverageStatus, ClosedPageProgress,
-    ClosedProviderEndObservation, ClosedRefetchCredit, ClosedRefetchInstallation,
-    ClosedRefetchObservation, DocumentAcquisitionRequest, DocumentAomHeader, DocumentWindowLookup,
+    ClosedProviderEndObservation, ClosedRefetchCredit, ClosedRefetchObservation,
+    ClosedRefetchRequest, DocumentAcquisitionRequest, DocumentAomHeader, DocumentWindowLookup,
     NativeTraversalCommit,
 };
 use std::time::Instant;
@@ -110,6 +111,7 @@ struct ChargedWalk<'a> {
     pending: Option<Pending>,
     progress: &'a Cell<Progress>,
     drained: &'a Cell<bool>,
+    drop_charge: &'a Cell<Option<usize>>,
     sink: &'a EventSink,
     charge_floor: usize,
 }
@@ -122,11 +124,23 @@ impl Drop for ChargedWalk<'_> {
             .is_some_and(|x| x.0 >= self.charge_floor));
         // No external COM ownership escapes: drop walker and inline
         // pending descendants/ancestors before W3 releases the ledger.
+        if let Some(expected) = self.drop_charge.get() {
+            assert_eq!(
+                self.sink.document_cache_usage().map(|x| x.0),
+                Some(expected)
+            );
+        }
         drop(self.walker.take());
         assert!(self
             .sink
             .document_cache_usage()
             .is_some_and(|x| x.0 >= self.charge_floor));
+        if let Some(expected) = self.drop_charge.get() {
+            assert_eq!(
+                self.sink.document_cache_usage().map(|x| x.0),
+                Some(expected)
+            );
+        }
         self.drained.set(true);
     }
 }
@@ -584,6 +598,16 @@ fn acknowledged_walk(
     };
     let baseline_cache = cache()?;
     let baseline_ingress = ingress()?;
+    // Controlled fixture owner only: this is a negative receipt paired
+    // with the separately verified private Chromium origin. It is not a
+    // native callback registration or general provider permission proof.
+    assert!((case.current)());
+    let observation = crate::native_context::NativeObservationLifetime::new(
+        Arc::new(AtomicBool::new(false)),
+        sink.clone(),
+    );
+    assert!(observation.mark_ready());
+    let original_ticket = observation.ticket().map_err(failure)?;
     let mut transaction = begin(sink, generation, epoch, key)?;
     let cancel = transaction.cancellation();
     let mut rich_pipeline = if rich {
@@ -597,6 +621,7 @@ fn acknowledged_walk(
     };
     let original_local = || {
         !case.cancel.is_cancelled()
+            && original_ticket.validate().is_ok()
             && sink.document_epoch().current() == epoch
             && sink
                 .live_lease(ProviderInstanceId::FIRST)
@@ -617,10 +642,12 @@ fn acknowledged_walk(
     };
     let progress = Cell::new(Progress::default());
     let drained = Cell::new(false);
+    let drop_charge = Cell::new(None);
     let before_owner = cache()?;
     let native_bytes = std::mem::size_of::<ChargedWalk<'_>>()
         .checked_add(std::mem::size_of_val(&progress))
         .and_then(|n| n.checked_add(std::mem::size_of_val(&drained)))
+        .and_then(|n| n.checked_add(std::mem::size_of_val(&drop_charge)))
         .ok_or("native ownership charge overflow")?;
     let allowance = DocumentTraversalAllowance::new(native_bytes, DEPTH).map_err(failure)?;
     let permit = transaction
@@ -660,6 +687,7 @@ fn acknowledged_walk(
                 pending: None,
                 progress: &progress,
                 drained: &drained,
+                drop_charge: &drop_charge,
                 sink,
                 charge_floor: owner_charge,
             })
@@ -951,8 +979,20 @@ fn acknowledged_walk(
             assembly.confirm_provider_end(&transaction, structural, native_end),
             Err(DocumentAdmissionError::WouldBlock)
         ));
+        let before_drain = cache()?;
+        drop_charge.set(Some(before_drain));
         drop(owner);
         assert!(drained.get() && (case.current)());
+        assert_eq!(
+            cache()?,
+            before_drain
+                .checked_sub(
+                    owner_charge
+                        .checked_sub(before_owner)
+                        .ok_or("owner charge")?
+                )
+                .ok_or("owner drain")?
+        );
         let receipt = assembly
             .confirm_provider_end(&transaction, structural, native_end)
             .map_err(failure)?;
@@ -972,33 +1012,111 @@ fn acknowledged_walk(
             let request = directory
                 .request_closed_refetch(&transaction, descriptor)
                 .map_err(failure)?;
-            let refetch = directory
-                .reserve_closed_refetch(
-                    &transaction,
-                    request,
-                    DocumentPageAllowance::new(3, 32 * 1024).map_err(failure)?,
-                    16 * 1024,
-                )
-                .map_err(failure)?;
-            let before = context.resolved; // fixture scope; no production authority claim
-            let root = reacquire_first_window(&case, &refetch, end, &original_local)?;
-            assert!((case.current)() && original_local());
-            let pending = refetch
-                .finish(
-                    ClosedRefetchObservation {
+            let mut adapter = WindowsRetainedRefetch::new(
+                &transaction,
+                &mut directory,
+                &original_ticket,
+                request,
+            )
+            .map_err(failure)?;
+            let allowance = DocumentPageAllowance::new(3, 32 * 1024).map_err(failure)?;
+            let acquisitions = Cell::new(0usize);
+            let blocked = Cell::new(true);
+            let verify = |observed: ClosedRefetchRequest| {
+                assert_eq!(observed, request);
+                if !(case.current)() || !original_local() {
+                    return Err(DocumentAdmissionError::Stale);
+                }
+                if blocked.get() {
+                    return Err(DocumentAdmissionError::WouldBlock);
+                }
+                Ok(())
+            };
+            let acquire = |credit: &mut ClosedRefetchCredit| {
+                assert_eq!(credit.request(), request);
+                assert_eq!(acquisitions.get(), 0, "native refetch replayed");
+                acquisitions.set(1);
+                credit.validate()?;
+                let charged = cache().map_err(|_| DocumentAdmissionError::InvalidChunk)?;
+                // Actually reopen and read the exact original provider.
+                // All native handles drain within the original credit.
+                let root = reacquire_first_window(&case, credit, end, &original_local).map_err(
+                    |error| {
+                        eprintln!("owned Chromium refetch: {error}");
+                        DocumentAdmissionError::Stale
+                    },
+                )?;
+                credit.validate()?;
+                assert_eq!(
+                    cache().map_err(|_| DocumentAdmissionError::InvalidChunk)?,
+                    charged
+                );
+                Ok(AcquiredRefetch {
+                    observation: ClosedRefetchObservation {
                         source: key.source,
-                        before,
+                        before: context.resolved,
                         after: context.resolved,
                         range: first,
                         sensitivity: context.sensitivity,
                     },
+                    // Independently owned synthetic ordinary HTML, not a
+                    // general permission inference from native metadata.
+                    permission: context.permission,
                     root,
-                )
-                .map_err(failure)?;
-            assert!(matches!(
-                directory.install_closed_refetch(&transaction, pending),
-                ClosedRefetchInstallation::Installed
-            ));
+                    table: None,
+                })
+            };
+            let step = |adapter: &mut WindowsRetainedRefetch<'_>| {
+                adapter.step(allowance, 16 * 1024, verify, acquire)
+            };
+            let before_acquisition = cache()?;
+            assert_eq!(step(&mut adapter).map_err(failure)?, RefetchStep::Busy);
+            assert_eq!(acquisitions.get(), 0);
+            assert_eq!(cache()?, before_acquisition);
+            blocked.set(false);
+            assert_eq!(step(&mut adapter).map_err(failure)?, RefetchStep::Progress);
+            assert_eq!(acquisitions.get(), 1);
+            assert!(cache()? > before_acquisition);
+            // Each stage retains the same original result across an
+            // injected verifier Busy. Actual writer contention needs
+            // its separately reviewed qualification-only shared seam.
+            for _ in 0..2 {
+                blocked.set(true);
+                let retained = cache()?;
+                assert_eq!(step(&mut adapter).map_err(failure)?, RefetchStep::Busy);
+                assert_eq!(cache()?, retained);
+                blocked.set(false);
+                assert_eq!(step(&mut adapter).map_err(failure)?, RefetchStep::Progress);
+            }
+            blocked.set(true);
+            let pending_charge = cache()?;
+            assert_eq!(step(&mut adapter).map_err(failure)?, RefetchStep::Busy);
+            assert_eq!(cache()?, pending_charge);
+            blocked.set(false);
+            let checks = Cell::new(0usize);
+            let late = |observed| {
+                verify(observed)?;
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    return Err(DocumentAdmissionError::WouldBlock);
+                }
+                Ok(())
+            };
+            assert_eq!(
+                adapter
+                    .step(allowance, 16 * 1024, late, acquire)
+                    .map_err(failure)?,
+                RefetchStep::Busy
+            );
+            assert_eq!(checks.get(), 2);
+            assert_eq!(step(&mut adapter).map_err(failure)?, RefetchStep::Installed);
+            assert_eq!(acquisitions.get(), 1);
+            assert_eq!(
+                step(&mut adapter).err(),
+                Some(DocumentAdmissionError::Stale)
+            );
+            drop(adapter);
+            assert!(original_ticket.validate().is_ok());
             let restored = match directory
                 .lookup(&transaction, first.logical_start)
                 .map_err(failure)?
@@ -1070,8 +1188,11 @@ fn acknowledged_walk(
     drop(transaction);
     assert!(cache()? >= owner_charge);
     assert!(!drained.get());
+    drop_charge.set(Some(cache()?));
     drop(owner);
     assert!(drained.get());
+    // This final owner may also release the last transfer state: the
+    // existing exact baseline assertion covers that combined drain.
     assert_eq!(cache()?, baseline_cache);
     assert_eq!(ingress()?, baseline_ingress);
     sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
