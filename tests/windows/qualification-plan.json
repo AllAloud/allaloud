@@ -3,7 +3,8 @@
     "typed-native-ready",
     "typed-native-select",
     "typed-native-replace",
-    "typed-native-active"
+    "typed-native-active",
+    "typed-native-unknown"
   ],
   "Desktop": [
     "reader-startup",

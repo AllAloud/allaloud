@@ -146,13 +146,19 @@ resetFixture();
         }
     } while($true)
     Record-Case 'typed-native-ready' 'passed' 'Exact private Chrome PID and independent DOM'
-    foreach($case in @('select','replace','active')){
+    foreach($case in @('select','replace','unknown','active')){
         $before=$null;$after=$null
         try {
+            $existing=Read-Dom
+            if($existing.composing){
+                [void](Cdp 'Input.imeSetComposition' @{text='';selectionStart=0;selectionEnd=0})
+                $ended=Read-Dom
+                if($ended.composing){throw 'Independent browser composition did not end'}
+            }
             [void](Eval 'window.resetFixture()')
             $before=Read-Dom
             if($before.value -cne 'A😀B' -or $before.start -ne 0 -or $before.end -ne 0 -or $before.composing){throw 'Exact synthetic initial DOM state mismatch'}
-            if($case -eq 'active'){
+            if($case -in @('active','unknown')){
                 [void](Cdp 'Input.imeSetComposition' @{text='あ';selectionStart=1;selectionEnd=1;replacementStart=0;replacementEnd=0})
                 $before=Read-Dom
                 if(!$before.composing -or $before.starts -lt 1){throw 'Browser did not enter actual composition'}
@@ -162,7 +168,7 @@ resetFixture();
             switch($case){
                 'select' {if($after.value -cne 'A😀B' -or $after.start -ne 1 -or $after.end -ne 3){throw 'Independent DOM selection mismatch'}}
                 'replace' {if($after.value -cne 'Cé' -or $after.start -ne 2 -or $after.end -ne 2){throw 'Independent DOM replacement/caret mismatch'}}
-                'active' {
+                {$_ -in @('active','unknown')} {
                     if(!$after.composing -or $after.value -cne $before.value -or $after.start -ne $before.start -or $after.end -ne $before.end -or $after.starts -ne $before.starts -or $after.ends -ne $before.ends){throw 'Active composition was mutated by reader request'}
                 }
             }
@@ -177,9 +183,9 @@ resetFixture();
 } finally {
     if($socket){$socket.Dispose()}
     if($browserProcess -and !$browserProcess.HasExited){Stop-Process -Id $browserProcess.Id -Force -ErrorAction SilentlyContinue}
-    foreach($id in @('typed-native-ready','typed-native-select','typed-native-replace','typed-native-active')){
+    foreach($id in @('typed-native-ready','typed-native-select','typed-native-replace','typed-native-active','typed-native-unknown')){
         if(!@($results|Where-Object name -eq $id).Count){Record-Case $id 'not-reached' 'Prior fixture setup failed'}
     }
     ConvertTo-Json -InputObject $results.ToArray() -Depth 6|Set-Content -Encoding utf8 (Join-Path $diag 'live-results.json')
 }
-if(@($results|Where-Object status -eq 'failed').Count -or @($results|Where-Object status -eq 'passed').Count -ne 4){throw 'Typed native receipt qualification failed'}
+if(@($results|Where-Object status -eq 'failed').Count -or @($results|Where-Object status -eq 'passed').Count -ne 5){throw 'Typed native receipt qualification failed'}

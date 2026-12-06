@@ -26,9 +26,13 @@ pub struct UiaTextOwner<'a> {
     pub broker: &'a NativeBroker,
     pub automation: &'a AutomationClient,
     pub element: &'a AutomationElement,
+    /// Fresh independent composition observation from the original native input owner.
+    /// A provider returning a null composition range is not sufficient by itself.
+    pub independent_composition: &'a dyn Fn() -> Composition,
 }
 
-/// The original provider's real nullable active-composition observation.
+/// The original provider's reported composition range. This is not an
+/// independent input-owner witness and cannot alone authorize mutation.
 pub fn observed_composition(element: &AutomationElement) -> Composition {
     match uia_text::observed_composition(element) {
         NativeComposition::Idle => Composition::Idle,
@@ -64,6 +68,14 @@ fn semantic_view(
     })
 }
 
+fn combined_composition(provider: Composition, independent: Composition) -> Composition {
+    match (provider, independent) {
+        (Composition::Active, _) | (_, Composition::Active) => Composition::Active,
+        (Composition::Idle, Composition::Idle) => Composition::Idle,
+        _ => Composition::Unknown,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum TextIntent<'a> {
     Select,
@@ -84,6 +96,16 @@ impl UiaTextOwner<'_> {
         uia_text::is_current_ordinary_focus(self.automation, self.element)
     }
 
+    fn composition(&self) -> Composition {
+        if !self.current() {
+            return Composition::Unknown;
+        }
+        combined_composition(
+            observed_composition(self.element),
+            (self.independent_composition)(),
+        )
+    }
+
     /// Execute the original Select request on a real UIA range. The original
     /// owner must independently resolve the same original object/revisions
     /// immediately before and after the provider call. No native registration
@@ -94,13 +116,24 @@ impl UiaTextOwner<'_> {
         id: RequestId,
         original: TextRange,
         direction: Option<SelectionDirection>,
-        resolve: impl FnMut() -> Result<LiveContext, ErrorCode>,
+        mut resolve: impl FnMut() -> Result<LiveContext, ErrorCode>,
     ) -> Result<RequestTerminal, ErrorCode> {
         // UIA Select specifies ordered endpoints, not anchor direction.
         // Never dispatch a direction-constrained command this provider cannot
         // express. The observed active endpoint may still be reported.
         if direction.is_some() {
-            return Err(ErrorCode::Unsupported);
+            let before = resolve()?;
+            // Retire the original request through the existing native ledger.
+            // Unsupported direction must never leave a queued operation or
+            // invoke a provider that only accepts ordered endpoints.
+            return self.owner.text_action(
+                id,
+                before,
+                CapabilityState::Unsupported,
+                ActionAuthorization::Ordinary,
+                Composition::Unknown,
+                |_| (before, Composition::Unknown, None),
+            );
         }
         self.perform(id, original, TextIntent::Select, resolve)
     }
@@ -132,8 +165,11 @@ impl UiaTextOwner<'_> {
         mut resolve: impl FnMut() -> Result<LiveContext, ErrorCode>,
     ) -> Result<RequestTerminal, ErrorCode> {
         let before = resolve()?;
-        let composition = if before.sensitivity == Sensitivity::Ordinary && self.current() {
-            observed_composition(self.element)
+        let composition = if before.sensitivity == Sensitivity::Ordinary
+            && before.permission == Permission::Granted
+            && before.health == okur_runtime::events::ProviderHealth::Healthy
+        {
+            self.composition()
         } else {
             Composition::Unknown
         };
@@ -146,12 +182,15 @@ impl UiaTextOwner<'_> {
             |dispatch| {
                 let attempted =
                     self.perform_native(dispatch, before, original, intent, &mut resolve);
-                let after = resolve().unwrap_or_else(|_| LiveContext {
+                let after = resolve().unwrap_or(LiveContext {
                     health: okur_runtime::events::ProviderHealth::Unknown,
                     ..before
                 });
-                let composition = if after.sensitivity == Sensitivity::Ordinary && self.current() {
-                    observed_composition(self.element)
+                let composition = if after.sensitivity == Sensitivity::Ordinary
+                    && after.permission == Permission::Granted
+                    && after.health == okur_runtime::events::ProviderHealth::Healthy
+                {
+                    self.composition()
                 } else {
                     Composition::Unknown
                 };
@@ -220,7 +259,7 @@ impl UiaTextOwner<'_> {
             || request.target != RequestTarget::Object(revision.object)
             || request.scope.focus.is_none()
             || !self.current()
-            || observed_composition(self.element) != Composition::Idle
+            || self.composition() != Composition::Idle
         {
             return None;
         }
@@ -263,8 +302,13 @@ impl UiaTextOwner<'_> {
             || !self.broker.now().before(request.deadline)
             || resolve().ok()? != before
             || !self.current()
-            || observed_composition(self.element) != Composition::Idle
+            || self.composition() != Composition::Idle
         {
+            return None;
+        }
+        // Recheck after potentially slow provider calls, immediately before
+        // invoking the native mutation, not merely before acquisition.
+        if request.cancellation.is_cancelled() || !self.broker.now().before(request.deadline) {
             return None;
         }
         let accepted = match (intent, range, value) {
@@ -283,10 +327,11 @@ impl UiaTextOwner<'_> {
         let after = resolve().ok()?;
         if after.permission != Permission::Granted
             || after.sensitivity != Sensitivity::Ordinary
+            || after.health != okur_runtime::events::ProviderHealth::Healthy
             || after.resolved.object != before.resolved.object
             || after.resolved.scope != before.resolved.scope
             || !self.current()
-            || observed_composition(self.element) != Composition::Idle
+            || self.composition() != Composition::Idle
         {
             return None;
         }
@@ -295,5 +340,27 @@ impl UiaTextOwner<'_> {
             return None;
         }
         Some((old, new, receipt, after))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_requires_two_independent_composition_observations() {
+        for provider in [Composition::Idle, Composition::Active, Composition::Unknown] {
+            for independent in [Composition::Idle, Composition::Active, Composition::Unknown] {
+                let result = combined_composition(provider, independent);
+                assert_eq!(
+                    result == Composition::Idle,
+                    provider == Composition::Idle && independent == Composition::Idle
+                );
+                assert_eq!(
+                    result == Composition::Active,
+                    provider == Composition::Active || independent == Composition::Active
+                );
+            }
+        }
     }
 }

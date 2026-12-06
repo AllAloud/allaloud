@@ -38,6 +38,7 @@ enum Case {
     Select,
     Replace,
     Active,
+    Unknown,
 }
 
 impl Case {
@@ -46,6 +47,7 @@ impl Case {
             "select" => Ok(Self::Select),
             "replace" => Ok(Self::Replace),
             "active" => Ok(Self::Active),
+            "unknown" => Ok(Self::Unknown),
             _ => Err("unknown fixed synthetic text case".into()),
         }
     }
@@ -142,12 +144,12 @@ fn run_case(
     } else {
         Composition::Idle
     };
-    if composition != expected_composition {
+    if !matches!(case, Case::Unknown) && composition != expected_composition {
         return Err(format!(
             "native composition observed {composition:?}, expected {expected_composition:?}"
         ));
     }
-    let pattern = if matches!(case, Case::Active) {
+    let pattern = if matches!(case, Case::Active | Case::Unknown) {
         None
     } else {
         Some(uia_text::text_pattern(&element).ok_or("native active-caret pattern unavailable")?)
@@ -218,6 +220,10 @@ fn run_case(
             broker: &broker,
             automation: &automation,
             element: &element,
+            // Chrome's UIA composition query reported Idle during independently
+            // observed browser composition. No independent native input-owner
+            // composition witness is available in this lab entry. Refuse.
+            independent_composition: &|| Composition::Unknown,
         };
         // Independent actual native text observations advance the fixture
         // revision only when its real text changes, never from the intent.
@@ -243,16 +249,19 @@ fn run_case(
             Ok(context)
         };
         let actual = match case {
-            Case::Select | Case::Active => adapter.select(id, original, None, resolve),
+            Case::Select | Case::Active | Case::Unknown => {
+                adapter.select(id, original, None, resolve)
+            }
             Case::Replace => adapter.replace_plain_value(id, original, REPLACEMENT, resolve),
         };
         let terminal = broker
             .take_terminal(ProviderInstanceId::FIRST, id)
             .map_err(err)?;
-        if matches!(case, Case::Active) {
+        if matches!(case, Case::Active | Case::Unknown) {
             if actual != Err(ErrorCode::Unsupported)
                 || terminal != Some(RequestTerminal::Rejected(ErrorCode::Unsupported))
-                || observed_composition(&element) != Composition::Active
+                || (matches!(case, Case::Active)
+                    && observed_composition(&element) != Composition::Active)
             {
                 return Err(format!(
                     "active native composition refusal mismatch: {actual:?}, {terminal:?}"
