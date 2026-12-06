@@ -97,3 +97,29 @@ only subscription lifecycle, not desktop or keyboard effects.
 Use the prior qualified legacy configuration or remain passive. Stop the
 passive owner; do not replace a stuck owner before independent retirement.
 No main merge, shared spec task changes, or reference fixture changes.
+
+## 2026-12-06 passive-owner recovery increment
+
+- The passive pre-snapshot mailbox now coalesces the latest bounded focus
+  hint without waiting. Sequence advancement precedes mailbox access, so
+  contention and superseded observations never grant authority. Additional
+  structural/window/state transitions conservatively disarm admission.
+- Host health polling checks the native owner heartbeat against a 250 ms
+  freshness threshold after startup. A stall retires the live boundary
+  and sets the stop flag once; late heartbeat updates cannot revive it.
+  Detection is sampled by the host health poll, not a hard 250 ms deadline.
+  Shutdown still retains unresolved owner handles after the 300 ms grace.
+- Targeted local suite: 16 passed, 0 failed, 1 opt-in native test ignored.
+  The new simulated blocked-owner test verifies stale health, late heartbeat,
+  unresolved stop and subsequent actual thread retirement. This is not
+  a native D-Bus provider stall or physical input-restoration test.
+- Explicit isolated AT-SPI subscription test: 1 passed in 0.05 s; registry
+  startup confirmed, inotify resource warning observed. No desktop or
+  keyboard effects claimed. Formatting and diff checks passed.
+- Local test command: CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+  cargo test --locked --offline -p okur-linux --lib -j 2.
+  Reusing the compatible profile avoids dependency rebuilds; the earlier
+  default-debug build timed out. Total local target directory: 887 MiB.
+- D0 dependency unchanged: native lifetime/role/security seam and W2
+  publication fencing are required for authoritative typed dispatch.
+  Passive mode does not capture keyboard input or read private content.
