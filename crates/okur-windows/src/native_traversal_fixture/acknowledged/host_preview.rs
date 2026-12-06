@@ -77,6 +77,7 @@ struct State {
     failed: AtomicBool,
     acquisitions: AtomicUsize,
     native_completed: AtomicUsize,
+    anchors_completed: AtomicUsize,
     command_completed: AtomicUsize,
     cleaned: AtomicBool,
 }
@@ -100,6 +101,9 @@ struct Session {
     progress: Option<(NativeProgressReceipt, bool)>,
     mark_due: bool,
     terminal: Option<ReleasedNativeDispatch>,
+    terminal_completed: bool,
+    anchor_pending: Option<OutputTag>,
+    last_anchor: Option<(u64, u64)>,
     cancel_sent: bool,
 }
 impl Session {
@@ -116,6 +120,7 @@ impl Session {
             && self.progress.is_none()
             && self.observed.is_none()
             && !self.mark_due
+            && self.anchor_pending.is_none()
     }
     fn host_step(
         &mut self,
@@ -143,10 +148,11 @@ impl Session {
             self.progress = None;
         }
         if let Some(receipt) = self.terminal.as_mut() {
-            let disposition = if reading
+            let tag = receipt.tag();
+            let for_reading = reading
                 .as_ref()
-                .is_some_and(|r| r.pending_tag() == Some(receipt.tag()))
-            {
+                .is_some_and(|r| r.pending_tag() == Some(tag));
+            let disposition = if for_reading {
                 reading
                     .as_deref_mut()
                     .ok_or(ErrorCode::Fault)?
@@ -158,11 +164,45 @@ impl Session {
                 return Err(ErrorCode::Fault);
             }
             self.terminal = None;
+            if for_reading && self.terminal_completed && disposition == CallbackDisposition::Current
+            {
+                self.anchor_pending = Some(tag);
+            }
+            self.terminal_completed = false;
         }
         let Some(r) = reading else {
             return Ok(());
         };
         let doc = &mut self.publication.handoff;
+        if let Some(tag) = self.anchor_pending {
+            if r.retired() {
+                // A retired reading cannot publish a new coordinate.
+                self.anchor_pending = None;
+            } else {
+                let parts = doc.host_parts(tx).map_err(rejected)?;
+                parts.check_original().map_err(rejected)?;
+                let anchor = r
+                    .completed_window_anchor(tx, tag)?
+                    .ok_or(ErrorCode::Fault)?;
+                if anchor.key != self.publication.key
+                    || self.last_anchor.is_some_and(|(line, utf8)| {
+                        anchor.global_line <= line || anchor.global_utf8 <= utf8
+                    })
+                    || anchor.original.occurrence < anchor.range.logical_start
+                    || anchor.original.occurrence >= anchor.range.logical_end
+                {
+                    return Err(ErrorCode::Fault);
+                }
+                parts.check_original().map_err(rejected)?;
+                self.last_anchor = Some((anchor.global_line, anchor.global_utf8));
+                self.anchor_pending = None;
+                state.anchors_completed.fetch_add(1, Ordering::AcqRel);
+                eprintln!(
+                    "native terminal anchor: line={} utf8={}",
+                    anchor.global_line, anchor.global_utf8
+                );
+            }
+        }
         if r.retired() {
             if self.fetching {
                 match doc.withdraw_pending_refetch(tx) {
@@ -174,6 +214,7 @@ impl Session {
             self.fetching = false;
             self.demand = None;
             doc.withdraw_host_reading(tx, r);
+            r.reconcile_withdrawn_output()?;
             return Ok(());
         }
         if self.fetching {
@@ -184,6 +225,10 @@ impl Session {
                 let parts = doc.host_parts(tx).map_err(rejected)?;
                 parts.check_original().map_err(rejected)?;
                 r.validate_native_demand(tx, parts.directory, request)?;
+                parts
+                    .directory
+                    .validate_unclaimed_closed_refetch(tx, request)
+                    .map_err(rejected)?;
             }
             doc.start_refetch(tx, request).map_err(rejected)?;
             self.fetching = true;
@@ -215,7 +260,7 @@ impl Session {
         factory: &TaggedSapiFactory,
         state: &State,
     ) -> Result<(), ErrorCode> {
-        if self.progress.is_some() || self.terminal.is_some() {
+        if self.progress.is_some() || self.terminal.is_some() || self.anchor_pending.is_some() {
             return Ok(());
         }
         if self.dispatch.is_none() {
@@ -300,6 +345,7 @@ impl Session {
                 self.backing = None;
                 let d = self.dispatch.take().ok_or(ErrorCode::Fault)?;
                 self.terminal = Some(d.release(outcome));
+                self.terminal_completed = outcome == NativeTerminal::Completed;
                 self.cancel_sent = false;
                 if outcome == NativeTerminal::Completed {
                     state.native_completed.fetch_add(1, Ordering::AcqRel);
@@ -342,7 +388,7 @@ impl SharedReadingOwner for SharedOwner {
     fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
         let slot = self.0.slot.try_lock().map_err(|_| ErrorCode::Busy)?;
         let s = slot.as_ref().ok_or(ErrorCode::Busy)?;
-        if s.fetching || s.demand.is_some() {
+        if s.fetching || s.demand.is_some() || s.anchor_pending.is_some() {
             return Ok(false);
         }
         Ok(match reading {
@@ -465,6 +511,9 @@ fn native_loop(
         progress: None,
         mark_due: false,
         terminal: None,
+        terminal_completed: false,
+        anchor_pending: None,
+        last_anchor: None,
         cancel_sent: false,
     });
     ready.send(Ok(())).map_err(failure)?;
@@ -598,6 +647,7 @@ fn native_loop(
                     if a.completed == 0
                         || a.completed != state.native_completed.load(Ordering::Acquire) as u64
                         || state.acquisitions.load(Ordering::Acquire) != 1
+                        || state.anchors_completed.load(Ordering::Acquire) == 0
                         || a.failed != 0
                         || a.unknown != 0
                         || state.command_completed.load(Ordering::Acquire) != 1
@@ -773,20 +823,27 @@ pub async fn qualify_native_reading() -> Result<(), String> {
         failed: AtomicBool::new(false),
         acquisitions: AtomicUsize::new(0),
         native_completed: AtomicUsize::new(0),
+        anchors_completed: AtomicUsize::new(0),
         command_completed: AtomicUsize::new(0),
         cleaned: AtomicBool::new(false),
     });
-    let (pre_tx, pre_rx) = sync_channel(1);
+    let (pre_tx, pre_rx) = sync_channel::<Result<(), String>>(1);
     let (start_tx, start_rx) = sync_channel::<EventSink>(1);
     let (ready_tx, ready_rx) = sync_channel(1);
     let s = state.clone();
     let worker = thread::spawn(move || {
         let result = crate::document_ia2_fixture::with_owned_document_origin(BODY, |case| {
-            let factory = Arc::new(TaggedSapiFactory::default());
+            // Explicit fixture-only PCM route; no fallback after a
+            // failed endpoint attempt, and no physical output claim.
+            let (factory, stream) = TaggedSapiFactory::controlled().map_err(failure)?;
+            let factory = Arc::new(factory);
             let manager = TtsManager::new(factory.clone(), Synthesizer::Sapi5).map_err(failure)?;
             factory.health().map_err(failure)?;
-            let mut speech = Some(SelectedSpeech { factory, manager });
-            pre_tx.send(()).map_err(failure)?;
+            let mut speech = Some(SelectedSpeech {
+                factory: factory.clone(),
+                manager,
+            });
+            pre_tx.send(Ok(())).map_err(failure)?;
             let sink = start_rx
                 .recv_timeout(Duration::from_secs(10))
                 .map_err(failure)?;
@@ -796,7 +853,7 @@ pub async fn qualify_native_reading() -> Result<(), String> {
                 .map_err(failure)?
                 .take()
                 .ok_or("missing W2 attachment")?;
-            acknowledged_walk(
+            let result = acknowledged_walk(
                 &sink,
                 case,
                 false,
@@ -821,10 +878,23 @@ pub async fn qualify_native_reading() -> Result<(), String> {
                     }
                     result
                 }),
-            )
+            );
+            // The voice and stream are destroyed on the original MTA.
+            // No successful cleanup report for an uncertain operation.
+            drop(speech);
+            if result.is_err() {
+                drop(factory);
+                drop(stream);
+                return result;
+            }
+            factory.finish().map_err(failure)?;
+            drop(factory);
+            stream.finish().map_err(failure)?;
+            Ok(())
         });
         if let Err(e) = &result {
             eprintln!("native reading owner: {e}");
+            let _ = pre_tx.try_send(Err(e.clone()));
             let _ = ready_tx.try_send(Err(e.clone()));
             s.fail();
         } else {
@@ -832,9 +902,21 @@ pub async fn qualify_native_reading() -> Result<(), String> {
         }
         result
     });
-    pre_rx
-        .recv_timeout(Duration::from_secs(35))
-        .map_err(failure)?;
+    // Return exact preflight error, not a misleading disconnected
+    // readiness channel. The worker owns the original failure message.
+    match pre_rx.recv_timeout(Duration::from_secs(35)) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            state.stop.store(true, Ordering::Release);
+            let mut failed_worker = Some(worker);
+            join(&mut failed_worker).map_err(failure)?;
+            return Err(error);
+        }
+        Err(error) => {
+            state.stop.store(true, Ordering::Release);
+            return Err(format!("native owner preflight readiness: {error}"));
+        }
+    }
     let mut settings = Settings::default();
     settings.voice.synthesizer = Synthesizer::Sapi5;
     let platform = Platform {

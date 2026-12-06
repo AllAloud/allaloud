@@ -96,7 +96,7 @@ enum Commands {
         engine: String,
     },
     #[cfg(all(windows, feature = "native-preview-qualification"))]
-    /// Qualify the explicit shared reading owner on a private native document.
+    /// Qualify explicit native reading of a private document into a controlled PCM stream (not physical playback).
     QualifyNativeReading,
     #[cfg(windows)]
     /// Portable beta: prefer a qualified installed natural voice.

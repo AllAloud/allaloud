@@ -2,7 +2,9 @@
 //! No change to ordinary SAPI or OneCore selection, no playback inference
 //! from Speak return, GetStatus alone, or a latest untagged stream.
 //! All native methods are called by the one original MTA worker.
+mod controlled_stream;
 use super::{Sapi5Engine, TtsEngine, TtsError, VoiceInfo};
+use controlled_stream::{diagnose_endpoint, stage, ControlledStream};
 use okur_core::settings::Synthesizer;
 use okur_runtime::{
     speech::output_port::NativeTerminal,
@@ -36,6 +38,7 @@ struct Operation {
     purge: Option<u32>,
     started: bool,
     ended: bool,
+    pcm_before: u64,
 }
 
 pub(crate) const BACKING_BYTES: usize = std::mem::size_of::<[u16; UTF16_CAPACITY]>()
@@ -54,10 +57,35 @@ struct SelectedVoice {
     original_thread: ThreadId,
     operation: Option<Operation>,
     last_stream: u32,
+    // Equality-only identity from this original thread; never recreate
+    // an interface or transfer a stream object to the reducer.
+    route_identity: usize,
+    claimed: bool,
 }
 
 fn failure(error: impl std::fmt::Display) -> TtsError {
     TtsError::SynthesisFailed(error.to_string())
+}
+
+// Same release rule for both independently observed probe and W2 events.
+fn event_kind(event: &SPEVENT, fetched: u32) -> Result<i32, TtsError> {
+    let bits = event._bitfield as u32;
+    let kind = (bits & 0xffff) as i32;
+    let param = bits >> 16;
+    if event.lParam.0 != 0 {
+        // SAFETY: documented GetEvents transfer of owned parameters.
+        unsafe {
+            match param {
+                1 | 2 => drop(IUnknown::from_raw(event.lParam.0 as *mut core::ffi::c_void)),
+                3 | 4 => CoTaskMemFree(Some(event.lParam.0 as *const core::ffi::c_void)),
+                _ => {}
+            }
+        }
+    }
+    if fetched != 1 || param != 0 {
+        return Err(failure("unexpected SAPI event parameter"));
+    }
+    Ok(kind)
 }
 
 fn unsupported() -> TtsError {
@@ -68,12 +96,62 @@ fn unsupported() -> TtsError {
 // its actual existing voice, not a second synthesizer or callback owner.
 // The mutex is private to the selected worker; host preparation never
 // acquires it. The worker must not carry any host/lifecycle lock here.
-#[derive(Default)]
 pub(crate) struct TaggedSapiFactory {
     selected: Arc<Mutex<Option<SelectedVoice>>>,
 }
 
 impl TaggedSapiFactory {
+    /// Explicit controlled PCM qualification only. Construct and bind the
+    /// actual selected voice once on this original MTA, then let W2 take
+    /// its manager facade. The stream itself never leaves this thread.
+    pub(crate) fn controlled() -> Result<(Self, ControlledStream), TtsError> {
+        let mut engine = Sapi5Engine::new_on_initialized_mta()
+            .map_err(|e| stage("create original SAPI voice", e))?;
+        diagnose_endpoint(&engine);
+        let (id, _, _) = super::voice_tokens()
+            .into_iter()
+            .next()
+            .ok_or_else(|| failure("no registered SAPI voice token"))?;
+        engine
+            .set_voice(&id)
+            .map_err(|e| stage("select exact installed SAPI token", e))?;
+        let actual = unsafe { engine.voice.GetVoice() }
+            .and_then(|token| unsafe { token.GetId() })
+            .map(super::owned)
+            .map_err(|e| stage("verify selected SAPI token", e))?;
+        if actual != id {
+            return Err(failure("selected SAPI token mismatch"));
+        }
+        let route = ControlledStream::open(&engine)?;
+        unsafe { engine.voice.SetInterest(INTEREST, INTEREST) }
+            .map_err(|e| stage("ISpVoice::SetInterest", e))?;
+        let last_stream = route.probe(&engine)?;
+        let route_identity = route.identity()?;
+        let selected = SelectedVoice {
+            engine,
+            original_thread: thread::current().id(),
+            operation: None,
+            last_stream,
+            route_identity,
+            claimed: false,
+        };
+        Ok((
+            Self {
+                selected: Arc::new(Mutex::new(Some(selected))),
+            },
+            route,
+        ))
+    }
+
+    pub(crate) fn finish(&self) -> Result<(), TtsError> {
+        let mut selected = self.voice()?;
+        if selected.as_ref().is_none_or(|v| v.operation.is_some()) {
+            return Err(failure("original SAPI operation remains at voice drain"));
+        }
+        drop(selected.take());
+        Ok(())
+    }
+
     fn voice(&self) -> Result<MutexGuard<'_, Option<SelectedVoice>>, TtsError> {
         let selected = self.selected.try_lock().map_err(failure)?;
         if selected
@@ -87,17 +165,23 @@ impl TaggedSapiFactory {
 
     pub(crate) fn health(&self) -> Result<(), TtsError> {
         let selected = self.voice()?;
-        let voice = &selected.as_ref().ok_or_else(unsupported)?.engine.voice;
+        let selected = selected.as_ref().ok_or_else(unsupported)?;
+        if !selected.claimed {
+            return Err(unsupported());
+        }
+        controlled_stream::check_current(&selected.engine, selected.route_identity)?;
+        let voice = &selected.engine.voice;
         let mut status = SPVOICESTATUS::default();
         // SAFETY: same initialized MTA, exact selected voice, local status.
         unsafe {
-            let output = voice.GetOutputStream().map_err(failure)?;
             voice
                 .GetStatus(&mut status, std::ptr::null_mut())
-                .map_err(failure)?;
-            drop(output);
+                .map_err(|e| stage("ISpVoice::GetStatus(health)", e))?;
         }
-        status.hrLastResult.ok().map_err(failure)
+        status
+            .hrLastResult
+            .ok()
+            .map_err(|e| stage("selected SAPI health result", e))
     }
 
     /// The actual selected provider's exact start/end events are retained
@@ -113,26 +197,7 @@ impl TaggedSapiFactory {
         // SAFETY: one initialized event, one fetched count, same voice.
         unsafe { voice.GetEvents(1, &mut event, &mut fetched) }.map_err(failure)?;
         if fetched != 0 {
-            let bits = event._bitfield as u32;
-            let kind = (bits & 0xffff) as i32;
-            let param = bits >> 16;
-            // Release unexpected owned event parameters according to SAPI's
-            // SPEVENTLPARAMTYPE contract. No event content is inspected.
-            if event.lParam.0 != 0 {
-                // SAFETY: GetEvents transferred the documented parameter
-                // ownership. TOKEN/OBJECT are interface references;
-                // POINTER/STRING are CoTaskMem allocations.
-                unsafe {
-                    match param {
-                        1 | 2 => drop(IUnknown::from_raw(event.lParam.0 as *mut core::ffi::c_void)),
-                        3 | 4 => CoTaskMemFree(Some(event.lParam.0 as *const core::ffi::c_void)),
-                        _ => {}
-                    }
-                }
-            }
-            if fetched != 1 || param != 0 {
-                return Err(failure("unexpected SAPI event parameter"));
-            }
+            let kind = event_kind(&event, fetched)?;
             if Some(event.ulStreamNum) == operation.purge {
                 // Purge control stream is never the original utterance.
                 if kind != SPEI_START_INPUT_STREAM.0 && kind != SPEI_END_INPUT_STREAM.0 {
@@ -179,6 +244,18 @@ impl TaggedSapiFactory {
         } else if status.hrLastResult.is_err() {
             NativeTerminal::Failed
         } else if operation.started {
+            let after =
+                controlled_stream::current_position(&selected.engine, selected.route_identity)?;
+            if after <= operation.pcm_before {
+                return Err(failure(
+                    "completed original stream has no independent PCM growth",
+                ));
+            }
+            eprintln!(
+                "SAPI exact tagged stream drained: stream={} pcm_delta={}",
+                last,
+                after - operation.pcm_before
+            );
             NativeTerminal::Completed
         } else {
             NativeTerminal::Unknown
@@ -195,18 +272,11 @@ impl SynthesizerFactory for TaggedSapiFactory {
             return Err(unsupported());
         }
         let mut selected = self.selected.try_lock().map_err(failure)?;
-        if selected.is_some() {
+        let voice = selected.as_mut().ok_or_else(unsupported)?;
+        if voice.claimed || voice.original_thread != thread::current().id() {
             return Err(unsupported());
         }
-        let engine = Sapi5Engine::new_on_initialized_mta()?;
-        // SAFETY: private fresh voice, exact start/end interest only.
-        unsafe { engine.voice.SetInterest(INTEREST, INTEREST) }.map_err(failure)?;
-        *selected = Some(SelectedVoice {
-            engine,
-            original_thread: thread::current().id(),
-            operation: None,
-            last_stream: 0,
-        });
+        voice.claimed = true;
         Ok(Box::new(TaggedEngine {
             selected: self.selected.clone(),
         }))
@@ -265,6 +335,8 @@ impl TtsEngine for TaggedEngine {
             for (target, unit) in wide.iter_mut().zip(text.encode_utf16()) {
                 *target = unit;
             }
+            let pcm_before =
+                controlled_stream::current_position(&selected.engine, selected.route_identity)?;
             let mut stream = 0u32;
             selected.operation = Some(Operation {
                 identity,
@@ -272,6 +344,7 @@ impl TtsEngine for TaggedEngine {
                 purge: None,
                 started: false,
                 ended: false,
+                pcm_before,
             });
             // SAFETY: original fixed-capacity, null-terminated input. The
             // W2 caller reserved backing before this call. SAPI copies it
@@ -283,7 +356,7 @@ impl TtsEngine for TaggedEngine {
                     Some(&mut stream),
                 )
             }
-            .map_err(failure)?;
+            .map_err(|e| stage("ISpVoice::Speak(original tagged)", e))?;
             if stream <= selected.last_stream {
                 return Err(failure("SAPI stream number not fresh"));
             }
@@ -317,7 +390,7 @@ impl TtsEngine for TaggedEngine {
                     Some(&mut purge),
                 )
             }
-            .map_err(failure)?;
+            .map_err(|e| stage("ISpVoice::Speak(original purge)", e))?;
             if purge <= selected.last_stream {
                 return Err(failure("SAPI purge stream number not fresh"));
             }
@@ -357,8 +430,9 @@ impl TtsEngine for TaggedEngine {
     fn get_voices(&self) -> Vec<VoiceInfo> {
         Vec::new()
     }
-    fn set_voice(&mut self, voice: &str) -> Result<(), TtsError> {
-        self.with_voice(|v| v.engine.set_voice(voice))
+    fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+        // The independently probed token and route are fixed.
+        Err(unsupported())
     }
     fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
         Err(unsupported())
