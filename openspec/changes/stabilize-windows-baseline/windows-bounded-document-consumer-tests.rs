@@ -210,6 +210,9 @@ fn run_steps(
 #[derive(Clone, Copy)]
 enum BusyRetirement {
     None,
+    HandoffReplacement,
+    HandoffNativeRetirement,
+    HandoffAbandon,
     Shared,
     Native,
 }
@@ -302,7 +305,7 @@ fn exercise(sink: &EventSink, retirement: BusyRetirement) -> Result<(), String> 
     let held = cache()?;
     assert_eq!(consumer.step().map_err(failure)?, PublicationStep::Busy);
     assert_eq!(cache()?, held);
-    if !matches!(retirement, BusyRetirement::None) {
+    if matches!(retirement, BusyRetirement::Shared | BusyRetirement::Native) {
         // Retire the original shared transfer OR the original native
         // receipt independently while installation is blocked.
         match retirement {
@@ -314,7 +317,7 @@ fn exercise(sink: &EventSink, retirement: BusyRetirement) -> Result<(), String> 
                 assert!(lifetime.ticket().is_ok());
                 assert!(!drained.get());
             }
-            BusyRetirement::None => unreachable!(),
+            _ => return Err("unexpected busy retirement case".into()),
         }
         assert_eq!(consumer.step().err(), Some(DocumentAdmissionError::Stale));
         assert!(drained.get());
@@ -377,6 +380,107 @@ fn exercise(sink: &EventSink, retirement: BusyRetirement) -> Result<(), String> 
         })
         .map_err(failure)?;
     assert!(drained.get());
+    if matches!(
+        retirement,
+        BusyRetirement::HandoffReplacement
+            | BusyRetirement::HandoffNativeRetirement
+            | BusyRetirement::HandoffAbandon
+    ) {
+        let mut handoff = consumer.take_host_installation().map_err(failure)?;
+        assert_eq!(consumer.step().err(), Some(DocumentAdmissionError::Stale));
+        drop(consumer);
+        let charge = cache()?;
+        transaction
+            .qualify_refetch_writer(|| {
+                assert_eq!(
+                    handoff.host_parts(&transaction).err(),
+                    Some(DocumentAdmissionError::WouldBlock)
+                );
+            })
+            .map_err(failure)?;
+        assert_eq!(cache()?, charge);
+        assert!(transaction.terminal().is_none());
+        let original_demand = {
+            let parts = handoff.host_parts(&transaction).map_err(failure)?;
+            parts.check_original().map_err(failure)?;
+            assert!(std::ptr::eq(parts.transaction, &transaction));
+            assert_eq!(parts.end.coverage().nodes(), 3);
+            assert!(matches!(
+                parts.coverage,
+                ClosedCoverageStatus::Unknown { occurrence: 0 }
+            ));
+            let second = match parts.directory.lookup(&transaction, 2).map_err(failure)? {
+                DocumentWindowLookup::Resident(pin) => pin,
+                _ => return Err("original host window absent".into()),
+            };
+            assert!(second.buffer().text.contains("Beta"));
+            let range = second.range();
+            drop(second);
+            drop(parts.directory.evict(range).ok_or("host window eviction")?);
+            let descriptor = parts
+                .directory
+                .closed_descriptor(parts.transaction, 2)
+                .map_err(failure)?
+                .ok_or("host demand descriptor")?;
+            let request = parts
+                .directory
+                .request_closed_refetch(parts.transaction, descriptor)
+                .map_err(failure)?;
+            parts.check_original().map_err(failure)?;
+            request
+        };
+        // Exclusive borrow hands the exact request to the existing
+        // adapter. A normal withdrawal preserves the original transfer.
+        let adapter = handoff
+            .begin_refetch(&transaction, original_demand)
+            .map_err(failure)?;
+        adapter.withdraw().map_err(failure)?;
+        assert!(transaction.terminal().is_none());
+        // Independent replacement on the same sink, distinct transfer
+        // and producer sequence. Original retirement cannot cancel it.
+        let replacement_key = DocumentTransferKey {
+            transfer: key.transfer.checked_next().ok_or("replacement transfer")?,
+            source_sequence: key
+                .source_sequence
+                .checked_next()
+                .ok_or("replacement sequence")?,
+            ..key
+        };
+        let replacement = begin(sink, generation, epoch, replacement_key)?;
+        assert!(replacement.terminal().is_none());
+        match retirement {
+            BusyRetirement::HandoffReplacement => {
+                assert_eq!(
+                    handoff.host_parts(&replacement).err(),
+                    Some(DocumentAdmissionError::Stale)
+                );
+            }
+            BusyRetirement::HandoffNativeRetirement => {
+                // Native retirement while the host still holds its
+                // original parts: even without a new host borrow it must
+                // reject this receipt, not refresh it to the replacement.
+                let parts = handoff.host_parts(&transaction).map_err(failure)?;
+                lifetime.transition();
+                assert!(lifetime.ticket().is_ok());
+                assert_eq!(parts.check_original(), Err(DocumentAdmissionError::Stale));
+                assert_eq!(
+                    handoff.host_parts(&transaction).err(),
+                    Some(DocumentAdmissionError::Stale)
+                );
+            }
+            BusyRetirement::HandoffAbandon => {}
+            _ => return Err("unexpected host handoff case".into()),
+        }
+        drop(handoff);
+        assert_eq!(transaction.terminal(), Some(DocumentTerminal::Cancelled));
+        assert!(replacement.terminal().is_none());
+        drop((replacement, transaction, coverage));
+        assert_eq!(cache()?, baseline);
+        assert_eq!(ingress()?, baseline_ingress);
+        sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
+        assert!(sink.is_closed());
+        return Ok(());
+    }
     let (directory, end, original) = consumer.take_installation().map_err(failure)?;
     original.validate().map_err(failure)?;
     assert_eq!(consumer.step().err(), Some(DocumentAdmissionError::Stale));
@@ -433,6 +537,21 @@ async fn bounded_consumer_retains_original_page_and_installation_under_pressure(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn bounded_consumer_host_handoff_rejects_replacement() -> Result<(), String> {
+    run_consumer(BusyRetirement::HandoffReplacement).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bounded_consumer_host_handoff_rejects_native_retirement() -> Result<(), String> {
+    run_consumer(BusyRetirement::HandoffNativeRetirement).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bounded_consumer_host_handoff_abandonment_retires_only_original() -> Result<(), String> {
+    run_consumer(BusyRetirement::HandoffAbandon).await
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn bounded_consumer_cancellation_retires_busy_install_without_reacquisition(
 ) -> Result<(), String> {
     run_consumer(BusyRetirement::Shared).await
@@ -485,3 +604,5 @@ async fn run_consumer(retirement: BusyRetirement) -> Result<(), String> {
         other => Err(format!("expected exact isolated retirement: {other:?}")),
     }
 }
+
+mod retained_refetch_tests;
