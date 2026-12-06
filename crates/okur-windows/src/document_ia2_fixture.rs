@@ -552,7 +552,10 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     std::fs::write(
         profile.join("user.js"),
         concat!(
-            "user_pref(\"accessibility.force_disabled\", 0);\n",
+            // Mozilla bug 1342245: -1 explicitly starts Windows a11y.
+            // This is an isolated disposable profile, not a real-user
+            // setting or a substitute for the original native identity.
+            "user_pref(\"accessibility.force_disabled\", -1);\n",
             "user_pref(\"browser.aboutwelcome.enabled\", false);\n",
             "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n",
             "user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\n"
@@ -583,7 +586,7 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
         i32::try_from(text.encode_utf16().count()).map_err(|e| format!("fixture extent: {e}"))?;
     let mut last_probe = FirefoxFieldProbe::default();
     let mut discovery = xa11y_windows::ia2::FixtureDocumentProbe::default();
-    let mut original_root = None;
+    let mut original_root: Option<(isize, i32)> = None;
     let (window, field) = loop {
         if Instant::now() >= deadline {
             return Err(format!("Firefox field readiness timed out: owned_window={} root_seen={} expected_utf16={extent} discovery={discovery:?} probe={last_probe:?} last_failure={last_failure:?}", owner.is_some(), original_root.is_some()));
@@ -600,6 +603,9 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
                 return Err("original Firefox UI owner retired".into());
             }
             if let Some(window) = firefox_fixture_window(owned.pid, &units) {
+                if original_root.is_some_and(|(original, _)| original != window.0 as isize) {
+                    return Err("original Firefox window replaced during readiness".into());
+                }
                 let current = || {
                     owned.current()
                         && firefox_fixture_window(owned.pid, &units) == Some(window)
@@ -617,7 +623,7 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
                         // Establish identity only from its independently known
                         // exact native title. After establishment, loss or
                         // replacement is terminal, never a new setup attempt.
-                        let identity = document.native_id();
+                        let identity = (window.0 as isize, document.native_id());
                         if original_root.is_some_and(|previous| previous != identity) {
                             return Err(
                                 "original Firefox document replaced during readiness".into()
@@ -657,11 +663,15 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
                             }
                         }
                     }
-                    Err(error @ (Ia2RangeError::Unsupported | Ia2RangeError::NativeFailure)) => {
+                    Err(error @ (Ia2RangeError::Unsupported | Ia2RangeError::NativeFailure))
+                        if original_root.is_none() =>
+                    {
                         last_failure = Some(error)
                     }
                     Err(error) => return Err(format!("Firefox root: {error:?}")),
                 }
+            } else if original_root.is_some() {
+                return Err("original Firefox window lost during readiness".into());
             }
         }
         std::thread::sleep(Duration::from_millis(100));
