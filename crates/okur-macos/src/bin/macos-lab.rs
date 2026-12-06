@@ -927,17 +927,25 @@ fn fixture_document_structure(pid: i32, full: bool) -> i32 {
     let Ok(mut session) = ReaderSession::new() else {
         return 1;
     };
+    let denial = std::cell::Cell::new(None);
     let allowed = || {
-        xa11y_macos::reader_accessibility_trusted()
-            && okur_macos::lab_fixture_frontmost(pid)
-            && okur_macos::lab_text_allowed(pid)
+        if denial.get().is_some() {
+            return false;
+        }
+        if let Some(reason) = okur_macos::lab_fixture_guard_failure(pid) {
+            denial.set(Some(reason));
+            return false;
+        }
+        true
     };
     let started = Instant::now();
     let sample = loop {
         if started.elapsed() >= Duration::from_secs(8) {
             return 1;
         }
-        if let Some(sample) = session.snapshot_for_pid_guarded(pid, allowed) {
+        if let Some(sample) = session
+            .snapshot_for_pid_guarded(pid, || okur_macos::lab_fixture_guard_failure(pid).is_none())
+        {
             if sample.element.role == xa11y_core::Role::Button {
                 break sample;
             }
@@ -947,7 +955,13 @@ fn fixture_document_structure(pid: i32, full: bool) -> i32 {
     let probe_start = Instant::now();
     let result = session.fixture_structure_probe(
         pid, sample.focus_generation, full,
-        || probe_start.elapsed() < Duration::from_secs(if full { 600 } else { 12 }) && allowed(),
+        || {
+            if probe_start.elapsed() >= Duration::from_secs(if full { 600 } else { 12 }) {
+                denial.set(Some("deadline"));
+                return false;
+            }
+            allowed()
+        },
         |extent, samples, pages, elapsed_us, max_page_us| {
             println!(r#"{{"event":"doc_p01_wide_structure","extent":{extent},"samples":{samples},"pages":{pages},"elapsed_us":{elapsed_us},"max_page_us":{max_page_us},"identity_order_verified":true,"parent_verified":true,"full_coverage":{full}}}"#);
         }
@@ -967,6 +981,11 @@ fn fixture_document_structure(pid: i32, full: bool) -> i32 {
         }
         other => {
             eprintln!("DOC-P01 structure capability: {other:?}");
+            println!(
+                r#"{{"event":"doc_p01_structure_failure","guard":"{}","elapsed_ms":{}}}"#,
+                denial.get().unwrap_or("native-result"),
+                probe_start.elapsed().as_millis()
+            );
             println!(r#"{{"event":"doc_p01_structure_probe","status":"FAIL"}}"#);
             1
         }

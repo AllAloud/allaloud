@@ -56,6 +56,24 @@ pub fn lab_fixture_frontmost(pid: i32) -> bool {
     xa11y_macos::reader_frontmost_pid() == Some(pid)
 }
 
+/// Content-free failure classification for the explicit synthetic fixture.
+#[cfg(target_os = "macos")]
+pub fn lab_fixture_guard_failure(pid: i32) -> Option<&'static str> {
+    if !reader_accessibility_trusted() {
+        Some("accessibility")
+    } else if secure_input_active() {
+        Some("secure-input")
+    } else if !lab_fixture_allowed(pid) {
+        Some("provider-identity")
+    } else if !lab_fixture_frontmost(pid) {
+        Some("foreground")
+    } else if secure_input_active() {
+        Some("secure-input")
+    } else {
+        None
+    }
+}
+
 /// Run the Rust host off the main thread while servicing native callbacks.
 #[cfg(target_os = "macos")]
 pub fn on_main_run_loop(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {

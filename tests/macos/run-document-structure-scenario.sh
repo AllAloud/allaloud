@@ -20,10 +20,14 @@ cleanup() {
   if test -s "$scratch/ready"; then
     pid="$(cat "$scratch/ready")"
     if [[ "$pid" =~ ^[0-9]+$ ]]; then
-      for i in {1..30}; do
+      for i in {1..100}; do
         if ! kill -0 "$pid" 2>/dev/null; then break; fi
         sleep 0.1
       done
+      if kill -0 "$pid" 2>/dev/null; then
+        echo "Fixture self-exit not confirmed; retaining its exit signal" >&2
+        return 1
+      fi
     fi
   fi
   rm -rf "$scratch"
@@ -46,3 +50,5 @@ if [[ "$mode" == --fixture-document-structure-full ]]; then
 else
   "$probe" "$mode" "$pid"
 fi
+trap - EXIT
+cleanup
