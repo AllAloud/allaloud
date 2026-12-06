@@ -583,7 +583,6 @@ fn reacquire_first_window(
 struct HostPublication {
     transaction: DocumentTransaction,
     handoff: crate::bounded_document_consumer::WindowsDocumentHandoff,
-    observation: crate::native_context::NativeObservationLifetime,
     context: LiveContext,
     key: DocumentTransferKey,
     generation: u64,
@@ -1059,7 +1058,6 @@ fn acknowledged_walk(
                 HostPublication {
                     transaction,
                     handoff,
-                    observation,
                     context,
                     key,
                     generation,

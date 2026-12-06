@@ -77,6 +77,8 @@ struct State {
     failed: AtomicBool,
     acquisitions: AtomicUsize,
     native_completed: AtomicUsize,
+    command_completed: AtomicUsize,
+    cleaned: AtomicBool,
 }
 impl State {
     fn fail(&self) {
@@ -352,25 +354,48 @@ impl SharedReadingOwner for SharedOwner {
     }
 }
 
+struct SelectedSpeech {
+    factory: Arc<TaggedSapiFactory>,
+    manager: TtsManager,
+}
+
 fn native_loop(
     case: &OwnedStructureOrigin<'_>,
     publication: HostPublication,
     sink: &EventSink,
     port: OutputPort,
-    state: &State,
+    state: &Arc<State>,
     ready: &SyncSender<Result<(), String>>,
+    speech: SelectedSpeech,
 ) -> Result<(), String> {
     let admission = sink.command_admission().ok_or("missing registered C1")?;
-    let factory = Arc::new(TaggedSapiFactory::default());
-    let manager = TtsManager::new(factory.clone(), Synthesizer::Sapi5).map_err(failure)?;
+    let SelectedSpeech { factory, manager } = speech;
+    let diagnostics = state.clone();
+    admission
+        .register_terminal_observer(Arc::new(move |record| {
+            if record.intent.command != &okur_core::command::Command::SayAll
+                || record.outcome != okur_runtime::command_admission::TerminalOutcome::Completed
+                || diagnostics.command_completed.fetch_add(1, Ordering::AcqRel) != 0
+            {
+                diagnostics.fail();
+            }
+        }))
+        .map_err(failure)?;
     let key = publication.key;
     let context = publication.context;
     let generation = publication.generation;
     let epoch = publication.epoch;
-    let original = publication.observation.ticket().map_err(failure)?;
-    let current = || (case.current)() && (case.foreground)() && original.validate().is_ok();
+    // The handoff already owns the original negative receipt. Do not mint a replacement.
+    let current = || (case.current)() && (case.foreground)() && !sink.is_closed();
     if !current() {
         return Err("owned native foreground unavailable".into());
+    }
+    if sink
+        .publish_live_contexts(generation, &[context])
+        .map_err(failure)?
+        != generation
+    {
+        return Err("original publication changed before binding".into());
     }
     let broker = sink.native_broker();
     let owner = broker
@@ -513,7 +538,7 @@ fn native_loop(
                         .handoff
                         .step_refetch(
                             tx,
-                            DocumentPageAllowance::new(3, 32 * 1024).map_err(rejected)?,
+                            DocumentPageAllowance::new(3, 32 * 1024)?,
                             16 * 1024,
                             |observed| {
                                 if observed != request || !current() {
@@ -575,6 +600,7 @@ fn native_loop(
                         || state.acquisitions.load(Ordering::Acquire) != 1
                         || a.failed != 0
                         || a.unknown != 0
+                        || state.command_completed.load(Ordering::Acquire) != 1
                     {
                         return Err(format!("native completion mismatch: {a:?}"));
                     }
@@ -609,7 +635,7 @@ struct Source {
     state: Arc<State>,
     worker: Option<JoinHandle<Result<(), String>>>,
     start: SyncSender<EventSink>,
-    ready: Receiver<Result<(), String>>,
+    ready: Mutex<Receiver<Result<(), String>>>,
 }
 fn join(worker: &mut Option<JoinHandle<Result<(), String>>>) -> Result<(), RuntimeError> {
     if let Some(w) = worker.as_ref() {
@@ -636,6 +662,8 @@ impl EventSource for Source {
             .try_send(sink)
             .map_err(|_| RuntimeError::EventSource("native start unavailable".into()))?;
         self.ready
+            .get_mut()
+            .map_err(|_| RuntimeError::EventSource("native readiness poisoned".into()))?
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| RuntimeError::EventSource("native startup deadline".into()))?
             .map_err(RuntimeError::EventSource)
@@ -745,6 +773,8 @@ pub async fn qualify_native_reading() -> Result<(), String> {
         failed: AtomicBool::new(false),
         acquisitions: AtomicUsize::new(0),
         native_completed: AtomicUsize::new(0),
+        command_completed: AtomicUsize::new(0),
+        cleaned: AtomicBool::new(false),
     });
     let (pre_tx, pre_rx) = sync_channel(1);
     let (start_tx, start_rx) = sync_channel::<EventSink>(1);
@@ -752,6 +782,10 @@ pub async fn qualify_native_reading() -> Result<(), String> {
     let s = state.clone();
     let worker = thread::spawn(move || {
         let result = crate::document_ia2_fixture::with_owned_document_origin(BODY, |case| {
+            let factory = Arc::new(TaggedSapiFactory::default());
+            let manager = TtsManager::new(factory.clone(), Synthesizer::Sapi5).map_err(failure)?;
+            factory.health().map_err(failure)?;
+            let mut speech = Some(SelectedSpeech { factory, manager });
             pre_tx.send(()).map_err(failure)?;
             let sink = start_rx
                 .recv_timeout(Duration::from_secs(10))
@@ -768,7 +802,24 @@ pub async fn qualify_native_reading() -> Result<(), String> {
                 false,
                 RICH_PARAGRAPHS.len(),
                 Some(&mut |case, publication| {
-                    native_loop(case, publication, &sink, port.clone(), &s, &ready_tx)
+                    let selected = speech.take().ok_or("duplicate speech owner")?;
+                    let result = native_loop(
+                        case,
+                        publication,
+                        &sink,
+                        port.clone(),
+                        &s,
+                        &ready_tx,
+                        selected,
+                    );
+                    // Unresolved native inventory is a fault, not a release receipt.
+                    // COM-backed manager disposal stays on this original apartment.
+                    if result.is_err() {
+                        if let Ok(mut slot) = s.slot.lock() {
+                            drop(slot.take());
+                        }
+                    }
+                    result
                 }),
             )
         });
@@ -776,6 +827,8 @@ pub async fn qualify_native_reading() -> Result<(), String> {
             eprintln!("native reading owner: {e}");
             let _ = ready_tx.try_send(Err(e.clone()));
             s.fail();
+        } else {
+            s.cleaned.store(true, Ordering::Release);
         }
         result
     });
@@ -794,7 +847,7 @@ pub async fn qualify_native_reading() -> Result<(), String> {
             state: state.clone(),
             worker: Some(worker),
             start: start_tx,
-            ready: ready_rx,
+            ready: Mutex::new(ready_rx),
         }),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
@@ -826,6 +879,8 @@ pub async fn qualify_native_reading() -> Result<(), String> {
     if !matches!(reason, ExitReason::Interrupted)
         || state.failed.load(Ordering::Acquire)
         || !state.paired.load(Ordering::Acquire)
+        || !state.cleaned.load(Ordering::Acquire)
+        || state.command_completed.load(Ordering::Acquire) != 1
         || !state.ended.load(Ordering::Acquire)
         || state.acquisitions.load(Ordering::Acquire) != 1
         || state.native_completed.load(Ordering::Acquire) == 0
