@@ -438,3 +438,59 @@ W2 rejects all nonordinary captures and reran the full suite.
 No frozen seam changes. Target 818 MiB, free root 7.9 GiB, aiserver
 only. Full native privacy canaries, acoustic, historical parity and
 UI acceptance remain open. No active interception or release.
+
+### Selective reading interruption — 2026-12-06
+
+Code candidate: 94e38c1e3012f99db2a5b58d557fd82639919aac.
+Previous handoff: 06d3bd1b. D0 integration inspected through f06d8fc9;
+shared active-playback lifetime and automatic document retirement wake
+remain unapproved. Changed W2 output_port.rs and adapter example only.
+
+- Added explicit submit_interrupting_reading for authorized Interactive
+  or Critical presentations. It is not an automatic rule for every
+  focus or alert, and never deduplicates by text, timing or provider
+  causal IDs. The presentation owner must explicitly select policy.
+  Invalid, stale, protected or saturated submission cannot preempt
+  reading merely by attempting admission. The new utterance must win
+  the existing original-origin fence and commit first.
+- Under the same ledger, the successful submission retires previously
+  pending Reading inventory and marks prepared/attempted Reading
+  obsolete. A prepared payload cannot dispatch; an attempted utterance
+  cannot publish more progress. Non-reading output is preserved,
+  including separate identical Critical notifications. Native ownership
+  and charges remain until abandonment or actual terminal release.
+- OutputControl::cancellation_requested checks the exact live native
+  tag for global epoch retirement or selective preemption, without the
+  ledger. The registered cancellation owner is woken after commitment.
+  Native stop must remain bound to the actual native handle/lifecycle:
+  do not apply a delayed untagged stop to a replacement. The existing
+  global Stop, mute, route loss and C1 revocation remain epoch based.
+  This selective policy intentionally does not change the entire epoch
+  or falsely mark the otherwise healthy route unavailable. D0 should
+  ratify this distinction before live native migration.
+- This is a committed-inventory interruption, not complete Say All
+  stream authority: it does not prevent a trusted producer from
+  separately submitting more Reading using a still-current origin.
+  The eventual revision-scoped Say All owner must retire continuation
+  authority and fence cursor mutation, using an approved shared
+  lifecycle rather than reusing an old origin or creating another
+  scheduler. Active playback expiry remains conservatively unchanged.
+  Native stop/physical silence and native progress qualification remain
+  open. No new document representation, command engine or frozen
+  C1/W1/host change.
+
+Three new portable regressions: committed interactive interruption
+of active and queued reading with exact cancellation wake, two
+independent identical critical alerts preserved and completed, stale
+mark rejection and exact drain; rejected stale/unsupported interruption
+cannot preempt prepared reading but valid critical interruption fences
+dispatch; full count saturation cannot cause destructive preemption
+on Busy and independent epoch Stop remains available. The existing
+marker stress, history, W1 and C1 suites also pass.
+
+Verification on aiserver: full runtime lib 196 passed, 0 failed,
+2 existing opt-in soaks ignored (2.14s); strict runtime Clippy all
+targets/features including adapter example, workspace fmt, OpenSpec
+29/29, reference separation and diff checks PASS. Target 819 MiB,
+root free 7.6 GiB. No native, acoustic, full historical replay or
+end-to-end DOC-P01 acceptance inferred. No main merge or release.
