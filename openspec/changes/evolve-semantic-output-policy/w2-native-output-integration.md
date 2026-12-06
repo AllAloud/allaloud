@@ -1,0 +1,105 @@
+# W2 handoff to W1-WINDOWS, W1-LINUX, W1-MAC and D0
+
+Review source: W2 code 23cc7a67ccff91acd8a4beeb6201c06d85fc42da.
+Common baseline reviewed read-only: 3a2cfd1139cb33ab3d867f15b34675748796ec3a.
+Do not independently merge either lane. D0 publishes the next common source.
+
+## All native owners
+
+Use one existing platform speech owner, shared W2 OutputConnection and
+exact OutputTag (session/incarnation/ID/epoch/document epoch/route). The
+existing speech queue is not another scheduler for typed output. Retain
+native handle-to-tag identity through submission, callback and retirement.
+Separate logical attempt, native acceptance, start, registered mark, terminal
+release, and independently measured acoustic onset/stop. Do not infer start
+or mark from queue acceptance, worker liveness, untagged progress or idle.
+Convert only the exact original manifest to supported native offsets;
+account converted buffers and reject unsupported marks. Never speak raw
+document transport fragments. Forward line-bound marks unchanged to the
+existing reducer's commit_page_line_progress; preserve exact event on Busy.
+Only the reducer may commit cursor position under original authority. No
+native caret, scroll, highlight or voice call inside the ledger.
+
+Keep the NativeDispatch payload until the actual owner releases its use.
+Drop the shared payload before reporting terminal, then independently
+establish all backend-owned resources released. Retain only the exact
+tag/event on Busy, not a retry of the synthesis effect. Dropping payload,
+worker stop request, channel disconnect and unknown effect are not proof
+of native silence or remote release. Register the independent cancel
+waker before checking exact tag; serialize native stop against handle
+replacement. Never stop another application or a replacement handle.
+Watchdog must claim the actual operation; distinguish operation loss from
+route-level loss. Actual backend stall/cancel latency must be measured.
+
+For device or voice change, retire via replace_route, wait for the
+old exact inventory to drain using route_ready, then configure once on
+the existing native owner. Issue new health_ticket before actual selected
+route probe. A delayed prior ticket cannot establish replacement health.
+A successful voice selection or configured engine is not selected route
+health. Use recovery_voice/ configure_recovery_voice with the actual
+installed permitted catalog; exact ID and explicit local fallback only,
+no automatic download/network. Preserve original settings and disclose
+fallback once. Failure/unknown effect does not authorize retry. NoSpeech
+cannot advertise usable feedback. Explicitly test duplicate display names,
+missing saved ID, restart offline, device removal, stale completion,
+recovery and global stop while native owner blocked.
+
+## W1-WINDOWS
+
+Current existing paths: okur-windows/src/tts/{onecore,sapi5}.rs.
+Map actual SAPI/OneCore stream/utterance identity to OutputTag, not just
+latest mark or a successful Speak return. OneCore worker/audio ownership
+and SAPI COM apartment/stream completion have different release evidence;
+verify each independently. Existing worker_healthy is not acoustic/device
+proof. Test installed stock and permitted local voices with exact IDs,
+unplug/reconnect, unknown native effect, stale callbacks and genuine drain.
+Coordinate LAB-P02 independent equal chess announcements vs positively
+correlated duplicate; no blanket text-based suppression. Windows x64 and
+ARM64 exact source tests; actual native/physical acceptance separately.
+
+## W1-LINUX
+
+Current existing path: okur-linux/src/speech.rs. Preserve existing
+Speech Dispatcher transport. Map actual utterance IDs and index-mark
+notifications to tags; do not infer terminal release from local heard
+flag or successful CANCEL self command alone. Keep independent control
+capable of cancelling only this client's audio; report opaque daemon work
+separately from local ownership. No competing transport or daemon restart
+of unrelated clients. Validate actual configured module/voice and selected
+device with offline local policy. The DOC-P01 native receive gate remains
+binding and is not relaxed by this output fixture.
+
+## W1-MAC
+
+Current existing paths: okur-macos/src/{speech,speech_queue,speech_rust}.rs.
+Use the existing AVSpeechSynthesizer native main-run-loop owner; retain
+native utterance identity across bridge and Rust path as applicable.
+Do not reinterpret a coalesced queue mark, queue generation or successful
+aa_speech_say as exact start/terminal. Account native text conversion and
+actual delegate completion/cancellation before release. Preserve independent
+cancel delivery without blocking the main run loop or stopping VoiceOver.
+Validate exact AV voice identifier and actual selected output route,
+including device changes and permission-blocked classification.
+No duplicate output queue/engine and no activation.
+
+## Independent modality gate
+
+Current W2 port is speech-only. Independent tactile/cue delivery needs
+real selected owner, its own exact health/release/cancel evidence, and
+shared bounded inventory without a competing scheduler. D0 to review
+aggregate eligibility separately from per-modality publication, so speech
+mute/loss never grants speech from a tactile proof. No Braille-only
+takeover until actual delivery is qualified. Optional cues cannot replace
+essential feedback. Do not report tactile readiness or physical audio
+from fixtures.
+
+## Acceptance reporting
+
+For each platform record exact source SHA, provider, OS/architecture,
+selected backend/device/voice ID (no user payload), capability and actual
+test coverage. Distinguish passed fixture, native tested, unsupported,
+permission-blocked and physical not-run. Record each queue/handle/mark
+release and stop request separately from acoustic result. Preserve prior
+replay baselines and reference data. D0 combines overlapping files and
+publishes the one common revision. No active interception or production
+qualification authorized.
