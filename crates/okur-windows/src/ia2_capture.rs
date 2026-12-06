@@ -12,10 +12,18 @@ pub fn capture_foreground_document(
 ) -> Result<Ia2Snapshot, crate::PlatformError> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-    let started = std::time::Instant::now();
-    crate::com::init_mta();
     // SAFETY: plain Win32 call with no preconditions.
     let hwnd = unsafe { GetForegroundWindow() };
+    capture_window_document(hwnd, fixture_sha256, process_version)
+}
+
+pub(crate) fn capture_window_document(
+    hwnd: windows::Win32::Foundation::HWND,
+    fixture_sha256: Option<String>,
+    process_version: Option<String>,
+) -> Result<Ia2Snapshot, crate::PlatformError> {
+    let started = std::time::Instant::now();
+    crate::com::init_mta();
     if hwnd.is_invalid() {
         return Err(crate::PlatformError::NoWindowFound);
     }

@@ -51,17 +51,11 @@ fn page_loading(window: ForegroundWindow) -> bool {
 #[derive(Debug, Default)]
 struct ChangedParts {
     window: Option<ForegroundWindow>,
+    epoch: u64,
     objects: Vec<i32>,
     /// More parts changed than are worth reading one by one: the whole page is read.
     whole_page: bool,
 }
-
-/// The changes the hook has passed on since the last capture.
-static CHANGED_PARTS: std::sync::Mutex<ChangedParts> = std::sync::Mutex::new(ChangedParts {
-    window: None,
-    objects: Vec::new(),
-    whole_page: false,
-});
 
 /// The most changed parts read one by one; past it the whole page is read.
 const MAX_CHANGED_PARTS: usize = 8;
@@ -69,7 +63,11 @@ const MAX_CHANGED_PARTS: usize = 8;
 /// Notes a change the hook passed on. Chromium reorders the parent of every object shown or
 /// hidden, and raises IA2's text events on the block whose text changed in place, so these
 /// name each changed part; shows and hides alone add nothing to read (old-pc, 2026-10-18).
-fn note_page_change(change: crate::event_capture::PageChange) {
+fn note_page_change(
+    changed: &Mutex<ChangedParts>,
+    epoch: u64,
+    change: crate::event_capture::PageChange,
+) {
     use crate::event_capture::{IA2_EVENT_TEXT_INSERTED, IA2_EVENT_TEXT_REMOVED};
     const EVENT_OBJECT_REORDER: u32 = 0x8004;
     if !matches!(
@@ -78,11 +76,12 @@ fn note_page_change(change: crate::event_capture::PageChange) {
     ) {
         return;
     }
-    if let Ok(mut parts) = CHANGED_PARTS.lock() {
+    if let Ok(mut parts) = changed.lock() {
         let window = ForegroundWindow(change.foreground);
-        if parts.window != Some(window) {
+        if parts.window != Some(window) || parts.epoch != epoch {
             *parts = ChangedParts {
                 window: Some(window),
+                epoch,
                 ..ChangedParts::default()
             };
         }
@@ -99,13 +98,18 @@ fn note_page_change(change: crate::event_capture::PageChange) {
 
 /// The parts changed since the last capture, forgotten as they are taken: `None` when the
 /// whole page is to be read (too many parts, or none named).
-fn take_changed_parts(window: ForegroundWindow) -> Option<Vec<i32>> {
-    let parts = CHANGED_PARTS
-        .lock()
-        .ok()
-        .map(|mut parts| std::mem::take(&mut *parts))?;
-    (parts.window == Some(window) && !parts.whole_page && !parts.objects.is_empty())
-        .then_some(parts.objects)
+fn take_changed_parts(
+    changed: &Mutex<ChangedParts>,
+    window: ForegroundWindow,
+    epoch: u64,
+) -> Option<Vec<i32>> {
+    let mut pending = changed.lock().ok()?;
+    // A stale worker must not take another document's queued changes.
+    if pending.window != Some(window) || pending.epoch != epoch {
+        return None;
+    }
+    let parts = std::mem::take(&mut *pending);
+    (!parts.whole_page && !parts.objects.is_empty()).then_some(parts.objects)
 }
 
 /// Reads the changed parts of the page in `window` again, through IA2, and sends them together
@@ -123,6 +127,9 @@ fn read_changed_parts(
     let top = HWND(window.0 as *mut core::ffi::c_void);
     let mut parts = Vec::with_capacity(objects.len());
     for &object in objects {
+        if !current() {
+            return true;
+        }
         match xa11y_windows::ia2::capture_chromium_object(top, object) {
             Ok(node) => parts.push(okur_windows_model::ia2_snapshot::ia2_to_aom(&node)),
             Err(e) => {
@@ -165,6 +172,10 @@ struct PageRequests {
     state: Mutex<PendingPage>,
     ready: Condvar,
     document: okur_runtime::events::DocumentEpoch,
+    changed: Mutex<ChangedParts>,
+    // Sticky failure of actual owner cleanup. The closed process slot
+    // is deliberately retained; retrying stop cannot erase this fact.
+    cleanup_failed: AtomicBool,
 }
 
 impl PageRequests {
@@ -193,9 +204,31 @@ impl PageRequests {
         true
     }
 
+    /// Follow-up work must retain the original scope, never rebind to a
+    /// new document in the same HWND or revive an old foreground window.
+    fn send_original(&self, request: PageRequest, epoch: u64) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if state.closed
+            || state.window != Some(request.window())
+            || state.epoch != epoch
+            || !self.document.accepts(Some(epoch))
+        {
+            return false;
+        }
+        let incoming = QueuedPage { request, epoch };
+        state.next = Some(match state.next {
+            Some(old) if old.request.strength() > request.strength() => old,
+            _ => incoming,
+        });
+        self.ready.notify_one();
+        true
+    }
+
     fn observe_window(&self, window: ForegroundWindow) {
         if let Ok(mut state) = self.state.lock() {
-            if state.window == Some(window) {
+            if state.closed || state.window == Some(window) {
                 return;
             }
             state.epoch = self.document.advance();
@@ -206,6 +239,9 @@ impl PageRequests {
 
     fn invalidate(&self, window: ForegroundWindow) -> u64 {
         if let Ok(mut state) = self.state.lock() {
+            if state.closed {
+                return state.epoch;
+            }
             state.epoch = self.document.advance();
             state.window = Some(window);
             state.next = None;
@@ -214,9 +250,18 @@ impl PageRequests {
         self.document.current()
     }
 
+    fn current_scope(&self, window: ForegroundWindow) -> Option<u64> {
+        let state = self.state.lock().ok()?;
+        (!state.closed && state.window == Some(window) && self.document.accepts(Some(state.epoch)))
+            .then_some(state.epoch)
+    }
+
     fn is_current(&self, job: QueuedPage) -> bool {
         self.state.lock().is_ok_and(|state| {
-            !state.closed && state.epoch == job.epoch && state.window == Some(job.request.window())
+            !state.closed
+                && state.epoch == job.epoch
+                && state.window == Some(job.request.window())
+                && self.document.accepts(Some(job.epoch))
         })
     }
 
@@ -238,6 +283,9 @@ impl PageRequests {
 
     fn close(&self) {
         if let Ok(mut state) = self.state.lock() {
+            if !state.closed {
+                self.document.advance();
+            }
             state.closed = true;
             state.next = None;
             self.ready.notify_all();
@@ -295,6 +343,10 @@ pub fn refresh_changed_page(now: bool) -> bool {
 struct ForegroundWindow(isize);
 
 impl ForegroundWindow {
+    fn hwnd(self) -> windows::Win32::Foundation::HWND {
+        windows::Win32::Foundation::HWND(self.0 as *mut core::ffi::c_void)
+    }
+
     fn now() -> Self {
         use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
         // SAFETY: plain Win32 call with no preconditions.
@@ -302,8 +354,45 @@ impl ForegroundWindow {
     }
 }
 
+/// Legacy page cache key. A native runtime ID distinguishes a new document
+/// at the same address/title; missing IDs retain the old compatibility
+/// behavior, but never replace a previously observed ID. This is not C1
+/// revision authority: runtime IDs alone cannot attest content mutations.
+#[derive(Debug, PartialEq, Eq)]
+struct PageIdentity {
+    window: ForegroundWindow,
+    address_or_title: String,
+    runtime_id: Option<Vec<i32>>,
+}
+
+impl PageIdentity {
+    fn same_page(&self, other: &Self) -> bool {
+        self.window == other.window
+            && self.address_or_title == other.address_or_title
+            && match (&self.runtime_id, &other.runtime_id) {
+                (Some(previous), Some(current)) => previous == current,
+                _ => true,
+            }
+    }
+
+    fn learn_identity(&mut self, observation: Self) {
+        if self.runtime_id.is_none() {
+            self.runtime_id = observation.runtime_id;
+        }
+    }
+}
+
+fn event_root(event: &TraceEvent) -> Option<ForegroundWindow> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+    // SAFETY: read-only Win32 query; invalid/stale HWNDs do not establish a root.
+    let root = unsafe { GetAncestor(HWND(event.hwnd as *mut core::ffi::c_void), GA_ROOT) };
+    (!root.is_invalid()).then_some(ForegroundWindow(root.0 as isize))
+}
+
 pub struct WindowsAccessibilityEventListener {
     stop: Arc<AtomicBool>,
+    observation: Option<crate::native_context::NativeObservationLifetime>,
     thread: Option<std::thread::JoinHandle<()>>,
     pages: Option<Arc<PageRequests>>,
     page_thread: Option<std::thread::JoinHandle<()>>,
@@ -313,10 +402,19 @@ impl WindowsAccessibilityEventListener {
     pub fn new() -> Self {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
+            observation: None,
             thread: None,
             pages: None,
             page_thread: None,
         }
+    }
+}
+
+impl WindowsAccessibilityEventListener {
+    /// The exact current registration's content-free observation lifetime.
+    /// Not a C1 context/lease, and not evidence of complete native coverage.
+    pub fn observation_lifetime(&self) -> Option<crate::native_context::NativeObservationLifetime> {
+        self.observation.clone()
     }
 }
 
@@ -328,46 +426,110 @@ impl Default for WindowsAccessibilityEventListener {
 
 impl EventSource for WindowsAccessibilityEventListener {
     fn start(&mut self, sender: EventSink) -> Result<(), RuntimeError> {
-        if self.thread.is_some() {
+        if self.is_active() {
             return Ok(());
         }
-        self.stop.store(false, Ordering::Relaxed);
+        // Do not revive an old stop flag or overlap an unresolved worker.
+        // A failed native teardown is not readiness for another session.
+        if self.thread.is_some() || self.page_thread.is_some() || self.pages.is_some() {
+            self.stop()?;
+        }
+        self.stop = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&self.stop);
         let (pages, page_thread) = start_page_worker(sender.clone())?;
         self.pages = Some(pages.clone());
         self.page_thread = Some(page_thread);
-        if let Ok(mut requests) = PAGE_REQUESTS.lock() {
+        let published = PAGE_REQUESTS.lock().is_ok_and(|mut requests| {
+            if requests.is_some() {
+                return false;
+            }
             *requests = Some(pages.clone());
+            true
+        });
+        if !published {
+            let _ = self.stop();
+            return Err(RuntimeError::EventSource(
+                "Windows page owner already registered".into(),
+            ));
         }
+        let observation =
+            crate::native_context::NativeObservationLifetime::new(stop.clone(), sender.clone());
+        self.observation = Some(observation.clone());
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("okur-winevents".to_owned())
             .spawn(move || {
-                let mut page: Option<(ForegroundWindow, String)> = None;
+                let mut page: Option<PageIdentity> = None;
                 let mut converter = EventConverter::default();
                 let changes = sender.clone();
                 let health = sender.clone();
+                let change_stop = stop.clone();
+                let capture_stop = stop.clone();
+                let change_pages = pages.clone();
                 let page_changed = move |change: crate::event_capture::PageChange| {
-                    // Do not attach a late object id to the new foreground page.
-                    if change.foreground != ForegroundWindow::now().0 {
+                    // Do not attach a late object id to another session or foreground page.
+                    if change_stop.load(Ordering::Acquire)
+                        || change.foreground != ForegroundWindow::now().0
+                    {
                         return;
                     }
-                    note_page_change(change);
-                    if change.notify {
-                        let _ = changes.send(AccessibilityEvent::PageChanged);
+                    if let Some(epoch) =
+                        change_pages.current_scope(ForegroundWindow(change.foreground))
+                    {
+                        note_page_change(&change_pages.changed, epoch, change);
+                        if change.notify {
+                            let _ =
+                                changes.send_scoped(AccessibilityEvent::PageChanged, Some(epoch));
+                        }
                     }
                 };
-                let sink = move |event: TraceEvent| {
-                    deliver(&event, &mut converter, &mut page, &sender, &pages)
+                let cleanup_pages = pages.clone();
+                let sink = move |event: TraceEvent,
+                                 receipt: Option<
+                    crate::event_capture::NativeNotificationEvidence,
+                >| {
+                    if !capture_stop.load(Ordering::Acquire) && !sender.is_closed() {
+                        if let Some(receipt) = receipt {
+                            // Receipt provenance is not a C1 grant or cross-provider
+                            // causal proof. Keep compatibility conversion until the
+                            // scoped notification/output route is qualified.
+                            // Original scope evidence is checked again on
+                            // the capture owner. A changed native receipt is
+                            // not renewed to match the latest foreground.
+                            let original_origin =
+                                receipt.origin.as_ref().map(|origin| origin.validate());
+                            tracing::debug!(
+                                original_origin = ?original_origin,
+                                ordinal = receipt.ordinal,
+                                kind = receipt.kind,
+                                processing = receipt.processing,
+                                has_activity = receipt.has_activity,
+                                foreground_source = receipt.foreground_source,
+                                sender_known = receipt.sender_pid != 0,
+                                original_front_current =
+                                    ForegroundWindow::now().0 == receipt.original_foreground,
+                                "native notification receipt"
+                            );
+                        }
+                        deliver(&event, &mut converter, &mut page, &sender, &pages);
+                    }
                 };
-                let count = run_live(
+                let report = run_live(
                     Box::new(sink),
                     Box::new(page_changed),
                     &stop,
                     ready_tx,
                     health,
+                    observation,
                 );
-                tracing::debug!(count, "WinEvent listener stopped");
+                if !report.cleanup_ok {
+                    cleanup_pages.cleanup_failed.store(true, Ordering::Release);
+                }
+                tracing::debug!(
+                    count = report.count,
+                    cleanup_ok = report.cleanup_ok,
+                    "WinEvent listener stopped"
+                );
             })
             .map_err(|e| RuntimeError::EventSource(e.to_string()));
         let thread = match thread {
@@ -391,33 +553,97 @@ impl EventSource for WindowsAccessibilityEventListener {
     }
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
+        if let Some(lifetime) = self.observation.take() {
+            lifetime.retire();
+        }
         if self.thread.is_none() && self.pages.is_none() && self.page_thread.is_none() {
             return Ok(());
         }
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(pages) = self.pages.take() {
+        self.stop.store(true, Ordering::Release);
+        if let Some(pages) = &self.pages {
             pages.close();
         }
-        if let Some(thread) = self.thread.take() {
-            crate::join_within(thread, std::time::Duration::from_secs(2));
+        // Share one deadline, retaining unfinished handles instead of
+        // silently declaring the native provider stopped.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let capture_stopped = finish_worker(&mut self.thread, deadline);
+        let pages_stopped = finish_worker(&mut self.page_thread, deadline);
+        if let Some(pages) = &self.pages {
+            if matches!(capture_stopped, WorkerFinish::Panicked)
+                || matches!(pages_stopped, WorkerFinish::Panicked)
+            {
+                pages.cleanup_failed.store(true, Ordering::Release);
+            }
         }
-        if let Some(thread) = self.page_thread.take() {
-            crate::join_within(thread, Duration::from_secs(2));
+        if capture_stopped != WorkerFinish::Drained || pages_stopped != WorkerFinish::Drained {
+            return Err(RuntimeError::EventSource(
+                "Windows native provider teardown incomplete".into(),
+            ));
         }
-        if let Ok(mut requests) = PAGE_REQUESTS.lock() {
-            *requests = None;
+        if self
+            .pages
+            .as_ref()
+            .is_some_and(|pages| pages.cleanup_failed.load(Ordering::Acquire))
+        {
+            return Err(RuntimeError::EventSource(
+                "Windows native registration cleanup failed; restart the reader process".into(),
+            ));
+        }
+        if let Some(pages) = self.pages.take() {
+            if let Ok(mut requests) = PAGE_REQUESTS.lock() {
+                if requests
+                    .as_ref()
+                    .is_some_and(|owner| Arc::ptr_eq(owner, &pages))
+                {
+                    *requests = None;
+                }
+            }
         }
         Ok(())
     }
 
     fn is_active(&self) -> bool {
-        self.thread
-            .as_ref()
-            .is_some_and(|thread| !thread.is_finished())
+        !self.stop.load(Ordering::Acquire)
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
             && self
                 .page_thread
                 .as_ref()
                 .is_some_and(|thread| !thread.is_finished())
+    }
+}
+
+/// Keep a timed-out worker's handle for a later stop. A caller may never
+/// interpret a detached, still-running native worker as successful teardown.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WorkerFinish {
+    Drained,
+    Pending,
+    Panicked,
+}
+
+fn finish_worker(
+    worker: &mut Option<std::thread::JoinHandle<()>>,
+    deadline: Instant,
+) -> WorkerFinish {
+    while worker.as_ref().is_some_and(|thread| !thread.is_finished()) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return WorkerFinish::Pending;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+    match worker.take() {
+        Some(thread) => {
+            if thread.join().is_ok() {
+                WorkerFinish::Drained
+            } else {
+                WorkerFinish::Panicked
+            }
+        }
+        None => WorkerFinish::Drained,
     }
 }
 
@@ -433,17 +659,34 @@ impl Drop for WindowsAccessibilityEventListener {
 fn deliver(
     event: &TraceEvent,
     converter: &mut EventConverter,
-    page: &mut Option<(ForegroundWindow, String)>,
+    page: &mut Option<PageIdentity>,
     sender: &EventSink,
     pages: &PageRequests,
 ) {
     let window = ForegroundWindow::now();
+    // Reject a retired callback before mutating the compatibility converter.
+    if event.event == "uia_focus" && event_root(event) != Some(window) {
+        return;
+    }
     pages.observe_window(window);
     if page
         .as_ref()
-        .is_some_and(|(previous, _)| *previous != window)
+        .is_some_and(|previous| previous.window != window)
     {
         *page = None;
+    }
+    // A queued web focus whose source window left the foreground cannot
+    // establish a new document in the replacement window. Reject before
+    // updating the stateful compatibility converter.
+    if okur_windows_model::event_trace::is_focus(event)
+        && event
+            .focus_chain
+            .iter()
+            .any(|node| node.control_type == UIA_DOCUMENT)
+        && event_root(event) != Some(window)
+    {
+        tracing::debug!("stale document focus dropped before conversion");
+        return;
     }
     let events = converter.convert(event);
     if events.is_empty() && okur_windows_model::event_trace::is_focus(event) {
@@ -457,7 +700,7 @@ fn deliver(
         {
             let _ = pages.send(PageRequest::Refresh(window));
         }
-        deliver_one(event, converted, page, sender, pages);
+        deliver_one(event, converted, page, sender, pages, window);
     }
 }
 
@@ -601,7 +844,7 @@ fn start_page_worker(
                     // covers every change noted so far. A focus the buffer lacks is in a part that
                     // changed (WhatsApp's options button, shown with its message's focus): reading
                     // that part takes tens of milliseconds, the whole chat 2 s.
-                    let changed = take_changed_parts(window);
+                    let changed = take_changed_parts(&rx.changed, window, job.epoch);
                     if matches!(
                         request,
                         PageRequest::Refresh(_) | PageRequest::Changes(_) | PageRequest::Focus(_)
@@ -612,11 +855,14 @@ fn start_page_worker(
                             }
                         }
                     }
+                    if !current() {
+                        return;
+                    }
                     let started = std::time::Instant::now();
                     if matches!(request, PageRequest::Focus(_)) {
                         // A new request may be for a different foreground window.
                         // Do not discard it on the assumption this capture serves it.
-                        match crate::actions::capture_foreground_page_quick() {
+                        match crate::actions::capture_window_page_quick(window.hwnd()) {
                             Ok(root) => {
                                 if !current() {
                                     tracing::debug!(
@@ -627,17 +873,25 @@ fn start_page_worker(
                                 let title = root.name.clone().unwrap_or_default();
                                 let ms = started.elapsed().as_millis();
                                 tracing::debug!(%title, ms, "page read again for the focus");
-                                let _ = sender.send_scoped(
-                                    AccessibilityEvent::DocumentLoaded { title, root },
-                                    Some(job.epoch),
-                                );
+                                if !super::document_metrics::publish(
+                                    &sender,
+                                    title,
+                                    root,
+                                    job.epoch,
+                                    "worker-quick",
+                                ) {
+                                    return;
+                                }
                             }
                             Err(e) => {
                                 tracing::debug!("quick page capture for the focus failed: {e}")
                             }
                         }
                     }
-                    match crate::actions::capture_foreground_page() {
+                    if !current() {
+                        return;
+                    }
+                    match crate::actions::capture_window_page(window.hwnd(), current) {
                         Ok(mut root) => {
                             if !current() {
                                 tracing::debug!(
@@ -661,9 +915,12 @@ fn start_page_worker(
                                     tracing::debug!(%title, ms, "page refined")
                                 }
                             }
-                            let _ = sender.send_scoped(
-                                AccessibilityEvent::DocumentLoaded { title, root },
-                                Some(job.epoch),
+                            let _ = super::document_metrics::publish(
+                                &sender,
+                                title,
+                                root,
+                                job.epoch,
+                                "worker-full",
                             );
                         }
                         Err(e) => tracing::warn!("page refresh failed: {e}"),
@@ -682,23 +939,21 @@ fn start_page_worker(
 fn deliver_one(
     event: &TraceEvent,
     mut converted: AccessibilityEvent,
-    page: &mut Option<(ForegroundWindow, String)>,
+    page: &mut Option<PageIdentity>,
     sender: &EventSink,
     pages: &PageRequests,
+    window: ForegroundWindow,
 ) {
     if let AccessibilityEvent::Focus(focus) | AccessibilityEvent::Change { control: focus, .. } =
         &mut converted
     {
         // Bind the focus or change to its actual top-level window, not a later
         // foreground read. Only stamp a window confirmed in front.
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
-        // SAFETY: read-only Win32 queries on a potentially stale handle.
-        let root = unsafe { GetAncestor(HWND(event.hwnd as *mut core::ffi::c_void), GA_ROOT) };
-        if !root.is_invalid() && root.0 as isize == ForegroundWindow::now().0 {
-            focus.platform.window_id = Some((root.0 as isize).to_string());
+        if event_root(event) == Some(window) && ForegroundWindow::now() == window {
+            focus.platform.window_id = Some(window.0.to_string());
         }
     }
+    let mut focus_scope = None;
     match &converted {
         AccessibilityEvent::Focus(focus) => {
             tracing::debug!(
@@ -711,7 +966,24 @@ fn deliver_one(
                 "focus event"
             );
             if focus.in_document {
-                load_page_if_new(event, page, sender, pages);
+                if event_root(event) != Some(window) || ForegroundWindow::now() != window {
+                    tracing::debug!("stale document focus dropped before page capture");
+                    return;
+                }
+                let Some(original_scope) = load_page_if_new(event, page, sender, pages, window)
+                else {
+                    return;
+                };
+                // Use the scope actually observed by the capture, never
+                // reacquire a newer same-window epoch after blocking.
+                if sender.is_closed()
+                    || ForegroundWindow::now() != window
+                    || pages.current_scope(window) != Some(original_scope)
+                {
+                    tracing::debug!("stale document focus dropped after page capture");
+                    return;
+                }
+                focus_scope = Some(original_scope);
             }
         }
         // The mouse moves many times a second: its moves stay out of the debug log.
@@ -725,7 +997,7 @@ fn deliver_one(
         ),
         other => tracing::debug!(kind = okur_runtime::logging::event_kind(other), "event"),
     }
-    let _ = sender.send(converted);
+    let _ = sender.send_scoped(converted, focus_scope);
 }
 
 /// Loads a page new to the buffer. Events wait while it is captured, so it is read quickly
@@ -734,33 +1006,42 @@ fn deliver_one(
 /// capture as the same page again, keeping the virtual cursor's place.
 fn load_page_if_new(
     event: &TraceEvent,
-    page: &mut Option<(ForegroundWindow, String)>,
+    page: &mut Option<PageIdentity>,
     sender: &EventSink,
     pages: &PageRequests,
-) {
+    window: ForegroundWindow,
+) -> Option<u64> {
     let document = event
         .focus_chain
         .iter()
         .find(|n| n.control_type == UIA_DOCUMENT);
-    // A page is known by its address (its title can change on it: WhatsApp's counts unread
-    // chats), by its title when it has none.
-    let window = ForegroundWindow::now();
-    let key = document.map(|d| {
-        (
-            window,
-            match d.value.as_deref().filter(|url| !url.is_empty()) {
-                Some(url) => url.to_owned(),
-                None => d.name.clone().unwrap_or_default(),
-            },
-        )
+    // Keep the event's original window and native document identity. The
+    // legacy address/title fallback cannot detect same-root revisions.
+    if ForegroundWindow::now() != window || event_root(event) != Some(window) {
+        return None;
+    }
+    let key = document.map(|d| PageIdentity {
+        window,
+        address_or_title: match d.value.as_deref().filter(|url| !url.is_empty()) {
+            Some(url) => url.to_owned(),
+            None => d.name.clone().unwrap_or_default(),
+        },
+        runtime_id: d.runtime_id.clone(),
     });
-    if key == *page {
-        return;
+    if let (Some(previous), Some(observation)) = (page.as_mut(), key.as_ref()) {
+        if previous.same_page(observation) {
+            if let Some(observation) = key {
+                previous.learn_identity(observation);
+            }
+            return pages.current_scope(window);
+        }
+    } else if page.is_none() && key.is_none() {
+        return pages.current_scope(window);
     }
     *page = key;
     let scope = pages.invalidate(window);
     // Changed object IDs from another document must not be spliced into this one.
-    if let Ok(mut parts) = CHANGED_PARTS.lock() {
+    if let Ok(mut parts) = pages.changed.lock() {
         *parts = ChangedParts::default();
     }
     let title = document.and_then(|d| d.name.clone()).unwrap_or_default();
@@ -768,25 +1049,36 @@ fn load_page_if_new(
     // page: 6 lines read of its 596, "Page has 1 Region, 1 heading and 2 links", old-pc,
     // 2026-11-02); the page worker reads it once it has.
     let loading = page_loading(window);
+    if ForegroundWindow::now() != window
+        || pages.current_scope(window) != Some(scope)
+        || sender.is_closed()
+    {
+        return None;
+    }
     tracing::debug!(%title, loading, "new page focused");
     if loading {
         tracing::debug!(%title, "page still loading: the page worker reads it once loaded");
-        let _ = pages.send(PageRequest::Load(window));
-        return;
+        return pages
+            .send_original(PageRequest::Load(window), scope)
+            .then_some(scope);
     }
     let started = std::time::Instant::now();
-    match crate::actions::capture_foreground_page_quick() {
+    match crate::actions::capture_window_page_quick(window.hwnd()) {
         Ok(root) => {
-            if ForegroundWindow::now() != window || !pages.document.accepts(Some(scope)) {
-                return;
+            if ForegroundWindow::now() != window
+                || !pages.is_current(QueuedPage {
+                    request: PageRequest::Focus(window),
+                    epoch: scope,
+                })
+                || !pages.document.accepts(Some(scope))
+            {
+                return None;
             }
             let ms = started.elapsed().as_millis();
             tracing::debug!(%title, ms, "page loaded");
-            let _ = sender.send_scoped(
-                AccessibilityEvent::DocumentLoaded { title, root },
-                Some(scope),
-            );
-            let _ = pages.send(PageRequest::Refine(window));
+            if super::document_metrics::publish(sender, title, root, scope, "focus-quick") {
+                let _ = pages.send_original(PageRequest::Refine(window), scope);
+            }
         }
         // The page in full through IA2 takes seconds on a big page (3 s on GitHub's): the page
         // worker reads it, and this thread goes on with the focus and the events behind it,
@@ -794,15 +1086,131 @@ fn load_page_if_new(
         // after its focus, as a refresh does.
         Err(e) => {
             tracing::debug!("quick page capture failed ({e}); the page worker reads it");
-            let _ = pages.send(PageRequest::Refine(window));
+            let _ = pages.send_original(PageRequest::Refine(window), scope);
         }
     }
+    (!sender.is_closed()
+        && pages.current_scope(window) == Some(scope)
+        && ForegroundWindow::now() == window)
+        .then_some(scope)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     const WINDOW: ForegroundWindow = ForegroundWindow(1);
+
+    fn identity(window: ForegroundWindow, runtime_id: Option<Vec<i32>>) -> PageIdentity {
+        PageIdentity {
+            window,
+            address_or_title: "same synthetic document".to_owned(),
+            runtime_id,
+        }
+    }
+
+    #[test]
+    fn same_address_different_native_document_is_not_the_same_page() {
+        let first = identity(WINDOW, Some(vec![42, 1]));
+        let replacement = identity(WINDOW, Some(vec![42, 2]));
+        assert!(!first.same_page(&replacement));
+        assert!(first.same_page(&identity(WINDOW, Some(vec![42, 1]))));
+        assert!(!first.same_page(&identity(ForegroundWindow(2), Some(vec![42, 1]))));
+    }
+
+    #[test]
+    fn missing_runtime_id_does_not_erase_observed_identity() {
+        let mut page = identity(WINDOW, None);
+        let observed = identity(WINDOW, Some(vec![42, 1]));
+        assert!(page.same_page(&observed));
+        page.learn_identity(observed);
+        let missing = identity(WINDOW, None);
+        assert!(page.same_page(&missing));
+        page.learn_identity(missing);
+        assert_eq!(page.runtime_id, Some(vec![42, 1]));
+        assert!(!page.same_page(&identity(WINDOW, Some(vec![42, 2]))));
+    }
+
+    #[test]
+    fn retired_page_owner_cannot_advance_document_epoch() {
+        let requests = PageRequests::default();
+        assert!(requests.send(PageRequest::Focus(WINDOW)));
+        let active = requests.document.current();
+        requests.close();
+        let original = requests.document.current();
+        assert_ne!(active, original);
+        requests.observe_window(ForegroundWindow(2));
+        requests.invalidate(ForegroundWindow(3));
+        assert_eq!(requests.document.current(), original);
+        assert!(!requests.send(PageRequest::Focus(ForegroundWindow(4))));
+    }
+
+    #[test]
+    fn unfinished_native_worker_is_retained_after_deadline() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let mut worker = Some(std::thread::spawn(move || {
+            let _ = rx.recv();
+        }));
+        assert_eq!(
+            finish_worker(&mut worker, Instant::now()),
+            WorkerFinish::Pending
+        );
+        assert!(worker.is_some());
+        drop(tx);
+        assert_eq!(
+            finish_worker(&mut worker, Instant::now() + Duration::from_secs(2)),
+            WorkerFinish::Drained
+        );
+        assert!(worker.is_none());
+    }
+
+    #[test]
+    fn failed_owner_cleanup_is_not_erased_on_second_stop() {
+        let pages = Arc::new(PageRequests::default());
+        let mut listener = WindowsAccessibilityEventListener::new();
+        listener.pages = Some(pages.clone());
+        // Deliberately simulate a failed cleanup report without introducing
+        // a panicking source path (the workspace's panic gate is strict).
+        pages.cleanup_failed.store(true, Ordering::Release);
+        listener.thread = Some(std::thread::spawn(|| {}));
+        assert!(listener.stop().is_err());
+        assert!(pages.cleanup_failed.load(Ordering::Acquire));
+        assert!(listener.thread.is_none());
+        assert!(listener.stop().is_err());
+        assert!(listener.pages.is_some());
+        assert!(!listener.is_active());
+    }
+
+    #[test]
+    fn retired_same_window_capture_cannot_enqueue_refinement() {
+        let requests = PageRequests::default();
+        let old = requests.invalidate(WINDOW);
+        let new = requests.invalidate(WINDOW);
+        assert_ne!(old, new);
+        assert!(!requests.send_original(PageRequest::Refine(WINDOW), old));
+        assert!(requests.send_original(PageRequest::Refine(WINDOW), new));
+        assert_eq!(
+            requests.recv_timeout(Duration::ZERO),
+            Ok(QueuedPage {
+                request: PageRequest::Refine(WINDOW),
+                epoch: new
+            })
+        );
+        requests.close();
+        assert!(!requests.document.accepts(Some(new)));
+        assert!(!requests.send_original(PageRequest::Refine(WINDOW), new));
+    }
+
+    #[test]
+    fn stale_worker_cannot_take_new_document_changes() {
+        let changed = Mutex::new(ChangedParts {
+            window: Some(WINDOW),
+            epoch: 2,
+            objects: vec![7],
+            whole_page: false,
+        });
+        assert_eq!(take_changed_parts(&changed, WINDOW, 1), None);
+        assert_eq!(take_changed_parts(&changed, WINDOW, 2), Some(vec![7]));
+    }
 
     #[test]
     fn a_burst_of_refresh_requests_settles_into_one() {
