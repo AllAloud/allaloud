@@ -70,7 +70,15 @@ impl EventSource for MacEvents {
             let mut last_text: Option<TextContext> = None;
             let mut pending: Option<CaretRequest> = None;
             let mut next_epoch = 0u64;
-            while active.load(Ordering::Acquire) && !sink.is_closed() {
+            // The compatibility path stays passive. Stop and shared host
+            // retirement must also gate every native content acquisition.
+            let owner_live = || active.load(Ordering::Acquire) && !sink.is_closed();
+            let content_allowed = || {
+                owner_live()
+                    && xa11y_macos::reader_accessibility_trusted()
+                    && !crate::secure_input_active()
+            };
+            while owner_live() {
                 fresh.store(false, Ordering::Release);
                 if !xa11y_macos::reader_accessibility_trusted() {
                     sink.invalidate_live(LiveInvalidation::PermissionLost);
@@ -87,9 +95,10 @@ impl EventSource for MacEvents {
                         pending = Some(request);
                     }
                 }
-                if let Some(sample) = session.snapshot_guarded(|| {
-                    xa11y_macos::reader_accessibility_trusted() && !crate::secure_input_active()
-                }) {
+                if let Some(sample) = session.snapshot_guarded(content_allowed) {
+                    if !owner_live() {
+                        break;
+                    }
                     if sample.password || crate::secure_input_active() {
                         sink.invalidate_live(LiveInvalidation::ProtectedFocus);
                         break;
@@ -113,8 +122,9 @@ impl EventSource for MacEvents {
                     let text = if attempted_text {
                         session
                             .read_text_guarded(generation, crate::text::MAX_TEXT_UNITS, || {
-                                xa11y_macos::reader_accessibility_trusted()
+                                content_allowed()
                                     && crate::lab_text_allowed(sample.application_pid)
+                                    && owner_live()
                             })
                             .and_then(|raw| {
                                 crate::text::context_with_line(
@@ -124,7 +134,12 @@ impl EventSource for MacEvents {
                     } else {
                         None
                     };
-                    let text = text.filter(|_| crate::lab_text_allowed(sample.application_pid));
+                    if !owner_live() {
+                        break;
+                    }
+                    let text = text.filter(|_| {
+                        content_allowed() && crate::lab_text_allowed(sample.application_pid)
+                    });
                     // Text sampling may span several native IPC calls. Recheck
                     // foreground before publishing the sample, not just before
                     // the original focus acquisition.
@@ -148,7 +163,7 @@ impl EventSource for MacEvents {
                         session.wait(Duration::from_millis(20));
                         continue;
                     }
-                    if !active.load(Ordering::Acquire) {
+                    if !content_allowed() {
                         break;
                     }
                     if let Ok(rx) = requests.lock() {
@@ -174,7 +189,7 @@ impl EventSource for MacEvents {
                         epoch.store(0, Ordering::Release);
                         pending = None;
                         focus.text = text.clone();
-                        if !sink.send(AccessibilityEvent::Focus(focus)) {
+                        if !content_allowed() || !sink.send(AccessibilityEvent::Focus(focus)) {
                             break;
                         }
                         last = Some(current);
@@ -189,7 +204,9 @@ impl EventSource for MacEvents {
                                 && (request.before.as_ref() != Some(text)
                                     || age >= Duration::from_millis(250))
                             {
-                                if !sink.send(AccessibilityEvent::TextContext(text.clone())) {
+                                if !content_allowed()
+                                    || !sink.send(AccessibilityEvent::TextContext(text.clone()))
+                                {
                                     break;
                                 }
                                 last_text = Some(text.clone());
@@ -198,11 +215,16 @@ impl EventSource for MacEvents {
                         }
                     } else if text != last_text {
                         if let Some(ref text) = text {
-                            if !sink.send(AccessibilityEvent::FieldText(text.clone())) {
+                            if !content_allowed()
+                                || !sink.send(AccessibilityEvent::FieldText(text.clone()))
+                            {
                                 break;
                             }
                         }
                         last_text = text;
+                    }
+                    if !content_allowed() {
+                        break;
                     }
                     epoch.store(text_epoch, Ordering::Release);
                     window.publish(if sample.password || crate::secure_input_active() {
@@ -210,16 +232,12 @@ impl EventSource for MacEvents {
                     } else {
                         window_generation
                     });
-                    if window.take(window_generation) {
+                    if content_allowed() && window.take(window_generation) {
                         if let Some(elements) =
-                            session.read_window_guarded(window_generation, || {
-                                xa11y_macos::reader_accessibility_trusted()
-                                    && !crate::secure_input_active()
-                            })
+                            session.read_window_guarded(window_generation, content_allowed)
                         {
-                            if active.load(Ordering::Acquire)
-                                && !crate::secure_input_active()
-                                && !sink.send(AccessibilityEvent::WindowControls(
+                            if !content_allowed()
+                                || !sink.send(AccessibilityEvent::WindowControls(
                                     crate::window::controls(&elements),
                                 ))
                             {
@@ -227,8 +245,14 @@ impl EventSource for MacEvents {
                             }
                         }
                     }
+                    if !content_allowed() {
+                        break;
+                    }
                     fresh.store(true, Ordering::Release);
                 } else {
+                    if !owner_live() {
+                        break;
+                    }
                     if !xa11y_macos::reader_accessibility_trusted() {
                         sink.invalidate_live(LiveInvalidation::PermissionLost);
                         break;
@@ -243,13 +267,24 @@ impl EventSource for MacEvents {
                     pending = None;
                     epoch.store(0, Ordering::Release);
                 }
-                session.wait(Duration::from_millis(if text_pilot { 80 } else { 180 }));
+                if owner_live() {
+                    session.wait(Duration::from_millis(if text_pilot { 80 } else { 180 }));
+                }
             }
             window.publish(0);
             fresh.store(false, Ordering::Release);
             epoch.store(0, Ordering::Release);
             if active.swap(false, Ordering::AcqRel) && !sink.is_closed() {
-                exit.send(ExitReason::Interrupted);
+                // An unexpected privacy/permission or worker loss must
+                // retire shared state, not report healthy completion.
+                sink.invalidate_live(if !xa11y_macos::reader_accessibility_trusted() {
+                    LiveInvalidation::PermissionLost
+                } else if crate::secure_input_active() {
+                    LiveInvalidation::ProtectedFocus
+                } else {
+                    LiveInvalidation::CriticalWorkerFailure
+                });
+                exit.send(ExitReason::RuntimeFault);
             }
         }));
         if result.recv_timeout(Duration::from_secs(2)) != Ok(true) {

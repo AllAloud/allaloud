@@ -126,9 +126,9 @@ impl FixtureRange<'_> {
             return false;
         }
         let started = Instant::now();
-        if let Err(stage) =
-            self.reader
-                .fixture_credit_root_check(self.pid, self.anchor, self.native_policy)
+        if let Err(stage) = self
+            .reader
+            .fixture_credit_root_check(self.pid, self.anchor, || self.policy_current())
         {
             eprintln!(
                 "DOC-P01 native root stage={stage} elapsed_us={}",

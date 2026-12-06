@@ -952,3 +952,30 @@ OpenSpec29/29, diff PASS. Disk ~6.0GiB, no local heavy build, other
 worktree edits, physical Mac, active interception, lease/budget
 increase or accepted exhaustive rerun. Native lane source published
 through exact review refs, W1 branch locally ahead.
+
+### Checkpoint 18 qualification follow-up
+
+Exact87b0696f CI47603111488 completed SUCCESS, all eight enabled
+jobs green (optional stress/soak not run). Independently inspected
+artifact15968651849: normal receipt-bound original role/name
+role11027us, total16638us, one reducer delivery/terminal/drain;
+revision rejection role5594us, retirement7514us, zero deliveries/
+unique terminal/drain, title notification NOT_OBSERVED; both provider
+cooperative exits. This qualifies the scalar dispatch correction
+independently of the separate real wake test. Prior missing-name
+failure retained; exact cause of previous failure not proven.
+
+432db619 CI47603698959 native workspace check PASS, strict native
+Clippy FAIL because Rust1.99 deprecates AtomicU64::fetch_update;
+packaged passive wake fixture not reached. Actual failed job log
+inspected. 71e72dc3 replaces only diagnostic saturating counter
+method with pinned Rust try_update, no warning suppression or
+semantic authority change. Queued 17bef83c/47604301418 contained
+identical independently confirmed lint defect and had status pending
+with zero jobs; explicitly cancelled this unstarted run and recorded
+supersession, no executed diagnostic evidence removed. Corrected
+owner review e507fdcdb278e7f8f953dcb9d61910e961dd1add
+CI47604520760 pending. Actual command owner-stop11bc1c03
+CI47604273363 remains queued and separate; it uses earlier equivalent
+counter API (targeted test, not strict qualification). Native wake
+and direct demand passes already recorded remain valid.
