@@ -76,8 +76,26 @@
         text.string = document;
         [self.window makeFirstResponder:text];
         [text setSelectedRange:NSMakeRange(0,0)];
-        // The fixture is immutable until it exits. This is NOT evidence
-        // that arbitrary AX providers supply a revision-pinned snapshot.
+        // Independent same-length mutation only after the original sample.
+        // The journal is a test oracle, not a native production revision.
+        NSUInteger mutationIndex = [arguments indexOfObject:@"--document-mutation-directory"];
+        if (mutationIndex != NSNotFound && mutationIndex + 1 < arguments.count) {
+            NSString *directory = arguments[mutationIndex + 1];
+            NSString *request = [directory stringByAppendingPathComponent:@"mutate"];
+            NSString *receipt = [directory stringByAppendingPathComponent:@"mutated"];
+            [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:request]) return;
+                [timer invalidate];
+                if (!NSApp.isActive || !self.window.isKeyWindow
+                    || self.window.firstResponder != text) return;
+                NSUInteger before = text.string.length;
+                [text.textStorage replaceCharactersInRange:NSMakeRange(0, 5)
+                    withString:@"AFTER"];
+                if (text.string.length == before && text.string.length == 1100000)
+                    [@"same-length" writeToFile:receipt atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL];
+            }];
+        }
         [NSTimer scheduledTimerWithTimeInterval:25.0 repeats:NO block:^(NSTimer *timer) {
             (void)timer; [NSApp terminate:nil];
         }];

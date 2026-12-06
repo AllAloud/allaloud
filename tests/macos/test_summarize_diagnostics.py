@@ -96,7 +96,18 @@ class EvidenceTests(unittest.TestCase):
                  "revision_pinned": False}]
         self.assertEqual(summary.document_range_status(rows), "FAIL")
         rows.append({"event": "doc_p01_child_probe", "passed": True})
+        self.assertEqual(summary.document_range_status(rows), "FAIL")
+        rows.append({"event": "doc_p01_full_page_probe", "passed": True,
+                     "pages": 3, "units_per_page": 4096,
+                     "cancelled_after_native_return": True})
+        self.assertEqual(summary.document_range_status(rows), "FAIL")
+        rows.append({"event": "doc_p01_same_length_revision_limit", "passed": True,
+                     "journal": True, "same_extent": True, "same_focus": True,
+                     "changed_content": True, "revision_authority": False})
         self.assertEqual(summary.document_range_status(rows), "PASS")
+        rows[-2]["cancelled_after_native_return"] = False
+        self.assertEqual(summary.document_range_status(rows), "FAIL")
+        rows[-2]["cancelled_after_native_return"] = True
         rows[0]["revision_pinned"] = True
         self.assertEqual(summary.document_range_status(rows), "FAIL")
         self.assertEqual(summary.document_range_status(

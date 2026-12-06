@@ -119,6 +119,16 @@ def document_range_status(rows):
         and event.get("full_coverage") is False
         and event.get("revision_pinned") is False
         and event_status(rows, "doc_p01_child_probe") == "PASS"
+        and event_status(rows, "doc_p01_full_page_probe") == "PASS"
+        and event_status(rows, "doc_p01_same_length_revision_limit") == "PASS"
+        and any(row.get("event") == "doc_p01_full_page_probe"
+                and row.get("pages") == 3 and row.get("units_per_page") == 4096
+                and row.get("cancelled_after_native_return") is True for row in rows)
+        and any(row.get("event") == "doc_p01_same_length_revision_limit"
+                and row.get("revision_authority") is False
+                and all(row.get(key) is True for key in
+                        ("journal", "same_extent", "same_focus", "changed_content"))
+                for row in rows)
     ) else "FAIL"
 
 

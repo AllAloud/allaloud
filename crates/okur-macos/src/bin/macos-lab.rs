@@ -16,8 +16,14 @@ fn run() -> i32 {
     let mut args = std::env::args().skip(1);
     let command = args.next();
     if command.as_deref() == Some("--fixture-document-ranges") {
-        return match (args.next().and_then(|v| v.parse::<i32>().ok()), args.next()) {
-            (Some(pid), None) if pid > 0 => fixture_document_ranges(pid),
+        return match (
+            args.next().and_then(|v| v.parse::<i32>().ok()),
+            args.next().map(std::path::PathBuf::from),
+            args.next(),
+        ) {
+            (Some(pid), Some(directory), None) if pid > 0 => {
+                fixture_document_ranges(pid, &directory)
+            }
             _ => 2,
         };
     }
@@ -618,10 +624,10 @@ fn fixture_recovery(first_pid: i32, directory: &std::path::Path) -> i32 {
 }
 
 #[cfg(target_os = "macos")]
-fn fixture_document_ranges(pid: i32) -> i32 {
+fn fixture_document_ranges(pid: i32, directory: &std::path::Path) -> i32 {
     use std::time::{Duration, Instant};
     use xa11y_macos::{ReaderSession, ReaderTextError};
-    if !okur_macos::lab_fixture_allowed(pid) {
+    if !directory.is_dir() || !okur_macos::lab_fixture_allowed(pid) {
         return 2;
     }
     if !xa11y_macos::reader_accessibility_trusted() {
@@ -691,6 +697,40 @@ fn fixture_document_ranges(pid: i32) -> i32 {
             return 1;
         }
     }
+    // Exercise the maximum permitted payload, not only short markers.
+    // Compare a fixed-size expected range without constructing the full document.
+    let mut full_pages = 0;
+    for (offset, prefix, suffix) in [
+        (0, "BEGIN", ""),
+        (549990, "", ""),
+        (extent - 4096, "", "END"),
+    ] {
+        let began = Instant::now();
+        let Ok(fragment) =
+            session.fixture_text_fragment(pid, generation, extent, offset, 4096, allowed)
+        else {
+            return 1;
+        };
+        max_us = max_us.max(began.elapsed().as_micros());
+        max_capacity = max_capacity.max(fragment.capacity());
+        let correct = if offset == 549990 {
+            let mut expected = "x".repeat(10);
+            expected.push_str("A😀e\u{301}אב");
+            expected.push_str(&"x".repeat(4096 - 17));
+            fragment == expected
+        } else {
+            fragment.starts_with(prefix)
+                && fragment.ends_with(suffix)
+                && fragment
+                    .get(prefix.len()..4096 - suffix.len())
+                    .is_some_and(|middle| middle.bytes().all(|b| b == b'x'))
+                && fragment.len() == 4096
+        };
+        if !correct || fragment.encode_utf16().count() != 4096 {
+            return 1;
+        }
+        full_pages += 1;
+    }
     let malformed = session
         .fixture_text_fragment(pid, generation, extent, 550001, 1, allowed)
         .is_err();
@@ -698,6 +738,18 @@ fn fixture_document_ranges(pid: i32) -> i32 {
         == Err(ReaderTextError::Oversize);
     let cancelled = session.fixture_text_fragment(pid, generation, extent, 0, 5, || false)
         == Err(ReaderTextError::Protected);
+    // The third policy gate in fixture_text_fragment is after the native
+    // range result returns, before copying and decoding to Rust.
+    let checks = std::cell::Cell::new(0usize);
+    let cancelled_after = session.fixture_text_fragment(pid, generation, extent, 0, 4096, || {
+        let next = checks.get() + 1;
+        checks.set(next);
+        next < 3 && allowed()
+    }) == Err(ReaderTextError::Protected)
+        && checks.get() == 3;
+    println!(
+        r#"{{"event":"doc_p01_full_page_probe","passed":true,"pages":{full_pages},"units_per_page":4096,"cancelled_after_native_return":{cancelled_after}}}"#
+    );
     let child_started = Instant::now();
     let child_result = session.fixture_child_page(pid, generation, 0, 1, allowed);
     let child_us = child_started.elapsed().as_micros();
@@ -710,7 +762,36 @@ fn fixture_document_ranges(pid: i32) -> i32 {
         _ => false,
     };
     println!("{{\"event\":\"doc_p01_child_probe\",\"passed\":{children},\"first_page_us\":{child_us},\"max_requested_handles\":1}}");
-    let passed = malformed && oversized && cancelled && children;
+    // Independent provider-side mutation exposes why focus + extent
+    // equality is insufficient for revision-pinned refetch.
+    if std::fs::write(directory.join("mutate"), b"ready").is_err() {
+        return 1;
+    }
+    let mutation_started = Instant::now();
+    while mutation_started.elapsed() < Duration::from_secs(3) {
+        if std::fs::read_to_string(directory.join("mutated")).is_ok_and(|s| s == "same-length") {
+            break;
+        }
+        session.wait(Duration::from_millis(40));
+    }
+    let journal =
+        std::fs::read_to_string(directory.join("mutated")).is_ok_and(|s| s == "same-length");
+    let unchanged_extent = session.fixture_text_extent(pid, generation, allowed) == Ok(extent);
+    let same_focus = session.focus_is_current(generation, sample.window_generation);
+    let changed_content = session
+        .fixture_text_fragment(pid, generation, extent, 0, 5, allowed)
+        .is_ok_and(|s| s == "AFTER");
+    let revision_limit = journal && unchanged_extent && same_focus && changed_content;
+    println!(
+        r#"{{"event":"doc_p01_same_length_revision_limit","passed":{revision_limit},"journal":{journal},"same_extent":{unchanged_extent},"same_focus":{same_focus},"changed_content":{changed_content},"revision_authority":false}}"#
+    );
+    let passed = malformed
+        && oversized
+        && cancelled
+        && cancelled_after
+        && children
+        && revision_limit
+        && full_pages == 3;
     println!("{{\"event\":\"doc_p01_range_probe\",\"status\":\"{}\",\"extent_utf16\":{extent},\"extent_us\":{extent_us},\"max_fragment_us\":{max_us},\"max_string_capacity\":{max_capacity},\"split_rejected\":{malformed},\"oversize_rejected\":{oversized},\"cancelled_before_acquisition\":{cancelled},\"full_coverage\":false,\"revision_pinned\":false}}",
         if passed { "PASS" } else { "FAIL" });
     if passed {
