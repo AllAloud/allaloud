@@ -186,3 +186,43 @@ GTK short and WebKit fixtures, full indexed/Unicode synthetic traversal,
 OpenSpec 29/29, formatting/diff all passed. Full child traversal repeated
 in 34,353.6 ms (343.5 us mean, 19,751 us max; 49 B serialized child body,
 2305 B text body). Large GTK mutation remains separately failed.
+
+## Native cancellation versus provider completion
+
+`check-ranges.sh` also compiles and executes `cancellation_native_probe.c`
+against the disposable synthetic peer. It starts one native GIO request,
+independently observes the fixture's Pending property, cancels the client
+operation, joins the client thread, verifies G_IO_ERROR_CANCELLED, and
+requires Pending still to be one before waiting for independent drain.
+The peer's mode is reset before the full traversal. The run passed:
+client cancellation return 0.085 ms; peer still pending, independently
+observed drain 498.921 ms after cancellation. This is one controlled
+sample, not a general provider cancellation or accounting guarantee.
+Complete 100001-child traversal also passed (64,310.4 ms, 643.1 us mean,
+45,284 us maximum); full text hash, stale revision, oversized reply,
+missing child and provider disappearance/restart passed. Existing 2 s
+native method deadline and 90 s full traversal deadline unchanged.
+
+## Pinned native transport source audit
+
+Cargo.lock pins zbus 5.19.0. Its `connection/socket/mod.rs::receive_message`
+reads the primary header, computes total length, checks the library's
+128 MiB `message/header.rs::MAX_MESSAGE_SIZE`, then resizes the receive
+Vec to that length before reading the rest. The blocking/async builders
+provide a message-count queue setting (`max_queued`), not a DOC-P01
+per-reply allocation limit. Checking `Message::data`, `Body::len`, or a
+borrowed decoded string after receipt cannot undo the receive allocation.
+The inherited AT-SPI state helper likewise decodes a Vec before validating
+its shape. These are inspected source facts, not measured peak RSS or a
+claim that any actual provider normally sends huge replies.
+
+D0 design decision required: a reviewed bounded-receive facility in the
+existing native provider layer, with connection/queue ownership, original
+bus identity, exact native reply and scratch reservations, cancellation and
+retirement. Prefer a supported library-level receive limit; a supervised
+bounded helper would require explicit review of IPC, true drain, lifecycle,
+privacy and resource accounting. Neither a post-decode length check nor
+queue item count alone qualifies. Do not introduce another document queue,
+custom D-Bus parser or unsupported bypass. Keep new live document content
+acquisition disabled until a real bound is established. The isolated GIO
+fixture is evidence only; it is not a substitute production transport.

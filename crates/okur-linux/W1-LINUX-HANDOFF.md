@@ -209,3 +209,15 @@ supervisor delay), actual thread drain passed, zero committed commands.
 ca5ed059 full fixture suite passed. No positive C1 authority or active
 keyboard recovery claim. Per-provider retirement while bus survives and
 approved DOC-P01 shared acquisition remain open.
+
+## Native cancellation and transport allocation audit
+
+Independent GIO cancellation probe: client operation cancelled and joined
+in 0.085 ms; provider independently remained pending and drained after
+498.921 ms. Full synthetic indexed/text regression passed again. Local
+cancellation is not remote completion; retain or quarantine outstanding
+native work until actual ownership ends. Pinned zbus 5.19.0 receive
+path allocates the full incoming message before content-level checks,
+with a 128 MiB protocol ceiling, not the DOC-P01 page bound. D0 must
+review the bounded receive/owner seam before native production document
+acquisition; see tests/doc-p01/README.md. No shared implementation change.
