@@ -8,6 +8,10 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#include <math.h>
+#include <stdint.h>
+#include <limits.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -30,6 +34,96 @@ int safe_ax_copy_attribute_value(
     }
 }
 
+// Fixed structural pair only. One native round trip for the independently
+// revalidated focused element and window. No titles, values or fallback.
+// The requested array contains exactly two attributes; opaque provider
+// transport allocations are still not bounded by this wrapper.
+int safe_reader_focus_window(AXUIElementRef app, CFTypeRef *outFocus, CFTypeRef *outWindow) {
+    if (!outFocus || !outWindow) return kAXErrorIllegalArgument;
+    *outFocus = NULL;
+    *outWindow = NULL;
+    CFArrayRef attributes = NULL, values = NULL;
+    CFTypeRef focus = NULL, window = NULL;
+    @try {
+        if (!app || CFGetTypeID(app) != AXUIElementGetTypeID())
+            return kAXErrorIllegalArgument;
+        const void *names[] = { CFSTR("AXFocusedUIElement"), CFSTR("AXFocusedWindow") };
+        attributes = CFArrayCreate(kCFAllocatorDefault, names, 2, &kCFTypeArrayCallBacks);
+        if (!attributes) return kAXErrorFailure;
+        AXError status = AXUIElementCopyMultipleAttributeValues(
+            app, attributes, kAXCopyMultipleAttributeOptionStopOnError, &values);
+        if (status != kAXErrorSuccess) return status;
+        if (!values || CFGetTypeID(values) != CFArrayGetTypeID() || CFArrayGetCount(values) != 2)
+            return kAXErrorFailure;
+        CFTypeRef first = CFArrayGetValueAtIndex(values, 0);
+        CFTypeRef second = CFArrayGetValueAtIndex(values, 1);
+        if (!first || !second || CFGetTypeID(first) != AXUIElementGetTypeID() ||
+            CFGetTypeID(second) != AXUIElementGetTypeID())
+            return kAXErrorFailure;
+        focus = CFRetain(first);
+        window = CFRetain(second);
+        *outFocus = focus;
+        *outWindow = window;
+        focus = NULL;
+        window = NULL;
+        return kAXErrorSuccess;
+    } @catch (NSException *e) {
+        return -9999;
+    } @finally {
+        if (focus) CFRelease(focus);
+        if (window) CFRelease(window);
+        if (values) CFRelease(values);
+        if (attributes) CFRelease(attributes);
+    }
+}
+
+// LaunchServices identity evidence supplements the PID. NSDate is obtained
+// through the native exception boundary without expanding Rust framework
+// features; the opaque bit pattern is never used as a shared identity.
+bool safe_reader_launch_identity(int pid, uint64_t *identity) {
+    if (pid <= 0 || !identity) return false;
+    @try {
+        @autoreleasepool {
+            NSRunningApplication *app =
+                [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            NSDate *date = app.launchDate;
+            if (!app || !date || app.terminated || app.processIdentifier != pid) return false;
+            double seconds = date.timeIntervalSinceReferenceDate;
+            if (!isfinite(seconds) || seconds <= 0.0) return false;
+            memcpy(identity, &seconds, sizeof(seconds));
+            return !app.terminated;
+        }
+    } @catch (NSException *e) { (void)e; return false; }
+}
+
+// Narrow reader helpers: all native values are checked before AX/CF casts.
+bool safe_reader_is_element(CFTypeRef value) {
+    @try { return value && CFGetTypeID(value) == AXUIElementGetTypeID(); }
+    @catch (NSException *e) { (void)e; return false; }
+}
+
+CFIndex safe_reader_string_length(CFTypeRef value) {
+    @try {
+        if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return -1;
+        return CFStringGetLength((CFStringRef)value);
+    } @catch (NSException *e) { (void)e; return -1; }
+}
+
+int safe_ax_copy_parameterized_attribute_value(AXUIElementRef element,
+    CFStringRef attribute, CFTypeRef parameter, CFTypeRef *value) {
+    @try {
+        *value = NULL;
+        return AXUIElementCopyParameterizedAttributeValue(element, attribute, parameter, value);
+    } @catch (NSException *e) { (void)e; *value = NULL; return -9999; }
+}
+
+bool safe_reader_extract_range(CFTypeRef value, CFRange *range) {
+    @try {
+        return value && CFGetTypeID(value) == AXValueGetTypeID()
+            && AXValueGetValue((AXValueRef)value, kAXValueCFRangeType, range);
+    } @catch (NSException *e) { (void)e; return false; }
+}
+
 // ── Batch Attribute Access ───────────────────────────────────────────────────
 
 // Safe wrapper for AXUIElementCopyMultipleAttributeValues.
@@ -44,6 +138,54 @@ int safe_ax_copy_multiple_attribute_values(
         // 0 = kAXCopyMultipleAttributeOptionStopOnError — don't stop on error
         return AXUIElementCopyMultipleAttributeValues(element, attributes, 0, values);
     } @catch (NSException *e) {
+        *values = NULL;
+        return -9999;
+    }
+}
+
+// DOC-P01: only count metadata and explicitly bounded native slices.
+int safe_reader_child_count(AXUIElementRef element, CFIndex *count) {
+    @try {
+        *count = 0;
+        return AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute, count);
+    } @catch (NSException *e) { (void)e; return -9999; }
+}
+
+int safe_reader_child_page(AXUIElementRef element, CFIndex offset,
+    CFIndex count, CFArrayRef *values) {
+    @try {
+        *values = NULL;
+        if (offset < 0 || count <= 0 || count > 64 || offset > LONG_MAX - count)
+            return kAXErrorIllegalArgument;
+        return AXUIElementCopyAttributeValues(element, kAXChildrenAttribute,
+            offset, count, values);
+    } @catch (NSException *e) { (void)e; return -9999; }
+}
+
+// Preserve the exact UTF-16 code units; do not let a lossy conversion
+// replace a split surrogate with U+FFFD.
+bool safe_reader_copy_utf16(CFTypeRef value, CFIndex count, UniChar *out) {
+    @try {
+        if (!out || count < 0 || count > 4096 ||
+            !value || CFGetTypeID(value) != CFStringGetTypeID() ||
+            CFStringGetLength((CFStringRef)value) != count) return false;
+        CFStringGetCharacters((CFStringRef)value, CFRangeMake(0, count), out);
+        return true;
+    } @catch (NSException *e) { (void)e; return false; }
+}
+
+// Reader traversal: never fetch a provider's unbounded child array.
+int safe_reader_children(AXUIElementRef element, CFIndex limit, CFArrayRef *values) {
+    @try {
+        *values = NULL;
+        CFIndex count = 0;
+        AXError error = AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute, &count);
+        if (error != kAXErrorSuccess) return error;
+        if (count < 0 || count > limit) return -9998;
+        if (count == 0) return kAXErrorSuccess;
+        return AXUIElementCopyAttributeValues(element, kAXChildrenAttribute, 0, count, values);
+    } @catch (NSException *e) {
+        (void)e;
         *values = NULL;
         return -9999;
     }
@@ -416,6 +558,39 @@ void safe_cf_run_loop_add_source(CFRunLoopSourceRef source) {
     }
 }
 
+// Reader-specific checked attachment. A retained pointer or successful
+// AXObserver registration is not evidence that its native wake source
+// is actually attached to the original owner run loop.
+bool safe_reader_source_attached(CFRunLoopSourceRef source) {
+    @try {
+        return source && CFRunLoopSourceIsValid(source) &&
+            CFRunLoopContainsSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+    } @catch (NSException *e) { (void)e; return false; }
+}
+
+bool safe_reader_attach_source(CFRunLoopSourceRef source) {
+    @try {
+        if (!source || !CFRunLoopSourceIsValid(source)) return false;
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+        if (safe_reader_source_attached(source)) return true;
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+        return false;
+    } @catch (NSException *e) {
+        (void)e;
+        @try {
+            if (source) CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+        } @catch (NSException *cleanup) { (void)cleanup; }
+        return false;
+    }
+}
+
+// Remove a source on its owning run loop before releasing its observer.
+void safe_cf_run_loop_remove_source(CFRunLoopSourceRef source) {
+    @try {
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+    } @catch (NSException *e) { (void)e; }
+}
+
 // Get the current thread's RunLoop.
 CFRunLoopRef safe_cf_run_loop_get_current(void) {
     return CFRunLoopGetCurrent();
@@ -424,6 +599,58 @@ CFRunLoopRef safe_cf_run_loop_get_current(void) {
 // Run the current thread's RunLoop (blocks until stopped).
 void safe_cf_run_loop_run(void) {
     CFRunLoopRun();
+}
+
+// A content-free version-0 source only wakes the registered native owner.
+// It has no callback context, provider call, payload or request queue.
+// The source stays signalled even when the owner has not entered its wait.
+static void reader_wake_perform(void *info) { (void)info; }
+
+bool safe_reader_wake_source_create(CFRunLoopRef *outLoop, CFRunLoopSourceRef *outSource) {
+    if (!outLoop || !outSource) return false;
+    *outLoop = NULL;
+    *outSource = NULL;
+    CFRunLoopRef loop = NULL;
+    CFRunLoopSourceRef source = NULL;
+    @try {
+        loop = CFRunLoopGetCurrent();
+        if (!loop) return false;
+        CFRetain(loop);
+        CFRunLoopSourceContext context = {0};
+        context.perform = reader_wake_perform;
+        source = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context);
+        if (!source) return false;
+        CFRunLoopAddSource(loop, source, kCFRunLoopDefaultMode);
+        if (!CFRunLoopContainsSource(loop, source, kCFRunLoopDefaultMode)) return false;
+        *outLoop = loop;
+        *outSource = source;
+        loop = NULL;
+        source = NULL;
+        return true;
+    } @catch (NSException *e) {
+        (void)e; return false;
+    } @finally {
+        if (source) { CFRunLoopSourceInvalidate(source); CFRelease(source); }
+        if (loop) CFRelease(loop);
+    }
+}
+
+// Public Core Foundation signal/wake APIs are thread-safe. The Rust waker
+// holds retained refs and a retired flag; an in-flight wake may race
+// invalidation, but cannot dispatch a provider call or restore authority.
+bool safe_reader_wake_source_signal(CFRunLoopRef loop, CFRunLoopSourceRef source) {
+    @try {
+        if (!loop || !source || !CFRunLoopSourceIsValid(source)) return false;
+        CFRunLoopSourceSignal(source);
+        CFRunLoopWakeUp(loop);
+        return true;
+    } @catch (NSException *e) { (void)e; return false; }
+}
+
+void safe_reader_wake_source_retire(CFRunLoopSourceRef source) {
+    @try {
+        if (source) CFRunLoopSourceInvalidate(source);
+    } @catch (NSException *e) { (void)e; }
 }
 
 // Stop a RunLoop (thread-safe, can be called from any thread).

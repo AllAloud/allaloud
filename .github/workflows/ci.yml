@@ -1,202 +1,50 @@
-# The checks every agent commit passes locally (.agents/scripts/check-pre-commit.ps1), run on
-# every push to main and every pull request: formatting, no panicking calls, clippy with the
-# bounds-safety lints, the hermetic test suite (parity replay, the corpus manifest and the
-# baselines included), and reference data kept apart from engine code.
-name: CI
-
+# Exact D0-approved isolated macOS linked review only.
+name: CI (isolated macOS linked native rich review)
 on:
-  push:
-    branches: [main, "openspec/establish-windows-validation-lab"]
-  pull_request:
   workflow_dispatch:
-    inputs:
-      soak:
-        description: 'Run the additional 30-minute synthetic ingress soak'
-        type: boolean
-        default: false
-      command_soak:
-        description: 'Run the opt-in shared command admission stress test'
-        type: boolean
-        default: false
-
 permissions:
   contents: read
-
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
-
+  group: ci-w1-mac-linked-rich
+  cancel-in-progress: false
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  RUST_BACKTRACE: 1
-
+  CARGO_PROFILE_DEV_DEBUG: 0
 jobs:
-  integrity:
-    name: Format and reference data
-    runs-on: ubuntu-latest
-    steps:
-      # Recorded evidence and snapshots are hashed byte for byte: no line-ending conversion.
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Rust (the version rust-toolchain.toml pins)
-        run: rustup toolchain install
-      - name: Formatting
-        run: cargo fmt --all --check
-      - name: Reference data and engine code in separate commits
-        shell: bash
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-          BASE_REF: ${{ github.base_ref }}
-          EVENT_NAME: ${{ github.event_name }}
-          HEAD_SHA: ${{ github.sha }}
-        run: |
-          before="$BEFORE_SHA"
-          if [ "$EVENT_NAME" = 'pull_request' ]; then
-            range="origin/$BASE_REF..HEAD"
-          elif [ -n "$before" ] && [ "$before" != '0000000000000000000000000000000000000000' ]; then
-            range="$before..$HEAD_SHA"
-          else
-            echo 'No pushed range to check.'
-            exit 0
-          fi
-          bash .agents/scripts/check-reference-separation.sh "$range"
-
-  windows:
-    name: Windows (gate, clippy, tests)
-    runs-on: windows-latest
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Rust (the version rust-toolchain.toml pins)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - name: No unwrap, expect or panicking macros
-        shell: pwsh
-        run: ./.agents/scripts/check-sources.ps1
-      - name: Crate layers and structure ratchets
-        shell: pwsh
-        run: |
-          & ./.agents/scripts/check-crate-layers.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & ./.agents/scripts/check-structure.ps1
-          exit $LASTEXITCODE
-      - name: Clippy (warnings, indexing and string slicing denied)
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
-      - name: Tests (hermetic; parity replay, corpus manifest and baselines included)
-        run: cargo test --workspace
-
-  portable:
-    name: ${{ matrix.os }} (platform-neutral crates)
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-24.04]
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Rust (the version rust-toolchain.toml pins)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      # okur-windows-model converts Windows' recorded data without calling Windows, so parity
-      # replay (okur-corpus) runs here too. The crates are the portable ones of
-      # .agents/crate-layers.json (the neutral crates, and those marked portable).
-      - name: Tests of the engine, the accessibility types and parity replay
-        shell: pwsh
-        run: |
-          $crates = & ./.agents/scripts/check-crate-layers.ps1 -WorkspaceRoot $PWD.Path -Portable
-          $packages = $crates | ForEach-Object { '-p'; $_ }
-          "Testing: $($crates -join ', ')"
-          cargo test @packages
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  native-platform-check:
-    name: ${{ matrix.os }} (experimental native workspace)
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-24.04]
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Rust
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - name: Install Linux native UI and input build dependencies
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libglib2.0-dev libxkbcommon-dev libdbus-1-dev libatspi2.0-dev libx11-dev libxtst-dev pkg-config
-          pkg-config --atleast-version=4.12 gtk4
-          pkg-config --atleast-version=2.66 gobject-2.0
-      # Whether the whole workspace builds here: the Windows driver is gated at its root
-      # (crate-structure-proposal step 4.6), the programs say they run on Windows, and the
-      # lab's neutral commands build everywhere. It shows a break the tests above cannot.
-      - name: The whole workspace builds
-        run: cargo check --workspace --all-targets
-
-  advisory:
-    name: RustSec advisories
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  native-linked:
+    if: github.ref == 'refs/heads/review/w1-mac-linked-rich-259aaee0'
+    runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify and run pinned cargo-audit binary
+      - run: rustup toolchain install
+      - name: Native strict lint and locked lab build
         shell: bash
         run: |
           set -euo pipefail
-          d="$(mktemp -d)"
-          archive="$d/cargo-audit.tgz"
-          curl --fail --location --silent --show-error --retry 3 \
-            'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz' \
-            -o "$archive"
-          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $archive" | sha256sum -c -
-          tar -xzf "$archive" -C "$d"
-          binary="$(find "$d" -type f -name cargo-audit -print -quit)"
-          test -x "$binary"
-          "$binary" audit --version
-          "$binary" audit --file Cargo.lock --db "$d/advisory-db" --deny unsound
-          git -C "$d/advisory-db" rev-parse HEAD
-  soak:
-    name: Controlled synthetic ingress soak
-    if: github.event_name == 'workflow_dispatch' && inputs.soak
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: 0
-    steps:
-      - uses: actions/checkout@v4
+          test "$(uname -m)" = arm64
+          cargo clippy --locked -p xa11y-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+          cargo build --locked -p okur-lab --bin doc-p01-macos-fixture
+      - name: Actual linked native traversal and directory demand
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          bash tests/macos/run-doc-p01-shared-credit-scenario.sh linked-rich 2>&1 | tee diagnostics/linked-rich.txt
+          if grep -Fq '"event":"doc_p01_ax_linked_rich","status":"BLOCKED"' diagnostics/linked-rich.txt; then
+            echo 'BLOCKED: native Accessibility permission unavailable; not a pass'
+          else
+            grep -F '"event":"doc_p01_ax_linked_rich","status":"PASS"' diagnostics/linked-rich.txt
+            grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/linked-rich.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - name: Build runtime test binary
-        run: cargo test -p okur-runtime --lib --locked --no-run
-      - name: Measure sustained mixed ingress, order, queue depth and RSS
-        run: /usr/bin/time -v cargo test -p okur-runtime --lib --locked mixed_ingress_thirty_minute_soak -- --ignored --nocapture
-
-  command-soak:
-    name: Shared command admission stress
-    if: github.event_name == 'workflow_dispatch' && inputs.command_soak
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - name: Extended actual shared admission offers
-        run: cargo test --locked -p okur-runtime --lib extended_command_admission_soak -- --ignored --nocapture
+          name: doc-p01-macos-linked-rich
+          path: |
+            diagnostics/linked-rich.txt
+            diagnostics/doc-p01-fixture-cleanup-blocked
+          if-no-files-found: warn

@@ -19,6 +19,13 @@ use xa11y_core::{
     Toggled,
 };
 
+#[path = "reader.rs"]
+mod reader;
+pub use reader::{
+    reader_accessibility_trusted, FixtureRichRoot, ReaderAnchor, ReaderFocus, ReaderNoticeFence,
+    ReaderObservationReceipt, ReaderSession, ReaderStructure, ReaderText, ReaderTextError,
+};
+
 // ── FFI Declarations ──────────────────────────────────────────────────────────
 
 type AXUIElementRef = *const c_void;
@@ -77,6 +84,11 @@ extern "C" {
         attributes: CFArrayRef,
         values: *mut CFArrayRef,
     ) -> i32;
+    fn safe_reader_children(
+        element: AXUIElementRef,
+        limit: CFIndex,
+        values: *mut CFArrayRef,
+    ) -> i32;
     fn safe_ax_copy_action_names(element: AXUIElementRef, names: *mut CFArrayRef) -> i32;
     fn safe_ax_perform_action(element: AXUIElementRef, action: CFStringRef) -> i32;
     fn safe_ax_set_attribute_value(
@@ -113,6 +125,7 @@ extern "C" {
     ) -> i32;
     fn safe_ax_observer_get_run_loop_source(observer: CFTypeRef) -> CFTypeRef;
     fn safe_cf_run_loop_add_source(source: CFTypeRef);
+    fn safe_cf_run_loop_remove_source(source: CFTypeRef);
     fn safe_cf_run_loop_get_current() -> CFTypeRef;
     fn safe_cf_run_loop_run();
     fn safe_cf_run_loop_stop(run_loop: CFTypeRef);
@@ -2636,9 +2649,8 @@ fn matches_ax_with_role(
                     }
                 })
             }
-            // Unreachable: we bailed to the full-snapshot path above for any
-            // filter whose attr isn't in FAST_PATH_ATTRS.
-            _ => unreachable!("non-fast-path attr should have taken the fallback above"),
+            // Fail closed if the fast-path allowlist and dispatch ever diverge.
+            _ => return false,
         };
 
         if !match_op(&filter.op, &filter.value, attr_value.as_deref()) {
@@ -5257,7 +5269,12 @@ mod tests {
 
     #[test]
     fn maximize_is_platform_unsupported() {
-        let provider = MacOSProvider::new().expect("provider construction must succeed");
+        // This capability is platform-wide and does not consult a live AX target.
+        // Construct a test-only empty cache so the assertion is deterministic
+        // even in an untrusted or headless test process.
+        let provider = MacOSProvider {
+            handle_cache: Mutex::new(HashMap::new()),
+        };
         let window = ElementData::for_role(Role::Window);
         let err = provider
             .maximize(&window)
@@ -5979,9 +5996,15 @@ mod tests {
     }
 
     #[test]
-    fn provider_new_succeeds() {
-        let provider = MacOSProvider::new();
-        assert!(provider.is_ok());
+    fn provider_construction_respects_permission_preflight() {
+        let ax = unsafe { safe_ax_is_process_trusted() };
+        let screen = ax && MacOSProvider::has_screen_recording_permission();
+        let result = MacOSProvider::new();
+        if ax && screen {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(Error::PermissionDenied { .. })));
+        }
     }
 
     #[test]
