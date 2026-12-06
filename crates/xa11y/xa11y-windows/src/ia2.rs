@@ -1283,6 +1283,21 @@ mod com {
                 self.identity.1
             }
 
+            /// One scalar native role on the original fixture object. No
+            /// name/value/text acquisition, no implicit action capability.
+            pub fn role(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
+                self.validate(&current)?;
+                // SAFETY: read-only role query on this exact object.
+                let role = unsafe { self.acc.get_accRole(&self_child()) }?;
+                fixture_current(&current)?;
+                let role = i32::try_from(&role).map_err(|_| Ia2RangeError::Unsupported)?;
+                self.validate(&current)?;
+                if role <= 0 {
+                    return Err(Ia2RangeError::Unsupported);
+                }
+                Ok(role)
+            }
+
             pub fn child_count(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
                 self.validate(&current)?;
                 // SAFETY: read-only call on this exact object.

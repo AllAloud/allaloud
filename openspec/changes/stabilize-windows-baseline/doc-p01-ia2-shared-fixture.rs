@@ -286,6 +286,11 @@ fn exercise_shared(sink: &EventSink, case: OwnedField<'_>) -> Result<(), String>
         baseline_ingress
     );
 
+    // Exercise C1's actual NativeBroker/NativeOwner on the same thread,
+    // independently of DOC-P01 transport. This is a bounded read-only
+    // native scalar fixture, not the typed-command route or action authority.
+    exercise_native_owner(sink, generation, context, key, &case)?;
+
     // Also revoke the original fixture journal after a native reply,
     // independently of shared terminal cancellation.
     assert_eq!(
@@ -294,6 +299,122 @@ fn exercise_shared(sink: &EventSink, case: OwnedField<'_>) -> Result<(), String>
             .err(),
         Some(Ia2RangeError::Stale)
     );
+    Ok(())
+}
+
+fn exercise_native_owner(
+    sink: &EventSink,
+    generation: u64,
+    context: LiveContext,
+    key: DocumentTransferKey,
+    case: &OwnedField<'_>,
+) -> Result<(), String> {
+    use okur_core::semantic_contract::{
+        Budget, CancellationToken, Capability, CapabilityState, ErrorCode, QueryResult,
+        RequestMeta, RequestTarget, ScopeMatch, Usage,
+    };
+    use okur_runtime::native_requests::{NativeOperation, RequestTerminal};
+    renew(sink, generation, context, case)?;
+    let broker = sink.native_broker();
+    let provider = key.scope.provider.ok_or("fixture provider missing")?;
+    let owner = broker.register_owner(provider).map_err(failure)?;
+    assert!(matches!(
+        broker.register_owner(provider),
+        Err(ErrorCode::Busy)
+    ));
+    let make_meta = |id| -> Result<RequestMeta, String> {
+        Ok(RequestMeta {
+            id,
+            scope: key.scope,
+            target: RequestTarget::Object(key.root.object),
+            required_match: ScopeMatch::ObjectRevision,
+            revision: Some(key.root),
+            text_revision: None,
+            deadline: broker
+                .deadline_after(std::time::Duration::from_secs(1))
+                .ok_or("fixture deadline")?,
+            budget: Budget {
+                max_items: 1,
+                max_bytes: 4,
+                max_depth: 1,
+            },
+            cancellation: CancellationToken::new(),
+            capability: Capability::Role,
+        })
+    };
+    let id = RequestId::FIRST;
+    broker
+        .submit(generation, make_meta(id)?, NativeOperation::Query)
+        .map_err(failure)?;
+    let result = owner
+        .query(id, context, CapabilityState::Supported, |_| {
+            let role = case.field.role(case.current);
+            let mut after = context;
+            if !(case.current)() || case.cancel.is_cancelled() {
+                after.permission = Permission::Unknown;
+                after.sensitivity = Sensitivity::Unknown;
+            }
+            let result = match role {
+                Ok(role) => QueryResult::Complete {
+                    facts: role,
+                    revision: Some(key.root),
+                },
+                Err(_) => QueryResult::Error {
+                    code: ErrorCode::NativeFailure,
+                },
+            };
+            (
+                after,
+                Usage {
+                    items: 1,
+                    bytes: 4,
+                    depth: 1,
+                },
+                result,
+            )
+        })
+        .map_err(failure)?;
+    // The independent HTML textarea oracle is MSAA ROLE_SYSTEM_TEXT.
+    assert!(
+        matches!(result, QueryResult::Complete { facts: 0x2a, revision: Some(revision) } if revision == key.root)
+    );
+    assert_eq!(
+        broker.take_terminal(provider, id).map_err(failure)?,
+        Some(RequestTerminal::QueryComplete)
+    );
+    assert_eq!(broker.take_terminal(provider, id), Err(ErrorCode::Stale));
+    assert_eq!(broker.outstanding(provider).map_err(failure)?, 0);
+    assert_eq!(broker.reserved_bytes(provider).map_err(failure)?, 0);
+
+    // Cancellation before dispatch must never invoke the provider callback.
+    renew(sink, generation, context, case)?;
+    let next = id.checked_next().ok_or("fixture request overflow")?;
+    broker
+        .submit(generation, make_meta(next)?, NativeOperation::Query)
+        .map_err(failure)?;
+    broker.cancel(provider, next).map_err(failure)?;
+    let invoked = std::cell::Cell::new(false);
+    let result = owner.query(next, context, CapabilityState::Supported, |_| {
+        invoked.set(true);
+        (
+            context,
+            Usage {
+                items: 0,
+                bytes: 0,
+                depth: 0,
+            },
+            QueryResult::<i32>::Error {
+                code: ErrorCode::Fault,
+            },
+        )
+    });
+    assert!(result.is_err() && !invoked.get());
+    assert_eq!(
+        broker.take_terminal(provider, next).map_err(failure)?,
+        Some(RequestTerminal::CancelledBeforeDispatch)
+    );
+    assert_eq!(broker.reserved_bytes(provider).map_err(failure)?, 0);
+    drop(owner);
     Ok(())
 }
 
