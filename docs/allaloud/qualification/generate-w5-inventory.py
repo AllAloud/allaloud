@@ -126,5 +126,69 @@ for a,expected,artifact in [('x64',0x8664,15997495938),('arm64',0xaa64,159974417
             assert b[:2]==b'MZ' and b[offset:offset+4]==b'PE\0\0' and struct.unpack_from('<H',b,offset+4)[0]==expected
         packages[a]=dict(artifact_id=artifact,zip_sha256=digest(p.read_bytes()),manifest=manifest,verified_internal_file_count=len(hashes),both_PE_machine_verified=True,zip_crc_verified=True)
 summary=dict(reader_sha=sha,run=run,attempt=1,source_hashes={n:digest((arch/n).read_bytes()) for n in ('capabilities.csv','acceptance-catalog.csv','source-crosswalk.csv','supplementary-acceptance.csv')},canonical_capabilities=len(caps),matrix_rows=len(rows),unique_source_obligations=len(sources),source_platform_rows=len(ledger),supplemental_variants=len(variants),suite_status=dict(collections.Counter(s['status'] for s in coverage['suites'])),scenario_outcomes=dict(collections.Counter(s['outcome'] for s in scenarios)),matrix_status={p:dict(collections.Counter(r['status'] or 'UNKNOWN' for r in rows if r['platform']==p)) for p in ('windows_x64','windows_arm64','macos_apple_silicon','linux_x11')},coverage_sha256=digest((e/'consolidated-windows-coverage/coverage.json').read_bytes()),packages=packages,product_gate=False)
+# Supplemental cases, exact package fingerprint and hosted successor receipts.
+platforms=('windows_x64','windows_arm64','macos_apple_silicon','linux_x11')
+write_csv('w5-supplementary-ledger.csv',[dict(platform=p,**v,independent_outcome='NOT RUN') for v in variants for p in platforms])
+# PowerShell uses literal backslash+n in the pinned script, not linefeeds.
+paths='Cargo.toml Cargo.lock rust-toolchain.toml .cargo .gitattributes crates corpus packaging README.md LICENSE NOTICE tests/windows/build-inputs.ps1 tests/windows/native-artifact.ps1'.split()
+tree=subprocess.check_output(['git','ls-tree',sha,'--',*paths]).decode().splitlines()
+fingerprint=digest((r'\n'.join(tree)+r'\nrelease --locked --bin okur --bin okur-ui --bin okur-lab;incremental=0;schema=2').encode())
+for a,p in packages.items():
+    assert p['manifest']['build_inputs']==fingerprint
+    zpath=next((e/('allaloud-experimental-windows-'+a)).glob('*.zip'))
+    with zipfile.ZipFile(zpath) as z:
+        binary_hashes={n:digest(z.read(n)) for n in ('okur.exe','okur-ui.exe')}
+    for s in coverage['suites']:
+        b=s.get('build')
+        if s['arch']==a and b:
+            assert b['commit']==b['compiled_commit']==sha and b['build_inputs']==fingerprint
+            assert all(b['executable_hashes'][n]==h for n,h in binary_hashes.items())
+    p['executable_hashes_cross_checked_against_coverage']=binary_hashes
+summary['build_inputs_independently_recomputed']=fingerprint
+summary['supplementary_platform_rows']=len(variants)*4
+summary['common_ci']={'run_id':47671491316,'conclusion':'success'}
+successor=e.parent/'47673821750/consolidated-windows-coverage/coverage.json'
+d=json.loads(successor.read_text())
+assert d['commit']=='0db8b47ddfb68eac018dfc60842dbaa7d4d74ada' and str(d['run_id'])=='47673821750' and str(d['run_attempt'])=='1'
+assert not d['complete_native_acceptance']
+summary['successor']={'sha':d['commit'],'run_id':47673821750,'attempt':1,'conclusion':'failure','suite_status':dict(collections.Counter(s['status'] for s in d['suites'])),'coverage_sha256':digest(successor.read_bytes())}
+appfile=e.parent/'47673659891/consolidated-windows-coverage/coverage.json'
+app=json.loads(appfile.read_text())
+assert app['commit']=='679ed81d8b0b7626f09e50152c39269cf9c25c8b' and str(app['run_id'])=='47673659891' and str(app['run_attempt'])=='1'
+assert not app['complete_native_acceptance']
+actual=[]
+for s in app['suites']:
+    for x in s['scenarios']:
+        if x['name'] in ('notepad-save-effect','explorer-rename-effect','windows-settings-focus-stability','console-input-delivered','console-independent-output','console-provenance'):
+            actual.append(dict(platform='windows_'+s['arch'],suite=s['suite'],scenario=x['name'],outcome=x.get('classification',x['status']),reader_sha=app['commit'],run_id=47673659891,attempt=1))
+assert len(actual)==12
+write_csv('w5-isolated-app-effects.csv',actual)
+summary['isolated_app_effects']={'sha':app['commit'],'run_id':47673659891,'attempt':1,'product_gate':False,'coverage_sha256':digest(appfile.read_bytes()),'records':len(actual)}
+# Preserve exact integrated DP gates as a separate register; partial evidence never PASS.
+dp={
+'DP-01':('NOT RUN','FAIL','Package/desktop/recovery fixtures passed; complete readiness and manual rollback not run. ARM64 startup exit in Firefox; not universal startup failure.'),
+'DP-02':('NOT RUN','NOT RUN','Desktop and Advanced 20/20 each; full native focus task and no unrelated duplicate gate incomplete.'),
+'DP-03':('NOT RUN','NOT RUN','Notepad fixture passed; Unicode actual caret/selection/deletion gate not run.'),
+'DP-04':('FAIL','FAIL','LargeDocument readiness timeout and reader exit 1, 21 downstream assertions not reached per arch.'),
+'DP-05':('NOT RUN','NOT RUN','Recovery 11/11, Crash 9/9, Emergency 5/5 each; physical interruption and late original output acceptance incomplete.'),
+'DP-06':('BLOCKED','FAIL','Chrome/Edge ordinary fixtures passed; x64 Firefox foreground blocked; ARM64 Edge address and Firefox startup failed.'),
+'DP-07':('NOT RUN','NOT RUN','Settings/OwnUi fixture passes, complete keyboard voice/rate/persistence/rollback not run.'),
+'DP-08':('BLOCKED','BLOCKED','Speech 5 pass/2 blocked each; no attributable actual endpoint, physical audio not measured.'),
+'DP-09':('NOT RUN','NOT RUN','Chess and ChessHidden passed; actual BlindBase not run.'),
+'DP-10':('NOT RUN','NOT RUN','Protected 9/9 each; complete incumbent coexistence and all cache/export privacy variants not run.'),
+'DP-11':('NOT RUN','NOT RUN','Actual ZIP/PE/hash/fingerprint verified; prior-package restoration and manual accessibility not run.'),
+'DP-12':('FAIL','FAIL','LargeDocument faults and exits on both; no safe bounded completion demonstrated; other boundary variants unrun.'),
+'DP-13':('DEFERRED','DEFERRED','Deferred modalities/extensions/compositor; no support claim.'),
+}
+dp_source=subprocess.check_output(['git','show','807b319a:docs/allaloud/architecture/developer-preview-acceptance.csv']).decode().splitlines()
+dp_rows=[]
+for case in csv.DictReader(dp_source):
+    x,y,detail=dp[case['id']]
+    for p,o in zip(platforms,(x,y,'DEFERRED' if case['id']=='DP-13' else 'NOT RUN','DEFERRED' if case['id']=='DP-13' else 'NOT RUN')):
+        dp_rows.append(dict(id=case['id'],capability=case['capability'],platform=p,oracle=case['acceptance_oracle'],owner=case['owner'],outcome=o,evidence=detail if p.startswith('windows') else 'No exact integrated native workflow/physical evidence; isolated owner work not transferred.',reader_sha=sha,run_id=run if p.startswith('windows') else ''))
+assert len(dp_rows)==52
+write_csv('w5-preview-gates.csv',dp_rows)
+summary['preview_gate_rows']=len(dp_rows)
+summary['isolated_common_successor']={'sha':'f5276bf28ad80840affb066307a08740cc39c0a4','open_spec_run':47678231448,'open_spec_conclusion':'success','ci_run':47678222935,'ci_status_at_review':'in_progress','native_matrix':'NOT RUN','product_gate':False}
 (out/'w5-evidence-receipt.json').write_text(json.dumps(summary,indent=2)+'\n')
 print(json.dumps(summary,indent=2))

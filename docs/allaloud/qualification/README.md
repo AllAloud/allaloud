@@ -105,3 +105,33 @@ fixture effect oracles. No deadline, budget or test relaxation.
 Use the [founder task runbook](w5-founder-runbook.md) only with D0-reviewed
 candidate and founder approval. Physical/actual manual work is not executed
 on aiserver; no founder Mac access. No release, activation or main merge.
+
+## Independent application-effect review and second common candidate
+
+The isolated fixture branch 679ed81d8b0b7626f09e50152c39269cf9c25c8b
+(run 47673659891 attempt 1) added two required effect assertions. Reviewed
+the exact source delta against 88d6ac58: Notepad saves the original text
+plus abc, verified by independent disk read (line endings normalized);
+Explorer F2 renames the original file to gamma.txt, verifies old path
+absent and bytes preserved. Both independently verify untouched sibling.
+Both assertions passed on both Windows architectures. Notepad 6/6,
+Explorer 7/7, Settings 6/6 each. Console verified both exact input lines
+and two independent equal outputs, but causal reader provenance NOT RUN.
+These are actual narrowly scoped app effects, not complete application
+acceptance; full lab remains red, including ARM64 EdgeAddress. Do not
+transfer fixture-branch results to integrated 88d6ac58.
+
+w5-isolated-app-effects.csv records these 12 observed or unexecuted
+assertions. w5-preview-gates.csv preserves all 13 DP rows x four platforms
+with exact integrated candidate and conservative outcomes (no full PASS).
+Generator reproduces all CSV/JSON receipts from three retained runs and
+the pinned normative registers, and cross-checks package executable hashes
+against every applicable coverage build manifest.
+
+D0 coordination c0055a7a identifies second isolated common reference
+f5276bf28ad80840affb066307a08740cc39c0a4. OpenSpec 47678231448 passed,
+CI 47678222935 in progress at inspection; no exact native matrix executed.
+This integrates portable W2, test-only host attachment and selected deletion
+correction, not complete material native integration. W5 honors D0's explicit
+direction not to dispatch another exhaustive legacy matrix before actual
+material native integration. No evidence transferred to the second candidate.

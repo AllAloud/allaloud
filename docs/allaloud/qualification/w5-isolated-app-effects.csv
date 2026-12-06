@@ -1,0 +1,13 @@
+platform,suite,scenario,outcome,reader_sha,run_id,attempt
+windows_x64,Notepad,notepad-save-effect,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_x64,Explorer,explorer-rename-effect,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_x64,Settings,windows-settings-focus-stability,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_x64,Console,console-input-delivered,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_x64,Console,console-independent-output,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_x64,Console,console-provenance,NOT RUN,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_arm64,Notepad,notepad-save-effect,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_arm64,Explorer,explorer-rename-effect,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_arm64,Settings,windows-settings-focus-stability,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_arm64,Console,console-input-delivered,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_arm64,Console,console-independent-output,PASS,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1
+windows_arm64,Console,console-provenance,NOT RUN,679ed81d8b0b7626f09e50152c39269cf9c25c8b,47673659891,1

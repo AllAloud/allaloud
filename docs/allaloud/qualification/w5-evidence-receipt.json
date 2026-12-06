@@ -73,7 +73,11 @@
       },
       "verified_internal_file_count": 12,
       "both_PE_machine_verified": true,
-      "zip_crc_verified": true
+      "zip_crc_verified": true,
+      "executable_hashes_cross_checked_against_coverage": {
+        "okur.exe": "17a7927d183d4b522e6f8878eb23b64f2952c61efe2cb3d245bbd266bc5aa5f4",
+        "okur-ui.exe": "9078b24eb7a3467d598b807aa083ab68e9695faf84b3b54820616259c5abf81e"
+      }
     },
     "arm64": {
       "artifact_id": 15997441756,
@@ -88,7 +92,11 @@
       },
       "verified_internal_file_count": 12,
       "both_PE_machine_verified": true,
-      "zip_crc_verified": true
+      "zip_crc_verified": true,
+      "executable_hashes_cross_checked_against_coverage": {
+        "okur.exe": "e7b0464db6289d9a47e4c4fe5b369f5d95bc2e04da3cd260d1866dbaa57ddfbb",
+        "okur-ui.exe": "6adddbf9e1a66977bc38b947d13d14643d28bfc345d418d42795a4709c7a7977"
+      }
     }
   },
   "product_gate": false,
@@ -111,5 +119,23 @@
       "blocked": 2
     },
     "coverage_sha256": "2858498b56897e2298d45c8b7df3b2739e0e6b0f4727c3fb15081d2622448850"
+  },
+  "isolated_app_effects": {
+    "sha": "679ed81d8b0b7626f09e50152c39269cf9c25c8b",
+    "run_id": 47673659891,
+    "attempt": 1,
+    "product_gate": false,
+    "coverage_sha256": "8f75840b554a5fb6789f5c7e784bde5fce297cb0916d96d5db21c2ef5b4e71da",
+    "records": 12
+  },
+  "preview_gate_rows": 52,
+  "isolated_common_successor": {
+    "sha": "f5276bf28ad80840affb066307a08740cc39c0a4",
+    "open_spec_run": 47678231448,
+    "open_spec_conclusion": "success",
+    "ci_run": 47678222935,
+    "ci_status_at_review": "in_progress",
+    "native_matrix": "NOT RUN",
+    "product_gate": false
   }
 }
