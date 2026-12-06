@@ -608,3 +608,21 @@ replaced by additional equivalent synthetic milestones:
 
 These are concrete acceptance gates, not permission to weaken tests.
 No production-ready or all-work-complete claim is made.
+
+Consolidated d7292328 native logs independently inspected. Both dedicated
+jobs 145941141830 and 145941141893 passed: three targeted shared receive
+cases (retained pressure 13794/16112 B; oversized-frame refusal with
+retained original backing and distinct fresh registration; in-flight
+cancel with independently verified remote drain) and linked GTK/XRes
+ordinary/protected same-owner scalar observation (0.95s), actual raw
+pending/negative cases, whole-bus/registry/alias retirement. Standard
+Windows/macOS neutral jobs still pending at inspection. Heap diagnostic
+788f9b8f / ca4cb243 run 47605358526 dispatched using existing CI after
+new review-only workflow returned HTTP 404. Shared sources/manifests/lock
+verified exact dc09f2af on diagnostic ref. Standalone observer passed;
+actual native allocation measurement pending, not an accounting pass.
+Fresh aggregate host check confirms inotify_init1 errno24, limit128,
+116 orphan session dbus daemons with one visible inotify FD, 12 without.
+Host remediation requires coordinated explicit authorization. No host
+setting or unrelated session changed. Root below 6 GiB; no workspace
+build. All remaining production acceptance gates enumerated above.
