@@ -187,3 +187,15 @@ fill is not a claim of physical heap allocation. This is a
 source-only delta, not compiled/installed; apply only in an isolated
 review against D0-approved successor pin. The current runner still
 rejects unapproved pins; do not change that gate before approval.
+
+D0 e03a2e08 formally accepts bcc5aecb and approves exact
+d9f4da66e438377cec9c2ea7a9b4e3bfc5a77e97. Runner admits that
+pin only with both common-binding and retirement flags. Applies
+the already verified retirement patch to the temporary fixture
+source; exact shared registry/runtime remains untouched. Only
+the two newly affected negative-retirement cases are selected.
+Original pre-reserved retirement and teardown lease, observer
+close/join and retained child drain remain mandatory. Negative
+scope is original transfer/connection only, not all provider
+command or output authority. Hosted compilation and execution
+required; no dependency adoption.

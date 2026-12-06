@@ -7,14 +7,17 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 pin=${ALLALOUD_FIXTURE_PIN:-dc09f2af5f0670b5d8563754414ea9f21badbe7a}
 case "$pin" in
-    62065fc8cff060c7174cc7310ab471265203ae24|dc09f2af5f0670b5d8563754414ea9f21badbe7a|0c4a876f1c89ae70627c7281a311a0748080d03b) ;;
+    62065fc8cff060c7174cc7310ab471265203ae24|dc09f2af5f0670b5d8563754414ea9f21badbe7a|0c4a876f1c89ae70627c7281a311a0748080d03b|d9f4da66e438377cec9c2ea7a9b4e3bfc5a77e97) ;;
     *) echo "Unapproved shared fixture pin" >&2; exit 2 ;;
 esac
-if test "$pin" = 0c4a876f1c89ae70627c7281a311a0748080d03b; then
-    test "${ALLALOUD_W3_BINDING_REVIEW:-0}" = 1
-else
-    test "${ALLALOUD_W3_BINDING_REVIEW:-0}" = 0
-fi
+common=0
+retirement=0
+case "$pin" in
+    0c4a876f1c89ae70627c7281a311a0748080d03b) common=1 ;;
+    d9f4da66e438377cec9c2ea7a9b4e3bfc5a77e97) common=1; retirement=1 ;;
+esac
+test "${ALLALOUD_W3_BINDING_REVIEW:-0}" = "$common"
+test "${ALLALOUD_W3_RETIREMENT_REVIEW:-0}" = "$retirement"
 target=${CARGO_TARGET_DIR:-"$repo/target"}
 mkdir -p "$target"
 test "$(df -Pk "$target" | awk 'NR==2{print $4}')" -ge 6291456
@@ -51,8 +54,12 @@ patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/queue-zbus.patch"
 (cd "$lab/zbus"; sha256sum -c "$p/signal-zbus-source.sha256")
 patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/signal-zbus.patch"
 cp "$here/shared-credit-review.rs" "$here/native-source-review.rs" "$lab/crates/okur-runtime/src/events/"
-if test "$pin" = 0c4a876f1c89ae70627c7281a311a0748080d03b; then
+if test "$common" = 1; then
     cp "$here/w3-connection-binding-review.rs" "$lab/crates/okur-runtime/src/events/"
+    if test "$retirement" = 1; then
+        (cd "$lab/crates/okur-runtime/src/events"; sha256sum -c "$here/w3-retirement-binding-source.sha256")
+        patch --fuzz=0 -d "$lab/crates/okur-runtime/src/events" -p1 < "$here/w3-retirement-binding.patch"
+    fi
 else
     cp "$here/native-credit-review.rs" "$here/connection-control-review.rs" "$lab/crates/okur-runtime/src/events/"
 fi
@@ -71,7 +78,7 @@ mod linux_fixture_heap {
 }
 RS
 
-if test "$pin" = 0c4a876f1c89ae70627c7281a311a0748080d03b; then
+if test "$common" = 1; then
     cat >> "$lab/crates/okur-runtime/src/events/shared-credit-review.rs" <<'RS'
 
 mod native {
@@ -90,7 +97,7 @@ python3 - "$lab" "$pin" <<'PY'
 from pathlib import Path
 import sys
 root=Path(sys.argv[1])
-common=sys.argv[2]=="0c4a876f1c89ae70627c7281a311a0748080d03b"
+common=sys.argv[2] in ("0c4a876f1c89ae70627c7281a311a0748080d03b","d9f4da66e438377cec9c2ea7a9b4e3bfc5a77e97")
 if not common:
     p=root/"crates/okur-runtime/src/live_state.rs"
     s=p.read_text()
