@@ -241,13 +241,20 @@ fn find_button(
         return Err(Ia2RangeError::InvalidBudget);
     }
     *remaining -= 1;
-    if node.role(current)? == 0x2b {
-        let units = BUTTON_NAME.encode_utf16().count();
-        let name = node.fixture_button_name(units, current)?;
-        if name.iter().copied().eq(BUTTON_NAME.encode_utf16()) {
-            return Ok(Some(node));
+    match node.role(current) {
+        Ok(0x2b) => {
+            let units = BUTTON_NAME.encode_utf16().count();
+            let name = node.fixture_button_name(units, current)?;
+            if name.iter().copied().eq(BUTTON_NAME.encode_utf16()) {
+                return Ok(Some(node));
+            }
+            return Err(Ia2RangeError::Stale);
         }
-        return Err(Ia2RangeError::Stale);
+        // A generic container may have a provider-specific role. Do not
+        // identify it as a button; independently validate its indexed
+        // children. This is target discovery, not complete tree coverage.
+        Ok(_) | Err(Ia2RangeError::Unsupported) => {}
+        Err(error) => return Err(error),
     }
     let count = node.child_count(current)?;
     for index in 0..count {
@@ -268,13 +275,21 @@ pub(super) fn with_owned_button(
     let _fixture = FIXTURE_BROWSER_LOCK
         .lock()
         .map_err(|_| "previous owned fixture failed")?;
-    let body = format!("<button autofocus>{BUTTON_NAME}</button>");
+    let body = format!("<button aria-label='{BUTTON_NAME}' autofocus>{BUTTON_NAME}</button>");
     let (mut browser, pid, title) = launch_owned_browser(&body)?;
     let apartment = crate::com::Mta::enter().map_err(|e| format!("COM: {e}"))?;
     let journal = Cell::new(1u64);
     let original = journal.get();
     let deadline = Instant::now() + Duration::from_secs(30);
+    // Diagnostics are bounded counts and failure classes only. Do not
+    // conflate a missing window, provider or button with a failed query.
+    let mut attempts = 0u32;
+    let mut render_seen = 0u32;
+    let mut root_seen = 0u32;
+    let mut button_absent = 0u32;
+    let mut last_failure = None;
     let (render, button) = loop {
+        attempts = attempts.saturating_add(1);
         if browser
             .process
             .as_mut()
@@ -286,18 +301,26 @@ pub(super) fn with_owned_button(
             return Err("owned Chromium exited before button readiness".into());
         }
         if let Some(render) = exact_render(pid, &title) {
+            render_seen = render_seen.saturating_add(1);
             let current = || exact_render(pid, &title) == Some(render) && journal.get() == original;
-            if let Ok(root) = FixtureIa2Node::open_render(render, current) {
-                let mut remaining = 64;
-                match find_button(root, 0, &mut remaining, &current) {
-                    Ok(Some(button)) => break (render, button),
-                    Ok(None) | Err(Ia2RangeError::Stale | Ia2RangeError::Unsupported) => {}
-                    Err(error) => return Err(format!("fixture button: {error:?}")),
+            match FixtureIa2Node::open_render(render, current) {
+                Ok(root) => {
+                    root_seen = root_seen.saturating_add(1);
+                    let mut remaining = 64;
+                    match find_button(root, 0, &mut remaining, &current) {
+                        Ok(Some(button)) => break (render, button),
+                        Ok(None) => button_absent = button_absent.saturating_add(1),
+                        Err(error @ (Ia2RangeError::Stale | Ia2RangeError::Unsupported)) => {
+                            last_failure = Some(error)
+                        }
+                        Err(error) => return Err(format!("fixture button: {error:?}")),
+                    }
                 }
+                Err(error) => last_failure = Some(error),
             }
         }
         if Instant::now() >= deadline {
-            return Err("owned native button readiness timeout".into());
+            return Err(format!("owned native button readiness timeout: attempts={attempts} render_seen={render_seen} root_seen={root_seen} button_absent={button_absent} last_failure={last_failure:?}"));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
