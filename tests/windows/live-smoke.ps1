@@ -365,6 +365,35 @@ try {
         $browserProcess=Start-Process $firefox -ArgumentList @('-no-remote','-new-instance','-profile',('"' + $profile + '"'),('"' + ([uri]$html).AbsoluteUri + '"')) -PassThru
         Wait-Front 'AllAloud Firefox CI'
         try {
+            # Foreground HWND activation does not necessarily move Firefox's
+            # keyboard focus from its chrome into the document. Explicit
+            # fixture setup is separate from the unchanged DOM focus oracle.
+            # Never send a setup key to a launcher replacement or another
+            # Firefox profile: require the exact owned process/window.
+            $setupTarget=Get-LabForeground
+            if ($setupTarget.process -eq 'firefox' -and
+                $setupTarget.pid -eq $browserProcess.Id -and
+                $setupTarget.title -match '^AllAloud Firefox CI(?:\s+[-—].*)?$') {
+                $setupCount=0
+                for ($attempt=0; $attempt -lt 3; $attempt++) {
+                    $f=Get-LabForeground
+                    if ($f.process -ne 'firefox' -or $f.pid -ne $setupTarget.pid -or $f.handle -ne $setupTarget.handle) {
+                        throw 'Owned Firefox fixture changed before focus setup'
+                    }
+                    if ($f.title -match '^AllAloud Firefox CI ready(?:\s+[-—].*)?$') {break}
+                    if ($f.title -notmatch '^AllAloud Firefox CI(?:\s+[-—].*)?$') {
+                        throw 'Owned Firefox fixture title changed before focus setup'
+                    }
+                    # F6 is normal browser pane navigation in this isolated
+                    # lab, not an accessibility-provider or DOM focus override.
+                    Invoke-Lab keys --allow 'firefox' --title 'AllAloud Firefox CI' 'F6'
+                    $setupCount++
+                    Start-Sleep -Milliseconds 350
+                }
+                Record 'firefox-focus-setup' 'info' 'Bounded owned-browser pane navigation before independent DOM readiness' @{attempts=$setupCount}
+            } else {
+                Record 'firefox-focus-setup' 'info' 'No setup input: already ready or exact launched process/window not established'
+            }
             Wait-Condition {
                 $f=Get-LabForeground
                 $f.process -eq 'firefox' -and $f.title -match '^AllAloud Firefox CI ready(?:\s+[-—].*)?$'
