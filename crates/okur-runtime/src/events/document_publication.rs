@@ -513,6 +513,15 @@ mod tests {
     use super::*;
     use okur_core::semantic_contract::*;
 
+    // Isolated review-only include. No shared production interface edits.
+    #[cfg(target_os = "linux")]
+    mod linux_fixture_review {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../okur-linux/tests/doc-p01/shared-credit-review.rs"
+        ));
+    }
+
     fn fixture() -> Result<(EventSink, super::super::EventReceiver, LiveContext, u64), ErrorCode> {
         let (sink, rx) = EventSink::bounded(256, || {});
         let scope = Scope {
