@@ -810,7 +810,7 @@ impl KeyboardHook for Hook {
     }
 }
 
-pub async fn qualify_native_reading() -> Result<(), String> {
+pub async fn qualify_native_reading(render_endpoint: bool) -> Result<(), String> {
     let exits = Exits::new();
     let state = Arc::new(State {
         slot: Mutex::new(None),
@@ -835,7 +835,8 @@ pub async fn qualify_native_reading() -> Result<(), String> {
         let result = crate::document_ia2_fixture::with_owned_document_origin(BODY, |case| {
             // Explicit fixture-only PCM route; no fallback after a
             // failed endpoint attempt, and no physical output claim.
-            let (factory, stream) = TaggedSapiFactory::controlled().map_err(failure)?;
+            let (factory, stream) =
+                TaggedSapiFactory::selected(render_endpoint).map_err(failure)?;
             let factory = Arc::new(factory);
             let manager = TtsManager::new(factory.clone(), Synthesizer::Sapi5).map_err(failure)?;
             factory.health().map_err(failure)?;
@@ -889,7 +890,9 @@ pub async fn qualify_native_reading() -> Result<(), String> {
             }
             factory.finish().map_err(failure)?;
             drop(factory);
-            stream.finish().map_err(failure)?;
+            if let Some(stream) = stream {
+                stream.finish().map_err(failure)?;
+            }
             Ok(())
         });
         if let Err(e) = &result {

@@ -2,7 +2,7 @@
 name: Windows native reading executable
 on:
   push:
-    branches: ['review/windows-preview-common-5']
+    branches: ['review/windows-preview-common-6']
   workflow_dispatch:
 permissions:
   contents: read
@@ -48,7 +48,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path target/debug/okur.exe).Path
-          $p = Start-Process $exe -ArgumentList 'qualify-native-reading' -PassThru -NoNewWindow
+          $p = Start-Process $exe -ArgumentList @('qualify-native-reading','--render-endpoint') -PassThru -NoNewWindow
           if (!$p.WaitForExit(90000)) { $p.Kill(); throw "Native qualification process deadline" }
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
       - name: Exact source and architecture gates

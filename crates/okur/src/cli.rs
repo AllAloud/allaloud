@@ -96,8 +96,12 @@ enum Commands {
         engine: String,
     },
     #[cfg(all(windows, feature = "native-preview-qualification"))]
-    /// Qualify explicit native reading of a private document into a controlled PCM stream (not physical playback).
-    QualifyNativeReading,
+    /// Qualify explicit native reading of a private synthetic document.
+    QualifyNativeReading {
+        /// Explicit actual render endpoint. No file or silent fallback.
+        #[arg(long)]
+        render_endpoint: bool,
+    },
     #[cfg(windows)]
     /// Portable beta: prefer a qualified installed natural voice.
     BetaStart {
@@ -156,8 +160,8 @@ pub async fn main() -> i32 {
 
     match cli.command {
         #[cfg(all(windows, feature = "native-preview-qualification"))]
-        Some(Commands::QualifyNativeReading) => {
-            return match okur_windows::qualify_native_reading().await {
+        Some(Commands::QualifyNativeReading { render_endpoint }) => {
+            return match okur_windows::qualify_native_reading(render_endpoint).await {
                 Ok(()) => 0,
                 Err(error) => {
                     eprintln!("Native reading qualification: {error}");

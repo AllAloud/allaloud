@@ -3,8 +3,10 @@
 //! from Speak return, GetStatus alone, or a latest untagged stream.
 //! All native methods are called by the one original MTA worker.
 mod controlled_stream;
+mod endpoint;
 use super::{Sapi5Engine, TtsEngine, TtsError, VoiceInfo};
 use controlled_stream::{diagnose_endpoint, stage, ControlledStream};
+use endpoint::EndpointIdentity;
 use okur_core::settings::Synthesizer;
 use okur_runtime::{
     speech::output_port::NativeTerminal,
@@ -55,7 +57,9 @@ struct Operation {
     purge: Option<u32>,
     started: bool,
     ended: bool,
-    pcm_before: u64,
+    pcm_before: Option<u64>,
+    purge_started: bool,
+    purge_ended: bool,
 }
 
 pub(crate) const BACKING_BYTES: usize = std::mem::size_of::<[u16; UTF16_CAPACITY]>()
@@ -76,8 +80,34 @@ struct SelectedVoice {
     last_stream: u32,
     // Equality-only identity from this original thread; never recreate
     // an interface or transfer a stream object to the reducer.
-    route_identity: usize,
+    route: SelectedRoute,
     claimed: bool,
+}
+
+enum SelectedRoute {
+    ControlledFile(usize),
+    RenderEndpoint(EndpointIdentity),
+}
+
+impl SelectedRoute {
+    fn check(&self, engine: &Sapi5Engine) -> Result<(), TtsError> {
+        match self {
+            Self::ControlledFile(identity) => controlled_stream::check_current(engine, *identity),
+            Self::RenderEndpoint(identity) => identity.validate(engine),
+        }
+    }
+
+    fn position(&self, engine: &Sapi5Engine) -> Result<Option<u64>, TtsError> {
+        match self {
+            Self::ControlledFile(identity) => {
+                controlled_stream::current_position(engine, *identity).map(Some)
+            }
+            Self::RenderEndpoint(identity) => {
+                identity.validate(engine)?;
+                Ok(None)
+            }
+        }
+    }
 }
 
 fn failure(error: impl std::fmt::Display) -> TtsError {
@@ -121,7 +151,9 @@ impl TaggedSapiFactory {
     /// Explicit controlled PCM qualification only. Construct and bind the
     /// actual selected voice once on this original MTA, then let W2 take
     /// its manager facade. The stream itself never leaves this thread.
-    pub(crate) fn controlled() -> Result<(Self, ControlledStream), TtsError> {
+    pub(crate) fn selected(
+        render_endpoint: bool,
+    ) -> Result<(Self, Option<ControlledStream>), TtsError> {
         let mut engine = Sapi5Engine::new_on_initialized_mta()
             .map_err(|e| stage("create original SAPI voice", e))?;
         diagnose_endpoint(&engine);
@@ -139,7 +171,18 @@ impl TaggedSapiFactory {
         if actual != id {
             return Err(failure("selected SAPI token mismatch"));
         }
-        let route = ControlledStream::open(&engine)?;
+        let (route, controlled) = if render_endpoint {
+            (
+                SelectedRoute::RenderEndpoint(EndpointIdentity::open(&engine)?),
+                None,
+            )
+        } else {
+            let controlled = ControlledStream::open(&engine)?;
+            (
+                SelectedRoute::ControlledFile(controlled.identity()?),
+                Some(controlled),
+            )
+        };
         // Register a native event notification source on this original MTA.
         // The borrowed handle belongs to SAPI and is never closed here.
         unsafe { engine.voice.SetNotifyWin32Event() }
@@ -158,21 +201,21 @@ impl TaggedSapiFactory {
         if info.ulCount != 0 {
             return Err(failure("unexpected preexisting event queue"));
         }
-        let last_stream = route.probe(&engine)?;
-        let route_identity = route.identity()?;
+        let last_stream = ControlledStream::probe(&engine, controlled.as_ref())?;
+        route.check(&engine)?;
         let selected = SelectedVoice {
             engine,
             original_thread: thread::current().id(),
             operation: None,
             last_stream,
-            route_identity,
+            route,
             claimed: false,
         };
         Ok((
             Self {
                 selected: Arc::new(Mutex::new(Some(selected))),
             },
-            route,
+            controlled,
         ))
     }
 
@@ -181,6 +224,11 @@ impl TaggedSapiFactory {
         if selected.as_ref().is_none_or(|v| v.operation.is_some()) {
             return Err(failure("original SAPI operation remains at voice drain"));
         }
+        selected
+            .as_ref()
+            .ok_or_else(unsupported)?
+            .route
+            .check(&selected.as_ref().ok_or_else(unsupported)?.engine)?;
         drop(selected.take());
         Ok(())
     }
@@ -202,7 +250,7 @@ impl TaggedSapiFactory {
         if !selected.claimed {
             return Err(unsupported());
         }
-        controlled_stream::check_current(&selected.engine, selected.route_identity)?;
+        selected.route.check(&selected.engine)?;
         let voice = &selected.engine.voice;
         let mut status = SPVOICESTATUS::default();
         // SAFETY: same initialized MTA, exact selected voice, local status.
@@ -233,7 +281,14 @@ impl TaggedSapiFactory {
             let kind = event_kind(&event, fetched)?;
             if Some(event.ulStreamNum) == operation.purge {
                 // Purge control stream is never the original utterance.
-                if kind != SPEI_START_INPUT_STREAM.0 && kind != SPEI_END_INPUT_STREAM.0 {
+                if kind == SPEI_START_INPUT_STREAM.0
+                    && !operation.purge_started
+                    && !operation.purge_ended
+                {
+                    operation.purge_started = true;
+                } else if kind == SPEI_END_INPUT_STREAM.0 && !operation.purge_ended {
+                    operation.purge_ended = true;
+                } else {
                     return Err(failure("unexpected purge stream event"));
                 }
                 return Ok(None);
@@ -269,26 +324,43 @@ impl TaggedSapiFactory {
         if status.ulLastStreamQueued != last || status.dwRunningState != SPRS_DONE.0 as u32 {
             return Ok(None);
         }
+        selected.route.check(&selected.engine)?;
         let terminal = if operation.purge.is_some() {
-            NativeTerminal::Cancelled
+            // A native purge return and idle status alone are not proof
+            // of actual tagged drain. Keep original backing if the
+            // independent exact purge/started original terminal is absent.
+            if !operation.purge_ended || (operation.started && !operation.ended) {
+                return Ok(None);
+            }
+            if status.hrLastResult.is_err() {
+                NativeTerminal::Failed
+            } else {
+                NativeTerminal::Cancelled
+            }
         } else if !operation.ended {
             // No original end event, even if the voice appears idle.
             return Ok(None);
         } else if status.hrLastResult.is_err() {
             NativeTerminal::Failed
         } else if operation.started {
-            let after =
-                controlled_stream::current_position(&selected.engine, selected.route_identity)?;
-            if after <= operation.pcm_before {
-                return Err(failure(
-                    "completed original stream has no independent PCM growth",
-                ));
+            match (
+                operation.pcm_before,
+                selected.route.position(&selected.engine)?,
+            ) {
+                (Some(before), Some(after)) if after > before => {
+                    eprintln!(
+                        "SAPI exact tagged stream drained: stream={last} pcm_delta={}",
+                        after - before
+                    );
+                }
+                (None, None) => {
+                    // Real selected ISpAudio and original native START/END
+                    // plus completion are required. This is not acoustic
+                    // onset, volume, device mapping or listening evidence.
+                    eprintln!("SAPI exact tagged audio stream drained: stream={last} native_start_end=true");
+                }
+                _ => return Err(failure("original route extent or kind mismatch")),
             }
-            eprintln!(
-                "SAPI exact tagged stream drained: stream={} pcm_delta={}",
-                last,
-                after - operation.pcm_before
-            );
             NativeTerminal::Completed
         } else {
             NativeTerminal::Unknown
@@ -368,8 +440,7 @@ impl TtsEngine for TaggedEngine {
             for (target, unit) in wide.iter_mut().zip(text.encode_utf16()) {
                 *target = unit;
             }
-            let pcm_before =
-                controlled_stream::current_position(&selected.engine, selected.route_identity)?;
+            let pcm_before = selected.route.position(&selected.engine)?;
             let mut stream = 0u32;
             selected.operation = Some(Operation {
                 identity,
@@ -378,6 +449,8 @@ impl TtsEngine for TaggedEngine {
                 started: false,
                 ended: false,
                 pcm_before,
+                purge_started: false,
+                purge_ended: false,
             });
             // SAFETY: original fixed-capacity, null-terminated input. The
             // W2 caller reserved backing before this call. SAPI copies it

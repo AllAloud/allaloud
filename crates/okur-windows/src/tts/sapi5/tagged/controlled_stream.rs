@@ -164,8 +164,8 @@ impl ControlledStream {
     /// On the same explicitly bound route, before C1/W2 attachment,
     /// obtain independent actual start, end, completion and data growth.
     /// No W2 tag is fabricated for this separate fixture-only probe.
-    pub(super) fn probe(&self, engine: &Sapi5Engine) -> Result<u32, TtsError> {
-        let before = self.position()?;
+    pub(super) fn probe(engine: &Sapi5Engine, controlled: Option<&Self>) -> Result<u32, TtsError> {
+        let before = controlled.map(Self::position).transpose()?;
         let text: Vec<u16> = "AllAloud synthetic speech route probe."
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -194,9 +194,9 @@ impl ControlledStream {
                 let mut status = SPVOICESTATUS::default();
                 let query = unsafe { engine.voice.GetStatus(&mut status, std::ptr::null_mut()) };
                 let done = unsafe { WaitForSingleObject(engine.voice.SpeakCompleteEvent(), 0) };
-                let position = self.position();
+                let position = controlled.map(Self::position).transpose();
                 return Err(failure(format!(
-                    "SAPI route probe deadline: started={started} ended={ended} stream={stream} status={query:?} native_result={:?} running={} queued={} done={done:?} before={before} position={position:?} notify_signals={notifications} maximum_queued={maximum_queued}",
+                    "SAPI route probe deadline: started={started} ended={ended} stream={stream} status={query:?} native_result={:?} running={} queued={} done={done:?} before={before:?} position={position:?} notify_signals={notifications} maximum_queued={maximum_queued}",
                     status.hrLastResult, status.dwRunningState, status.ulLastStreamQueued
                 )));
             }
@@ -234,11 +234,18 @@ impl ControlledStream {
                 if status.ulLastStreamQueued == stream
                     && status.dwRunningState == SPRS_DONE.0 as u32
                 {
-                    let after = self.position()?;
-                    if after <= before || stream == 0 {
-                        return Err(failure("route probe produced no PCM extent"));
+                    if stream == 0 {
+                        return Err(failure("route probe stream identity absent"));
                     }
-                    eprintln!("SAPI controlled route probe: exact START/END and completed stream; bytes_delta={}", after - before);
+                    match (before, controlled.map(Self::position).transpose()?) {
+                        (Some(before), Some(after)) if after > before => {
+                            eprintln!("SAPI controlled route probe: exact START/END and completed stream; bytes_delta={}", after - before);
+                        }
+                        (None, None) => {
+                            eprintln!("SAPI endpoint route probe: actual original START/END and completed stream; no acoustic claim");
+                        }
+                        _ => return Err(failure("route probe produced no PCM extent")),
+                    }
                     return Ok(stream);
                 }
             } else if done != WAIT_TIMEOUT && done != WAIT_OBJECT_0 {
