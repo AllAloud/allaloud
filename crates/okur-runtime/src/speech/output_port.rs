@@ -320,6 +320,24 @@ impl PreparedDispatch {
     }
 }
 
+impl Drop for PreparedDispatch {
+    fn drop(&mut self) {
+        // No native submission can have used this token while it is being
+        // destroyed. After dispatch the slot has already been detached.
+        // Never lock the ledger or reclaim native-owned inventory here.
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        if owner
+            .prepared_owner
+            .compare_exchange(self.tag.id, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            owner.work.wake();
+        }
+    }
+}
+
 /// Text is intentionally not Debug or Clone. A native adapter owns it
 /// only after the dispatch fence and must account additional native copies.
 pub struct NativeDispatch {
@@ -425,6 +443,11 @@ struct Inner {
     admission: CommandAdmission,
     session: SessionId,
     ledger: Mutex<Ledger>,
+    // One exclusive prepared owner; zero means no live token. IDs are
+    // never reused even when priority changes dispatch ordering.
+    prepared_owner: AtomicU64,
+    // Exact attempted native inventory, not a claim of audible playback.
+    native_owner: AtomicU64,
     work: AtomicWaker,
 }
 
@@ -454,6 +477,40 @@ impl OutputControl {
     }
     pub fn backend_lost(&self) -> Result<u64, ErrorCode> {
         self.revoke(OutputAvailability::Unavailable)
+    }
+
+    /// Independent watchdog for a specific attempted native dispatch.
+    /// Unlike backend_lost (a current route-level observation), delayed
+    /// operation failure must not invalidate an unrelated utterance.
+    /// Success requests cancellation; it does not acknowledge release.
+    pub fn native_operation_lost(&self, tag: OutputTag) -> Result<u64, ErrorCode> {
+        let expected = self.0.admission.output_state();
+        if tag.port != self.0.incarnation
+            || tag.session != self.0.session
+            || tag.epoch != expected.epoch
+            || expected.availability != OutputAvailability::Usable
+            || self.0.native_owner.load(Ordering::Acquire) != tag.id
+        {
+            return Err(ErrorCode::Stale);
+        }
+        // The exact live-owner read above validates the failure report.
+        // A concurrent terminal may drain it afterward; a simultaneous
+        // epoch replacement wins the CAS. Never retry into a newer epoch.
+        match self
+            .0
+            .admission
+            .advance_output_state(expected, OutputAvailability::Unavailable)
+        {
+            Ok(next) => {
+                self.0.work.wake();
+                Ok(next.epoch)
+            }
+            Err(crate::command_admission::ActivationError::Stale) => Err(ErrorCode::Stale),
+            Err(_) => {
+                self.0.admission.emergency_stop();
+                Err(ErrorCode::Fault)
+            }
+        }
     }
     pub fn emergency_stop(&self) -> Result<u64, ErrorCode> {
         self.0.admission.emergency_stop();
@@ -511,6 +568,8 @@ impl OutputPort {
                 health: None,
                 counts: Accounting::default(),
             }),
+            prepared_owner: AtomicU64::new(0),
+            native_owner: AtomicU64::new(0),
             work: AtomicWaker::new(),
         }));
         port.control().interrupt()?;
@@ -759,7 +818,11 @@ impl OutputPort {
     fn reap_pending(&self, ledger: &mut Ledger) {
         let mut index = 0;
         while let Some(entry) = ledger.entries.get(index) {
-            if entry.stage == Stage::Pending && !self.authority(ledger, &entry.origin) {
+            let abandoned = entry.stage == Stage::Prepared
+                && self.0.prepared_owner.load(Ordering::Acquire) != entry.tag.id;
+            if abandoned
+                || (entry.stage == Stage::Pending && !self.authority(ledger, &entry.origin))
+            {
                 ledger.retire(index, NativeEvent::Cancelled);
             } else {
                 index += 1;
@@ -912,6 +975,7 @@ impl OutputPort {
         };
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
         entry.stage = Stage::Prepared;
+        self.0.prepared_owner.store(entry.tag.id, Ordering::Release);
         Ok(Some(PreparedDispatch {
             owner: Arc::downgrade(&self.0),
             tag: entry.tag,
@@ -944,6 +1008,8 @@ impl OutputPort {
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
         let text = entry.text.take().ok_or(ErrorCode::Fault)?;
         entry.stage = Stage::Attempted;
+        self.0.prepared_owner.store(0, Ordering::Release);
+        self.0.native_owner.store(entry.tag.id, Ordering::Release);
         let dispatch = NativeDispatch {
             tag: entry.tag,
             identity: entry.origin.identity,
@@ -1004,6 +1070,22 @@ impl OutputPort {
             _ => return Ok(CallbackDisposition::InvalidOrder),
         };
         if event.terminal() {
+            if entry.stage == Stage::Prepared {
+                // An explicitly cancelled token may still be held by the
+                // adapter. Its later Drop must not cancel a newer token.
+                let _ = self.0.prepared_owner.compare_exchange(
+                    tag.id,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+            let _ = self.0.native_owner.compare_exchange(
+                tag.id,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
             ledger.retire(index, event);
             if matches!(event, NativeEvent::Failed | NativeEvent::Unknown) {
                 let state = self.0.admission.output_state();
@@ -2339,6 +2421,218 @@ mod tests {
             assert_eq!(end.charged_bytes, 0);
         }
         assert!(total > 1000);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn abandoned_preparation_wakes_and_releases_without_ledger_access() -> Result<(), String>
+    {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let first = f
+            .port
+            .submit(&origin, Priority::Interactive, "first")
+            .map_err(|e| e.to_string())?;
+        let second = f
+            .port
+            .submit(&origin, Priority::Interactive, "second")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(prepared.tag(), first);
+        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        f.port.register_work_waker(&waker);
+        let held = f.port.ledger().map_err(|e| e.to_string())?;
+        assert!(matches!(
+            f.port.begin_native_call(&prepared),
+            Err(ErrorCode::Busy)
+        ));
+        drop(prepared);
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        assert_eq!(held.entries.len(), 2);
+        drop(held);
+        let next = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(next.tag(), second);
+        let accounting = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(accounting.cancelled_before_dispatch, 1);
+        assert_eq!(accounting.entries, 1);
+        assert_eq!(
+            f.port.callback(first, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::Stale)
+        );
+        drop(next);
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.cancelled_before_dispatch, 2);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn old_token_drop_cannot_cancel_replacement_or_native_inventory() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Later ID is dispatched first, proving Drop uses identity rather
+        // than a monotonic high-water mark of prepared output IDs.
+        let second = f
+            .port
+            .submit(&origin, Priority::Reading, "second")
+            .map_err(|e| e.to_string())?;
+        let first = f
+            .port
+            .submit(&origin, Priority::Critical, "first")
+            .map_err(|e| e.to_string())?;
+        let old = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(old.tag(), first);
+        assert_eq!(
+            f.port.callback(first, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::Current)
+        );
+        let replacement = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(replacement.tag(), second);
+        drop(old);
+        let native = f
+            .port
+            .begin_native_call(&replacement)
+            .map_err(|e| e.to_string())?;
+        drop(replacement);
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        // Dropping the shared payload is not proof of native release.
+        drop(native);
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        assert_eq!(
+            f.port.callback(second, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.entries, 0);
+        assert_eq!(end.charged_bytes, 0);
+        assert_eq!(end.retired, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tagged_watchdog_revokes_without_ledger_and_keeps_native_charge() -> Result<(), String>
+    {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Reading, "stalled")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        assert_eq!(control.native_operation_lost(tag), Err(ErrorCode::Stale));
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        {
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            let epoch = control
+                .native_operation_lost(tag)
+                .map_err(|e| e.to_string())?;
+            assert!(epoch > tag.epoch());
+            assert_eq!(
+                f.admission.output_state().availability,
+                OutputAvailability::Unavailable
+            );
+            assert_eq!(held.entries.len(), 1);
+            assert!(held.charged > 0);
+            assert_eq!(control.native_operation_lost(tag), Err(ErrorCode::Stale));
+        }
+        f.ready()?;
+        let fresh = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("seq")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let next = f
+            .port
+            .submit(&fresh, Priority::Interactive, "fresh")
+            .map_err(|e| e.to_string())?;
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Failed),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        let replacement = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(replacement.tag(), next);
+        let new_native = f
+            .port
+            .begin_native_call(&replacement)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(control.native_operation_lost(tag), Err(ErrorCode::Stale));
+        assert_eq!(control.epoch(), next.epoch());
+        drop(new_native);
+        assert_eq!(
+            f.port.callback(next, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.entries, 0);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watchdog_for_retired_operation_cannot_revoke_same_epoch_replacement(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let old = f
+            .port
+            .submit(&origin, Priority::Interactive, "first")
+            .map_err(|e| e.to_string())?;
+        let new = f
+            .port
+            .submit(&origin, Priority::Interactive, "second")
+            .map_err(|e| e.to_string())?;
+        let first = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&first)
+            .map_err(|e| e.to_string())?;
+        drop(native);
+        assert_eq!(
+            f.port.callback(old, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let replacement = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&replacement)
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        assert_eq!(old.epoch(), new.epoch());
+        assert_eq!(control.native_operation_lost(old), Err(ErrorCode::Stale));
+        assert_eq!(control.epoch(), new.epoch());
+        drop(native);
+        assert_eq!(
+            f.port.callback(new, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
         Ok(())
     }
 

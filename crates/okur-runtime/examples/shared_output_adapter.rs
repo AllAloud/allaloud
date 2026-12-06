@@ -92,7 +92,8 @@ pub fn next(
 
 /// The owner retains the prepared token on Busy. On
 /// CancelledBeforeDispatch, acknowledge cancellation without native
-/// submission. NativeDispatch owns text only after this succeeds.
+/// submission. Dropping an unattempted token also abandons it and wakes
+/// the scheduler. NativeDispatch owns text only after this succeeds.
 pub fn dispatch(
     port: &OutputPort,
     prepared: &okur_runtime::speech::output_port::PreparedDispatch,
@@ -122,6 +123,13 @@ pub fn cancel_if_obsolete(
     if control.epoch() != active.epoch() {
         request_native_stop();
     }
+}
+
+/// A watchdog with actual operation-failure evidence can revoke the
+/// exact attempted dispatch even while the scheduler ledger is busy.
+/// This is not terminal acknowledgement or authority to retry speech.
+pub fn operation_lost(control: &OutputControl, tag: OutputTag) -> Result<u64, ErrorCode> {
+    control.native_operation_lost(tag)
 }
 
 fn main() {}
