@@ -119,3 +119,34 @@ effect, without changing the saved requested voice. Do not retry or
 automatically switch to another backend after an unknown-effect call.
 A fake-backend test verifies the call count and saved preference;
 platform/device and acoustic acceptance are still required.
+
+## Follow-up: speech mode and exact release/offset adapter
+
+W2 code 3ea4e417: set_speech_mode applies the existing explicit speech
+settings. A mode change retires the previous output epoch and reading
+session; obtain a new selected-route proof only after old native
+inventory drains. Do not restore usability from a working speech
+device when muted. On-demand publication uses the original eligible
+command classification, not a native or text-derived guess. No
+qualified alternate tactile owner yet; ordinary command ownership
+remains unavailable when muted.
+
+NativeDispatch::native_marks and mark_at_native_offset use the existing
+UTF-8, UTF-16 and UnicodeScalar units, and exact original marks only.
+For transformed SSML/voice/pronunciation text, validate the mapping
+against the exact actually submitted payload independently. No
+rounding, fabricated start/progress or reuse of a previous tag.
+
+After actual native resource release is established, use
+payload.release(NativeTerminal::...) and retain the returned
+ReleasedNativeDispatch until acknowledge succeeds. Busy preserves
+exact terminal identity; wrong port and duplicate acknowledgement
+are rejected. The receipt carries no payload or new scheduler.
+No repeated synthesis or untagged stop. For real native callbacks,
+preserve exact handle, order, source, native conversion budget and
+provider release evidence; physical onset/stop qualification separate.
+
+Existing isolated page binding now supports Line, Paragraph and Sentence
+via bind_page_reading_unit. The borrowed cursor is an isolated fixture,
+not actual W3 document-window coverage. D0 must combine the next common
+baseline before live integration. No independent merge or interception.

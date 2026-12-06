@@ -1062,3 +1062,87 @@ long-unit continuation without truncation, full field/skim/end/margin
 behavior, real native owners, independent modality delivery and acoustic
 qualification. Existing isolated fixtures do not establish these.
 No other worktree changes or common integration merge.
+
+### Speech mode policy, native offset and terminal receipts — 2026-12-06
+
+Exact code 3ea4e4176f840ff7881fcd5ba14460609cec7559, previous
+handoff ad510e9e. D0 combined 3a2cfd11 not merged. Latest D0 integration
+review inspected at 9d460f99; no production activation authorized.
+
+- Correct the earlier Windows reliability gate failure: 47596121413,
+  Windows job 145915903967 rejected two panic macros in the synthetic
+  recovery backend. Replace these with explicit unexpected-call counters
+  and error/empty results, and assert zero unexpected invocations.
+  Keep all previous exact selection, no-retry and saved preference
+  checks. A local Python scan implements the two source reliability
+  regex checks from check-sources.ps1 over all nonvendored Rust sources:
+  zero violations. This is not the full Windows PowerShell gate.
+  ad510e9e CI 47597499231 also failed Windows while the seven other
+  enabled jobs passed. Require fresh exact-revision Windows gate,
+  workspace/replay and Clippy qualification; do not treat either failed
+  run as green. No policy relaxation or source-gate edit.
+- Speech mode now uses existing SpeechMode/LessSpeech and the existing
+  Command::speaks_on_demand classification, through the original W1
+  command receipt (not newly inferred command identity or priority).
+  Full mode preserves prior behavior. OnDemand accepts explicit
+  eligible command output and ongoing authorized reading, suppresses
+  unsolicited observations. Muted suppresses all speech, including
+  urgent observations: no hidden priority override. A settings-mode
+  transition retires the original epoch/session, drains exact native
+  ownership and requires independently fresh route health. A working
+  device probe cannot restore speech usability while deliberate mute
+  is selected. Existing control stop and backend failure remain
+  independent. The settings owner must apply this seam; no new route,
+  persistence or live activation. Muted remains MutedWithoutAlternative
+  with no qualified tactile owner. No speech permission from a tactile
+  probe. Legacy muted-history behavior is unchanged; the W2 opt-in
+  dispatch history still only records actual attempts, not suppressed
+  presentations. Review the desired silent-history UI policy separately.
+- NativeDispatch::native_marks converts the registered exact original
+  UTF-8 payload coordinates into existing OffsetUnit UTF8/UTF16/scalar
+  units in linear traversal, borrowing the manifest. The reverse
+  mapping uses existing offset_to_byte and exact registered offsets.
+  Unregistered valid positions return None; invalid byte/surrogate or
+  out-of-range positions return InvalidBoundary. Mapping is not proof
+  of actual playback progress. Native providers must independently
+  establish their callback's handle identity and coordinate convention;
+  SSML/pronunciation transformation requires its own verified mapping.
+  W3 still owns logical grapheme/anchor validity.
+- NativeDispatch::release produces a noncloneable content-free exact
+  ReleasedNativeDispatch receipt using a terminal-only enum. Caller
+  must independently establish backend resource release BEFORE using
+  it; Rust payload release is not native release or silence proof.
+  Exact tag/event survive Busy, including global revocation during
+  contention; wrong port or duplicate acknowledgement rejected. No
+  extra callback queue, text copy or retry of native synthesis.
+  Receipt is smaller than the retained native header already charged;
+  same bounded ledger inventory remains until acknowledgement.
+  Compile-checked example demonstrates new receipt, mode and logical
+  unit paths. Native owners retain this exact receipt rather than
+  discard/recreate it. Nonterminal event retention and true native
+  callbacks still require actual platform owner integration.
+
+Four new regression functions: mode retirement/late probe/suppressed
+alert/return to full; actual W1 committed on-demand reading and mode
+revocation; Hebrew/emoji/combining-mark coordinate round-trip and
+invalid offsets; terminal receipt wrong port/Busy/epoch retirement/
+duplicate acknowledgement. Earlier voice-recovery test retains
+its exact assertions and now checks unexpected-call count.
+Local runtime library 225 passed, zero failed, 2 existing optional
+soaks ignored (2.18s). Strict runtime Clippy all targets/features,
+workspace fmt, reference separation, OpenSpec 29/29, diff checks and
+local nonvendored reliability scan pass. Previous exact core lib
+suite 788 passed / 3 ignored, unchanged core source in this slice.
+Local target 842 MiB; root free 6.1 GiB. No heavy local workspace build.
+D0 common 3a2cfd11 run 47593919299 all nine jobs passed, including
+controlled ingress soak and command stress, but this is not native
+or acoustic qualification of the descendant.
+
+Completion boundary: production C6 Braille transport/translator and
+actual qualified tactile delivery are separate approved ownership
+and device work, not emulated by speech health or a second scheduler.
+No tactile-only arming, fake delivery evidence or new driver. The
+remaining common W3 anchor/coverage and producer integration, all
+three actual native owners, native devices and acoustics require
+D0 common source and platform qualification. Do not merge D0 into
+this lane independently or activate interception. No budget increases.
