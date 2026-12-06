@@ -197,7 +197,7 @@ fn run_steps(
     Err("bounded consumer did not reach a handoff state".into())
 }
 
-fn exercise(sink: &EventSink) -> Result<(), String> {
+fn exercise(sink: &EventSink, cancel_busy: bool) -> Result<(), String> {
     let (context, key) = fixture_context();
     let generation = sink.publish_live_contexts(0, &[context]).map_err(failure)?;
     sink.register_live_source(generation, key.source)
@@ -216,6 +216,7 @@ fn exercise(sink: &EventSink) -> Result<(), String> {
     let baseline = cache()?;
     let baseline_ingress = ingress()?;
     let mut transaction = begin(sink, generation, epoch, key)?;
+    let cancellation = transaction.cancellation();
     let mut coverage = transaction.reserve_coverage_storage(16).map_err(failure)?;
     let mut directory = transaction.reserve_directory(1).map_err(failure)?;
     let assembly = directory
@@ -273,6 +274,39 @@ fn exercise(sink: &EventSink) -> Result<(), String> {
     let held = cache()?;
     assert_eq!(consumer.step().map_err(failure)?, PublicationStep::Busy);
     assert_eq!(cache()?, held);
+    if cancel_busy {
+        // Independently cancel while the exact second page and prepared
+        // semantic block are still retained by the consumer.
+        assert!(cancellation.cancel());
+        assert_eq!(consumer.step().err(), Some(DocumentAdmissionError::Stale));
+        assert!(drained.get());
+        assert_eq!(acknowledged.get(), 2);
+        assert_eq!(
+            consumer.reserve_next(allowance, 16 * 1024).err(),
+            Some(DocumentAdmissionError::Stale)
+        );
+        assert_eq!(
+            consumer.directory_mut().err(),
+            Some(DocumentAdmissionError::Stale)
+        );
+        assert_eq!(
+            consumer.take_installation().err(),
+            Some(DocumentAdmissionError::Stale)
+        );
+        drop(consumer);
+        assert_eq!(transaction.terminal(), Some(DocumentTerminal::Cancelled));
+        drop((coverage, transaction, cancellation));
+        // The external resident pin retains its own shared lease after
+        // provider cancellation and directory teardown.
+        assert!(cache()? > baseline);
+        drop(first_pin);
+        assert_eq!(cache()?, baseline);
+        assert_eq!(ingress()?, baseline_ingress);
+        sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
+        assert!(sink.is_closed());
+        return Ok(());
+    }
+    drop(cancellation);
     {
         let (_, directory) = consumer.directory_mut().map_err(failure)?;
         let range = first_pin.range();
@@ -327,10 +361,10 @@ fn exercise(sink: &EventSink) -> Result<(), String> {
     Ok(())
 }
 
-struct Source(Arc<AtomicBool>);
+struct Source(Arc<AtomicBool>, bool);
 impl EventSource for Source {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
-        exercise(&sink).map_err(RuntimeError::EventSource)?;
+        exercise(&sink, self.1).map_err(RuntimeError::EventSource)?;
         self.0.store(true, Ordering::Release);
         Ok(())
     }
@@ -345,6 +379,16 @@ impl EventSource for Source {
 #[tokio::test(flavor = "current_thread")]
 async fn bounded_consumer_retains_original_page_and_installation_under_pressure(
 ) -> Result<(), String> {
+    run_consumer(false).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bounded_consumer_cancellation_retires_busy_install_without_reacquisition(
+) -> Result<(), String> {
+    run_consumer(true).await
+}
+
+async fn run_consumer(cancel_busy: bool) -> Result<(), String> {
     use okur_core::settings::{Settings, Synthesizer};
     use okur_core::settings_layers::SettingsLayers;
     let mut settings = Settings::default();
@@ -353,7 +397,7 @@ async fn bounded_consumer_retains_original_page_and_installation_under_pressure(
     let started = Arc::new(AtomicBool::new(false));
     let platform = Platform {
         keyboard_hook: Box::new(NeverStartHook(started.clone())),
-        event_source: Box::new(Source(done.clone())),
+        event_source: Box::new(Source(done.clone(), cancel_busy)),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
         actions: None,

@@ -151,8 +151,10 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
         // the owner still executes actual local resource drainage; no retry
         // on an unknown native acknowledgement or partial semantic mutation.
         self.linked.transaction().cancellation().cancel();
-        self.pending = None;
+        // Keep the original admitted page and its backing credit alive
+        // through native release, including cancellation during install.
         drop(self.owner.take());
+        self.pending = None;
         Err(reason)
     }
 
