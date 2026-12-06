@@ -164,3 +164,25 @@ exact-copy path using the same credit, with no uncharged extra copy.
 Native method timeout must not be equated to provider-side completion;
 opaque outstanding native work must be quarantined and charged until
 actual ownership ends. No shared port adoption before D0 pin.
+
+## Passive bus-loss lifecycle fixture
+
+`bash crates/okur-linux/tests/doc-p01/check-bus-loss.sh <exact-test-binary>`
+starts its own nonforking private D-Bus daemon, address-only test shim,
+and real AT-SPI registry. Once the actual Rust passive owner reports
+readiness, the supervisor terminates only that daemon. The native owner
+must become inactive, mark stop and drain, with zero committed commands.
+Observed retirement 25 ms from readiness marker, including supervisor
+scheduling; this is a single sample, not the exact bus-loss latency or
+p95 qualification. The test is opt-in, no actual user desktop touched.
+Production health now also rejects closed ingress immediately rather than
+allowing cleanup to appear as a healthy startup. Regression tests cover
+closed receiver and delayed thread release. This does not demonstrate
+physical keyboard restoration, per-app provider retirement while the
+bus stays alive, or C1 authority.
+
+Exact ca5ed059 local regression: 18 Rust tests plus 2 opt-in native tests,
+GTK short and WebKit fixtures, full indexed/Unicode synthetic traversal,
+OpenSpec 29/29, formatting/diff all passed. Full child traversal repeated
+in 34,353.6 ms (343.5 us mean, 19,751 us max; 49 B serialized child body,
+2305 B text body). Large GTK mutation remains separately failed.

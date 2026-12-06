@@ -180,6 +180,11 @@ impl PassiveAtspi {
         if self.stop.load(Ordering::Acquire) {
             return false;
         }
+        if self.sink.is_closed() {
+            self.admission.disarm();
+            self.stop.store(true, Ordering::Release);
+            return false;
+        }
         let age = self.started.elapsed();
         let fresh = if self.is_ready() {
             heartbeat_fresh(age, self.heartbeat.load(Ordering::Acquire))
@@ -307,6 +312,10 @@ fn run(
             }
         }
     }
+    // The subscription and provider are dropped after this point. A closed
+    // ingress cannot be treated as a fresh startup while cleanup is blocked.
+    admission.disarm();
+    stop.store(true, Ordering::Release);
     ready.store(false, Ordering::Release);
     Ok(())
 }
@@ -654,6 +663,77 @@ mod tests {
             assert!(mailbox.lock().map_err(|_| "mailbox")?.is_none());
         }
         assert_eq!(admission.accounting().committed, 0);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires an independently owned disposable bus stopped by its fixture supervisor"]
+    fn native_passive_bus_loss_retires_owner() -> Result<(), Box<dyn std::error::Error>> {
+        if std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref() != Ok("1")
+            || std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some()
+        {
+            return Err("isolated bus-loss test not explicitly enabled".into());
+        }
+        let marker =
+            std::env::var_os("ALLALOUD_FIXTURE_BUS_READY").ok_or("missing supervisor marker")?;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = EventSink::new(tx);
+        let profile =
+            CommandProfile::inherited(1, KeyboardSettings::default()).map_err(|_| "profile")?;
+        let admission = CommandAdmission::new(sink.clone(), profile).map_err(|_| "admission")?;
+        let mut owner = PassiveAtspi::start(sink, admission.clone())?;
+        let start = Instant::now();
+        while owner.is_active() && !owner.is_ready() && start.elapsed() < START_GRACE {
+            thread::sleep(POLL);
+        }
+        assert!(owner.is_ready());
+        std::fs::write(marker, "ready")?;
+        let loss_start = Instant::now();
+        while owner.is_active() && loss_start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(POLL);
+        }
+        assert!(
+            !owner.is_active(),
+            "native bus loss did not retire passive owner"
+        );
+        assert!(owner.stop.load(Ordering::Acquire));
+        let retirement_ms = loss_start.elapsed().as_millis();
+        let drain_start = Instant::now();
+        while owner.is_running() && drain_start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(POLL);
+        }
+        owner.stop()?;
+        assert!(!owner.is_active());
+        assert_eq!(admission.accounting().committed, 0);
+        eprintln!("native bus loss: retirement observed after {retirement_ms} ms including supervisor delay; owner drained");
+        Ok(())
+    }
+
+    #[test]
+    fn closed_ingress_cannot_report_healthy_owner() -> Result<(), Box<dyn std::error::Error>> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = EventSink::new(tx);
+        let profile =
+            CommandProfile::inherited(1, KeyboardSettings::default()).map_err(|_| "profile")?;
+        let admission = CommandAdmission::new(sink.clone(), profile).map_err(|_| "admission")?;
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let mut owner = PassiveAtspi {
+            stop: Arc::new(AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(true)),
+            started: Instant::now(),
+            heartbeat: Arc::new(AtomicU64::new(0)),
+            sink,
+            admission,
+            thread: Some(thread::spawn(move || {
+                let _ = blocked.recv();
+            })),
+        };
+        assert!(owner.is_active());
+        drop(rx);
+        assert!(!owner.is_active());
+        assert!(owner.stop.load(Ordering::Acquire));
+        release.send(())?;
+        owner.stop()?;
         Ok(())
     }
 }

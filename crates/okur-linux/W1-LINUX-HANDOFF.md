@@ -196,3 +196,16 @@ remains an explicit separate failing fixture. See tests/doc-p01/README.md.
 Reviewed W3-WEB 41e6c6f1 actual credit/request proposal; UnicodeScalar
 coordinates compatible, native allocation and initialized UTF-8 length
 handling require review. No transport or shared ABI changes.
+
+## Native bus-loss retirement
+
+Production passive owner health immediately rejects closed ingress and
+marks terminal stop before foreign cleanup on normal loop exit. Added
+closed-ingress regression and a disposable native bus-loss test exercising
+actual Rust subscription, registry and independent daemon termination.
+Native retirement observed after 25 ms from ready marker (includes
+supervisor delay), actual thread drain passed, zero committed commands.
+19 targeted tests, three opt-in native tests all passed; prior exact
+ca5ed059 full fixture suite passed. No positive C1 authority or active
+keyboard recovery claim. Per-provider retirement while bus survives and
+approved DOC-P01 shared acquisition remain open.
