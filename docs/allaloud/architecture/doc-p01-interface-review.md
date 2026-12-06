@@ -291,3 +291,44 @@ lanes continue. Actual reducer cursor integration, committed retirement
 ownership, native adapters, full memory/coverage/physical gates open.
 No additional checkout or heavy local build; D0 original worktree
 restored to authoritative integration branch. Free space ~6.9 GiB.
+
+## Windows real IA2 shared-credit and structural checkpoint
+
+Reviewed b351439d7375290151a54da2c413351f05eadf45 and isolated
+7cc7c5d0e49c8c8136c4027d17c1ce1c2f8ee141. Core/runtime trees exact
+0321f2cc. Native 9408992e run 47593263701 jobs 145904461093 x64 and
+145904460911 ARM64 independently confirm 12294 UTF16 units, 20490 UTF8
+bytes, four accepted pages, elapsed 22033/37326 us. Both tests failed
+with expected transitional startup ingress fault, not full pass.
+Accept corrected narrow fixture expectation at 7cc7c5d0 for testing:
+completion flag after all preceding assertions, exact error match,
+NeverStartHook sentinel; no generic error-as-success or native hook.
+Intentional fixture retirement is not a permanent production rule that
+ordinary document retirement should fault the whole reader.
+Structural walker retains caller-reserved ancestor stack and pending
+record; rejects insufficient scratch and stale authority, advances only
+on accept. Accept fixture approach, pending actual native execution.
+257 fields independently checked, not a full shared structural-page
+publication oracle; stack slots cleared is not external COM allocation
+proof. Connect to W3 linked coverage and preserve authoritative revision,
+resource ownership, retry/cancellation and provider-end validation.
+Fixture-only serialization acceptable; no native owner or hook lock.
+
+Exact 50cd79bf standard CI 47590915349 all seven standard jobs passed.
+D0 independently downloaded and verified SHA256/ZIP integrity for
+consolidated native coverage 47590917751 artifact15963386193 and
+47593263701 artifact15963389658; privately archived on aiserver.
+Both acceptance flags false in both runs. First both EdgeAddress and
+ChromeAddress pass; successor EdgeAddress passes both but ChromeAddress
+x64 fails. Keep intermittent address transitions open for both browsers.
+LargeDocument and Notification both fail on both architectures;
+Firefox readiness blocked, actual navigation not reached. Do not
+weaken original assertions. Isolated acquisition success does not
+establish bounded installed document or native recovery. Latest
+47594248544 b351439d and 47594254662 7cc7c5d0 six standard jobs passed,
+Windows pending at review; native 47594257739 exact 7cc7c5d0 running.
+D0 combined 3a2cfd11 OpenSpec 47593969674 passed; CI 47593919299
+six standard jobs and command stress passed, Windows/ingress soak
+running. No new mandatory interface pin, no merge or activation.
+Continue production native owner and W3 structured fixture integration
+on existing lane; do not repeat standalone milestones unnecessarily.
