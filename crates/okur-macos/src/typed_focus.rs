@@ -215,6 +215,7 @@ fn fixture_loop(
                 source,
                 ticket,
                 revision_current: None,
+                observation: None,
                 notice_fence: None,
             }
             .run(&mut next_request, role)?;

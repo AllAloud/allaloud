@@ -782,3 +782,73 @@ not new Mac pin. Mac shared review still exact0321f2cc. Continue
 coordination for directory/scratch/transfer lease, do not invent new
 transport, retry failed native page, or extend C1 lease. No activation,
 main merge, local heavy build, additional checkout or physical Mac.
+
+## Checkpoint 17 — original structural demand and command receipt integration
+
+39b8bcd6 exact CI47601241166 now all seven standard jobs SUCCESS,
+extended stress/soak not run. Independently inspected
+receipt-structural-fixture artifact15966793430: real original
+observation superseded, independent successor not revoked by old
+receipt, provider focus switch observed, delivered negative notice
+before revalidation, original focus rejected, policy retirement
+permanent, owner replacement rejected, positive_authority=false,
+elapsed239ms. Cooperative provider exit confirmed. Preserve this
+qualified receipt milestone.
+
+5a148a52 introduces a separate original-receipt structural demand
+seam on the consented synthetic provider, not a replacement shared
+document directory or transport. Bounded window/root resolution,
+native ordinal group/child acquisition, original focus/window/
+process and receipt revalidation, independent caller revision and
+privacy predicate, exact provider-observed ID/order/role/parent.
+At most 64 child handles per native batch, destination caller-owned,
+bounded stack staging; no whole tree/preceding sibling scan or
+partial destination write. Bounded temporary handle Vec and scalar
+strings remain; no complete native allocation/credit claim.
+bc441563 new targeted actual native fixture requests middle FIRST
+(50000), end(99993), beginning(0), exact middle refetch, terminal
+extent(100001), max8 per requested page, 32 verified children.
+Provider independently invalidates original journal before same-count
+reorder of middle siblings, publishes new revision and receipt.
+Old acquisition rejects and permanently retires original receipt,
+including subsequent permissive policy; rejected destination remains
+unchanged. No original revision refresh or new content after witness
+loss. Qualification not yet passed.
+
+First isolated native owner6abc8fe5 CI47601996363 workspace check
+PASS, strict Clippy failed two needless closure borrows (native demand
+not executed). Independently inspected actual failed job log. Fixed
+895c1efe with no lint suppression, corrected review6d98ab49d70f42041f81bf8c00d14899547a79ba
+CI47602190570 dispatched. No new exhaustive standalone run.
+
+90f05780 and31fa580a require original structural receipt in actual
+object-scoped scalar service, in addition to previously qualified
+independent provider revision witness and negative observer fence.
+Require original owner stamp/process/focus and lease/context before
+and after native work. Any original policy/currentness failure
+irreversibly retires that receipt, without revoking an independent
+successor. Test-only original C1 command fixture acquires receipt
+before admission and verifies service-side retirement on independent
+provider witness loss; broker-already-retired path explicitly retires
+owner receipt as part of host invalidation. No positive generic
+ordinary/revision/input grant, no native input or speech. Separate
+targeted review58a03da8b6da8f7e073220c1c3a1e43b1278f8be
+CI47602404679, existing standard CI plus actual command-only overlay,
+not another document traversal. Exact shared core/runtime trees
+remain0321f2cc. Previous command and document evidence untouched.
+
+Reviewed W3 new 3cb47061eb1c5e82e03daaaf04abda64430457e8
+transfer-lifetime permit: original transaction reserves bytes/handle
+capacity, bind requires same original page credit, owner-local native
+storage drops before cache/registration, native_mut borrows original
+credit, end evidence only after owner drain, no restart or replacement
+reuse. This is promising for future macOS root/ancestor frames and
+native identity scratch, but D0's 0353942d authorization specifically
+names W3/Windows and the actual new pin still requires review. Request
+Mac exact pin and align native structural projection, directory refetch,
+transfer lifetime/scratch ownership with W3. No independent repin.
+No claim of shared-credit structure windows or generic AX revision,
+no budget increase, lease extension, activation/main merge, extra
+worktree or physical Mac work. Formatting, standalone overlay
+format, shell syntax, diagnostic classifier13/13, OpenSpec29/29,
+diff check PASS. New hosted tests pending. Free disk6.2GiB.

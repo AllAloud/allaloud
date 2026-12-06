@@ -97,7 +97,15 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
     if !reader.fixture_scalar_root_matches(pid, anchor, privacy) {
         return Err("Original fixture root changed before capture".into());
     }
+    // Acquire a fresh original structural receipt BEFORE contract-test
+    // command admission. Do not create a replacement receipt in servicing.
+    let observation = reader
+        .structure_observation_for_pid_guarded(pid, privacy)
+        .checked()?;
+    assert_eq!(observation.structure().anchor, anchor);
+    assert!(reader.revalidate_observation(&observation, privacy));
     let fence = reader.capture_notice_fence(anchor, privacy).checked()?;
+    assert!(reader.observation_unrevoked(&observation));
     let mut scopes = focus_scope::FocusScope::new(SessionId::FIRST, ProviderInstanceId::FIRST);
     let structural = scopes.observe_owned(anchor.into()).checked()?;
     let source = scopes.source();
@@ -140,7 +148,10 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
     f.sink.register_live_source(generation, source).checked()?;
     let broker = f.sink.native_broker();
     let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
-    if !privacy() || !fence.is_unrevoked_for(&reader, anchor) {
+    if !privacy()
+        || !reader.observation_unrevoked(&observation)
+        || !fence.is_unrevoked_for(&reader, anchor)
+    {
         return Err("Original native observation retired before test command".into());
     }
     rearm(&mut f)?;
@@ -158,6 +169,7 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         source,
         ticket: generation,
         revision_current: Some(&witness),
+        observation: Some(&observation),
         notice_fence: Some(&fence),
     };
     let began = Instant::now();
@@ -172,7 +184,28 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         FocusReadPoll::Progress
     );
     let role_us = began.elapsed().as_micros();
-    let second = owner.pending_command_request().checked()?.checked()?;
+    let second = match owner.pending_command_request().checked()? {
+        Some(request) => request,
+        None => {
+            let now = broker.now();
+            let deadline_current = now.before(first.request.deadline);
+            println!(
+                r#"{{"event":"native_macos_command_missing_name","status":"FAIL","role_us":{role_us},"deadline_current":{deadline_current},"lease_current":{},"original_observation_current":{},"notice_current":{},"revision_current":{},"sink_closed":{}}}"#,
+                f.sink
+                    .live_lease(ProviderInstanceId::FIRST)
+                    .is_some_and(|lease| lease.generation == generation),
+                reader.observation_unrevoked(&observation),
+                fence.is_unrevoked_for(&reader, anchor),
+                witness(),
+                f.sink.is_closed()
+            );
+            // Observe the original terminal, if available; never retry,
+            // renew the deadline, or submit a replacement name query.
+            let terminal = route.poll(|_, _| Err(ErrorCode::Fault));
+            println!("Original command missing name terminal: {terminal:?}");
+            return Err("Original name request no longer pending".into());
+        }
+    };
     assert!(second.typed_query && second.request.capability == Capability::Name);
     assert_eq!(second.request.target, first.request.target);
     assert_eq!(second.request.revision, first.request.revision);
@@ -205,6 +238,12 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         // already absent. Neither may acquire a name from the new object.
         let result = service.serve_pending_fixture_query();
         assert!(matches!(result, Ok(false) | Err(ErrorCode::Stale)));
+        if matches!(result, Ok(false)) {
+            // Broker already retired the request. Host retirement must
+            // also explicitly retire the original native observation.
+            reader.retire_observation(&observation);
+        }
+        assert!(!reader.observation_unrevoked(&observation));
         f.sink
             .invalidate_live(crate::events::LiveInvalidation::UnknownFocus);
         assert!(f.sink.is_closed());
