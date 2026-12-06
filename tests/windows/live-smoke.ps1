@@ -976,9 +976,29 @@ try {
         if ($Suite -eq 'Notepad') {
             Invoke-Lab keys --allow $appName --title $title 'Ctrl+Home'
             Assert-Announcement 'notepad-line' 'Second synthetic sentence' { Invoke-Lab keys --allow $appName --title $title 'Down' }
+            $phase = 'notepad-save-effect'
+            $sentinel = Join-Path $testFolder 'AllAloudUntouched.txt'
+            [IO.File]::WriteAllText($sentinel,'Unchanged synthetic sentinel.')
+            $before = [IO.File]::ReadAllText($file)
+            Invoke-Lab keys --allow $appName --title $title 'Ctrl+End' 'a' 'b' 'c' 'Ctrl+S'
+            Wait-Condition { [IO.File]::ReadAllText($file).Replace("`r`n","`n") -ceq ($before.Replace("`r`n","`n") + 'abc') } 'exact Notepad saved document'
+            if ([IO.File]::ReadAllText($sentinel) -cne 'Unchanged synthetic sentinel.') { throw 'Unrelated file changed' }
+            Record $phase 'passed' 'Independent disk read verified exact appended text and untouched sibling'
         } else {
             Invoke-Lab keys --allow $appName --title $title 'Down'
             Assert-Announcement 'explorer-selection' 'AllAloudSyntheticDocument' { Invoke-Lab keys --allow $appName --title $title 'Insert+Tab' }
+            $phase = 'explorer-rename-effect'
+            $sentinel = Join-Path $testFolder 'AllAloudUntouched.txt'
+            [IO.File]::WriteAllText($sentinel,'Unchanged synthetic sentinel.')
+            $original = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
+            $renamed = Join-Path $testFolder 'gamma.txt'
+            # F2 in Explorer selects the basename, preserving the extension.
+            # Foreground identity is enforced by the existing lab input helper.
+            Invoke-Lab keys --allow $appName --title $title 'F2' 'g' 'a' 'm' 'm' 'a' 'Enter'
+            Wait-Condition { (Test-Path -LiteralPath $renamed) -and !(Test-Path -LiteralPath $file) } 'exact Explorer rename effect'
+            if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($renamed)) -cne $original) { throw 'Renamed file bytes changed' }
+            if ([IO.File]::ReadAllText($sentinel) -cne 'Unchanged synthetic sentinel.') { throw 'Unrelated file changed' }
+            Record $phase 'passed' 'Independent disk read verified renamed file identity, bytes and untouched sibling'
         }
         $phase = 'application-close'
         Invoke-Lab keys --allow $appName --title $title 'Alt+F4'

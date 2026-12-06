@@ -211,7 +211,8 @@
     "graceful-stop",
     "application-startup",
     "application-title",
-    "notepad-line"
+    "notepad-line",
+    "notepad-save-effect"
   ],
   "Explorer": [
     "reader-startup",
@@ -219,7 +220,8 @@
     "application-startup",
     "explorer-initial-focus",
     "application-title",
-    "explorer-selection"
+    "explorer-selection",
+    "explorer-rename-effect"
   ],
   "LargeDocument": [
     "reader-startup",
