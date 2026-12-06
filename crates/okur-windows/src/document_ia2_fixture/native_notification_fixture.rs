@@ -230,9 +230,19 @@ async fn run_owned_notifications() -> Result<(), String> {
     let dir = fixture.directory.to_string_lossy().replace('\'', "''");
     let body = r#"
 $ErrorActionPreference='Stop'
+# Windows PowerShell targets an older .NET Framework. Opt this disposable
+# provider process into the documented 4.8 accessibility behavior BEFORE
+# loading WinForms; no changes to system or other application settings.
+foreach($suffix in @('','.2','.3')){
+  [AppContext]::SetSwitch(('Switch.UseLegacyAccessibilityFeatures'+$suffix),$false)
+}
 Add-Type -AssemblyName System.Windows.Forms
 $form=[Windows.Forms.Form]::new()
 $form.Text='__TITLE__'
+# Private synthetic form only, in the existing hosted fixture. Do not
+# inject keys, activate other windows or bypass the foreground check.
+$form.TopMost=$true
+$form.StartPosition='CenterScreen'
 $button=[Windows.Forms.Button]::new()
 $button.Text='Synthetic notification source'
 $button.Dock='Fill'
@@ -264,7 +274,7 @@ $tick={
 }.GetNewClosure()
 $timer.Add_Tick($tick)
 $shown={
-  $form.Activate(); [void]$button.Focus()
+  $form.BringToFront(); $form.Activate(); [void]$button.Focus()
   [IO.File]::WriteAllText((Join-Path $dir 'ready'),[string]$button.Handle.ToInt64())
   $timer.Start()
 }.GetNewClosure()
