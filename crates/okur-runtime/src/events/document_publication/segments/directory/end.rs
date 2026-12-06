@@ -117,7 +117,7 @@ impl ClosedDocumentAssembly {
 }
 
 impl DocumentDirectory {
-    fn validate_end(
+    pub(crate) fn validate_end(
         &self,
         transaction: &DocumentTransaction,
         receipt: &ClosedEndReceipt,

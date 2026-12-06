@@ -2539,7 +2539,7 @@ fn address_shortcut(event: &KeyEvent) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     trait Checked<T> {
@@ -2564,14 +2564,14 @@ mod tests {
     use okur_core::semantic_contract::*;
     use okur_core::settings::KeyboardSettings;
 
-    struct Fixture {
-        sink: EventSink,
+    pub(crate) struct Fixture {
+        pub(crate) sink: EventSink,
         _receiver: EventReceiver,
         admission: CommandAdmission,
         owner: InputOwner,
         reducer: CommandReducer,
-        context: LiveContext,
-        eligibility: Eligibility,
+        pub(crate) context: LiveContext,
+        pub(crate) eligibility: Eligibility,
     }
 
     fn fixture(editable: Fact<bool>) -> Result<Fixture, String> {
@@ -2641,7 +2641,7 @@ mod tests {
         })
     }
 
-    fn rearm(f: &mut Fixture) -> Result<(), String> {
+    pub(crate) fn rearm(f: &mut Fixture) -> Result<(), String> {
         let prep = f.admission.begin_prepare().checked()?;
         f.eligibility.native.input_epoch += 1;
         f.eligibility.observed_at = Instant::now();
@@ -3626,7 +3626,8 @@ mod tests {
         Ok(())
     }
 
-    fn reading_fixture() -> Result<(Fixture, crate::speech::output_port::OutputPort), String> {
+    pub(crate) fn reading_fixture(
+    ) -> Result<(Fixture, crate::speech::output_port::OutputPort), String> {
         use crate::speech::output_port::{HealthEvidence, OutputPort, Route};
         let (mut f, _) = native_focus_fixture()?;
         let port = OutputPort::new(
@@ -3657,7 +3658,7 @@ mod tests {
         Ok((f, port))
     }
 
-    fn commit_reading(f: &mut Fixture) -> Result<CommandWork, String> {
+    pub(crate) fn commit_reading(f: &mut Fixture) -> Result<CommandWork, String> {
         let modifier = input(f, Key::Insert, 50, true);
         assert!(matches!(
             f.owner.offer(&modifier),
@@ -4441,10 +4442,10 @@ mod tests {
         let session = port.start_reading(&command, root, root.object).checked()?;
         let revocation = session.revocation();
         let fence = Arc::new(Fence(AtomicU8::new(0)));
-        port.attach_reading_document(&session, fence.clone())
+        port.attach_reading_document(&session, fence.clone(), false)
             .checked()?;
         assert_eq!(
-            port.attach_reading_document(&session, fence.clone()),
+            port.attach_reading_document(&session, fence.clone(), false),
             Err(ErrorCode::Busy)
         );
         work.finish(TerminalOutcome::Completed).checked()?;
@@ -4522,7 +4523,7 @@ mod tests {
         );
         let new_fence = Arc::new(Fence(AtomicU8::new(0)));
         assert_eq!(
-            port.attach_reading_document(&new_session, new_fence),
+            port.attach_reading_document(&new_session, new_fence, false),
             Err(ErrorCode::Busy)
         );
         let tag = port

@@ -1,7 +1,9 @@
 //! W2 native output checkpoint. No native call, payload logging or second
 //! semantic reducer lives here. Native owners must drain/cancel independently.
 mod document_window;
-pub use document_window::BoundDocumentReading;
+pub use document_window::{
+    BoundDocumentReading, DocumentWindowCursor, FencedWindowPreparation, WindowReadingStep,
+};
 
 use crate::command_admission::{
     CommandAdmission, CommandId, CommandOutputOrigin, OutputAvailability, OutputState,
@@ -249,6 +251,7 @@ pub(crate) trait ReadingDocumentFence: Send + Sync {
 
 struct BoundReadingDocument {
     session: u64,
+    requires_window: bool,
     fence: Arc<dyn ReadingDocumentFence>,
 }
 
@@ -1947,6 +1950,7 @@ struct AdmissionPolicy {
     history_eligible: bool,
     interrupt_reading: bool,
     page_line: Option<PageLineBinding>,
+    document_window: bool,
     native_plan: Option<NativeSpeechPlan>,
     // Transient checked renderer allowance, drawn from the same ledger.
     // Zero is the exact-size ordinary logical payload path.
@@ -2474,6 +2478,7 @@ impl OutputPort {
         &self,
         session: &ReadingSession,
         fence: Arc<dyn ReadingDocumentFence>,
+        requires_window: bool,
     ) -> Result<(), ErrorCode> {
         let mut ledger = self.ledger()?;
         if ledger.reading_document.is_some()
@@ -2491,6 +2496,7 @@ impl OutputPort {
         }
         ledger.reading_document = Some(BoundReadingDocument {
             session: session.id,
+            requires_window,
             fence,
         });
         Ok(())
@@ -2689,6 +2695,13 @@ impl OutputPort {
             || entry.preempted
         {
             return Ok(CallbackDisposition::Stale);
+        }
+        if ledger
+            .reading_document
+            .as_ref()
+            .is_some_and(|doc| doc.session == reading.session.id && doc.requires_window)
+        {
+            return Err(ErrorCode::Unsupported);
         }
         let target = entry.page_line.ok_or(ErrorCode::Unsupported)?;
         if entry.stage != Stage::Started || target.mark != mark || entry.last_mark.is_some() {
@@ -3417,6 +3430,17 @@ impl OutputPort {
             {
                 return Err(ErrorCode::Stale);
             }
+        }
+        if let Authority::Reading { session, .. } = &origin.authority {
+            let requires_window = ledger
+                .reading_document
+                .as_ref()
+                .is_some_and(|doc| doc.session == *session && doc.requires_window);
+            if requires_window != policy.document_window {
+                return Err(ErrorCode::Unsupported);
+            }
+        } else if policy.document_window {
+            return Err(ErrorCode::Unsupported);
         }
         self.reap_pending(&mut ledger)?;
         if let Authority::Reading { session, .. } = &origin.authority {

@@ -2,6 +2,7 @@ use crate::aom::{AomNode, Role};
 use crate::buffer::{BufferLine, TableCellInfo, VirtualBuffer};
 use crate::messages::msg;
 use crate::speech::SpeechFormatter;
+use std::borrow::Borrow;
 
 /// Lines a Page Down or Page Up moves the virtual cursor: JAWS's Lines Per Page, 24 by default
 /// (JAWS 2025 Settings Center help, HTML Options) [obs, 502/s7-s9].
@@ -139,8 +140,8 @@ pub struct SmartTableSaid {
 
 /// The Virtual Cursor providing reading navigation and quick key primitives over a VirtualBuffer.
 #[derive(Debug, Clone)]
-pub struct VirtualCursor {
-    pub buffer: VirtualBuffer,
+pub struct VirtualCursor<B = VirtualBuffer> {
+    pub buffer: B,
     pub offset: usize,
     pub current_node_id: Option<usize>,
     pub forms_mode_active: bool,
@@ -158,8 +159,10 @@ pub struct VirtualCursor {
     pub smart_tables: bool,
 }
 
-impl VirtualCursor {
-    pub fn new(buffer: VirtualBuffer) -> Self {
+impl<B: Borrow<VirtualBuffer>> VirtualCursor<B> {
+    /// Same cursor state and position reducers, with an immutable buffer owner.
+    /// Legacy mutable navigation remains on the default owned buffer.
+    pub fn with_buffer(buffer: B) -> Self {
         Self {
             buffer,
             offset: 0,
@@ -173,6 +176,44 @@ impl VirtualCursor {
             virtual_off: false,
             smart_tables: false,
         }
+    }
+
+    pub fn current_line_index(&self) -> usize {
+        self.buffer
+            .borrow()
+            .line_at_offset(self.offset)
+            .map(|l| l.line_index)
+            .unwrap_or(0)
+    }
+
+    /// Moves to the start of line `index`, as Say All reaches it.
+    pub fn move_to_line(&mut self, index: usize) {
+        if let Some(line) = self.buffer.borrow().lines.get(index) {
+            self.offset = line.start_offset;
+            self.current_node_id = Some(line.node_id);
+            self.selection = None;
+        }
+    }
+
+    /// Moves to `offset`, as Say All reaches the piece that starts there.
+    pub fn move_to(&mut self, offset: usize) {
+        // On a character's start: inside one (a column kept in bytes across a page whose line
+        // changed before it), Right said nothing and did not move (performance review
+        // 2026-11-02, engine finding 8).
+        let offset = self.buffer.borrow().text.floor_char_boundary(offset);
+        self.offset = offset;
+        self.current_node_id = self
+            .buffer
+            .borrow()
+            .line_at_offset(offset)
+            .map(|l| l.node_id);
+        self.selection = None;
+    }
+}
+
+impl VirtualCursor {
+    pub fn new(buffer: VirtualBuffer) -> Self {
+        Self::with_buffer(buffer)
     }
 
     /// Returns the active AOM node at the cursor's current position.
@@ -1333,28 +1374,12 @@ impl VirtualCursor {
     }
 
     /// The index of the line the cursor is on.
-    pub fn current_line_index(&self) -> usize {
-        self.buffer
-            .line_at_offset(self.offset)
-            .map(|l| l.line_index)
-            .unwrap_or(0)
-    }
-
     /// Line `index` as the virtual cursor reads it, or `None` past the last line.
     pub fn line_text(&self, index: usize) -> Option<String> {
         self.buffer
             .lines
             .get(index)
             .map(|line| self.format_line_announcement(line))
-    }
-
-    /// Moves to the start of line `index`, as Say All reaches it.
-    pub fn move_to_line(&mut self, index: usize) {
-        if let Some(line) = self.buffer.lines.get(index) {
-            self.offset = line.start_offset;
-            self.current_node_id = Some(line.node_id);
-            self.selection = None;
-        }
     }
 
     /// Shared quick-navigation movement (JAWS spec §11–§17).
@@ -2171,17 +2196,6 @@ impl VirtualCursor {
             }
         }
         units
-    }
-
-    /// Moves to `offset`, as Say All reaches the piece that starts there.
-    pub fn move_to(&mut self, offset: usize) {
-        // On a character's start: inside one (a column kept in bytes across a page whose line
-        // changed before it), Right said nothing and did not move (performance review
-        // 2026-11-02, engine finding 8).
-        let offset = self.buffer.text.floor_char_boundary(offset);
-        self.offset = offset;
-        self.current_node_id = self.buffer.line_at_offset(offset).map(|l| l.node_id);
-        self.selection = None;
     }
 
     /// Alt+NumpadPlus and Alt+NumpadMinus: the next or prior sentence, read; at the page's end

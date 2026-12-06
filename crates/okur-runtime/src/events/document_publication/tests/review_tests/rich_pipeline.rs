@@ -2610,3 +2610,478 @@ fn wide_region_split_closing_record_and_following_block() -> Result<(), ErrorCod
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }
+
+// Real accepted W3 pages and resident pins, the actual W1 commitment
+// fixture and actual W2 TtsManager owner. Only native playback evidence
+// is controlled; this is not a physical-device claim.
+#[tokio::test]
+async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), String> {
+    use crate::command_admission::tests::{commit_reading, reading_fixture, rearm};
+    use crate::speech::output_port::{
+        CallbackDisposition, NativeProgress, NativeTerminal, Route, WindowReadingStep,
+    };
+    use crate::speech::{SilentSynthesizers, TtsManager};
+    use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
+    use okur_core::settings::{Punctuation, Synthesizer, TextProcessing};
+    use std::borrow::Borrow;
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingEngine(Arc<Mutex<Option<(String, u64)>>>);
+    impl TtsEngine for RecordingEngine {
+        fn name(&self) -> &str {
+            "Combined W3 recording fixture"
+        }
+        fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
+            Err(TtsError::Unsupported("expected marked speech".into()))
+        }
+        fn speak_marked(&mut self, text: &str, mark: u64, _: i32, _: bool) -> Result<(), TtsError> {
+            *self
+                .0
+                .lock()
+                .map_err(|_| TtsError::InitFailed("fixture".into()))? =
+                Some((text.to_owned(), mark));
+            Ok(())
+        }
+        fn follows_marks(&self) -> bool {
+            true
+        }
+        fn stop(&mut self) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn resume(&mut self) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn get_rate(&self) -> i32 {
+            0
+        }
+        fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn get_volume(&self) -> u16 {
+            100
+        }
+        fn is_speaking(&self) -> bool {
+            false
+        }
+        fn get_voices(&self) -> Vec<VoiceInfo> {
+            Vec::new()
+        }
+        fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+            Ok(())
+        }
+        fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+            Ok(())
+        }
+    }
+
+    // Distinct scenarios share the real W3 pipeline, not a fabricated
+    // PublishedDocumentSegment or same-numbered transfer.
+    for cancel in [false, true] {
+        let (mut f, port) = reading_fixture()?;
+        let map = |e: ErrorCode| format!("semantic: {e:?}");
+        let reject = |e: Rejection| format!("document: {e:?}");
+        let generation = f.eligibility.lease.generation;
+        let second = SourceId::FIRST.checked_next().ok_or("source")?;
+        let (mut transaction, key) = begin(&f.sink, f.context, generation, second).map_err(map)?;
+        let mut directory = transaction.reserve_directory(2).map_err(reject)?;
+        let mut assembly = directory
+            .reserve_closed_assembly(&transaction)
+            .map_err(reject)?;
+        let mut storage = transaction.reserve_coverage_storage(16).map_err(reject)?;
+        let mut consumer = storage.start_linked(&mut transaction).map_err(reject)?;
+        let root = key.root.object;
+        let reference = root_header().with_children(vec![
+            AomNode::new(1, Role::Heading { level: 1 }).with_text("First שלום😀"),
+            AomNode::new(2, Role::Heading { level: 2 }).with_text("Second café é"),
+        ]);
+        let mut payload = Vec::new();
+        payload_tree(&reference, &mut payload);
+        let credit = consumer
+            .reserve_page(page_allowance().map_err(map)?, 256 * 1024)
+            .map_err(reject)?;
+        let request = credit.request();
+        let mut acquired = credit.allocate_bytes(payload.len()).map_err(reject)?;
+        acquired.bytes_mut().copy_from_slice(&payload);
+        let mut page = acquired.allocate_records(96).map_err(reject)?;
+        page.reserve_aom_headers(32).map_err(reject)?;
+        let mut producer = FixtureProducer {
+            root,
+            next_occurrence: 1,
+            token: root.token,
+            byte_offset: 0,
+        };
+        let children = producer
+            .enter(
+                &mut page,
+                reference.clone(),
+                DocumentNodePosition {
+                    object: root,
+                    parent: None,
+                    ordinal: 0,
+                },
+                0,
+                None,
+                2,
+            )
+            .map_err(map)?;
+        for (ordinal, child) in children.into_iter().enumerate() {
+            producer
+                .subtree(&mut page, child, root, 0, ordinal as u64)
+                .map_err(map)?;
+        }
+        page.push(DocumentPageRecord::Leave {
+            object: root,
+            occurrence: 0,
+        })
+        .map_err(reject)?;
+        let header = DocumentPageHeader {
+            key,
+            sequence: request.sequence,
+            requested: request.continuation,
+            next: None,
+        };
+        assert!(matches!(
+            consumer.stage(header, page),
+            StructuredStage::Ready
+        ));
+        let page = match consumer.accept_pending() {
+            StructuredAdmission::Accepted(page) => page,
+            _ => return Err("accepted page".into()),
+        };
+        let proof = consumer.accepted_coverage().map_err(reject)?;
+        for _ in 0..2 {
+            assert_eq!(
+                assembly.ingest_page(consumer.transaction(), &page),
+                Ok(ClosedPageProgress::UnitReady)
+            );
+            assembly
+                .prepare_staged(consumer.transaction(), &mut directory)
+                .map_err(reject)?;
+            assert!(matches!(
+                assembly.install(consumer.transaction(), &mut directory),
+                ClosedBlockInstallation::Installed { .. }
+            ));
+        }
+        drop(page);
+        let a = directory
+            .closed_descriptor(consumer.transaction(), 0)
+            .map_err(reject)?
+            .ok_or("first window")?;
+        let b = directory
+            .closed_descriptor(consumer.transaction(), a.anchor.range.logical_end)
+            .map_err(reject)?
+            .ok_or("second window")?;
+        let coverage = assembly
+            .coverage(consumer.transaction(), proof)
+            .map_err(reject)?;
+        let end = assembly
+            .confirm_provider_end(
+                consumer.transaction(),
+                proof,
+                ClosedProviderEndObservation {
+                    source: key.source,
+                    before: f.context.resolved,
+                    after: f.context.resolved,
+                    permission: Permission::Granted,
+                    sensitivity: Sensitivity::Ordinary,
+                    final_sequence: header.sequence,
+                    observed_nodes: coverage.nodes(),
+                    observed_utf8_bytes: payload.len() as u64,
+                    root_exhausted: true,
+                },
+            )
+            .map_err(reject)?;
+        let work = commit_reading(&mut f)?;
+        let original = work.output_origin();
+        let session = port.start_reading(&original, key.root, root).map_err(map)?;
+        let mut reader = port
+            .bind_document_reading(&session, consumer.transaction())
+            .map_err(map)?;
+        work.finish(crate::command_admission::TerminalOutcome::Completed)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            port.submit_reading(&session, "not a resident unit", &[]),
+            Err(ErrorCode::Unsupported)
+        );
+        let mut cursor = reader
+            .initial_cursor(
+                &port,
+                &session,
+                consumer.transaction(),
+                &directory,
+                a.start.lines,
+            )
+            .map_err(map)?;
+        let old_revocation = reader.revoked();
+        assert!(!reader
+            .at_verified_end(&port, &session, consumer.transaction(), &directory, &end)
+            .map_err(map)?);
+        let route = Route {
+            backend_revision: 1,
+            settings_revision: 1,
+        };
+        let calls = Arc::new(Mutex::new(None));
+        let mut manager = TtsManager::with_engine(
+            Arc::new(SilentSynthesizers),
+            Box::new(RecordingEngine(calls.clone())),
+            Synthesizer::Auto,
+        );
+        // The resident first window stays pinned while the next window
+        // is evicted; real refetch must restore the original descriptor.
+        drop(directory.evict(b.anchor.range));
+        for ordinal in a.start.lines..coverage.position().lines {
+            if ordinal == b.start.lines {
+                let demand = match reader
+                    .prepare_next_line(
+                        &port,
+                        &session,
+                        consumer.transaction(),
+                        &directory,
+                        &cursor,
+                        &manager,
+                        route,
+                        512,
+                    )
+                    .map_err(map)?
+                {
+                    WindowReadingStep::Demand(demand) => demand,
+                    _ => return Err("exact refetch demand".into()),
+                };
+                assert_eq!(demand, b);
+                let req = reader
+                    .request_refetch(
+                        &port,
+                        &session,
+                        consumer.transaction(),
+                        &mut directory,
+                        demand,
+                    )
+                    .map_err(map)?;
+                let credit = directory
+                    .reserve_closed_refetch(
+                        consumer.transaction(),
+                        req,
+                        page_allowance().map_err(map)?,
+                        64 * 1024,
+                    )
+                    .map_err(reject)?;
+                let node = reference.children.get(1).ok_or("second node")?.clone();
+                let pending = credit
+                    .finish(
+                        ClosedRefetchObservation {
+                            source: key.source,
+                            before: f.context.resolved,
+                            after: f.context.resolved,
+                            range: b.anchor.range,
+                            sensitivity: Sensitivity::Ordinary,
+                        },
+                        root_header().with_children(vec![node]),
+                    )
+                    .map_err(reject)?;
+                assert!(matches!(
+                    directory.install_closed_refetch(consumer.transaction(), pending),
+                    ClosedRefetchInstallation::Installed
+                ));
+            }
+            let (pin, local) = match reader
+                .line(&port, &session, consumer.transaction(), &directory, ordinal)
+                .map_err(map)?
+            {
+                ClosedLineLookup::Resident {
+                    segment,
+                    local_line,
+                } => (segment, local_line),
+                _ => return Err("resident expected".into()),
+            };
+            let expected = pin.buffer().lines.get(local).ok_or("line")?;
+            let before = (cursor.offset, cursor.current_node_id);
+            let before_buffer: &VirtualBuffer = cursor.buffer.borrow();
+            let before_ptr = std::ptr::from_ref(before_buffer);
+            if ordinal == a.start.lines {
+                let dropped = match reader
+                    .prepare_next_line(
+                        &port,
+                        &session,
+                        consumer.transaction(),
+                        &directory,
+                        &cursor,
+                        &manager,
+                        route,
+                        512,
+                    )
+                    .map_err(map)?
+                {
+                    WindowReadingStep::Ready(job) => job,
+                    _ => return Err("prepare".into()),
+                };
+                drop(dropped);
+                assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+                assert_eq!((cursor.offset, cursor.current_node_id), before);
+            }
+            let job = match reader
+                .prepare_next_line(
+                    &port,
+                    &session,
+                    consumer.transaction(),
+                    &directory,
+                    &cursor,
+                    &manager,
+                    route,
+                    512,
+                )
+                .map_err(map)?
+            {
+                WindowReadingStep::Ready(job) => job,
+                _ => return Err("prepare".into()),
+            };
+            let tag = job.run().map_err(map)?;
+            assert_eq!((cursor.offset, cursor.current_node_id), before);
+            let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+            assert_eq!(ready.tag(), tag);
+            let mut native = port.begin_native_call(&ready).map_err(map)?;
+            // Exact real selected manager call; successful return is not
+            // progress. The controlled native owner reports actual tags.
+            manager
+                .invoke_fenced_speech(&port, route, &mut native)
+                .map_err(map)?;
+            let said = calls
+                .lock()
+                .map_err(|_| "calls")?
+                .take()
+                .ok_or("native call")?;
+            assert_eq!(said.1, tag.id());
+            assert_eq!(said.0, native.text());
+            assert_eq!(
+                said.0,
+                okur_core::pronounce::spoken_in(
+                    &expected.speech,
+                    Punctuation::default(),
+                    TextProcessing::default(),
+                    &[]
+                )
+            );
+            let mut started = native
+                .retain_progress(NativeProgress::Started)
+                .map_err(map)?;
+            assert_eq!(
+                started.acknowledge(&port).map_err(map)?,
+                CallbackDisposition::Current
+            );
+            let mark = native.logical_start_mark(tag.id()).ok_or("mark")?;
+            let mut progress = native
+                .retain_progress(NativeProgress::Mark(mark))
+                .map_err(map)?;
+            f.sink
+                .with_live_write_held(|| {
+                    assert_eq!(
+                        progress.acknowledge_window_line(
+                            &port,
+                            &mut reader,
+                            &session,
+                            consumer.transaction(),
+                            &mut cursor
+                        ),
+                        Err(ErrorCode::Busy)
+                    );
+                })
+                .map_err(map)?;
+            assert_eq!((cursor.offset, cursor.current_node_id), before);
+            let mut terminal = native.release(if cancel {
+                NativeTerminal::Cancelled
+            } else {
+                NativeTerminal::Completed
+            });
+            assert_eq!(terminal.acknowledge(&port), Err(ErrorCode::Busy));
+            if cancel {
+                let cancellation = consumer.transaction().cancellation();
+                assert_eq!(
+                    progress
+                        .acknowledge_window_line_at_boundary(
+                            &port,
+                            &mut reader,
+                            &session,
+                            consumer.transaction(),
+                            &mut cursor,
+                            || {
+                                assert!(cancellation.cancel());
+                            }
+                        )
+                        .map_err(map)?,
+                    CallbackDisposition::Stale
+                );
+                assert_eq!((cursor.offset, cursor.current_node_id), before);
+                let current: &VirtualBuffer = cursor.buffer.borrow();
+                assert_eq!(std::ptr::from_ref(current), before_ptr);
+                assert!(port.control().cancellation_requested(tag));
+                assert_eq!(
+                    terminal.acknowledge(&port).map_err(map)?,
+                    CallbackDisposition::StaleRetired
+                );
+                break;
+            }
+            assert_eq!(
+                progress
+                    .acknowledge_window_line(
+                        &port,
+                        &mut reader,
+                        &session,
+                        consumer.transaction(),
+                        &mut cursor
+                    )
+                    .map_err(map)?,
+                CallbackDisposition::Current
+            );
+            let current: &VirtualBuffer = cursor.buffer.borrow();
+            assert!(std::ptr::eq(current, pin.buffer()));
+            assert_eq!(
+                (cursor.offset, cursor.current_node_id),
+                (expected.start_offset, Some(expected.node_id))
+            );
+            assert_eq!(
+                terminal.acknowledge(&port).map_err(map)?,
+                CallbackDisposition::Current
+            );
+        }
+        if cancel {
+            assert!(!port.reading_session_current(&session).map_err(map)?);
+            rearm(&mut f)?;
+            let work = commit_reading(&mut f)?;
+            let replacement = port
+                .start_reading(&work.output_origin(), key.root, root)
+                .map_err(map)?;
+            work.finish(crate::command_admission::TerminalOutcome::Completed)
+                .map_err(|e| format!("{e:?}"))?;
+            let third = second.checked_next().ok_or("third source")?;
+            let (new_transaction, _) = begin(&f.sink, f.context, generation, third).map_err(map)?;
+            let new_reader = port
+                .bind_document_reading(&replacement, &new_transaction)
+                .map_err(map)?;
+            assert_eq!(old_revocation.await, DocumentTerminal::Cancelled);
+            assert!(port.reading_session_current(&replacement).map_err(map)?);
+            drop((new_reader, replacement, new_transaction));
+        } else {
+            assert!(
+                matches!(reader.prepare_next_line(&port, &session, consumer.transaction(),
+                &directory, &cursor, &manager, route, 512).map_err(map)?,
+                WindowReadingStep::Unknown { line } if line == coverage.position().lines)
+            );
+            assert!(reader
+                .at_verified_end(&port, &session, consumer.transaction(), &directory, &end)
+                .map_err(map)?);
+            drop(old_revocation);
+        }
+        drop((reader, cursor, session, end, assembly, directory));
+        drop(consumer);
+        drop(storage);
+        drop(transaction);
+        assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+        assert_eq!(f.sink.document_cache_usage().ok_or("cache")?.0, 0);
+    }
+    Ok(())
+}
