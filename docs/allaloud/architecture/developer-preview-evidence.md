@@ -1,0 +1,58 @@
+# D0 Developer Preview engineering qualification — 2026-12-06
+
+Exact isolated source: 88d6ac5845cf0896e40bd6e66e2af26e6cb262f8.
+Neither activation nor promotion is approved. Authoritative production source
+is unchanged. The 86d57c5e baseline remains in ancestry.
+
+- [Common CI 47671491316](https://github.com/AllAloud/allaloud/actions/runs/47671491316):
+  eight of nine jobs passed at checkpoint; controlled synthetic ingress soak
+  still running. OpenSpec 47671500293 passed.
+- [Windows native lab 47671617288](https://github.com/AllAloud/allaloud/actions/runs/47671617288):
+  failed overall, both native product gates remain unaccepted.
+- Both native builds, workspace tests, package smoke, recorded parity, SAPI,
+  desktop recovery, reader/application jobs and synthetic chess passed.
+  Electron/Tauri and general Chrome/Edge navigation passed.
+- Independent equal-text notifications failed on both architectures (LAB-P02).
+  LargeDocument failed on both: legacy DocumentLoaded budget exhausted
+  (retained_before 4194121; requested 416), runtime fault and exit. Do not
+  enlarge the budget or weaken the oracle.
+- ARM64 EdgeAddress expected h123 but observed a different result. ARM64
+  Firefox startup failed; registration exceeded the ten-second startup
+  watchdog. x64 Firefox foreground prerequisite was blocked; downstream
+  provider assertions not reached. This is not proof of a Firefox provider
+  implementation defect. Retain all original assertions.
+- Actual audible/offline speech, actual BlindBase tasks, incumbent coexistence,
+  full settings acceptance and rollback are not established. macOS and Linux
+  workspace compilation is not native product qualification.
+
+## Engineering archives (not releases)
+
+| Platform | Actions artifact | Inner ZIP SHA-256 |
+|---|---|---|
+| x64 | [15997495938](https://github.com/AllAloud/allaloud/actions/runs/47671617288/artifacts/15997495938) | 47ca02b36b8ef702cf734f7056ad3b8baa6d83118dbdbd7c9353b5ac1b71ede1 |
+| ARM64 | [15997441756](https://github.com/AllAloud/allaloud/actions/runs/47671617288/artifacts/15997441756) | 1e24f990e3435ae5bfe5753c87d5c112fe67559f292dcfcdb562968b2599cd9a |
+
+Independently downloaded both archives; verified ZIP integrity, 12 internal
+file hashes, PE machine fields, BUILD.json source and compiled revision,
+Rust 1.99.0 and input fingerprint. Four hosted launcher smoke cases passed
+per architecture. These archives are unsigned engineering outputs. Do not
+replace an incumbent installation or promote before required gates pass.
+
+## Owner checkpoint
+
+W1-HOST staged the Mac committed-reading fixture under cfg(test) at 8be82828;
+CI 47672347242 passed six standard jobs but Windows strict Clippy rejected
+the large ReadingStart enum. A narrow test-only inline-descriptor lint
+annotation was added while the lane was concurrently developing: b23e7acd
+also includes the lane's in-progress host changes. This is not accepted;
+the owner must reconcile its companion test edits, format and requalify
+the complete checkpoint. D0 will not overwrite or reset the lane.
+
+W3-TEXT 3a03e819 is isolated, not integrated. W2 successors 322e7140 and
+581a91ba remain under independent qualification, not adopted. W1 native
+owners need not repin solely for this coordination record. W5 and the
+application fixture lane have sparse allocations; no fabricated agent
+execution or native results.
+
+Release decision: HOLD; exact native failures and outstanding owner
+qualification remain prerequisites. No main merge, activation or release.

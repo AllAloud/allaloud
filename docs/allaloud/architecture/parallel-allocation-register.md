@@ -122,11 +122,11 @@ native repin. See developer-preview.md and developer-preview-acceptance.csv.
 | W5-QUALIFY | allaloud-preview-qualification | openspec/qualify-developer-preview | 0 until D0 disk allocation | Independent exact evidence, package checks, accessible runbooks; no runtime or oracle weakening |
 | W3-APP-FIXTURES | allaloud-preview-app-fixtures | openspec/qualify-preview-app-fixtures | 0 until D0 disk allocation | Lightweight synthetic app task fixtures, BlindBase-like tasks separate from actual BlindBase; no private source or runtime |
 
-Branches created; worktree paths reserved, not materialized. Full corpus is
+All four sparse worktrees have now been materialized (approximately 20 MiB each). Generated local build budget remains zero; hosted full-corpus CI is required. Full corpus is
 approximately 1.4 GiB per checkout, so use hosted CI and sequential/sparse
 development checkout allocation only after D0 disk check. Do not share writable
 targets or create an additional full clone. Existing native agents stay on
-their own worktrees. No separate execution agent is claimed to have launched.
+their own worktrees. W3-TEXT has acknowledged ownership and published 3a03e819; W1-HOST is actively developing. W5 and fixture allocations are ready; independent execution is not yet evidenced.
 
 Independent CI 47671491316 (stress and ingress soak enabled), OpenSpec
 47671500293 passed, Windows build/live/package 47671617288 dispatched at
@@ -136,3 +136,5 @@ without importing unrelated Mac runtime or replacing the existing owner.
 W2/W3 retain nonresident end-to-end test ownership. W5 records all blocked
 and failed suites, distinguishes hosted from actual audible/physical/manual
 tests, and delivers Windows architecture-specific evidence first.
+
+Latest independent engineering evidence: [developer-preview-evidence.md](developer-preview-evidence.md).
