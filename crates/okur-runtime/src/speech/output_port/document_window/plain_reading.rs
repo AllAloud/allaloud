@@ -1,13 +1,14 @@
 //! One original nonresident closed plain line. The existing W3 reader
 //! owns input pins, the existing W2 worker owns bounded render scratch,
-//! and the existing ledger owns each native output. This is isolated
-//! single-unit qualification until the host supplies a semantic cursor
-//! mapping for field-local coordinates. No guessed global cursor.
+//! and the existing ledger owns each native output. The original
+//! binding advances sequentially only after genuine terminal completion,
+//! using W3's exact global mapping. No guessed or second cursor.
 use super::*;
 use crate::events::document_publication::{
     DocumentCredit, DocumentPlainFieldBuilder, PendingPlainRefetch, PlainGlobalUnit,
     PlainLogicalUnit, PlainPieceDescriptor, PlainRefetchCredit, PlainRefetchObservation,
     PlainRefetchRequest, PlainUnitExtent, PlainUnitInput, PlainUnitOpen, PlainUnitReader,
+    PublishedPlainEndReceipt,
 };
 use okur_core::pronounce::WholeUnitBarrier;
 use okur_core::semantic_contract::DocumentPageAllowance;
@@ -67,7 +68,7 @@ pub struct BoundPlainUnitReading<'a> {
     route: Route,
     manager_revision: u64,
     stage_limit: usize,
-    barrier: WholeUnitBarrier,
+    barrier: Option<WholeUnitBarrier>,
     phase: Phase,
     scan: u64,
     completed: u64,
@@ -84,11 +85,41 @@ pub struct BoundPlainUnitReading<'a> {
     worker: Option<DetachedRender>,
 }
 
+// One fixed original sequential producer checkpoint, not another
+// semantic cursor or output queue. The exclusive per-unit borrow is
+// released only after final terminal or original session retirement.
+pub(super) struct PlainContinuation {
+    next_line: u64,
+    route: Route,
+    manager_revision: u64,
+    stage_limit: usize,
+    last_completed: Option<(OutputTag, PlainGlobalUnit)>,
+}
+
 impl BoundDocumentReading {
-    /// Isolated qualification of the original plain field's closed
-    /// oversized line. The caller chooses its exact original line, not
-    /// a transport fragment. No second resident cursor or new command
-    /// route. Ordinary resident reading is unchanged.
+    fn check_plain_line(&self, line: u64) -> Result<(), ErrorCode> {
+        if self.next_line.is_some()
+            || self.pending.is_some()
+            || self.whole.is_some()
+            || (self.has_progress && self.plain_continuation.is_none())
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        if self
+            .plain_continuation
+            .as_ref()
+            .is_some_and(|plain| plain.next_line != line)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(())
+    }
+
+    /// The sole original nonresident producer can open its starting
+    /// closed line, then only the exact sequential next line after
+    /// terminal completion. No transport-fragment speech or second
+    /// resident cursor. Ordinary resident start-mark semantics are
+    /// unchanged. Stage-fit plain lines render whole in one utterance.
     #[allow(clippy::too_many_arguments)]
     pub fn open_plain_line<'a>(
         &'a mut self,
@@ -102,19 +133,18 @@ impl BoundDocumentReading {
         stage_limit: usize,
     ) -> Result<PlainReadingOpen<'a>, ErrorCode> {
         self.check(port, session, transaction)?;
-        if self.plain_selected
-            || self.next_line.is_some()
-            || self.pending.is_some()
-            || self.whole.is_some()
-            || self.has_progress
-        {
-            return Err(ErrorCode::Unsupported);
-        }
+        self.check_plain_line(line)?;
         let prep = manager.fenced_preparation(route, true, stage_limit)?;
         if stage_limit > MAX_UTTERANCE_BYTES {
             return Err(ErrorCode::InvalidBudget);
         }
-        let barrier = WholeUnitBarrier::new(prep.profile.processing, prep.dictionary, stage_limit)?;
+        if self.plain_continuation.as_ref().is_some_and(|plain| {
+            plain.route != route
+                || plain.manager_revision != prep.profile.manager_revision
+                || plain.stage_limit != stage_limit
+        }) {
+            return Err(ErrorCode::Stale);
+        }
         let reader = match self
             .binding
             .open_plain_unit(
@@ -130,13 +160,26 @@ impl BoundDocumentReading {
             PlainUnitOpen::Unknown => return Ok(PlainReadingOpen::Unknown),
         };
         let extent = reader.extent();
-        // This seam is for whole-unit continuation, not a substitute
-        // for the ordinary start-mark cursor path.
-        if extent.end.saturating_sub(extent.start) <= stage_limit as u64 {
-            return Err(ErrorCode::Unsupported);
-        }
+        let barrier = if extent.end.saturating_sub(extent.start) > stage_limit as u64 {
+            Some(WholeUnitBarrier::new(
+                prep.profile.processing,
+                prep.dictionary,
+                stage_limit,
+            )?)
+        } else {
+            None
+        };
         self.check(port, session, transaction)?;
-        self.plain_selected = true;
+        if self.plain_continuation.is_none() {
+            self.plain_continuation = Some(PlainContinuation {
+                next_line: line,
+                route,
+                manager_revision: prep.profile.manager_revision,
+                stage_limit,
+                last_completed: None,
+            });
+        }
+        let next_mark = self.next_mark;
         Ok(PlainReadingOpen::Ready(BoundPlainUnitReading {
             owner: self,
             session,
@@ -145,19 +188,64 @@ impl BoundDocumentReading {
             manager_revision: prep.profile.manager_revision,
             stage_limit,
             barrier,
-            phase: Phase::Preflight,
+            phase: if barrier.is_some() {
+                Phase::Preflight
+            } else {
+                Phase::Rendering
+            },
             scan: extent.start,
             completed: extent.start,
             completed_global: None,
-            audible_count: 0,
+            audible_count: u64::from(barrier.is_none()),
             audible_seen: 0,
-            next_mark: 1,
+            next_mark,
             pending: None,
             source: String::new(),
             selected: None,
             prepared: None,
             worker: None,
         }))
+    }
+
+    /// Observe the last exact completed plain unit after its exclusive
+    /// input owner has drained. This is terminal evidence for the host's
+    /// existing reducer, not a separately mutable cursor.
+    pub fn completed_plain_unit(
+        &self,
+        port: &OutputPort,
+        session: &ReadingSession,
+        transaction: &DocumentTransaction,
+        tag: OutputTag,
+    ) -> Result<Option<PlainGlobalUnit>, ErrorCode> {
+        self.check(port, session, transaction)?;
+        Ok(self
+            .plain_continuation
+            .as_ref()
+            .and_then(|plain| plain.last_completed)
+            .filter(|(original, _)| *original == tag)
+            .map(|(_, global)| global))
+    }
+
+    /// Only an original independently verified provider end plus
+    /// sequential actual completed progress can establish end.
+    pub fn at_verified_plain_end(
+        &self,
+        port: &OutputPort,
+        session: &ReadingSession,
+        transaction: &DocumentTransaction,
+        end: &PublishedPlainEndReceipt,
+    ) -> Result<bool, ErrorCode> {
+        self.check(port, session, transaction)?;
+        end.validate(transaction).map_err(rejection)?;
+        let lines = end.coverage().progress().lines;
+        let finished = self.plain_continuation.as_ref().is_some_and(|plain| {
+            plain.next_line == lines
+                && plain
+                    .last_completed
+                    .is_some_and(|(_, unit)| unit.line.checked_add(1) == Some(lines))
+        });
+        self.check(port, session, transaction)?;
+        Ok(finished)
     }
 }
 
@@ -286,12 +374,11 @@ impl BoundPlainUnitReading<'_> {
                 let tail = text.get(relative..).ok_or(ErrorCode::InvalidBoundary)?;
                 for ch in tail.chars() {
                     let right = ch.is_ascii().then_some(ch as u8);
-                    if self.source.len() >= self.barrier.preferred_bytes()
-                        && self.source.ends_with(' ')
-                        && self
-                            .barrier
-                            .permits_space(self.source.bytes().rev().nth(1), right)
-                    {
+                    if self.barrier.is_some_and(|barrier| {
+                        self.source.len() >= barrier.preferred_bytes()
+                            && self.source.ends_with(' ')
+                            && barrier.permits_space(self.source.bytes().rev().nth(1), right)
+                    }) {
                         return Ok(InputStep::Candidate);
                     }
                     self.scan = self
@@ -300,14 +387,14 @@ impl BoundPlainUnitReading<'_> {
                         .ok_or(ErrorCode::InvalidBoundary)?;
                     // Leading literal spaces are nonspoken and no
                     // admitted dictionary rule consumes an edge space.
-                    if self.source.is_empty() && ch == ' ' {
+                    if self.barrier.is_some() && self.source.is_empty() && ch == ' ' {
                         continue;
                     }
                     if self
                         .source
                         .len()
                         .checked_add(ch.len_utf8())
-                        .is_none_or(|n| n > self.barrier.maximum_bytes())
+                        .is_none_or(|n| n > self.stage_limit)
                     {
                         return Err(ErrorCode::InvalidBudget);
                     }
@@ -400,6 +487,9 @@ impl BoundPlainUnitReading<'_> {
             || {},
         )?;
         self.prepared = None;
+        if let Some(plain) = self.owner.plain_continuation.as_mut() {
+            plain.last_completed = None;
+        }
         self.pending = Some(PendingPlainFragment { binding, tag });
         self.next_mark = next;
         Ok(PlainReadingStep::Published(tag))
@@ -496,6 +586,9 @@ impl BoundPlainUnitReading<'_> {
                     self.phase = Phase::Rewind;
                     Ok(PlainReadingStep::Working)
                 } else {
+                    if self.barrier.is_none() && self.audible_seen == 0 {
+                        return Err(ErrorCode::Partial);
+                    }
                     if self.audible_seen != self.audible_count || self.selected.is_none() {
                         return Err(ErrorCode::Stale);
                     }
@@ -545,14 +638,7 @@ impl BoundDocumentReading {
         scratch_bytes: usize,
     ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
         self.check(port, session, transaction)?;
-        if self.plain_selected
-            || self.next_line.is_some()
-            || self.pending.is_some()
-            || self.whole.is_some()
-            || self.has_progress
-        {
-            return Err(ErrorCode::Unsupported);
-        }
+        self.check_plain_line(line)?;
         if !matches!(self.binding.open_plain_unit(&port.0.admission, transaction,
             builder, PlainLogicalUnit::Line(line)).map_err(rejection)?,
             PlainUnitOpen::Demand(expected) if expected == descriptor)
@@ -840,6 +926,20 @@ impl ReleasedNativeDispatch {
                         .binding
                         .plain_global_unit(&port.0.admission, transaction, &reading.reader)
                         .map_err(rejection)?;
+                    let plain = reading
+                        .owner
+                        .plain_continuation
+                        .as_mut()
+                        .ok_or(ErrorCode::Stale)?;
+                    if plain.next_line != global.line {
+                        return Err(ErrorCode::Stale);
+                    }
+                    plain.next_line = global
+                        .line
+                        .checked_add(1)
+                        .ok_or(ErrorCode::InvalidBoundary)?;
+                    plain.last_completed = Some((self.tag, global));
+                    reading.owner.next_mark = reading.next_mark;
                     reading.completed_global = Some(global);
                     reading.phase = Phase::Complete;
                 }

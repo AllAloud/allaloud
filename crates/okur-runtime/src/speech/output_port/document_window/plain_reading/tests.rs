@@ -84,6 +84,7 @@ enum Case {
     Complete,
     NumberWords,
     BoundedHistory,
+    Sequential,
     AbandonAcquisition,
     RetireRefetch,
     RetireTerminal,
@@ -99,6 +100,11 @@ fn closed_plain_line_commits_only_on_native_terminal() -> Result<(), String> {
 #[test]
 fn closed_plain_line_recovers_evicted_closure_and_full_replay_history() -> Result<(), String> {
     run_case(Case::BoundedHistory)
+}
+
+#[test]
+fn closed_plain_line_continues_exact_sequential_lines_until_verified_end() -> Result<(), String> {
+    run_case(Case::Sequential)
 }
 
 #[test]
@@ -153,12 +159,28 @@ fn run_case(case: Case) -> Result<(), String> {
         .map_err(error)?;
     let mut coverage = transaction.reserve_coverage_storage(4).map_err(error)?;
     let mut linked = coverage.start_linked(&mut transaction).map_err(error)?;
-    let text = format!(
+    let mut text = format!(
         "{}{}{}",
         "skip ".repeat(8),
         "alpha café beta שלום gamma delta 12345 epsilon zeta ",
         "skip ".repeat(8)
     );
+    if case == Case::Sequential {
+        text.push_str("more words ensure wrapping occurs. A short final line.");
+    }
+    let reference = okur_core::VirtualBuffer::from_aom_owned(
+        AomNode::new(0, Role::Document)
+            .with_children(vec![AomNode::new(1, Role::Paragraph).with_text(&text)]),
+    );
+    let first_line = reference.lines.first().ok_or("original first line")?;
+    if case == Case::Sequential {
+        assert_eq!(reference.lines.len(), 2);
+        assert!(first_line.text.len() > 96);
+        assert!(reference
+            .lines
+            .last()
+            .is_some_and(|line| line.text.len() <= 96));
+    }
     let allowance = DocumentPageAllowance::new(1000, DOCUMENT_PAGE_BYTES).map_err(error)?;
     let credit = linked.reserve_page(allowance, 64 * 1024).map_err(error)?;
     let request = credit.request();
@@ -267,6 +289,23 @@ fn run_case(case: Case) -> Result<(), String> {
         }
     };
     drop(page);
+    let coverage = builder.published_coverage(&linked).map_err(error)?;
+    let end = builder
+        .confirm_published_provider_end(
+            &linked,
+            ClosedProviderEndObservation {
+                source: key.source,
+                before: f.context.resolved,
+                after: f.context.resolved,
+                permission: Permission::Granted,
+                sensitivity: Sensitivity::Ordinary,
+                final_sequence: coverage.final_sequence(),
+                observed_nodes: 2,
+                observed_utf8_bytes: text.len() as u64,
+                root_exhausted: true,
+            },
+        )
+        .map_err(error)?;
     let work = commit_reading(&mut f)?;
     let session = port
         .start_reading(&work.output_origin(), root, root.object)
@@ -346,6 +385,9 @@ fn run_case(case: Case) -> Result<(), String> {
         residents.push_back(closure.ordinal);
         assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
     }
+    assert!(!bound
+        .at_verified_plain_end(&port, &session, tx, &end)
+        .map_err(error)?);
     let mut reading = match bound
         .open_plain_line(&port, &session, tx, &builder, 0, &manager, route, 96)
         .map_err(error)?
@@ -355,9 +397,9 @@ fn run_case(case: Case) -> Result<(), String> {
     };
     let extent = reading.extent();
     assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
-    assert_eq!(extent.end - extent.start, text.len() as u64);
+    assert_eq!(extent.end - extent.start, first_line.text.len() as u64);
     let expected = okur_core::pronounce::spoken_in(
-        &text,
+        &first_line.speech,
         Punctuation::default(),
         TextProcessing {
             numbers: manager.text.numbers,
@@ -374,6 +416,8 @@ fn run_case(case: Case) -> Result<(), String> {
     let mut first_publication = None;
     let mut largest_step = Duration::ZERO;
     let mut retired = false;
+    let mut last_mark = 0;
+    let mut last_tag = None;
     if !bounded {
         assert!(builder.evict_published_piece(0).is_some());
     }
@@ -544,10 +588,11 @@ fn run_case(case: Case) -> Result<(), String> {
                     .retain_progress(NativeProgress::Started)
                     .map_err(error)?;
                 assert_eq!(started.acknowledge(&port), Ok(CallbackDisposition::Current));
+                let id = native.logical_start_mark(tag.id()).ok_or("start mark")?;
+                assert!(id > last_mark);
+                last_mark = id;
                 let mut mark = native
-                    .retain_progress(NativeProgress::Mark(
-                        native.logical_start_mark(tag.id()).ok_or("start mark")?,
-                    ))
+                    .retain_progress(NativeProgress::Mark(id))
                     .map_err(error)?;
                 assert_eq!(mark.acknowledge(&port), Ok(CallbackDisposition::Current));
                 assert_eq!(reading.completed_through(), prior);
@@ -608,6 +653,7 @@ fn run_case(case: Case) -> Result<(), String> {
                     Ok(CallbackDisposition::Current)
                 );
                 assert!(reading.completed_through() > prior);
+                last_tag = Some(tag);
                 assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
             }
             PlainReadingStep::Completed(done) => {
@@ -622,14 +668,7 @@ fn run_case(case: Case) -> Result<(), String> {
                     (global.object, global.occurrence, global.unit, global.line),
                     (child, 1, PlainLogicalUnit::Line(0), 0)
                 );
-                let reference = okur_core::VirtualBuffer::from_aom_owned(
-                    AomNode::new(0, Role::Document).with_children(vec![AomNode::new(
-                        1,
-                        Role::Paragraph,
-                    )
-                    .with_text(&text)]),
-                );
-                let original = reference.lines.first().ok_or("original line")?;
+                let original = first_line;
                 assert_eq!(
                     (global.start, global.end),
                     (original.start_offset as u64, original.end_offset as u64)
@@ -642,7 +681,7 @@ fn run_case(case: Case) -> Result<(), String> {
     }
     if matches!(
         case,
-        Case::Complete | Case::NumberWords | Case::BoundedHistory
+        Case::Complete | Case::NumberWords | Case::BoundedHistory | Case::Sequential
     ) {
         assert!(final_seen);
         assert!(spoken.len() > 1);
@@ -664,6 +703,115 @@ fn run_case(case: Case) -> Result<(), String> {
         assert!(!final_seen);
     }
     drop(reading);
+    if case == Case::Sequential {
+        let tag = last_tag.ok_or("final first line tag")?;
+        let global = bound
+            .completed_plain_unit(&port, &session, tx, tag)
+            .map_err(error)?
+            .ok_or("first completed unit")?;
+        assert_eq!(global.line, 0);
+        assert!(!bound
+            .at_verified_plain_end(&port, &session, tx, &end)
+            .map_err(error)?);
+        for invalid in [0, 2] {
+            assert!(matches!(
+                bound.open_plain_line(&port, &session, tx, &builder, invalid, &manager, route, 96),
+                Err(ErrorCode::Stale)
+            ));
+        }
+        assert!(matches!(
+            bound.open_plain_line(&port, &session, tx, &builder, 1, &manager, route, 128),
+            Err(ErrorCode::Stale)
+        ));
+        let original = reference.lines.get(1).ok_or("second original line")?;
+        let expected = okur_core::pronounce::spoken_in(
+            &original.speech,
+            Punctuation::default(),
+            TextProcessing::default(),
+            &dictionary,
+        );
+        let mut next = match bound
+            .open_plain_line(&port, &session, tx, &builder, 1, &manager, route, 96)
+            .map_err(error)?
+        {
+            PlainReadingOpen::Ready(reading) => reading,
+            _ => return Err("second closed line".into()),
+        };
+        assert!(next.barrier.is_none());
+        let mut final_tag = None;
+        let mut completed = false;
+        for _ in 0..128 {
+            match next.advance(&port, tx, &builder, &manager).map_err(error)? {
+                PlainReadingStep::Working => {
+                    assert_eq!(next.completed_global_unit(&port, tx), Ok(None))
+                }
+                PlainReadingStep::Published(tag) => {
+                    assert!(final_tag.is_none(), "stage-fit line must be one utterance");
+                    let ready = port.take_dispatch().map_err(error)?.ok_or("dispatch")?;
+                    let mut native = port.begin_native_call(&ready).map_err(error)?;
+                    manager
+                        .invoke_fenced_speech(&port, route, &mut native)
+                        .map_err(error)?;
+                    let (identity, actual) = captured
+                        .lock()
+                        .map_err(error)?
+                        .call
+                        .take()
+                        .ok_or("native")?;
+                    assert_eq!(identity.tag(), tag);
+                    assert_eq!(actual, expected);
+                    let mut started = native
+                        .retain_progress(NativeProgress::Started)
+                        .map_err(error)?;
+                    assert_eq!(started.acknowledge(&port), Ok(CallbackDisposition::Current));
+                    let id = native.logical_start_mark(tag.id()).ok_or("start mark")?;
+                    assert!(id > last_mark);
+                    let mut mark = native
+                        .retain_progress(NativeProgress::Mark(id))
+                        .map_err(error)?;
+                    assert_eq!(mark.acknowledge(&port), Ok(CallbackDisposition::Current));
+                    assert_eq!(next.completed_global_unit(&port, tx), Ok(None));
+                    let mut terminal = native.release(NativeTerminal::Completed);
+                    assert_eq!(
+                        terminal.acknowledge_plain_completion(&port, &mut next, tx),
+                        Ok(CallbackDisposition::Current)
+                    );
+                    final_tag = Some(tag);
+                }
+                PlainReadingStep::Completed(_) => {
+                    let unit = next
+                        .completed_global_unit(&port, tx)
+                        .map_err(error)?
+                        .ok_or("global unit")?;
+                    assert_eq!(
+                        (unit.key, unit.object, unit.occurrence, unit.line),
+                        (key, child, 1, 1)
+                    );
+                    assert_eq!(
+                        (unit.start, unit.end),
+                        (original.start_offset as u64, original.end_offset as u64)
+                    );
+                    completed = true;
+                    break;
+                }
+                other => return Err(format!("second line: {other:?}")),
+            }
+        }
+        assert!(completed);
+        drop(next);
+        let tag = final_tag.ok_or("last tag")?;
+        assert!(bound
+            .completed_plain_unit(&port, &session, tx, tag)
+            .map_err(error)?
+            .is_some());
+        assert_eq!(
+            bound.completed_plain_unit(&port, &session, tx, last_tag.ok_or("first tag")?),
+            Ok(None)
+        );
+        assert!(bound
+            .at_verified_plain_end(&port, &session, tx, &end)
+            .map_err(error)?);
+    }
     assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
     Ok(())
 }
