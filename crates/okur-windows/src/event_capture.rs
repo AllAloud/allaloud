@@ -196,6 +196,9 @@ impl ForegroundRecovery {
 }
 
 fn recover_foreground_focus() {
+    if live_failed() {
+        return;
+    }
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     // SAFETY: read-only queries, no native accessibility calls on this path.
     let front = unsafe { GetForegroundWindow() };
@@ -333,6 +336,9 @@ unsafe extern "system" fn on_console_update(
 /// `console_update` with the rows it shows, which the engine compares with the rows before
 /// for Screen Echo.
 fn record_console_text() {
+    if live_failed() {
+        return;
+    }
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     let Some((at, window)) = CONSOLE_WRITTEN.with(std::cell::Cell::get) else {
         return;
@@ -369,6 +375,9 @@ fn record_console_text() {
             structure: None,
             line: None,
         });
+        if live_failed() {
+            return;
+        }
         (state.sink)(event, None);
         state.count += 1;
     });
@@ -426,6 +435,11 @@ impl Drop for ObservationRegistration {
 }
 
 fn live_failed() -> bool {
+    // The registration's independent stop flag also closes acquisition
+    // during a drained callback batch or reentrant native read.
+    if NATIVE_OBSERVATION.with(|state| state.borrow().as_ref().is_some_and(|owner| !owner.open())) {
+        return true;
+    }
     LIVE_HEALTH.with(|health| {
         health
             .borrow()
@@ -477,6 +491,10 @@ const DRAIN_IDLE: std::time::Duration = std::time::Duration::from_secs(1);
 /// one would have ended event speech for the session (performance review 2026-10-25,
 /// finding 11); the tracer is never left marked busy either.
 fn in_turn(read: impl FnOnce()) {
+    if live_failed() {
+        DEFERRED.with(|d| d.borrow_mut().clear());
+        return;
+    }
     READING.with(|r| r.set(true));
     guarded("read", read);
     while let Some(event) = DEFERRED.with(|d| d.borrow_mut().pop_front()) {
@@ -1930,6 +1948,9 @@ impl IUIAutomationFocusChangedEventHandler_Impl for UiaFocusHandler_Impl {
 /// Records the focus as it is now, as a focus event on the foreground thread's focused
 /// window (the foreground window when it has none).
 fn record_current_focus() {
+    if live_failed() {
+        return;
+    }
     const OBJID_CLIENT: i32 = -4;
     const EVENT_OBJECT_FOCUS: u32 = 0x8005;
     let focused = keyboard_focus_window();
@@ -2013,6 +2034,9 @@ fn record_uia_focus(queue: &UiaQueue<MtaElement>) {
     // SAFETY: plain Win32 call with no preconditions.
     let foreground = unsafe { GetForegroundWindow() };
     for element in &elements {
+        if queue.stopped() || live_failed() {
+            break;
+        }
         record(
             "uia_focus",
             UIA_FOCUS_CHANGED,
@@ -2097,6 +2121,9 @@ fn record_uia_selected(queue: &UiaQueue<MtaElement>) {
     // SAFETY: plain Win32 call with no preconditions.
     let foreground = unsafe { GetForegroundWindow() };
     for element in &elements {
+        if queue.stopped() || live_failed() {
+            break;
+        }
         record(
             "uia_selected",
             UIA_ELEMENT_SELECTED,
@@ -2272,6 +2299,9 @@ fn record_uia_notifications(queue: &UiaQueue<NativeNotificationCapture>) {
         evidence,
     } in queue.drain()
     {
+        if queue.stopped() || live_failed() {
+            break;
+        }
         STATE.with(|state| {
             let mut state = state.borrow_mut();
             let Some(state) = state.as_mut() else { return };
@@ -2341,6 +2371,9 @@ const MOUSE_REST: std::time::Duration = std::time::Duration::from_millis(100);
 /// trace (not the live screen reader, which asks when it wants) also records what the
 /// mouse points to once it rests there, a `mouse_point`, for mouse echo in replay.
 fn record_mouse_move() {
+    if live_failed() {
+        return;
+    }
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut point = POINT::default();
@@ -2507,6 +2540,9 @@ impl IUIAutomationEventHandler_Impl for UiaLiveRegionHandler_Impl {
 fn record_uia_live_regions(queue: &UiaQueue<MtaElement>) {
     let elements: Vec<MtaElement> = queue.drain();
     for element in elements {
+        if queue.stopped() || live_failed() {
+            break;
+        }
         STATE.with(|state| {
             let mut state = state.borrow_mut();
             let Some(state) = state.as_mut() else { return };
@@ -2630,6 +2666,9 @@ impl IUIAutomationEventHandler_Impl for UiaWindowOpenedHandler_Impl {
 fn record_uia_windows_opened(queue: &UiaQueue<(MtaElement, u32)>) {
     let opened: Vec<(MtaElement, u32)> = queue.drain();
     for (element, pid) in opened {
+        if queue.stopped() || live_failed() {
+            break;
+        }
         STATE.with(|state| {
             let mut state = state.borrow_mut();
             let Some(state) = state.as_mut() else { return };
@@ -2725,6 +2764,9 @@ fn record_at(
     id_child: i32,
     element: Option<&IUIAutomationElement>,
 ) {
+    if live_failed() {
+        return;
+    }
     // Before anything is read: a read that never returns leaves this as the log's last
     // line, naming the event (613's tracer stopped a second after the page loaded).
     tracing::debug!(
@@ -3537,6 +3579,9 @@ fn record_at(
                     .miss(target, std::time::Instant::now());
             }
         }
+        if live_failed() {
+            return;
+        }
         (state.sink)(event, None);
         state.count += 1;
     });
@@ -4173,6 +4218,23 @@ mod live_queue_tests {
         assert!(!queue.is_open());
         assert!(!enqueue_uia(&queue, 2, None, "synthetic"));
         assert_eq!(queue.drain(), vec![1]);
+    }
+
+    #[test]
+    fn stopped_registration_fences_subsequent_capture_turns() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let registration =
+            NativeObservationLifetime::new(stop.clone(), okur_runtime::EventSink::new(tx));
+        NATIVE_OBSERVATION.with(|state| *state.borrow_mut() = Some(registration.clone()));
+        let _guard = ObservationRegistration(registration);
+        assert!(!live_failed());
+        let entered = std::cell::Cell::new(0);
+        in_turn(|| entered.set(entered.get() + 1));
+        stop.store(true, Ordering::Release);
+        assert!(live_failed());
+        in_turn(|| entered.set(entered.get() + 1));
+        assert_eq!(entered.get(), 1);
     }
 
     #[test]

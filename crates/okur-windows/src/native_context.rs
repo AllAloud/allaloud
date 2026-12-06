@@ -156,7 +156,7 @@ impl NativeObservationLifetime {
     // The callback's fault signal and the listener's stop flag already own
     // retirement. Observe them independently of its potentially stalled
     // message pump, including failures in other registered UIA queues.
-    fn open(&self) -> bool {
+    pub(crate) fn open(&self) -> bool {
         !self.0.stop.load(Ordering::Acquire) && !self.0.health.is_closed()
     }
 

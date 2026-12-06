@@ -949,6 +949,7 @@ fn deliver_one(
             focus.platform.window_id = Some(window.0.to_string());
         }
     }
+    let mut focus_scope = None;
     match &converted {
         AccessibilityEvent::Focus(focus) => {
             tracing::debug!(
@@ -965,13 +966,20 @@ fn deliver_one(
                     tracing::debug!("stale document focus dropped before page capture");
                     return;
                 }
-                load_page_if_new(event, page, sender, pages, window);
-                // Capture may have blocked while another application gained
-                // focus. Do not publish the old document focus as current.
-                if sender.is_closed() || ForegroundWindow::now() != window {
+                let Some(original_scope) = load_page_if_new(event, page, sender, pages, window)
+                else {
+                    return;
+                };
+                // Use the scope actually observed by the capture, never
+                // reacquire a newer same-window epoch after blocking.
+                if sender.is_closed()
+                    || ForegroundWindow::now() != window
+                    || pages.current_scope(window) != Some(original_scope)
+                {
                     tracing::debug!("stale document focus dropped after page capture");
                     return;
                 }
+                focus_scope = Some(original_scope);
             }
         }
         // The mouse moves many times a second: its moves stay out of the debug log.
@@ -985,7 +993,7 @@ fn deliver_one(
         ),
         other => tracing::debug!(kind = okur_runtime::logging::event_kind(other), "event"),
     }
-    let _ = sender.send(converted);
+    let _ = sender.send_scoped(converted, focus_scope);
 }
 
 /// Loads a page new to the buffer. Events wait while it is captured, so it is read quickly
@@ -998,7 +1006,7 @@ fn load_page_if_new(
     sender: &EventSink,
     pages: &PageRequests,
     window: ForegroundWindow,
-) {
+) -> Option<u64> {
     let document = event
         .focus_chain
         .iter()
@@ -1006,7 +1014,7 @@ fn load_page_if_new(
     // Keep the event's original window and native document identity. The
     // legacy address/title fallback cannot detect same-root revisions.
     if ForegroundWindow::now() != window || event_root(event) != Some(window) {
-        return;
+        return None;
     }
     let key = document.map(|d| PageIdentity {
         window,
@@ -1021,10 +1029,10 @@ fn load_page_if_new(
             if let Some(observation) = key {
                 previous.learn_identity(observation);
             }
-            return;
+            return pages.current_scope(window);
         }
     } else if page.is_none() && key.is_none() {
-        return;
+        return pages.current_scope(window);
     }
     *page = key;
     let scope = pages.invalidate(window);
@@ -1041,13 +1049,14 @@ fn load_page_if_new(
         || pages.current_scope(window) != Some(scope)
         || sender.is_closed()
     {
-        return;
+        return None;
     }
     tracing::debug!(%title, loading, "new page focused");
     if loading {
         tracing::debug!(%title, "page still loading: the page worker reads it once loaded");
-        let _ = pages.send_original(PageRequest::Load(window), scope);
-        return;
+        return pages
+            .send_original(PageRequest::Load(window), scope)
+            .then_some(scope);
     }
     let started = std::time::Instant::now();
     match crate::actions::capture_window_page_quick(window.hwnd()) {
@@ -1059,7 +1068,7 @@ fn load_page_if_new(
                 })
                 || !pages.document.accepts(Some(scope))
             {
-                return;
+                return None;
             }
             let ms = started.elapsed().as_millis();
             tracing::debug!(%title, ms, "page loaded");
@@ -1076,6 +1085,10 @@ fn load_page_if_new(
             let _ = pages.send_original(PageRequest::Refine(window), scope);
         }
     }
+    (!sender.is_closed()
+        && pages.current_scope(window) == Some(scope)
+        && ForegroundWindow::now() == window)
+        .then_some(scope)
 }
 
 #[cfg(test)]
