@@ -360,6 +360,14 @@ impl HostReading {
         if !self.retired {
             return Err(ErrorCode::Unsupported);
         }
+        if !self.binding.same_transfer(tx) {
+            return Err(ErrorCode::Stale);
+        }
+        // Cancellation may win before the original C1 attachment is
+        // accepted. No refetch could yet have moved the owner's builder.
+        if self.attached.is_none() {
+            return Ok(builder.is_some());
+        }
         let (a, port) = self.plain_parts(tx)?;
         let ReadingStart::Plain(state) = &mut a.start else {
             return Err(ErrorCode::Fault);

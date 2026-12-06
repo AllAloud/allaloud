@@ -225,7 +225,7 @@ impl SharedReadingOwner for Owner {
                 let expected = native
                     .logical_start_mark(tag.id())
                     .ok_or(ErrorCode::Fault)?;
-                assert_eq!(mark, expected);
+                assert_eq!(mark, tag.id());
                 let mut progress = native.retain_progress(NativeProgress::Mark(expected))?;
                 assert_eq!(
                     r.acknowledge_mark(&self.tx, &mut progress)?,
