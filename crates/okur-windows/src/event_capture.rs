@@ -2110,7 +2110,7 @@ struct UiaNotificationHandler {
 }
 
 fn notification_receipt(next: &AtomicU64) -> Option<u64> {
-    next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+    next.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
         value.checked_add(1)
     })
     .ok()
@@ -2151,10 +2151,8 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
                 && unsafe { GetForegroundWindow() } == original_foreground;
             if pid == 0 || !(foreground_source || is_notification_host(pid)) {
                 // Do not materialize text from an unrelated process.
-                tracing::debug!(
-                    units = display.len(),
-                    "UIA notification from a process behind, not taken"
-                );
+                let units = display.len();
+                tracing::debug!(units, "UIA notification from a process behind, not taken");
                 return Ok(());
             }
             let text = display.to_string();
