@@ -10,6 +10,9 @@
 //! used only for leaf controls or when it has no text content (§8, list markers come from
 //! the marker text leaf).
 
+mod bounded_lines;
+pub use bounded_lines::{PlainLineProgress, PlainParagraphStream};
+
 use crate::aom::{AomNode, Role};
 use crate::buffer::{
     BufferLine, BufferParagraph, BufferSpan, BufferWord, DialogInfo, TabInfo, TableCellInfo,
@@ -225,30 +228,24 @@ pub const MAX_LINE_LENGTH: usize = 150;
 /// a line ends at the first space at or after character `max`, so the word crossing the
 /// limit is kept whole. Text without such a space stays on one line.
 pub fn wrap_lines(text: &str, max: usize) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut rest = text;
-    while let Some((limit, _)) = rest.char_indices().nth(max) {
-        let Some(space) = rest.get(limit..).and_then(|tail| tail.find(' ')) else {
-            break;
-        };
-        let (line, tail) = rest.split_at(limit + space);
-        lines.push(line);
-        rest = tail.trim_start();
-    }
-    if !rest.is_empty() {
-        lines.push(rest);
-    }
-    lines
+    bounded_lines::wrapped_lines(text, max).collect()
 }
 
 /// Collapses runs of whitespace to single spaces and trims.
 fn squash(text: &str) -> String {
     // A control character in a page's text is a space to JAWS: "$3 �{" for "$3\u{2}�{" in a
     // table's cell [obs, 535/s7].
-    text.split(|c: char| c.is_whitespace() || c.is_control())
+    let mut normalized = String::new();
+    for word in text
+        .split(bounded_lines::is_plain_separator)
         .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    {
+        if !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        normalized.push_str(word);
+    }
+    normalized
 }
 
 /// An editable text area's lines, as the virtual cursor reads them: its value by line breaks.

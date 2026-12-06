@@ -19,14 +19,49 @@ pub const MAX_EVENT_BYTES: usize = 4 * 1024 * 1024;
 const ALLOCATION_OVERHEAD: usize = 32;
 const MAX_DEPTH: usize = 128;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MeasureFailure {
+    Bytes {
+        retained_before: usize,
+        requested: usize,
+    },
+    Depth {
+        attempted: usize,
+    },
+    ArithmeticOverflow,
+}
+
 struct Counter {
     bytes: usize,
     depth: usize,
+    failure: Option<MeasureFailure>,
+    limit: usize,
+}
+impl Default for Counter {
+    fn default() -> Self {
+        Self {
+            bytes: 0,
+            depth: 0,
+            failure: None,
+            limit: MAX_EVENT_BYTES,
+        }
+    }
 }
 impl Counter {
     fn add(&mut self, bytes: usize) -> Option<()> {
-        self.bytes = self.bytes.checked_add(bytes)?;
-        (self.bytes <= MAX_EVENT_BYTES).then_some(())
+        let Some(next) = self.bytes.checked_add(bytes) else {
+            self.failure = Some(MeasureFailure::ArithmeticOverflow);
+            return None;
+        };
+        if next > self.limit {
+            self.failure = Some(MeasureFailure::Bytes {
+                retained_before: self.bytes,
+                requested: bytes,
+            });
+            return None;
+        }
+        self.bytes = next;
+        Some(())
     }
     fn allocation(&mut self, bytes: usize) -> Option<()> {
         if bytes != 0 {
@@ -37,6 +72,9 @@ impl Counter {
     fn nested(&mut self, visit: impl FnOnce(&mut Self) -> Option<()>) -> Option<()> {
         self.depth = self.depth.checked_add(1)?;
         if self.depth > MAX_DEPTH {
+            self.failure = Some(MeasureFailure::Depth {
+                attempted: self.depth,
+            });
             return None;
         }
         let result = visit(self);
@@ -757,7 +795,7 @@ pub trait MeasuredQueryFacts: measured::Sealed {
 }
 impl<T: Retained> MeasuredQueryFacts for T {
     fn retained_bytes(&self) -> Option<usize> {
-        let mut counter = Counter { bytes: 0, depth: 0 };
+        let mut counter = Counter::default();
         counter.add(size_of::<T>())?;
         self.retained(&mut counter)?;
         Some(counter.bytes)
@@ -765,28 +803,87 @@ impl<T: Retained> MeasuredQueryFacts for T {
 }
 
 pub(crate) fn event_bytes(event: &AccessibilityEvent, inline_bytes: usize) -> Option<usize> {
-    let mut counter = Counter { bytes: 0, depth: 0 };
-    counter.add(inline_bytes)?;
-    event.retained(&mut counter)?;
+    let mut counter = Counter::default();
+    let result = counter
+        .add(inline_bytes)
+        .and_then(|()| event.retained(&mut counter));
+    if result.is_none() {
+        let document_kind = match event {
+            AccessibilityEvent::DocumentLoaded { .. } => Some("DocumentLoaded"),
+            AccessibilityEvent::PagePartsLoaded(_) => Some("PagePartsLoaded"),
+            AccessibilityEvent::PageElements(_) => Some("PageElements"),
+            _ => None,
+        };
+        if let Some(kind) = document_kind {
+            let failure = counter
+                .failure
+                .unwrap_or(MeasureFailure::ArithmeticOverflow);
+            tracing::warn!(
+                kind,
+                phase = "measure_event",
+                ?failure,
+                "document event measurement rejected"
+            );
+        }
+    }
+    result.map(|()| counter.bytes)
+}
+
+/// Measure an exclusively owned existing AOM tree within a previously
+/// reserved cache limit. This does not authorize a legacy event or a build;
+/// the original ingress Counter::default remains capped at MAX_EVENT_BYTES.
+pub(crate) fn retained_aom_bytes(root: &AomNode, reserved: usize) -> Option<usize> {
+    let mut counter = Counter {
+        limit: reserved.min(okur_core::semantic_contract::DOCUMENT_CACHE_BYTES),
+        ..Counter::default()
+    };
+    // The AOM root is in an Arc, including conservative allocation overhead.
+    counter.allocation(size_of::<AomNode>().checked_add(2 * size_of::<usize>())?)?;
+    root.retained(&mut counter)?;
     Some(counter.bytes)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct QueueRejection {
+    pub(crate) occupied: usize,
+    pub(crate) requested: usize,
 }
 
 #[derive(Default)]
 pub(crate) struct QueueBudget {
     current: AtomicUsize,
     high_water: AtomicUsize,
+    pub(crate) document_cache: crate::events::document_publication::CacheBudget,
+    pub(crate) document_wake: tokio::sync::Notify,
 }
 impl QueueBudget {
+    #[cfg(test)]
     pub(crate) fn reserve(self: &Arc<Self>, bytes: usize) -> Option<Reservation> {
+        self.reserve_detailed(bytes).ok()
+    }
+    pub(crate) fn reserve_detailed(
+        self: &Arc<Self>,
+        bytes: usize,
+    ) -> Result<Reservation, QueueRejection> {
+        self.reserve_below(bytes, MAX_EVENT_BYTES)
+    }
+    pub(crate) fn reserve_below(
+        self: &Arc<Self>,
+        bytes: usize,
+        limit: usize,
+    ) -> Result<Reservation, QueueRejection> {
         let old = self
             .current
             .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                 old.checked_add(bytes)
-                    .filter(|next| *next <= MAX_EVENT_BYTES)
+                    .filter(|next| *next <= limit.min(MAX_EVENT_BYTES))
             })
-            .ok()?;
+            .map_err(|occupied| QueueRejection {
+                occupied,
+                requested: bytes,
+            })?;
         self.high_water.fetch_max(old + bytes, Ordering::Relaxed);
-        Some(Reservation {
+        Ok(Reservation {
             budget: self.clone(),
             bytes,
         })
@@ -806,6 +903,9 @@ impl Drop for Reservation {
     fn drop(&mut self) {
         // Only reserve constructs a reservation; it is never Clone.
         self.budget.current.fetch_sub(self.bytes, Ordering::AcqRel);
+        if self.budget.document_cache.has_transfers() {
+            self.budget.document_wake.notify_one();
+        }
     }
 }
 
@@ -822,11 +922,47 @@ mod tests {
         assert_eq!(event_bytes(&event, MAX_EVENT_BYTES), None);
     }
     #[test]
+    fn exact_measurement_rejection_reasons() {
+        let mut counter = Counter::default();
+        assert_eq!(counter.add(MAX_EVENT_BYTES - 1), Some(()));
+        assert_eq!(counter.add(2), None);
+        assert_eq!(
+            counter.failure,
+            Some(MeasureFailure::Bytes {
+                retained_before: MAX_EVENT_BYTES - 1,
+                requested: 2,
+            })
+        );
+        let mut counter = Counter {
+            depth: MAX_DEPTH,
+            ..Counter::default()
+        };
+        assert_eq!(counter.nested(|_| Some(())), None);
+        assert_eq!(
+            counter.failure,
+            Some(MeasureFailure::Depth {
+                attempted: MAX_DEPTH + 1
+            })
+        );
+        let mut counter = Counter {
+            bytes: 1,
+            ..Counter::default()
+        };
+        assert_eq!(counter.add(usize::MAX), None);
+        assert_eq!(counter.failure, Some(MeasureFailure::ArithmeticOverflow));
+    }
+    #[test]
     fn reservation_exact_cap_and_drop() {
         let budget = Arc::new(QueueBudget::default());
         let lease = budget.reserve(MAX_EVENT_BYTES);
         assert!(lease.is_some());
-        assert!(budget.reserve(1).is_none());
+        assert_eq!(
+            budget.reserve_detailed(1).err(),
+            Some(QueueRejection {
+                occupied: MAX_EVENT_BYTES,
+                requested: 1
+            })
+        );
         assert!(budget.reserve(usize::MAX).is_none());
         drop(lease);
         assert_eq!(budget.usage(), (0, MAX_EVENT_BYTES));

@@ -1,5 +1,7 @@
 //! A system's accessibility events: the focus, menus, text and values, as the engine takes them.
 
+pub mod document_publication;
+
 use crate::event_budget::{event_bytes, MeasuredQueryFacts, QueueBudget, Reservation};
 use crate::live_state::LiveState;
 pub use crate::live_state::{LiveContext, LiveLease, ProviderHealth, HEALTH_LEASE};
@@ -153,6 +155,7 @@ fn validates_scope(
 struct DocumentEpochState {
     value: AtomicU64,
     output_cancel: atomic_waker::AtomicWaker,
+    revoked: tokio::sync::Notify,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -176,6 +179,7 @@ impl DocumentEpoch {
             .value
             .compare_exchange(expected, next, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| ErrorCode::Stale)?;
+        self.0.revoked.notify_waiters();
         self.0.output_cancel.wake();
         if next == u64::MAX {
             Err(ErrorCode::Fault)
@@ -195,6 +199,7 @@ impl DocumentEpoch {
             })
             .ok()?;
         let next = old + 1;
+        self.0.revoked.notify_waiters();
         self.0.output_cancel.wake();
         (next != u64::MAX).then_some(next)
     }
@@ -1650,13 +1655,42 @@ impl EventSink {
                             self.requests.reconcile(|| Ok(None));
                             tracing::error!(
                                 capacity = sender.max_capacity(),
+                                available_slots = sender.capacity(),
+                                source = ?live_metadata.map(|m| m.source),
+                                source_sequence = ?live_metadata.map(|m| m.source_seq),
+                                admission_sequence = ?sequence,
+                                phase = "ingress_slots",
                                 "runtime event queue exhausted; stopping reader"
                             );
                         }
                         return Admission::FullFault;
                     }
                 };
-                let Some(reservation) = bytes.and_then(|bytes| budget.reserve(bytes)) else {
+                let charge = bytes.map(|bytes| budget.reserve_detailed(bytes));
+                let reservation = match charge {
+                    Some(Ok(reservation)) => Some(reservation),
+                    Some(Err(rejection)) => {
+                        if matches!(
+                            &event,
+                            AccessibilityEvent::DocumentLoaded { .. }
+                                | AccessibilityEvent::PagePartsLoaded(_)
+                                | AccessibilityEvent::PageElements(_)
+                        ) {
+                            tracing::warn!(
+                                source = ?live_metadata.map(|m| m.source),
+                                source_sequence = ?live_metadata.map(|m| m.source_seq),
+                                admission_sequence = ?sequence,
+                                occupied = rejection.occupied,
+                                requested = rejection.requested,
+                                phase = "aggregate_ingress",
+                                "document event aggregate byte reservation rejected"
+                            );
+                        }
+                        None
+                    }
+                    None => None,
+                };
+                let Some(reservation) = reservation else {
                     if mouse {
                         let count = mouse_shed.fetch_add(1, Ordering::Relaxed) + 1;
                         if count.is_power_of_two() {
@@ -1668,7 +1702,14 @@ impl EventSink {
                         self.document.advance();
                         on_overflow();
                         self.requests.reconcile(|| Ok(None));
-                        tracing::error!("runtime event byte budget exhausted; stopping reader");
+                        tracing::error!(
+                            measured_bytes = ?bytes,
+                            source = ?live_metadata.map(|m| m.source),
+                            source_sequence = ?live_metadata.map(|m| m.source_seq),
+                            admission_sequence = ?sequence,
+                            document_epoch = ?scope,
+                            "runtime event byte budget exhausted; stopping reader"
+                        );
                     }
                     return Admission::FullFault;
                 };
