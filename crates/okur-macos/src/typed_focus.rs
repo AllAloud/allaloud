@@ -155,7 +155,12 @@ fn fixture_loop(
             };
             sink.register_live_source(generation, source)?;
             if native_owner.is_none() {
-                native_owner = Some(broker.register_owner(provider)?);
+                let owner = broker.register_owner(provider)?;
+                let waker = session
+                    .command_waker()
+                    .map_err(|_| ErrorCode::NativeFailure)?;
+                owner.register_command_waker(&waker)?;
+                native_owner = Some(owner);
             }
             published = Some(context);
             // The capture above only prepared context. The next loop obtains

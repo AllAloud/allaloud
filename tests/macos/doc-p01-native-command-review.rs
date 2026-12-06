@@ -104,6 +104,7 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         .checked()?;
     assert_eq!(observation.structure().anchor, anchor);
     assert!(reader.revalidate_observation(&observation, privacy));
+    let waker = reader.command_waker().checked()?;
     let fence = reader.capture_notice_fence(anchor, privacy).checked()?;
     assert!(reader.observation_unrevoked(&observation));
     let mut scopes = focus_scope::FocusScope::new(SessionId::FIRST, ProviderInstanceId::FIRST);
@@ -148,6 +149,9 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
     f.sink.register_live_source(generation, source).checked()?;
     let broker = f.sink.native_broker();
     let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+    owner.register_command_waker(&waker).checked()?;
+    let original_wake_count = reader.command_wake_signal_count().checked()?;
+
     if !privacy()
         || !reader.observation_unrevoked(&observation)
         || !fence.is_unrevoked_for(&reader, anchor)
@@ -158,6 +162,8 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
     let work = commit_focus(&mut f)?;
     let id = work.id();
     let mut route = work.begin_focus_read().checked()?;
+    assert!(reader.command_wake_signal_count().checked()? > original_wake_count);
+
     let service = scalar_service::FixtureScalarService {
         sink: &f.sink,
         owner: &owner,
@@ -206,6 +212,7 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
             return Err("Original name request no longer pending".into());
         }
     };
+    assert!(reader.command_wake_signal_count().checked()? >= original_wake_count.saturating_add(2));
     assert!(second.typed_query && second.request.capability == Capability::Name);
     assert_eq!(second.request.target, first.request.target);
     assert_eq!(second.request.revision, first.request.revision);
@@ -315,6 +322,13 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
     assert_eq!(
         broker.reserved_bytes(ProviderInstanceId::FIRST).checked()?,
         0
+    );
+    println!(
+        r#"{{"event":"native_macos_command_wake","registered":true,"signals":{},"shared_ledger":true}}"#,
+        reader
+            .command_wake_signal_count()
+            .checked()?
+            .saturating_sub(original_wake_count)
     );
     println!(
         r#"{{"event":"native_macos_command","status":"PASS","revoked":{revoke},"role_us":{role_us},"elapsed_us":{},"reducer_deliveries":{delivered},"reservations_drained":true,"terminal_once":true,"simulated_input":true,"native_effect":false,"speech":false}}"#,
