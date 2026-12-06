@@ -5,6 +5,7 @@
 //! creates a second receiver or acquires content outside the shared credit.
 //! Native acquisition and independently observed end evidence remain the
 //! native owner's responsibility. No activation or Complete terminal.
+use crate::native_context::NativeObservationTicket;
 use okur_core::semantic_contract::{
     DocumentAdmissionError as Rejection, DocumentPageAllowance, DocumentPageHeader,
 };
@@ -54,6 +55,7 @@ pub enum Submission {
 /// No separate scheduler, cursor, buffer or semantic reducer.
 pub struct WindowsBoundedDocumentConsumer<'a, T> {
     linked: LinkedDocumentConsumer<'a>,
+    original_native: Option<NativeObservationTicket>,
     owner: Option<DocumentNativeTraversal<T>>,
     directory: Option<DocumentDirectory>,
     assembly: ClosedDocumentAssembly,
@@ -66,12 +68,14 @@ pub struct WindowsBoundedDocumentConsumer<'a, T> {
 impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
     pub fn new(
         linked: LinkedDocumentConsumer<'a>,
+        original_native: NativeObservationTicket,
         owner: DocumentNativeTraversal<T>,
         directory: DocumentDirectory,
         assembly: ClosedDocumentAssembly,
     ) -> Self {
         Self {
             linked,
+            original_native: Some(original_native),
             owner: Some(owner),
             directory: Some(directory),
             assembly,
@@ -82,24 +86,46 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
         }
     }
 
+    /// The original receipt must have been issued before provider
+    /// acquisition. A still-current receipt is only negative evidence;
+    /// the shared transfer and independent provider witness remain required.
+    fn fence_original(&mut self) -> Result<(), Rejection> {
+        if self.installed {
+            return Err(Rejection::Stale);
+        }
+        if self
+            .original_native
+            .as_ref()
+            .is_none_or(|ticket| ticket.validate().is_err())
+            || self.linked.transaction().terminal().is_some()
+        {
+            return self.reject(Rejection::Stale);
+        }
+        Ok(())
+    }
+
     pub fn reserve_next(
-        &self,
+        &mut self,
         allowance: DocumentPageAllowance,
         scratch_bytes: usize,
     ) -> Result<DocumentCredit, Rejection> {
-        if self.forward_end || self.owner.is_none() || self.installed {
+        self.fence_original()?;
+        if self.forward_end || self.owner.is_none() {
             return Err(Rejection::Stale);
         }
         if self.pending.is_some() {
             return Err(Rejection::WouldBlock);
         }
-        self.linked.reserve_page(allowance, scratch_bytes)
+        let credit = self.linked.reserve_page(allowance, scratch_bytes)?;
+        self.fence_original()?;
+        Ok(credit)
     }
 
     pub fn native_mut<'b>(
         &'b mut self,
         credit: &'b DocumentCredit,
     ) -> Result<&'b mut T, Rejection> {
+        self.fence_original()?;
         if self.pending.is_some() {
             return Err(Rejection::WouldBlock);
         }
@@ -116,6 +142,11 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
         header: DocumentPageHeader,
         page: StructuredDocumentPage,
     ) -> Submission {
+        if let Err(reason) = self.fence_original() {
+            // Retire the native owner while the supplied page still
+            // owns the original reservation, then return that page.
+            return Submission::Returned { reason, page };
+        }
         if self.forward_end || self.owner.is_none() || self.installed {
             return Submission::Returned {
                 reason: Rejection::Stale,
@@ -137,16 +168,14 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
     pub fn directory_mut(
         &mut self,
     ) -> Result<(&DocumentTransaction, &mut DocumentDirectory), Rejection> {
-        if self.installed || self.linked.transaction().terminal().is_some() {
-            return Err(Rejection::Stale);
-        }
+        self.fence_original()?;
         Ok((
             self.linked.transaction(),
             self.directory.as_mut().ok_or(Rejection::Stale)?,
         ))
     }
 
-    fn reject(&mut self, reason: Rejection) -> Result<PublicationStep, Rejection> {
+    fn reject<R>(&mut self, reason: Rejection) -> Result<R, Rejection> {
         // Retirement precedes release of charged native ownership. Dropping
         // the owner still executes actual local resource drainage; no retry
         // on an unknown native acknowledgement or partial semantic mutation.
@@ -165,6 +194,7 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
     ) -> Result<PublicationStep, Rejection> {
         if reason == Rejection::WouldBlock && self.linked.transaction().terminal().is_none() {
             self.pending = Some(pending);
+            self.fence_original()?;
             Ok(PublicationStep::Busy)
         } else {
             // Do not release the original page before logical retirement.
@@ -173,26 +203,24 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
         }
     }
 
-    fn drained(&mut self, page: AdmittedDocumentPage) -> PublicationStep {
+    fn drained(&mut self, page: AdmittedDocumentPage) -> Result<PublicationStep, Rejection> {
+        // A callback can retire the receipt during a native acknowledgement
+        // or shared installation. Do not report progress on that receipt.
+        self.fence_original()?;
         self.forward_end = page.header().next.is_none();
         drop(page);
-        if self.forward_end {
+        Ok(if self.forward_end {
             PublicationStep::ForwardEnd
         } else {
             PublicationStep::NeedPage
-        }
+        })
     }
 
     /// Execute one shared transition, then return to the existing worker.
     /// Busy keeps the exact original page or prepared block. No spin, sleep,
     /// new queue, or lease refresh. Caller services demand before retry.
     pub fn step(&mut self) -> Result<PublicationStep, Rejection> {
-        if self.installed {
-            return Err(Rejection::Stale);
-        }
-        if self.linked.transaction().terminal().is_some() {
-            return self.reject(Rejection::Stale);
-        }
+        self.fence_original()?;
         let Some(pending) = self.pending.take() else {
             return Ok(if self.forward_end {
                 PublicationStep::ForwardEnd
@@ -233,7 +261,7 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
                         self.pending = Some(Pending::Prepare(page))
                     }
                     Ok(ClosedPageProgress::NeedPage | ClosedPageProgress::End) => {
-                        return Ok(self.drained(page))
+                        return self.drained(page)
                     }
                     Err(reason) => return self.retain(Pending::Ingest(page), reason),
                 }
@@ -261,7 +289,7 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
                         if self.assembly.needs_same_page() {
                             self.pending = Some(Pending::Ingest(page));
                         } else {
-                            return Ok(self.drained(page));
+                            return self.drained(page);
                         }
                     }
                     ClosedBlockInstallation::Retry => {
@@ -273,6 +301,7 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
                 }
             }
         }
+        self.fence_original()?;
         Ok(PublicationStep::Progress)
     }
 
@@ -283,6 +312,7 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
         &mut self,
         observation: ClosedProviderEndObservation,
     ) -> Result<(), Rejection> {
+        self.fence_original()?;
         if !self.forward_end
             || self.pending.is_some()
             || self.end_observation.is_some()
@@ -293,15 +323,19 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
         }
         self.end_observation = Some(observation);
         drop(self.owner.take());
-        Ok(())
+        self.fence_original()
     }
 
     /// The same stored native end observation is used on every Busy retry.
     /// Hand the existing shared directory and exact end receipt to the
     /// existing document lifecycle, not a second copy of a VirtualBuffer.
+    /// Move the original native receipt to the existing native owner too;
+    /// the subsequent demand path must keep that exact receipt. This
+    /// handoff alone is not an atomic production host installation.
     pub fn take_installation(
         &mut self,
-    ) -> Result<(DocumentDirectory, ClosedEndReceipt), Rejection> {
+    ) -> Result<(DocumentDirectory, ClosedEndReceipt, NativeObservationTicket), Rejection> {
+        self.fence_original()?;
         if self.installed || self.owner.is_some() || self.pending.is_some() {
             return Err(Rejection::Stale);
         }
@@ -320,9 +354,11 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
                 return Err(reason);
             }
         };
+        self.fence_original()?;
         let directory = self.directory.take().ok_or(Rejection::Stale)?;
+        let original = self.original_native.take().ok_or(Rejection::Stale)?;
         self.installed = true;
-        Ok((directory, end))
+        Ok((directory, end, original))
     }
 }
 

@@ -197,7 +197,14 @@ fn run_steps(
     Err("bounded consumer did not reach a handoff state".into())
 }
 
-fn exercise(sink: &EventSink, cancel_busy: bool) -> Result<(), String> {
+#[derive(Clone, Copy)]
+enum BusyRetirement {
+    None,
+    Shared,
+    Native,
+}
+
+fn exercise(sink: &EventSink, retirement: BusyRetirement) -> Result<(), String> {
     let (context, key) = fixture_context();
     let generation = sink.publish_live_contexts(0, &[context]).map_err(failure)?;
     sink.register_live_source(generation, key.source)
@@ -215,6 +222,14 @@ fn exercise(sink: &EventSink, cancel_busy: bool) -> Result<(), String> {
     };
     let baseline = cache()?;
     let baseline_ingress = ingress()?;
+    let lifetime = crate::native_context::NativeObservationLifetime::new(
+        Arc::new(AtomicBool::new(false)),
+        sink.clone(),
+    );
+    assert!(lifetime.mark_ready());
+    // Synthetic test registration receipt, not production authority.
+    // Obtain the original ticket before any provider acquisition.
+    let original = lifetime.ticket().map_err(failure)?;
     let mut transaction = begin(sink, generation, epoch, key)?;
     let cancellation = transaction.cancellation();
     let mut coverage = transaction.reserve_coverage_storage(16).map_err(failure)?;
@@ -243,7 +258,8 @@ fn exercise(sink: &EventSink, cancel_busy: bool) -> Result<(), String> {
         })
         .map_err(failure)?;
     let linked = coverage.start_linked(&mut transaction).map_err(failure)?;
-    let mut consumer = WindowsBoundedDocumentConsumer::new(linked, owner, directory, assembly);
+    let mut consumer =
+        WindowsBoundedDocumentConsumer::new(linked, original, owner, directory, assembly);
     page(&mut consumer, first, key, true)?;
     assert_eq!(
         consumer.reserve_next(allowance, 16 * 1024).err(),
@@ -274,10 +290,20 @@ fn exercise(sink: &EventSink, cancel_busy: bool) -> Result<(), String> {
     let held = cache()?;
     assert_eq!(consumer.step().map_err(failure)?, PublicationStep::Busy);
     assert_eq!(cache()?, held);
-    if cancel_busy {
-        // Independently cancel while the exact second page and prepared
-        // semantic block are still retained by the consumer.
-        assert!(cancellation.cancel());
+    if !matches!(retirement, BusyRetirement::None) {
+        // Retire the original shared transfer OR the original native
+        // receipt independently while installation is blocked.
+        match retirement {
+            BusyRetirement::Shared => assert!(cancellation.cancel()),
+            BusyRetirement::Native => {
+                lifetime.transition();
+                // A fresh native receipt would succeed, but this consumer
+                // must not replace its original ticket or current page.
+                assert!(lifetime.ticket().is_ok());
+                assert!(!drained.get());
+            }
+            BusyRetirement::None => unreachable!(),
+        }
         assert_eq!(consumer.step().err(), Some(DocumentAdmissionError::Stale));
         assert!(drained.get());
         assert_eq!(acknowledged.get(), 2);
@@ -338,7 +364,8 @@ fn exercise(sink: &EventSink, cancel_busy: bool) -> Result<(), String> {
         })
         .map_err(failure)?;
     assert!(drained.get());
-    let (directory, end) = consumer.take_installation().map_err(failure)?;
+    let (directory, end, original) = consumer.take_installation().map_err(failure)?;
+    original.validate().map_err(failure)?;
     assert_eq!(consumer.step().err(), Some(DocumentAdmissionError::Stale));
     drop(consumer);
     assert!(transaction.terminal().is_none());
@@ -353,7 +380,17 @@ fn exercise(sink: &EventSink, cancel_busy: bool) -> Result<(), String> {
     };
     assert!(second.buffer().text.contains("Beta"));
     drop(second);
-    drop((end, directory, coverage, transaction));
+    // The handoff still holds the actual original receipt. Retirement
+    // cannot be hidden by replacing it with a new successful ticket.
+    lifetime.transition();
+    assert!(original.validate().is_err());
+    assert!(lifetime.ticket().is_ok());
+    assert!(transaction.cancellation().cancel());
+    assert_eq!(
+        directory.lookup(&transaction, 2).err(),
+        Some(DocumentAdmissionError::Stale)
+    );
+    drop((end, directory, coverage, transaction, original));
     assert_eq!(cache()?, baseline);
     assert_eq!(ingress()?, baseline_ingress);
     sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
@@ -361,7 +398,7 @@ fn exercise(sink: &EventSink, cancel_busy: bool) -> Result<(), String> {
     Ok(())
 }
 
-struct Source(Arc<AtomicBool>, bool);
+struct Source(Arc<AtomicBool>, BusyRetirement);
 impl EventSource for Source {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
         exercise(&sink, self.1).map_err(RuntimeError::EventSource)?;
@@ -379,16 +416,21 @@ impl EventSource for Source {
 #[tokio::test(flavor = "current_thread")]
 async fn bounded_consumer_retains_original_page_and_installation_under_pressure(
 ) -> Result<(), String> {
-    run_consumer(false).await
+    run_consumer(BusyRetirement::None).await
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn bounded_consumer_cancellation_retires_busy_install_without_reacquisition(
 ) -> Result<(), String> {
-    run_consumer(true).await
+    run_consumer(BusyRetirement::Shared).await
 }
 
-async fn run_consumer(cancel_busy: bool) -> Result<(), String> {
+#[tokio::test(flavor = "current_thread")]
+async fn bounded_consumer_native_receipt_retirement_rejects_busy_install() -> Result<(), String> {
+    run_consumer(BusyRetirement::Native).await
+}
+
+async fn run_consumer(retirement: BusyRetirement) -> Result<(), String> {
     use okur_core::settings::{Settings, Synthesizer};
     use okur_core::settings_layers::SettingsLayers;
     let mut settings = Settings::default();
@@ -397,7 +439,7 @@ async fn run_consumer(cancel_busy: bool) -> Result<(), String> {
     let started = Arc::new(AtomicBool::new(false));
     let platform = Platform {
         keyboard_hook: Box::new(NeverStartHook(started.clone())),
-        event_source: Box::new(Source(done.clone(), cancel_busy)),
+        event_source: Box::new(Source(done.clone(), retirement)),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
         actions: None,
