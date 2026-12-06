@@ -174,6 +174,7 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
         context: f.context,
         source,
         ticket: generation,
+        owner_allowed: &|| true,
         revision_current: Some(&witness),
         observation: Some(&observation),
         notice_fence: Some(&fence),

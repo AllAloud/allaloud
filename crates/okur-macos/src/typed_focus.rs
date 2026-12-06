@@ -26,6 +26,7 @@ pub struct TypedFixtureEvents {
     pid: i32,
     active: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    stop_wake: Arc<Mutex<Option<std::task::Waker>>>,
     exit: ExitSender,
 }
 
@@ -35,6 +36,7 @@ impl TypedFixtureEvents {
             pid,
             active: Arc::new(AtomicBool::new(false)),
             worker: None,
+            stop_wake: Arc::new(Mutex::new(None)),
             exit,
         }
     }
@@ -65,6 +67,7 @@ fn fixture_loop(
     session: &mut ReaderSession,
     session_id: SessionId,
     exit: &ExitSender,
+    stop_wake: &Mutex<Option<std::task::Waker>>,
 ) -> Result<(), ErrorCode> {
     let broker = sink.native_broker();
     let admission = sink.command_admission().ok_or(ErrorCode::Unsupported)?;
@@ -83,6 +86,7 @@ fn fixture_loop(
     let mut stale_rejected = false;
     let start = Instant::now();
     let mut finished = false;
+    let worker_allowed = || active.load(Ordering::Acquire) && !sink.is_closed() && allowed(pid);
     while active.load(Ordering::Acquire) && !sink.is_closed() {
         if finished {
             // Retain the owner until host retirement, without acquiring
@@ -90,7 +94,7 @@ fn fixture_loop(
             session.wait(Duration::from_millis(10));
             continue;
         }
-        if !allowed(pid) {
+        if !worker_allowed() {
             sink.invalidate_live(invalidation());
             return Err(ErrorCode::Protected);
         }
@@ -103,7 +107,7 @@ fn fixture_loop(
             continue;
         };
         let observed_at = broker.now();
-        let structure = match session.structure_for_pid_guarded(pid, || allowed(pid)) {
+        let structure = match session.structure_for_pid_guarded(pid, worker_allowed) {
             Ok(structure) => structure,
             Err(error) => {
                 sink.invalidate_live(invalidation());
@@ -115,9 +119,9 @@ fn fixture_loop(
         // Positive ordinary role/name acquisition remains scoped to the
         // explicitly authorized synthetic button/checkbox fixture.
         let role = session
-            .fixture_scalar_role(pid, anchor.focus_generation, || allowed(pid))
+            .fixture_scalar_role(pid, anchor.focus_generation, worker_allowed)
             .map_err(|_| ErrorCode::Stale)?;
-        if !allowed(pid) {
+        if !worker_allowed() {
             sink.invalidate_live(invalidation());
             return Err(ErrorCode::Protected);
         }
@@ -153,6 +157,9 @@ fn fixture_loop(
                 }
                 Err(error) => return Err(error),
             };
+            if !worker_allowed() {
+                return Err(ErrorCode::Stale);
+            }
             sink.register_live_source(generation, source)?;
             if native_owner.is_none() {
                 let owner = broker.register_owner(provider)?;
@@ -160,6 +167,9 @@ fn fixture_loop(
                     .command_waker()
                     .map_err(|_| ErrorCode::NativeFailure)?;
                 owner.register_command_waker(&waker)?;
+                // Only a wake hint crosses to the controller. The actual
+                // native owner and request ledger never move threads.
+                *stop_wake.lock().map_err(|_| ErrorCode::Fault)? = Some(waker);
                 native_owner = Some(owner);
             }
             published = Some(context);
@@ -176,9 +186,12 @@ fn fixture_loop(
             // No legacy snapshot, title/value or arbitrary document read.
             focus.name = Some(
                 session
-                    .fixture_scalar_name(pid, anchor.focus_generation, || allowed(pid))
+                    .fixture_scalar_name(pid, anchor.focus_generation, worker_allowed)
                     .map_err(|_| ErrorCode::Stale)?,
             );
+            if !worker_allowed() {
+                return Err(ErrorCode::Stale);
+            }
             let metadata = LiveMetadata {
                 schema: LIVE_VERSION,
                 source,
@@ -219,6 +232,7 @@ fn fixture_loop(
                 context,
                 source,
                 ticket,
+                owner_allowed: &worker_allowed,
                 revision_current: None,
                 observation: None,
                 notice_fence: None,
@@ -277,6 +291,8 @@ impl EventSource for TypedFixtureEvents {
             current
         };
         self.active = Arc::new(AtomicBool::new(true));
+        self.stop_wake = Arc::new(Mutex::new(None));
+        let stop_wake = self.stop_wake.clone();
         let active = self.active.clone();
         let pid = self.pid;
         let exit = self.exit.clone();
@@ -288,7 +304,15 @@ impl EventSource for TypedFixtureEvents {
                 return;
             };
             let _ = ready.send(true);
-            let result = fixture_loop(&sink, &active, pid, &mut session, session_id, &exit);
+            let result = fixture_loop(
+                &sink,
+                &active,
+                pid,
+                &mut session,
+                session_id,
+                &exit,
+                &stop_wake,
+            );
             if result.is_err() && !sink.is_closed() {
                 sink.fault("typed AX fixture ingress failed");
             }
@@ -305,6 +329,13 @@ impl EventSource for TypedFixtureEvents {
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
         self.active.store(false, Ordering::Release);
+        // Wake the existing native owner loop after retiring its local
+        // stop predicate. If registration is not yet available or the
+        // owner is in native IPC, the original bounded join still applies.
+        let wake = self.stop_wake.try_lock().ok().and_then(|slot| slot.clone());
+        if let Some(wake) = wake {
+            wake.wake();
+        }
         if let Some(worker) = self.worker.take() {
             let deadline = Instant::now() + Duration::from_millis(400);
             while !worker.is_finished() && Instant::now() < deadline {
@@ -319,6 +350,7 @@ impl EventSource for TypedFixtureEvents {
             if worker.join().is_err() {
                 return Err(RuntimeError::EventSource("Typed AX owner failed".into()));
             }
+            self.stop_wake = Arc::new(Mutex::new(None));
             println!(r#"{{"event":"typed_fixture_owner_join","joined":true}}"#);
         }
         Ok(())
