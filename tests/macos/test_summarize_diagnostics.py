@@ -127,6 +127,22 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(summary.document_field_coverage_status([]), "FAIL")
         self.assertEqual(summary.document_field_coverage_status(None), "NOT RUN")
 
+    def test_wide_deep_structure_requires_independent_identity_and_order(self):
+        rows = [{"event": "doc_p01_wide_structure", "extent": size,
+                 "samples": 192, "identity_order_verified": True,
+                 "parent_verified": True, "full_coverage": False}
+                for size in (10000, 25000, 100001)]
+        rows.append({"event": "doc_p01_structure_probe", "status": "PASS",
+                     "depth_edges": 160, "max_child_batch": 64,
+                     "wide_full_coverage": False, "revision_pinned": False})
+        self.assertEqual(summary.document_structure_status(rows), "PASS")
+        self.assertEqual(summary.document_structure_status(rows[1:]), "FAIL")
+        rows[0]["parent_verified"] = False
+        self.assertEqual(summary.document_structure_status(rows), "FAIL")
+        self.assertEqual(summary.document_structure_status(
+            [{"event": "doc_p01_structure_probe", "status": "UNSUPPORTED"}]),
+            "UNSUPPORTED")
+
     def test_report_never_promotes_physical_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

@@ -100,6 +100,51 @@
             (void)timer; [NSApp terminate:nil];
         }];
     }
+    if ([arguments containsObject:@"--document-structure-fixture"]) {
+        // Independently generated provider-side accessibility elements. The
+        // reader never receives a complete tree or an oracle copy.
+        NSRect frame = [self.window convertRectToScreen:NSMakeRect(20, 20, 20, 20)];
+        NSAccessibilityElement *root = [NSAccessibilityElement
+            accessibilityElementWithRole:NSAccessibilityGroupRole frame:frame
+            label:@"Structure fixture" parent:self.window];
+        root.accessibilityIdentifier = @"allaloud.doc.structure";
+        NSMutableArray *groups = [NSMutableArray arrayWithCapacity:4];
+        for (NSNumber *size in @[@10000, @25000, @100001]) {
+            NSUInteger count = size.unsignedIntegerValue;
+            NSAccessibilityElement *group = [NSAccessibilityElement
+                accessibilityElementWithRole:NSAccessibilityGroupRole frame:frame
+                label:@"Wide fixture" parent:root];
+            group.accessibilityIdentifier = [NSString stringWithFormat:@"wide-%lu", (unsigned long)count];
+            NSMutableArray *children = [NSMutableArray arrayWithCapacity:count];
+            for (NSUInteger i = 0; i < count; ++i) {
+                NSAccessibilityElement *leaf = [NSAccessibilityElement
+                    accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:frame
+                    label:@"Synthetic node" parent:group];
+                leaf.accessibilityIdentifier = [NSString stringWithFormat:@"leaf-%lu-%lu",
+                    (unsigned long)count, (unsigned long)i];
+                [children addObject:leaf];
+            }
+            group.accessibilityChildren = children;
+            [groups addObject:group];
+        }
+        NSAccessibilityElement *parent = root;
+        for (NSUInteger depth = 0; depth <= 160; ++depth) {
+            NSAccessibilityElement *node = [NSAccessibilityElement
+                accessibilityElementWithRole:NSAccessibilityGroupRole frame:frame
+                label:@"Deep fixture" parent:parent];
+            node.accessibilityIdentifier = [NSString stringWithFormat:@"deep-%lu", (unsigned long)depth];
+            if (depth == 0) [groups addObject:node];
+            else parent.accessibilityChildren = @[node];
+            parent = node;
+        }
+        parent.accessibilityChildren = @[];
+        root.accessibilityChildren = groups;
+        self.window.accessibilityChildren = @[button, root];
+        [self.window makeFirstResponder:button];
+        [NSTimer scheduledTimerWithTimeInterval:25.0 repeats:NO block:^(NSTimer *timer) {
+            (void)timer; [NSApp terminate:nil];
+        }];
+    }
     NSUInteger readyIndex = [arguments indexOfObject:@"--ready-file"];
     if (readyIndex != NSNotFound && readyIndex + 1 < arguments.count) {
         NSString *pid = [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier];

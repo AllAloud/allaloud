@@ -15,6 +15,12 @@ fn run() -> i32 {
     use xa11y_macos::{ReaderSession, ReaderTextError};
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("--fixture-document-structure") {
+        return match (args.next().and_then(|v| v.parse::<i32>().ok()), args.next()) {
+            (Some(pid), None) if pid > 0 => fixture_document_structure(pid),
+            _ => 2,
+        };
+    }
     if command.as_deref() == Some("--fixture-document-ranges") {
         return match (
             args.next().and_then(|v| v.parse::<i32>().ok()),
@@ -858,5 +864,65 @@ fn fixture_document_ranges(pid: i32, directory: &std::path::Path) -> i32 {
         0
     } else {
         1
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn fixture_document_structure(pid: i32) -> i32 {
+    use std::time::{Duration, Instant};
+    use xa11y_macos::{ReaderSession, ReaderTextError};
+    if !okur_macos::lab_fixture_allowed(pid) {
+        return 2;
+    }
+    if !xa11y_macos::reader_accessibility_trusted() {
+        println!(r#"{{"status":"permission-blocked","permission":"accessibility"}}"#);
+        return 77;
+    }
+    let Ok(mut session) = ReaderSession::new() else {
+        return 1;
+    };
+    let allowed = || {
+        xa11y_macos::reader_accessibility_trusted()
+            && okur_macos::lab_fixture_frontmost(pid)
+            && okur_macos::lab_text_allowed(pid)
+    };
+    let started = Instant::now();
+    let sample = loop {
+        if started.elapsed() >= Duration::from_secs(8) {
+            return 1;
+        }
+        if let Some(sample) = session.snapshot_for_pid_guarded(pid, allowed) {
+            if sample.element.role == xa11y_core::Role::Button {
+                break sample;
+            }
+        }
+        session.wait(Duration::from_millis(80));
+    };
+    let probe_start = Instant::now();
+    let result = session.fixture_structure_probe(
+        pid, sample.focus_generation,
+        || probe_start.elapsed() < Duration::from_secs(12) && allowed(),
+        |extent, samples, elapsed_us| {
+            println!(r#"{{"event":"doc_p01_wide_structure","extent":{extent},"samples":{samples},"elapsed_us":{elapsed_us},"identity_order_verified":true,"parent_verified":true,"full_coverage":false}}"#);
+        }
+    );
+    match result {
+        Ok(160) => {
+            println!(
+                r#"{{"event":"doc_p01_structure_probe","status":"PASS","depth_edges":160,"wide_full_coverage":false,"revision_pinned":false,"max_child_batch":64}}"#
+            );
+            0
+        }
+        Err(ReaderTextError::Unsupported) => {
+            println!(
+                r#"{{"event":"doc_p01_structure_probe","status":"UNSUPPORTED","revision_pinned":false}}"#
+            );
+            0
+        }
+        other => {
+            eprintln!("DOC-P01 structure capability: {other:?}");
+            println!(r#"{{"event":"doc_p01_structure_probe","status":"FAIL"}}"#);
+            1
+        }
     }
 }

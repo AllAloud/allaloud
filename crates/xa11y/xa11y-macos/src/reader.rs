@@ -1231,6 +1231,103 @@ impl ReaderSession {
         Ok((total, requested))
     }
 
+    /// Fixture-only bounded structural sampling. Resolves the original
+    /// window/focus and exact synthetic root, then visits indexed child
+    /// ranges and a single depth path. Never issues document authority.
+    pub fn fixture_structure_probe(
+        &self,
+        pid: i32,
+        generation: u64,
+        allowed: impl Fn() -> bool,
+        mut report: impl FnMut(usize, usize, u128),
+    ) -> std::result::Result<usize, ReaderTextError> {
+        use ReaderTextError::*;
+        if !allowed() {
+            return Err(Protected);
+        }
+        let _focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
+        let window = self.previous_window.as_ref().ok_or(Stale)?;
+        let roots = fixture_children_slice(window, pid, 0, 16, &allowed)?;
+        let root = roots
+            .1
+            .into_iter()
+            .find(|node| fixture_identifier(node).as_deref() == Ok("allaloud.doc.structure"))
+            .ok_or(Unsupported)?;
+        let (count, groups) = fixture_children_slice(&root, pid, 0, 4, &allowed)?;
+        if count != 4 || groups.len() != 4 {
+            return Err(Malformed);
+        }
+        let mut groups = groups.into_iter();
+        for expected in [10000usize, 25000, 100001] {
+            let group = groups.next().ok_or(Malformed)?;
+            if fixture_identifier(&group)? != format!("wide-{expected}") {
+                return Err(Malformed);
+            }
+            let began = Instant::now();
+            let mut sampled = 0usize;
+            for offset in [0, expected / 2, expected - 64] {
+                let (total, children) = fixture_children_slice(&group, pid, offset, 64, &allowed)?;
+                if total != expected || children.len() != 64 {
+                    return Err(Malformed);
+                }
+                for (index, child) in children.iter().enumerate() {
+                    if !allowed() {
+                        return Err(Protected);
+                    }
+                    if fixture_identifier(child)? != format!("leaf-{expected}-{}", offset + index) {
+                        return Err(Malformed);
+                    }
+                    let parent = object_attr(child, "AXParent").ok_or(Unsupported)?;
+                    if !same(Some(&group), Some(&parent)) {
+                        return Err(Stale);
+                    }
+                    sampled += 1;
+                }
+                if self.fixture_focus(pid, generation).is_none() {
+                    return Err(Stale);
+                }
+            }
+            if !allowed() {
+                return Err(Protected);
+            }
+            report(expected, sampled, began.elapsed().as_micros());
+        }
+        let mut node = groups.next().ok_or(Malformed)?;
+        let mut depth = 0usize;
+        loop {
+            if !allowed() {
+                return Err(Protected);
+            }
+            if fixture_identifier(&node)? != format!("deep-{depth}") {
+                return Err(Malformed);
+            }
+            let (total, mut children) = fixture_children_slice(&node, pid, 0, 1, &allowed)?;
+            if depth == 160 {
+                if total != 0 || !children.is_empty() {
+                    return Err(Malformed);
+                }
+                break;
+            }
+            if total != 1 {
+                return Err(Malformed);
+            }
+            let child = children.pop().ok_or(Malformed)?;
+            let parent = object_attr(&child, "AXParent").ok_or(Unsupported)?;
+            if !same(Some(&node), Some(&parent)) {
+                return Err(Stale);
+            }
+            node = child;
+            depth += 1;
+            if self.fixture_focus(pid, generation).is_none() {
+                return Err(Stale);
+            }
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        Ok(depth)
+    }
+
     /// Qualification only: read a bounded native line in the independently
     /// authored large synthetic document, without fetching its full AXValue.
     /// This is not a shared TextContext or a production document cursor.
@@ -1295,6 +1392,99 @@ fn reconcile_foreground(ax: Option<i32>, workspace: Option<i32>) -> Option<i32> 
         (_, Some(b)) => Some(b),
         _ => None,
     }
+}
+
+// Synthetic fixture IDs only; never copy an unbounded attribute into Rust.
+fn fixture_identifier(node: &AXElement) -> std::result::Result<String, ReaderTextError> {
+    use ReaderTextError::*;
+    let value = checked_attribute(node, "AXIdentifier")?;
+    let count = usize::try_from(unsafe { safe_reader_string_length(value.as_ptr()) })
+        .map_err(|_| Malformed)?;
+    if count > 128 {
+        return Err(Oversize);
+    }
+    bounded_string(&value, count).ok_or(Malformed)
+}
+
+fn fixture_children_slice(
+    node: &AXElement,
+    pid: i32,
+    offset: usize,
+    limit: usize,
+    allowed: &dyn Fn() -> bool,
+) -> std::result::Result<(usize, Vec<AXElement>), ReaderTextError> {
+    use ReaderTextError::*;
+    if limit == 0 || limit > 64 {
+        return Err(Oversize);
+    }
+    if !allowed() {
+        return Err(Protected);
+    }
+    let mut count = 0;
+    let status = unsafe { safe_reader_child_count(node.as_ptr(), &mut count) };
+    if status != AX_ERROR_SUCCESS {
+        return Err(text_error(status));
+    }
+    let total = usize::try_from(count).map_err(|_| Malformed)?;
+    if offset > total {
+        return Err(Stale);
+    }
+    let requested = limit.min(total - offset);
+    let mut result = Vec::new();
+    if !allowed() {
+        return Err(Protected);
+    }
+    if requested > 0 {
+        let mut array = std::ptr::null();
+        let status = unsafe {
+            safe_reader_child_page(
+                node.as_ptr(),
+                isize::try_from(offset).map_err(|_| Malformed)?,
+                isize::try_from(requested).map_err(|_| Malformed)?,
+                &mut array,
+            )
+        };
+        let owned = AXElement::from_owned(array as CFTypeRef);
+        if status != AX_ERROR_SUCCESS {
+            return Err(text_error(status));
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        if owned.is_null()
+            || unsafe { safe_cf_get_type_id(array) != safe_cf_array_get_type_id() }
+            || usize::try_from(unsafe { safe_cf_array_get_count(array) }).ok() != Some(requested)
+        {
+            return Err(Malformed);
+        }
+        result = Vec::with_capacity(requested);
+        for i in 0..requested {
+            if !allowed() {
+                return Err(Protected);
+            }
+            let child = unsafe {
+                safe_cf_array_get_value(array, isize::try_from(i).map_err(|_| Malformed)?)
+            };
+            let mut owner = 0;
+            if !unsafe { safe_reader_is_element(child) }
+                || unsafe { safe_ax_get_pid(child, &mut owner) } != AX_ERROR_SUCCESS
+                || owner != pid
+            {
+                return Err(Malformed);
+            }
+            result.push(AXElement::from_borrowed(child));
+        }
+    }
+    let mut after = 0;
+    if unsafe { safe_reader_child_count(node.as_ptr(), &mut after) } != AX_ERROR_SUCCESS
+        || after != count
+    {
+        return Err(Stale);
+    }
+    if !allowed() {
+        return Err(Protected);
+    }
+    Ok((total, result))
 }
 
 fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>> {
