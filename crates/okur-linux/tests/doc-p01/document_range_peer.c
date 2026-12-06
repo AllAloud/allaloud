@@ -14,6 +14,7 @@
 static guint revision = 1;
 static guint pending = 0;
 static guint mode = 0;
+static guint action_calls = 0;
 static GMainLoop *fixture_loop = NULL;
 static gboolean retire_fixture(gpointer data) {
     (void)data;
@@ -50,7 +51,11 @@ static const char xml[] =
     "<method name='GetText'><arg type='i' direction='in'/>"
     "<arg type='i' direction='in'/><arg type='s' direction='out'/>"
     "</method></interface>"
+    "<interface name='org.a11y.atspi.Action'>"
+    "<method name='DoAction'><arg type='i' direction='in'/>"
+    "<arg type='b' direction='out'/></method></interface>"
     "<interface name='org.allaloud.FixtureControl'>"
+    "<property name='ActionCalls' type='u' access='read'/>"
     "<property name='Revision' type='u' access='read'/>"
     "<property name='Pending' type='u' access='read'/>"
     "<method name='Advance'/>"
@@ -93,6 +98,20 @@ static void method(GDBusConnection *connection, const gchar *sender,
             g_dbus_method_invocation_return_value(invocation, NULL);
             return;
         }
+    } else if (!strcmp(interface, "org.a11y.atspi.Action") && !strcmp(name, "DoAction")) {
+        g_variant_get(args, "(i)", &start);
+        const gchar *journal = g_getenv("ALLALOUD_FIXTURE_ACTION_JOURNAL");
+        if (start != 0 || !journal || ++action_calls != 1) {
+            g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", FALSE));
+            return;
+        }
+        if (!g_getenv("ALLALOUD_FIXTURE_RECEIPT_ONLY") &&
+            !g_file_set_contents(journal, "1\n", -1, NULL)) {
+            g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", FALSE));
+            return;
+        }
+        g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", TRUE));
+        return;
     } else if (!strcmp(name, "GetRole")) {
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", 43u));
         return;
@@ -153,6 +172,7 @@ static GVariant *property(GDBusConnection *connection, const gchar *sender,
                           const gchar *path, const gchar *interface,
                           const gchar *name, GError **error, gpointer data) {
     (void)connection; (void)sender; (void)path; (void)interface; (void)error; (void)data;
+    if (!strcmp(name, "ActionCalls")) return g_variant_new_uint32(action_calls);
     if (!strcmp(name, "Revision")) return g_variant_new_uint32(revision);
     if (!strcmp(name, "Pending")) return g_variant_new_uint32(pending);
     if (!strcmp(name, "Name")) return g_variant_new_string("Fixture button");

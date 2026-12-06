@@ -407,3 +407,22 @@ proof. Independent GIO role/name/revision and existing frame fixture
 passed locally. New typed Rust test requires hosted compile/execution;
 no combined pass claimed. Production registration and actual shared
 activation/dispatch remain open. D0 has not yet approved updated W3 pin.
+
+## Native typed activation: receipt versus independently observed effect
+
+The isolated exact-pin native command fixture now exercises the existing
+C1 Activate command plan through the existing NativeOwner action method.
+Two separate private-bus cases submit one synthetic explicit-reader chord,
+verify original request object/revision and native sender/bus/fixture
+revision, then call the fixture's one allowed default action. Both must
+obtain an actual positive native receipt. The provider in the observed
+case records one independent application journal entry; the receipt-only
+case deliberately returns success without recording an effect. The first
+must yield Completed, the second OutcomeUnknown; neither may redispatch.
+The independent supervisor verifies the provider's ActionCalls property
+is exactly one and the expected journal state. Both independent GIO
+protocol oracles and prior aggregate transport regression passed locally.
+Combined Rust activation tests await exact hosted execution. The existing
+synthetic registration is not a real foreground authority grant; the
+fixture journal is not a universal AT-SPI effect detector. No active
+interception, production dispatch or dependency adoption.

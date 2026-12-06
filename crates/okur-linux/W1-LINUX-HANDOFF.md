@@ -343,3 +343,12 @@ isolated exact-pin runner. Native sender/bus/fixture revision and role
 revalidation, original request continuity, output and broker drain
 assertions. Actual synthetic GIO scalar oracle passed; combined Rust
 qualification pending. No production C1 registration or physical input.
+
+Native typed activation fixture: real private-bus DoAction via the
+existing C1 activation plan, original request identity and one dispatch;
+positive native receipt in both observed-effect and receipt-only cases.
+Require Completed vs OutcomeUnknown respectively and final ledger drain.
+Independent supervisor checks one actual provider action call and journal
+state. Both GIO protocol oracles and prior aggregate transport pass;
+combined Rust tests pending hosted qualification. Production C1 authority
+and actual provider activation remain gated.

@@ -243,3 +243,152 @@ fn native_shared_typed_focus() -> Result<(), String> {
     peer.conn.close().checked()?;
     Ok(())
 }
+
+fn fixture_activation(effect_expected: bool) -> Result<(), String> {
+    use crate::command_profile::{BindingOverride, Gesture};
+    let peer = NativeScalar::open()?;
+    let journal =
+        std::path::PathBuf::from(std::env::var("ALLALOUD_FIXTURE_ACTION_JOURNAL").checked()?);
+    assert!(!journal.exists());
+    peer.role()?;
+    let (mut f, _) = native_focus_fixture()?;
+    let profile = CommandProfile::new(
+        2,
+        2,
+        KeyboardSettings::default(),
+        vec![BindingOverride {
+            gesture: Gesture {
+                key: Key::Alpha('E'),
+                modifiers: Modifiers {
+                    insert: true,
+                    ..Modifiers::none()
+                },
+            },
+            context: BindingContext::ExplicitReader,
+            command: Command::Activate,
+        }],
+    )
+    .checked()?;
+    f.admission.replace_profile(profile).checked()?;
+    f.eligibility.native_activate_supported = true;
+    rearm(&mut f)?;
+    let modifier = input(&f, Key::Insert, 50, true);
+    assert!(matches!(
+        f.owner.offer(&modifier),
+        InputDecision::ConsumeLocal(_)
+    ));
+    let mut down = input(&f, Key::Alpha('E'), 1, true);
+    down.logical.modifiers.insert = true;
+    let (id, pair) = committed(f.owner.offer(&down))?;
+    assert_eq!(
+        f.owner.offer(&input(&f, Key::Alpha('E'), 1, false)),
+        InputDecision::ConsumeLocal(pair)
+    );
+    assert!(matches!(
+        f.owner.offer(&input(&f, Key::Insert, 50, false)),
+        InputDecision::ConsumeLocal(_)
+    ));
+    let broker = f.sink.native_broker();
+    let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+    let work = f.reducer.take_next().checked()?;
+    let mut work = work.begin_native_activation().checked()?;
+    let pending = owner.pending_command_request().checked()?.checked()?;
+    let target = f.context.resolved.object.checked()?;
+    assert_eq!(pending.command_id, id);
+    assert_eq!(pending.command, &Command::Activate);
+    assert_eq!(pending.operation, NativeOperation::Action);
+    assert_eq!(pending.request.capability, Capability::Activate);
+    assert_eq!(pending.request.target, RequestTarget::Object(target));
+    assert_eq!(pending.request.revision, f.context.resolved.revision);
+    peer.verify()?;
+    let mut attempts = 0;
+    let mut reported_success = false;
+    let terminal = owner
+        .action(
+            pending.request.id,
+            NativeOperation::Action,
+            f.context,
+            CapabilityState::Supported,
+            ActionAuthorization::Ordinary,
+            |_| {
+                // Revalidate immediately before the only native call.
+                if peer.role().is_err() {
+                    return (f.context, NativeReceipt::ReportedFailure, None);
+                }
+                attempts += 1;
+                let receipt = peer.conn.call_method(
+                    Some(peer.owner.as_str()),
+                    ROOT,
+                    Some("org.a11y.atspi.Action"),
+                    "DoAction",
+                    &(0i32,),
+                );
+                let success = receipt.as_ref().is_ok_and(|message| {
+                    peer.sender(message).is_ok()
+                        && message.body().deserialize::<bool>().ok() == Some(true)
+                });
+                reported_success = success;
+                let evidence = if success
+                    && peer.verify().is_ok()
+                    && std::fs::read_to_string(&journal).is_ok_and(|value| value == "1\n")
+                {
+                    Some(EffectEvidence {
+                        request: pending.request.id,
+                        target,
+                        observed_at: broker.now(),
+                        revision: f.context.resolved.revision,
+                        text_revision: None,
+                    })
+                } else {
+                    None
+                };
+                (
+                    f.context,
+                    if success {
+                        NativeReceipt::ReportedSuccess
+                    } else {
+                        NativeReceipt::DispatchUnknown
+                    },
+                    evidence,
+                )
+            },
+        )
+        .checked()?;
+    assert_eq!(attempts, 1);
+    assert!(
+        reported_success,
+        "both cases require actual positive native receipt"
+    );
+    assert_eq!(work.poll_native().checked()?, Some(terminal));
+    assert!(work.poll_native().is_err());
+    let record = f.reducer.take_terminal().checked()?;
+    assert_eq!(record.id, id);
+    assert_eq!(
+        record.outcome,
+        if effect_expected {
+            TerminalOutcome::Completed
+        } else {
+            TerminalOutcome::OutcomeUnknown
+        }
+    );
+    assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+    assert_eq!(
+        broker.reserved_bytes(ProviderInstanceId::FIRST).checked()?,
+        0
+    );
+    assert!(f.reducer.take_terminal().is_none());
+    peer.conn.close().checked()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires independently supervised private D-Bus action peer"]
+fn native_shared_typed_activate_observed() -> Result<(), String> {
+    fixture_activation(true)
+}
+
+#[test]
+#[ignore = "requires independently supervised private D-Bus action peer"]
+fn native_shared_typed_activate_receipt_only() -> Result<(), String> {
+    fixture_activation(false)
+}
