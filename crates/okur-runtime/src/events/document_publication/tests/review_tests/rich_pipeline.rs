@@ -1400,6 +1400,67 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
     let request = directory
         .request_closed_refetch(consumer.transaction(), b)
         .map_err(|_| ErrorCode::Fault)?;
+    let queued = directory.next_request();
+    let before_claim = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(consumer.transaction(), request),
+        Ok(())
+    );
+    assert_eq!(directory.next_request(), queued);
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        before_claim
+    );
+    let guard = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(consumer.transaction(), request),
+        Err(Rejection::WouldBlock)
+    );
+    drop(guard);
+    let (foreign_sink, _foreign_rx, foreign_context, foreign_generation) = fixture()?;
+    let (foreign, foreign_key) = begin(
+        &foreign_sink,
+        foreign_context,
+        foreign_generation,
+        SourceId::FIRST,
+    )?;
+    assert_eq!(foreign_key, key);
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(&foreign, request),
+        Err(Rejection::Stale)
+    );
+    drop(foreign);
+    assert_eq!(
+        foreign_sink
+            .document_cache_usage()
+            .ok_or(ErrorCode::Fault)?
+            .0,
+        0
+    );
+    let pressure = CacheBudget::reserve(
+        &consumer.transaction().state._lease.0,
+        DOCUMENT_CACHE_BYTES - before_claim,
+    )
+    .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        directory.reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024
+        ),
+        Err(Rejection::WouldBlock)
+    ));
+    drop(pressure);
+    assert_eq!(directory.next_request(), queued);
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(consumer.transaction(), request),
+        Ok(())
+    );
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        before_claim
+    );
     assert_eq!(request.revision(), key.root);
     assert_eq!(request.source(), key.source);
     let credit = directory
@@ -1410,6 +1471,21 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
             64 * 1024,
         )
         .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(consumer.transaction(), request),
+        Err(Rejection::WouldBlock)
+    );
+    // Native owner retains this exact claimed credit on verifier Busy.
+    let claimed = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let guard = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(credit.validate(), Err(Rejection::WouldBlock));
+    assert_eq!(directory.next_request(), queued);
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        claimed
+    );
+    drop(guard);
+    assert_eq!(credit.validate(), Ok(()));
     assert_eq!(credit.allowance(), page_allowance()?);
     assert_eq!(credit.scratch_bytes(), 64 * 1024);
     assert_eq!(ingress(&sink)?.1, DOCUMENT_PAGE_BYTES);
@@ -1435,9 +1511,20 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         Err(Rejection::Stale)
     ));
     assert!(directory.abandon_closed_refetch(request));
+    let abandoned = request;
     let request = directory
         .request_closed_refetch(consumer.transaction(), b)
         .map_err(|_| ErrorCode::Fault)?;
+    assert_ne!(abandoned, request);
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(consumer.transaction(), abandoned),
+        Err(Rejection::Stale)
+    );
+    assert!(!directory.abandon_closed_refetch(abandoned));
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(consumer.transaction(), request),
+        Ok(())
+    );
     let credit = directory
         .reserve_closed_refetch(
             consumer.transaction(),
@@ -1472,6 +1559,48 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         Err(Rejection::Stale)
     ));
     assert!(directory.abandon_closed_refetch(request));
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), b)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let pending = credit
+        .finish(observation(), refetch_root.clone())
+        .map_err(|_| ErrorCode::Fault)?;
+    let queued = directory.next_request();
+    let (foreign_sink, _foreign_rx, foreign_context, foreign_generation) = fixture()?;
+    let (foreign, foreign_key) = begin(
+        &foreign_sink,
+        foreign_context,
+        foreign_generation,
+        SourceId::FIRST,
+    )?;
+    assert_eq!(foreign_key, key);
+    assert!(matches!(
+        directory.install_closed_refetch(&foreign, pending),
+        ClosedRefetchInstallation::Rejected(Rejection::Stale)
+    ));
+    assert_eq!(directory.next_request(), queued);
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(consumer.transaction(), request),
+        Err(Rejection::WouldBlock)
+    );
+    assert_eq!(ingress(&sink)?.1, 0);
+    assert!(directory.abandon_closed_refetch(request));
+    drop(foreign);
+    assert_eq!(
+        foreign_sink
+            .document_cache_usage()
+            .ok_or(ErrorCode::Fault)?
+            .0,
+        0
+    );
     let request = directory
         .request_closed_refetch(consumer.transaction(), b)
         .map_err(|_| ErrorCode::Fault)?;
@@ -1521,6 +1650,10 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         directory.install_closed_refetch(consumer.transaction(), pending),
         ClosedRefetchInstallation::Installed
     ));
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(consumer.transaction(), request),
+        Err(Rejection::Stale)
+    );
     let refetched = match directory
         .lookup(consumer.transaction(), b.anchor.range.logical_start)
         .map_err(|_| ErrorCode::Fault)?
@@ -1553,6 +1686,11 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .finish(observation(), refetch_root)
         .map_err(|_| ErrorCode::Fault)?;
     assert!(directory.forget(b.anchor.range));
+    assert_eq!(
+        directory.validate_unclaimed_closed_refetch(consumer.transaction(), request),
+        Err(Rejection::Stale)
+    );
+
     assert!(
         matches!(directory.restore_closed_cursor(consumer.transaction(),anchor),Ok(ClosedCursorLookup::Unknown{occurrence}) if occurrence==b.anchor.range.logical_start)
     );
