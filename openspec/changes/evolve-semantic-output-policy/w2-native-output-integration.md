@@ -387,3 +387,44 @@ memory/entry bounds unchanged. This is a restricted resident
 qualification, not general oversized source/native acoustic proof.
 W3 complete-unit coverage/refetch and D0 joint review required before
 nonresident rich/oversized adoption. No transport-piece speech.
+
+## Multilingual resident whole-unit continuation and Mac common pin
+
+D0 common c0a33a0f had obsolete epoch watcher compile error. Use
+D0-approved corrected 86d57c5e885696a9cd39c06eb708e24a00fbac65,
+not an independent platform repin. W2 successor 8d03a493 adds bounded
+resident Unicode/punctuation/dictionary (no whitespace-bearing active
+patterns) and inherited three-slice sentence continuation. Before
+first fragment commits, the original detached worker preflights all
+pieces within existing charge; no source-wide copy, no partial first
+publication on late expansion refusal. The native owner need not
+infer whether unit is fragmented: all bound window terminal events
+use acknowledge_window_completion with exact reader/session/
+transaction/cursor, retained on Busy. Ordinary units retain start
+mark cursor behavior; fragmented units advance only on final actual
+completion plus release. Actual selected AVSpeech owner must invoke
+and control on native main thread after original fences; preserve
+actual stream identity, delegate ordering, backing and receipt
+ownership, scoped interruption, no global stop or synthetic completion.
+No physical/acoustic claim or native adoption of this successor
+until D0 review. Nonresident closure/rewind seam requires W3
+coordination; no per-piece transport speech. Cross-space dictionary,
+long indivisible/no-separator/empty pieces, general nonresident
+grammar and native acoustic continuity remain unsupported.
+
+## Phrase dictionaries and silent source within one logical unit
+
+b4cda9e1 admits a conservative subset of ASCII multiword dictionary
+patterns using certified literal separators; no cuts that could
+consume a phrase, no new matching rules. 3660f4cd includes silent
+source within neighboring genuine fragment terminal checkpoints.
+Actual native owner receives only audible utterances, still one
+exact operation/mark/release at a time. All bound terminals continue
+through acknowledge_window_completion; no synthetic terminal for
+deleted/silent text. The final actual audible completion includes
+the silent suffix before whole-unit cursor commitment. Entirely
+silent unit refuses Partial (no fabricated progress). Original
+preflight, retained Busy and cancellation fences preserved.
+Cross-space Unicode or edge-whitespace patterns, nonresident
+closure/rewind integration, unbounded indivisible lexical runs and
+actual native backing/physical qualification remain separate gates.

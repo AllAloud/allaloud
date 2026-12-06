@@ -281,6 +281,22 @@ pub fn spoken_bounded(
     if max_stage_bytes == 0 || text.len() > max_stage_bytes {
         return Err(ErrorCode::InvalidBudget);
     }
+    check_dictionary_budget(processing, dictionary, max_stage_bytes)?;
+    render_with_limit(
+        text,
+        level,
+        level == Punctuation::All || processing.numbers == NumberProcessing::SingleDigits,
+        processing,
+        dictionary,
+        max_stage_bytes,
+    )
+}
+
+fn check_dictionary_budget(
+    processing: TextProcessing,
+    dictionary: &[crate::dictionary::DictionaryEntry],
+    max_stage_bytes: usize,
+) -> Result<(), ErrorCode> {
     if processing.use_dictionary {
         let mut metadata = dictionary
             .len()
@@ -297,14 +313,7 @@ pub fn spoken_bounded(
                 .ok_or(ErrorCode::InvalidBudget)?;
         }
     }
-    render_with_limit(
-        text,
-        level,
-        level == Punctuation::All || processing.numbers == NumberProcessing::SingleDigits,
-        processing,
-        dictionary,
-        max_stage_bytes,
-    )
+    Ok(())
 }
 
 /// A conservative partition of ONE complete logical unit. Each piece
@@ -319,120 +328,210 @@ pub fn spoken_bounded(
 pub struct WholeUnitPlan {
     source_len: usize,
     source_limit: usize,
+    // When a symbol rule can match a phrase, only a single space
+    // between unchanged ASCII word characters may be a cut. Block
+    // every possible left character of an internal pattern space.
+    // Fixed metadata: no source-sized separator list.
+    phrase_left: u128,
+    guarded: bool,
 }
 
 impl WholeUnitPlan {
-    /// Supported initially: ASCII letters/digits, spaces and the
-    /// inherited nonspoken role markers, with no active user dictionary
-    /// or ByJaws number mode. Built-in respellings, mixed case, digit
-    /// processing and final normalization still use the actual renderer.
-    ///
-    /// An actual ASCII space separates all supported lexical stages.
-    /// Built-in respelling adds at most one byte per eight letters;
-    /// word splitting and digit expansion each at most double; inserted
-    /// numeric commas remain numeric separators. Eight source bytes
-    /// of allowance per byte conservatively bounds the text stages.
-    /// Long indivisible tokens, unsupported context and whitespace-only
-    /// input reject before any piece may be emitted.
+    /// A literal ASCII space survives every inherited lexical stage,
+    /// provided no active dictionary rule can consume that space.
+    /// Unicode, punctuation, dates, case and numbers within a lexical
+    /// run are rendered by the existing pipeline, never split by byte
+    /// count. A bounded render preflight of every piece is still needed
+    /// before publication: expansion is not a fixed Unicode multiplier.
     pub fn new(
         source: &str,
         processing: TextProcessing,
         dictionary: &[crate::dictionary::DictionaryEntry],
         stage_limit: usize,
     ) -> Result<Self, ErrorCode> {
-        if processing.numbers == NumberProcessing::ByJaws
-            || (processing.use_dictionary && !dictionary.is_empty())
-        {
+        Self::new_parts([source, "", ""], processing, dictionary, stage_limit)
+    }
+
+    /// The exact inherited sentence prefix/content/suffix can be
+    /// borrowed as one logical source without joining the whole unit.
+    pub fn new_parts(
+        parts: [&str; 3],
+        processing: TextProcessing,
+        dictionary: &[crate::dictionary::DictionaryEntry],
+        stage_limit: usize,
+    ) -> Result<Self, ErrorCode> {
+        check_dictionary_budget(processing, dictionary, stage_limit)?;
+        if processing.numbers == NumberProcessing::ByJaws {
             return Err(ErrorCode::Unsupported);
+        }
+        let mut phrase_left = 0u128;
+        let mut guarded = false;
+        if processing.use_dictionary {
+            for rule in dictionary {
+                if !rule.actual.contains(' ') {
+                    continue;
+                }
+                // Leading/trailing spaces can consume the very
+                // separator we omit. Non-ASCII phrase matching needs
+                // its own case-fold/context proof. Do not guess.
+                if !rule.actual.is_ascii()
+                    || rule.actual.starts_with(char::is_whitespace)
+                    || rule.actual.ends_with(char::is_whitespace)
+                {
+                    return Err(ErrorCode::Unsupported);
+                }
+                guarded = true;
+                for pair in rule.actual.as_bytes().windows(2) {
+                    if let [left, b' '] = pair {
+                        phrase_left |= 1u128 << left.to_ascii_lowercase();
+                    }
+                }
+            }
         }
         let source_limit = stage_limit / 8;
         if source_limit == 0 {
             return Err(ErrorCode::InvalidBudget);
         }
+        let source_len = parts
+            .iter()
+            .try_fold(0usize, |n, part| n.checked_add(part.len()))
+            .ok_or(ErrorCode::InvalidBudget)?;
         let mut token = 0usize;
-        let mut has_word = false;
-        for byte in source.bytes() {
-            match byte {
-                b' ' => token = 0,
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => {
-                    has_word = true;
-                    token += 1;
+        let mut has_text = false;
+        for byte in parts.into_iter().flat_map(str::bytes) {
+            if byte == b' ' {
+                token = 0;
+            } else {
+                has_text = true;
+                token += 1;
+                if token > source_limit {
+                    return Err(ErrorCode::InvalidBudget);
                 }
-                0x1d | 0x1e => token += 1,
-                _ => return Err(ErrorCode::Unsupported),
-            }
-            if token > source_limit {
-                return Err(ErrorCode::InvalidBudget);
             }
         }
-        if !has_word {
+        if !has_text {
             return Err(ErrorCode::Partial);
         }
         Ok(Self {
-            source_len: source.len(),
+            source_len,
             source_limit,
+            phrase_left,
+            guarded,
         })
     }
 
-    /// Exact next range in the same original source. Leading/trailing
-    /// ASCII spaces and role markers normalize to no independent text.
-    /// Never split a lexical token, retain a copied unit or return an
-    /// empty spoken fragment. The returned end is the next source
-    /// checkpoint, including any final nonspoken separators.
+    /// Borrow an exact UTF-8 range across the original three slices.
+    /// No allocation or invented separator between role/content slices.
+    pub fn slice_parts(
+        parts: [&str; 3],
+        range: std::ops::Range<usize>,
+    ) -> Result<[&str; 3], ErrorCode> {
+        if range.start > range.end {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        let mut base = 0usize;
+        let mut result = [""; 3];
+        for (part, out) in parts.into_iter().zip(result.iter_mut()) {
+            let limit = base
+                .checked_add(part.len())
+                .ok_or(ErrorCode::InvalidBoundary)?;
+            let from = range.start.saturating_sub(base).min(part.len());
+            let to = range.end.saturating_sub(base).min(part.len());
+            *out = part.get(from..to).ok_or(ErrorCode::InvalidBoundary)?;
+            base = limit;
+        }
+        if range.end > base {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        Ok(result)
+    }
+
     pub fn next(
         self,
         source: &str,
         offset: usize,
     ) -> Result<Option<(std::ops::Range<usize>, usize)>, ErrorCode> {
-        if source.len() != self.source_len
-            || offset > source.len()
-            || !source.is_char_boundary(offset)
-            || (offset != 0
-                && offset != source.len()
-                && source.as_bytes().get(offset.wrapping_sub(1)) != Some(&b' '))
+        self.next_parts([source, "", ""], offset)
+    }
+
+    /// Each cut is an actual separator in the concatenated source,
+    /// including when that separator lies at a borrowed slice boundary.
+    /// The caller must retain the same immutable source/profile.
+    pub fn next_parts(
+        self,
+        parts: [&str; 3],
+        offset: usize,
+    ) -> Result<Option<(std::ops::Range<usize>, usize)>, ErrorCode> {
+        let len = parts
+            .iter()
+            .try_fold(0usize, |n, part| n.checked_add(part.len()))
+            .ok_or(ErrorCode::InvalidBoundary)?;
+        if len != self.source_len || offset > len {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        if offset != 0
+            && offset != len
+            && !Self::slice_parts(parts, offset - 1..offset)?.contains(&" ")
         {
             return Err(ErrorCode::InvalidBoundary);
         }
-        let tail = source.get(offset..).ok_or(ErrorCode::InvalidBoundary)?;
-        let Some(first) = tail.bytes().position(|b| b.is_ascii_alphanumeric()) else {
-            return Ok(None);
-        };
-        // Preserve preceding role markers in the token, but do not
-        // carry an arbitrary run of separator-only tokens into scratch.
+        let tail = Self::slice_parts(parts, offset..len)?;
+        let leading = tail
+            .into_iter()
+            .flat_map(str::bytes)
+            .take_while(|b| *b == b' ')
+            .count();
         let start = offset
-            .checked_add(first)
+            .checked_add(leading)
             .ok_or(ErrorCode::InvalidBoundary)?;
-        let start = source
-            .get(offset..start)
-            .ok_or(ErrorCode::InvalidBoundary)?
-            .rfind(' ')
-            .map_or(offset, |i| offset + i + 1);
-        let rest = source.get(start..).ok_or(ErrorCode::InvalidBoundary)?;
-        let end = if rest.len() <= self.source_limit {
-            source.len()
+        if start == len {
+            return Ok(None);
+        }
+        let rest = Self::slice_parts(parts, start..len)?;
+        let end = if len - start <= self.source_limit {
+            len
         } else {
-            let limit = start + self.source_limit;
-            let prefix = source.get(start..limit).ok_or(ErrorCode::InvalidBoundary)?;
-            if source.as_bytes().get(limit) == Some(&b' ') {
-                limit
-            } else {
-                start + prefix.rfind(' ').ok_or(ErrorCode::InvalidBudget)?
+            // Inspect bytes without slicing a possibly multibyte scalar.
+            // In guarded mode a cut must be surrounded by ASCII
+            // alphanumerics: direction stripping, repeated symbol
+            // filtering and the inherited respelling preserve those
+            // two neighboring characters. A crossing phrase would
+            // necessarily contain this left character + literal space.
+            let mut last = None;
+            let mut bytes = rest.into_iter().flat_map(str::bytes).peekable();
+            let mut previous = None;
+            for i in 0..=self.source_limit {
+                let Some(byte) = bytes.next() else {
+                    break;
+                };
+                if byte == b' ' {
+                    let safe = !self.guarded
+                        || previous.is_some_and(|left: u8| {
+                            left.is_ascii_alphanumeric()
+                                && (self.phrase_left & (1u128 << left.to_ascii_lowercase())) == 0
+                                && bytes.peek().is_some_and(u8::is_ascii_alphanumeric)
+                        });
+                    if safe {
+                        last = Some(i);
+                    }
+                }
+                previous = Some(byte);
             }
+            start
+                .checked_add(last.filter(|i| *i != 0).ok_or(ErrorCode::InvalidBudget)?)
+                .ok_or(ErrorCode::InvalidBoundary)?
         };
-        let part = source.get(start..end).ok_or(ErrorCode::InvalidBoundary)?;
-        if !part.bytes().any(|b| b.is_ascii_alphanumeric()) {
-            return Err(ErrorCode::InvalidBudget);
-        }
-        let mut next = end;
-        // Continue from an actual separator, and consume nonspoken
-        // suffix only after the preceding fragment actually completes.
-        let remainder = source.get(end..).ok_or(ErrorCode::InvalidBoundary)?;
-        if remainder.bytes().all(|b| matches!(b, b' ' | 0x1d | 0x1e)) {
-            next = source.len();
-        } else if remainder.starts_with(' ') {
-            next += 1;
-        }
-        Ok(Some((start..end, next)))
+        let suffix = Self::slice_parts(parts, end..len)?;
+        let separators = suffix
+            .into_iter()
+            .flat_map(str::bytes)
+            .take_while(|b| *b == b' ')
+            .count();
+        Ok(Some((
+            start..end,
+            end.checked_add(separators)
+                .ok_or(ErrorCode::InvalidBoundary)?,
+        )))
     }
 }
 
@@ -1374,21 +1473,159 @@ mod tests {
             }
         }
         let settings = TextProcessing::default();
-        assert!(matches!(
-            WholeUnitPlan::new("one two!", settings, &[], 512),
-            Err(ErrorCode::Unsupported)
-        ));
-        assert!(matches!(
-            WholeUnitPlan::new(
-                "one two",
-                settings,
-                &[crate::dictionary::DictionaryEntry::new("one two", "three")],
-                512
-            ),
-            Err(ErrorCode::Unsupported)
-        ));
+        assert!(WholeUnitPlan::new("one two!", settings, &[], 512).is_ok());
+        assert!(WholeUnitPlan::new(
+            "one two",
+            settings,
+            &[crate::dictionary::DictionaryEntry::new("one two", "three")],
+            512
+        )
+        .is_ok());
+        for pattern in [" one", "one ", "café noir"] {
+            assert!(matches!(
+                WholeUnitPlan::new(
+                    "one two",
+                    settings,
+                    &[crate::dictionary::DictionaryEntry::new(pattern, "three")],
+                    512
+                ),
+                Err(ErrorCode::Unsupported)
+            ));
+        }
         assert!(matches!(
             WholeUnitPlan::new(&"x".repeat(65), settings, &[], 512),
+            Err(ErrorCode::InvalidBudget)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn whole_unit_unicode_punctuation_dictionary_and_borrowed_slices() -> Result<(), ErrorCode> {
+        use crate::dictionary::DictionaryEntry;
+        let dictionary = [
+            DictionaryEntry::new("café", "coffee"),
+            DictionaryEntry::new("tot*", "sum"),
+            DictionaryEntry::new("w/", "with"),
+            DictionaryEntry::new("שלום", "shalom"),
+            DictionaryEntry::new("!?", "question mark"),
+        ];
+        let body = "café שלום e\u{301} 😀 中文 العربية getElementById total w/ $1,250.50 3/2/2002 1st 12:30 ... !!! 10% O’Neil spacebar ".repeat(150);
+        let parts = ["\u{1d}heading\u{1e} ", body.as_str(), " end."];
+        let full = parts.concat();
+        for level in [
+            Punctuation::None,
+            Punctuation::Some,
+            Punctuation::Most,
+            Punctuation::All,
+        ] {
+            for numbers in [
+                NumberProcessing::Synthesizer,
+                NumberProcessing::Pairs,
+                NumberProcessing::FullNumbers,
+                NumberProcessing::SingleDigits,
+            ] {
+                for dates in [
+                    DateProcessing::NoTranslation,
+                    DateProcessing::ExtendedTranslation,
+                ] {
+                    let processing = TextProcessing {
+                        numbers,
+                        dates,
+                        ..TextProcessing::default()
+                    };
+                    let plan = WholeUnitPlan::new_parts(parts, processing, &dictionary, 1024)?;
+                    let mut offset = 0;
+                    let mut rendered = Vec::new();
+                    while let Some((range, next)) = plan.next_parts(parts, offset)? {
+                        let piece = WholeUnitPlan::slice_parts(parts, range)?.concat();
+                        let spoken = spoken_bounded(&piece, level, processing, &dictionary, 1024)?;
+                        if !spoken.is_empty() {
+                            rendered.push(spoken);
+                        }
+                        assert!(next > offset);
+                        offset = next;
+                    }
+                    assert_eq!(offset, full.len());
+                    assert_eq!(
+                        rendered.join(" "),
+                        spoken_in(&full, level, processing, &dictionary)
+                    );
+                }
+            }
+        }
+        // Borrowed-slice boundaries are NOT lexical barriers.
+        let parts = ["space", "bar 123", "45 café"];
+        let plan = WholeUnitPlan::new_parts(parts, TextProcessing::default(), &[], 80)?;
+        let (range, _) = plan.next_parts(parts, 0)?.ok_or(ErrorCode::Partial)?;
+        assert_eq!(
+            WholeUnitPlan::slice_parts(parts, range)?.concat(),
+            "spacebar"
+        );
+        assert!(matches!(
+            plan.next_parts(parts, 1),
+            Err(ErrorCode::InvalidBoundary)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn whole_unit_phrase_dictionary_never_cuts_a_possible_match() -> Result<(), ErrorCode> {
+        use crate::dictionary::DictionaryEntry;
+        // Includes a phrase whose input appears only after inherited
+        // respelling, overlapping rules, case-insensitive phrases and
+        // a symbol deletion. Actual matching stays in the dictionary.
+        let dictionary = [
+            DictionaryEntry::new("new york", "NY"),
+            DictionaryEntry::new("space Bar total", "sum"),
+            DictionaryEntry::new("Bar total", "ignored"),
+            DictionaryEntry::new("ignore me", ""),
+            DictionaryEntry::new("next  phrase", "paired"),
+        ];
+        let source = "alpha new YORK beta spacebar total gamma ignore me delta next  phrase omega café שלום ".repeat(256);
+        let split = source.find("YORK").ok_or(ErrorCode::InvalidBoundary)? + 2;
+        let parts = [
+            source.get(..split).ok_or(ErrorCode::InvalidBoundary)?,
+            source.get(split..).ok_or(ErrorCode::InvalidBoundary)?,
+            "",
+        ];
+        for stage in [512, 768, 1024] {
+            for level in [
+                Punctuation::None,
+                Punctuation::Some,
+                Punctuation::Most,
+                Punctuation::All,
+            ] {
+                let processing = TextProcessing::default();
+                let plan = WholeUnitPlan::new_parts(parts, processing, &dictionary, stage)?;
+                let mut offset = 0;
+                let mut rendered = Vec::new();
+                while let Some((range, next)) = plan.next_parts(parts, offset)? {
+                    let text = WholeUnitPlan::slice_parts(parts, range)?.concat();
+                    let result = spoken_bounded(&text, level, processing, &dictionary, stage)?;
+                    if !result.is_empty() {
+                        rendered.push(result);
+                    }
+                    assert!(next > offset);
+                    offset = next;
+                }
+                assert_eq!(offset, source.len());
+                assert_eq!(
+                    rendered.join(" "),
+                    spoken_in(&source, level, processing, &dictionary)
+                );
+            }
+        }
+        // The only separator might be inside a possible match. Refuse
+        // rather than split it or increase the caller's allowance.
+        let one = [DictionaryEntry::new("abcdefghij klmnopqrst", "x")];
+        let plan = WholeUnitPlan::new(
+            "abcdefghij klmnopqrst",
+            TextProcessing::default(),
+            &one,
+            144,
+        )?;
+        assert!(matches!(
+            plan.next("abcdefghij klmnopqrst", 0),
             Err(ErrorCode::InvalidBudget)
         ));
         Ok(())
