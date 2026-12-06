@@ -1136,3 +1136,39 @@ no mandatory native repin. This is distinct ordinary D0 common-source
 reconciliation, not Mac blocked publication. Prior qualified baseline
 remains authoritative, no production adoption/activation/main merge.
 Server root ~6.7GiB, no heavy local build or new worktree.
+
+## Linux passive wake and native retirement acceptance; combined epoch correction
+
+D0 independently verified exact 07843ae7185db75603f67d87a4d420bf854282d4
+CI47650166052 all eight applicable jobs green, including Windows
+strict gate. Native146084139677 logs show both processed-position
+tests pass (early/concurrent negative wake, stale/uncertain sample),
+20 ordinary tests pass, actual same-connection PID/UID role/state,
+malformed state and pending GetState revocation/remote drain,
+registry and alias loss pass. Accept controlled passive ordering
+and wake milestone; no general delivery continuity or positive
+provider authority claim. Exact 6a079692b7b75b706c4cfee070fb105f7f637515
+CI47622548798 all8 green; native145996656591 both actual pre-reserved
+ProviderLost cases pass with live writer held, including full
+partitions, Busy original rejection and actual final drain.
+Accept restricted native negative retirement milestone; no repeat
+equivalent tests. Agent handshake allocation correction uncommitted
+at last verification, pending-call correlation not accepted yet.
+Preserve source/tests; no attempt to retry or circumvent blocked
+publication. No native handshake proof or dependency adoption.
+Continue authorized accounting, default compatibility, exact
+correlation and general authority work via permitted operations.
+
+D0 combined c0a33a0f CI47650349230 failed compilation (E0609:
+DocumentEpoch has no field 1). D0 reconciliation missed newly added
+native connection watcher using old tuple layout; own correction
+86d57c5e885696a9cd39c06eb708e24a00fbac65 changes sole remaining
+old reference to existing unified document.0.revoked notification.
+Preserve all other sources and original wake semantics. Format/diff
+pass; original combined OpenSpec47650351842 green. Fresh exact
+CI with stress and soak, plus OpenSpec, dispatched. Use corrected
+common reference for new isolated development; compile/test pending,
+no production promotion. This correction is D0 common branch work,
+not publication of Linux blocked changes. Prior accepted isolated
+references and authoritative qualified baseline unchanged.
+Root6.6GiB, no heavy build/new worktree/main merge/activation.
