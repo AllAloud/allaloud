@@ -12,6 +12,7 @@ use okur_windows_model::event_trace::{
     event_name, keeps_dialog_read, TraceEvent, TraceObject, TracePoint, UIA_FOCUS_WINDOWS,
     UIA_SELECTION_PROCESSES,
 };
+use okur_windows_model::uia_snapshot::UiaNode;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1535,6 +1536,67 @@ pub struct PageChange {
     pub notify: bool,
 }
 
+/// Chromium chrome may advertise a native Edit as a custom ARIA landmark
+/// ("textbox"). ControlType is the primary native control classification;
+/// a landmark in the document is a different case. Never use localized
+/// names, window titles or a browser brand to infer editability.
+fn normalize_native_browser_edit(chain: &mut [UiaNode], class: &str) {
+    const UIA_EDIT: i32 = 50004;
+    if !class.starts_with("Chrome_")
+        || chain
+            .iter()
+            .any(|node| node.control_type == okur_windows_model::event_trace::UIA_DOCUMENT)
+    {
+        return;
+    }
+    if let Some(leaf) = chain.last_mut().filter(|node| {
+        node.control_type == UIA_EDIT
+            && node.aria_role.as_deref() == Some("textbox")
+            && node.landmark_type.is_some()
+    }) {
+        leaf.landmark_type = None;
+        leaf.localized_landmark_type = None;
+    }
+}
+
+/// A confirmed read-only browser document root is not a text field. Its
+/// content belongs to the document worker, not an eager field-context read
+/// which can fetch the whole text before delivering useful focus metadata.
+/// Unknown or explicitly writable documents keep the existing read path.
+fn read_only_browser_document_focus(
+    class: &str,
+    chain: &[UiaNode],
+    object: Option<&TraceObject>,
+) -> bool {
+    if class != CHROME_PAGE_WINDOW {
+        return false;
+    }
+    let Some(leaf) = chain.last() else {
+        return false;
+    };
+    if leaf.control_type != okur_windows_model::event_trace::UIA_DOCUMENT
+        || leaf.value_is_read_only == Some(false)
+        || leaf.is_password
+        || leaf
+            .aria_role
+            .as_deref()
+            .is_some_and(|role| !matches!(role, "" | "document"))
+    {
+        return false;
+    }
+    leaf.value_is_read_only == Some(true)
+        || leaf.aria_properties.as_deref().is_some_and(|properties| {
+            properties
+                .split(';')
+                .any(|property| property.trim() == "readonly=true")
+        })
+        || object.is_some_and(|object| {
+            // MSAA document role, not a surrounding window or another object.
+            object.role == Some(0x0f)
+                && object.states & xa11y_windows::ia2::msaa_states::STATE_SYSTEM_READONLY != 0
+        })
+}
+
 /// UIA's focus-changed event id.
 const UIA_FOCUS_CHANGED: u32 = 20005;
 /// An event read taking longer is logged with its stages.
@@ -2890,6 +2952,9 @@ fn record_at(
                 );
             }
         }
+        if state.live && focused {
+            normalize_native_browser_edit(&mut focus, &class);
+        }
         stages.push(("chain", clock.elapsed().as_millis()));
         let list_position = if focused || changes_focus_context {
             win32_list_position(hwnd, &class).or_else(|| {
@@ -3055,8 +3120,16 @@ fn record_at(
             object.role == Some(0x2a)
                 && object.states & xa11y_windows::ia2::msaa_states::STATE_SYSTEM_PROTECTED != 0
         }) || focus.last().is_some_and(|node| node.is_password);
+        let defer_document_text = state.live
+            && focused
+            && !caret_moved
+            && read_only_browser_document_focus(&class, &focus, object.as_ref());
+        if defer_document_text {
+            tracing::debug!("read-only browser document focus: field text acquisition skipped");
+        }
         let text_context = if (focused || changes_focus_context || caret_moved)
             && !protected
+            && !defer_document_text
             && !uia_named
             && !(state.live && caret_moved)
             && !(caret_moved && newer_caret_waiting(hwnd))
@@ -3857,5 +3930,87 @@ mod foreground_recovery_tests {
         assert!(recovery.due((1, 11), start + Duration::from_millis(11_750)));
         recovery.miss((1, 11), start + Duration::from_secs(12));
         assert!(!recovery.due((1, 11), start + Duration::from_secs(30)));
+    }
+}
+
+#[cfg(test)]
+mod live_browser_focus_tests {
+    use super::*;
+
+    #[test]
+    fn browser_native_edit_metadata_does_not_become_a_landmark() {
+        let edit = UiaNode {
+            control_type: 50004,
+            aria_role: Some("textbox".to_owned()),
+            landmark_type: Some(80000),
+            value_is_read_only: Some(false),
+            ..Default::default()
+        };
+        let mut native = vec![edit.clone()];
+        normalize_native_browser_edit(&mut native, "Chrome_WidgetWin_1");
+        let mapped = okur_windows_model::event_trace::focus_event_from_chain(&native, None, None);
+        assert!(
+            mapped.is_some_and(|focus| focus.role == okur_core::Role::Edit && !focus.in_document)
+        );
+
+        let mut page = vec![
+            UiaNode {
+                control_type: okur_windows_model::event_trace::UIA_DOCUMENT,
+                ..Default::default()
+            },
+            edit.clone(),
+        ];
+        normalize_native_browser_edit(&mut page, CHROME_PAGE_WINDOW);
+        assert_eq!(page.last(), Some(&edit));
+        let mut other = vec![edit.clone()];
+        normalize_native_browser_edit(&mut other, "NativeApp");
+        assert_eq!(other.last(), Some(&edit));
+    }
+
+    #[test]
+    fn only_confirmed_read_only_document_root_skips_eager_field_text() {
+        let mut node = UiaNode {
+            control_type: okur_windows_model::event_trace::UIA_DOCUMENT,
+            aria_role: Some("document".to_owned()),
+            ..Default::default()
+        };
+        assert!(!read_only_browser_document_focus(
+            CHROME_PAGE_WINDOW,
+            std::slice::from_ref(&node),
+            None
+        ));
+        node.value_is_read_only = Some(true);
+        assert!(read_only_browser_document_focus(
+            CHROME_PAGE_WINDOW,
+            std::slice::from_ref(&node),
+            None
+        ));
+        assert!(!read_only_browser_document_focus(
+            "NativeApp",
+            std::slice::from_ref(&node),
+            None
+        ));
+        node.value_is_read_only = Some(false);
+        node.aria_properties = Some("readonly=true".to_owned());
+        assert!(!read_only_browser_document_focus(
+            CHROME_PAGE_WINDOW,
+            std::slice::from_ref(&node),
+            None
+        ));
+        node.value_is_read_only = None;
+        assert!(read_only_browser_document_focus(
+            CHROME_PAGE_WINDOW,
+            std::slice::from_ref(&node),
+            None
+        ));
+        let field = UiaNode {
+            control_type: 50004,
+            ..Default::default()
+        };
+        assert!(!read_only_browser_document_focus(
+            CHROME_PAGE_WINDOW,
+            &[node, field],
+            None
+        ));
     }
 }
