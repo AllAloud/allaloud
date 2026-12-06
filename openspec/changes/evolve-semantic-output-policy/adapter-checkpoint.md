@@ -637,3 +637,69 @@ semantic cursor mutation/continuation, actual native adapter health
 and cancellation owners, live observation carriage, exact hosted
 workspace and platform/replay/stress evidence, native LAB-P02 and
 acoustic qualification. No production completion, no main merge.
+
+### Independent expiry, contention preservation and portable timing — 2026-12-06
+
+Code 5393a9939a067e97016cde22a2e674b36fa645c1; compile-checked
+adapter c14b15481136d7cf575618c83fabbb3f4f98e574. Builds on D0
+authorized 909f2ac2 and previously published handoff 43698654.
+D0 integration inspected through be6d9c9c. Proposed overlapping
+command_admission.rs/events.rs corrections stay on W2 for D0 review.
+
+- Existing shared atomic selected-output health proof is now the
+  independent timer authority. Same-epoch renewal CASes the previous
+  proof deadline and cannot restore a claimed/expired proof. Expiry
+  claims the exact elapsed deadline before advancing only the observed
+  epoch; a stale timer cannot overwrite a replacement epoch or newer
+  deadline. No scheduler lock or native invocation. The cached ledger
+  proof is not usable after retirement. Native cancellation checks
+  route proof directly, even before the timer runs. Existing resource
+  retention and independent terminal obligations remain unchanged.
+- A contended C1 lifecycle read is explicitly Busy, distinct from
+  definitive stale authority. Ongoing reading retains pending inventory,
+  prepared tokens, and exact callback identity on Busy. Non-reading
+  feedback can still be admitted. No retry of a native effect or new
+  output authority; retain the same tag/event and retry the bounded
+  operation. An independently revoked reading session can drain its
+  terminal even with the lifecycle writer held. The existing C1 lease
+  remains authoritative; no additional freshness registry or deadline
+  extension. Native owners need bounded callback retention and actual
+  owner wake/retry integration. Poisoned lifecycle is a fault, not Busy.
+- Adapter example adds independent timer and explicit exact callback
+  retry guidance, plus separate ongoing-session advisory check.
+  Neither advisory check authorizes cursor mutation.
+- Timing fixture uses actual synthetic C1 observation admission and
+  original W2 commitment/dispatch. 1000 cycles, 2000 committed and
+  retired utterances, 1000 obsolete progress callbacks rejected, zero
+  residual charges. Peak simultaneously charged inventory 2 entries /
+  3648 bytes in this workload, not the scheduler-wide maximum.
+  Optimized test profile, Linux x86_64, Intel Xeon E5-1620 v2 3.70 GHz,
+  8 logical CPUs, aiserver. Final code measurement in nanoseconds:
+  capture-to-logical-native-attempt p50 5676, p95 5807, p99 8002,
+  max 53814; selective interrupt submission-to-cancel-check p50 815,
+  p95 874, p99 899, max 13342; global stop-to-cancel-check while
+  scheduler ledger held p50 71, p95 72, p99 74, max 184. The prior
+  measurement at intermediate code was slower; no comparative claim.
+  These are synthetic in-process stages, NOT native event acquisition,
+  actual focus-to-synth, audio onset, physical stop, or RSS evidence.
+  /usr/bin/time unavailable on aiserver; no package installation.
+  Full 30-minute/8-hour, cold and real-platform benchmarks still open.
+
+Final local verification: runtime library 207 passed, zero failed,
+two preexisting opt-in soaks ignored (2.24s execution), strict runtime
+Clippy all targets/features including adapter, workspace formatting,
+OpenSpec 29/29, reference separation and diff checks PASS. Three new
+tests cover independent health expiry with ledger held, 1000-cycle
+timing and exact terminal inventory, and actual C1 lock contention
+through W1 committed Say All. Target 819 MiB; root free 7.1 GiB.
+Prior hosted run 47591188927 at 43698654: RustSec, format/reference,
+Linux/macOS portable and Linux/macOS experimental workspace green;
+Windows still in progress at last inspection. Hosted OpenSpec
+47591191363 green. These results do not qualify the new descendant.
+
+No active interception, new scheduler, competing document model,
+budget increase, other-lane edit or main merge. No production
+acceptance claimed. Remaining common revision is D0-owned; W3
+validated logical units/anchors, real producer cursor commitment,
+native owners, modality integration, historical baseline and actual
+acoustic/device/real-user evidence must qualify the same source.
