@@ -418,3 +418,21 @@ independent native owner absence, and one-call observed/receipt-only
 action supervisor assertions passed. This qualifies isolated backing
 ownership, not all native allocation costs or production dependency
 adoption. Windows standard job still pending at log inspection.
+
+## D0-authorized raw native lifetime seam
+
+66ad1450 accepts prior isolated milestones and authorizes existing
+xa11y provider extension. Added content-free borrowed RawLifetime
+callback on existing D-Bus event module with strict launcher selection,
+original bus ID, all raw AT-SPI header boundaries before payload
+normalization, authentic exact daemon unique-owner loss and stream-end
+notification. Linux passive owner disarms directly and retires transport
+on loss. No legacy snapshots, second transport stack or positive grant;
+old separate-connection diagnostic state sampling suspended pending
+qualified same-owner acquisition. No scoped registration yet, so
+unrelated boundaries also disarm. New persistent sender 128-signal
+test plus exact unique-owner disappearance, existing startup/bus-loss
+tests. Initial provider seam compiled; final targeted rebuild deferred
+below 6 GiB headroom, C syntax/fmt/OpenSpec/diff verified. Existing
+zbus count queue/post-receive checks not full allocation or loss proof.
+Review-only hosted qualification required before D0 adoption.

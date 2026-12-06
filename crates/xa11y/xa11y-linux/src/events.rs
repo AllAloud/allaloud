@@ -20,6 +20,9 @@
 //! by `sender`. A dedicated background thread iterates the message stream
 //! and fans received signals out to an mpsc channel.
 
+mod lifetime;
+pub use lifetime::{LifetimeObserver, RawLifetime};
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -802,6 +805,12 @@ fn connection_pid(conn: &Connection, bus_name: &str) -> Option<u32> {
 }
 
 impl LinuxProvider {
+    /// Content-free passive lifetime notifications on the existing native bus.
+    /// No legacy event snapshots or positive registration authority.
+    pub fn subscribe_passive_lifetime(observer: LifetimeObserver) -> Result<Subscription> {
+        lifetime::subscribe_lifetime(observer)
+    }
+
     /// Every application's accessibility events: the whole desktop, as a
     /// screen reader hears it ([`subscribe_desktop`]).
     pub fn subscribe_desktop(&self) -> Result<Subscription> {

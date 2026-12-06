@@ -59,6 +59,7 @@ static const char xml[] =
     "<property name='Revision' type='u' access='read'/>"
     "<property name='Pending' type='u' access='read'/>"
     "<method name='Advance'/>"
+    "<method name='EmitBoundaries'/>"
     "<method name='Retire'/>"
     "<method name='Release'/>"
     "<method name='SetMode'><arg type='u' direction='in'/></method>"
@@ -85,6 +86,28 @@ static void method(GDBusConnection *connection, const gchar *sender,
             Delayed *reply = held_reply;
             held_reply = NULL;
             deliver(reply);
+            g_dbus_method_invocation_return_value(invocation, NULL);
+            return;
+        }
+        if (!strcmp(name, "EmitBoundaries")) {
+            /* Bounded ordinary fixture workload; actual AT-SPI signals. */
+            for (guint i = 0; i < 128; ++i) {
+                const gchar *member = i % 2 ? "PropertyChange" : "StateChanged";
+                const gchar *detail = i % 4 == 0 ? "defunct" :
+                    i % 4 == 1 ? "accessible-role" :
+                    i % 4 == 2 ? "fixture-unknown-state" : "accessible-parent";
+                GError *error = NULL;
+                if (!g_dbus_connection_emit_signal(connection, NULL, ROOT,
+                        "org.a11y.atspi.Event.Object", member,
+                        g_variant_new("(siiv@a{sv})", detail, 1, 0,
+                            g_variant_new_int32(0),
+                            g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0)),
+                        &error)) {
+                    g_dbus_method_invocation_return_gerror(invocation, error);
+                    g_error_free(error);
+                    return;
+                }
+            }
             g_dbus_method_invocation_return_value(invocation, NULL);
             return;
         }

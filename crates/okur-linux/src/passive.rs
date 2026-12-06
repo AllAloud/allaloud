@@ -1,35 +1,40 @@
-//! Structural AT-SPI acquisition for the shared passive migration.
-//!
-//! The inherited desktop subscription's pre-snapshot filter sees the native
-//! sender/path before any Name, Value or Text property acquisition. Returning
-//! false unconditionally prevents the legacy snapshot and event conversion.
-//! Observations here are hints, never C1 identity, sensitivity or authority.
+//! Content-free native AT-SPI lifetime observation.
+//! Raw event boundaries revoke independently of legacy payload normalization.
+//! Observations are not C1 identity, sensitivity or positive authority.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use okur_runtime::command_admission::CommandAdmission;
 use okur_runtime::events::{EventSink, LiveInvalidation};
 use okur_runtime::RuntimeError;
-use xa11y_core::{EventKind, RecvStatus, StateFlag};
-use xa11y_linux::LinuxProvider;
+use xa11y_core::RecvStatus;
+#[cfg(test)]
+use xa11y_core::{EventKind, StateFlag};
+use xa11y_linux::{LinuxProvider, RawLifetime};
 
+#[cfg(test)]
 const MAX_ADDRESS_BYTES: usize = 1024;
 const START_GRACE: Duration = Duration::from_secs(5);
 const HEALTH_GRACE: Duration = Duration::from_millis(250);
 const STOP_GRACE: Duration = Duration::from_millis(300);
 const POLL: Duration = Duration::from_millis(25);
 
+#[cfg(test)]
 struct FocusHint {
     sequence: u64,
     bus: String,
     path: String,
 }
 
+#[cfg(test)]
 type FocusMailbox = Mutex<Option<FocusHint>>;
 
+#[cfg(test)]
 fn authority_boundary(kind: &EventKind) -> bool {
     matches!(
         kind,
@@ -57,6 +62,7 @@ fn authority_boundary(kind: &EventKind) -> bool {
     )
 }
 
+#[cfg(test)]
 fn capture(
     admission: &CommandAdmission,
     sequence: &AtomicU64,
@@ -244,69 +250,51 @@ fn run(
     started: Instant,
     heartbeat: &AtomicU64,
 ) -> Result<(), ()> {
-    let provider = LinuxProvider::new().map_err(|_| ())?;
     if stop.load(Ordering::Acquire) || sink.is_closed() {
         return Ok(());
     }
-    let sequence = Arc::new(AtomicU64::new(0));
-    let mailbox = Arc::new(FocusMailbox::default());
+    let lost = Arc::new(AtomicBool::new(false));
     let subscription = {
         let admission = admission.clone();
-        let sequence = Arc::clone(&sequence);
-        let stop = Arc::clone(stop);
-        let mailbox = Arc::clone(&mailbox);
-        provider
-            .subscribe_desktop_kinds(Box::new(move |kind, bus, path| {
-                if stop.load(Ordering::Acquire) {
-                    return false;
-                }
-                capture(&admission, &sequence, &mailbox, kind, bus, path)
-            }))
-            .map_err(|_| ())?
+        let lost = Arc::clone(&lost);
+        LinuxProvider::subscribe_passive_lifetime(Box::new(move |event| {
+            // Independent revocation from the native event owner; no
+            // snapshots, target query, foreign call, or queued content.
+            // Until scoped registration exists, every observed boundary
+            // (including unrelated providers) conservatively disarms.
+            admission.disarm();
+            if matches!(event, RawLifetime::TransportLost { .. }) {
+                lost.store(true, Ordering::Release);
+            }
+        }))
+        .map_err(|_| ())?
     };
     if stop.load(Ordering::Acquire) || sink.is_closed() {
         return Ok(());
     }
     heartbeat.store(elapsed_ms(started), Ordering::Release);
     ready.store(true, Ordering::Release);
-    while !stop.load(Ordering::Acquire) && !sink.is_closed() {
+    while !sink.is_closed() {
+        if lost.load(Ordering::Acquire) {
+            retire(sink, admission, stop);
+            break;
+        }
+        if stop.load(Ordering::Acquire) {
+            // The callback disarmed before signalling stop. No positive
+            // authority can be published by this owner.
+            break;
+        }
         heartbeat.store(elapsed_ms(started), Ordering::Release);
-        // The subscription does not emit content; this wait also observes
-        // its underlying connection ending, independently of mailbox traffic.
         match subscription.recv_status(POLL) {
             RecvStatus::Timeout => {}
             RecvStatus::Disconnected | RecvStatus::Event(_) => {
-                // Revoke before foreign subscription cleanup, which can block.
                 retire(sink, admission, stop);
                 ready.store(false, Ordering::Release);
                 return Ok(());
             }
         }
-        if stop.load(Ordering::Acquire) || sink.is_closed() {
-            break;
-        }
-        let hint = mailbox.try_lock().ok().and_then(|mut slot| slot.take());
-        if let Some(hint) = hint {
-            if sequence.load(Ordering::Acquire) != hint.sequence {
-                continue;
-            }
-            // Actual GetState, not the signal's claimed focus. This is only
-            // diagnostic native acquisition: separate bus connections and
-            // missing lifetime/role/privacy evidence prohibit C1 publication.
-            let state = provider.atspi_state_bits(&hint.bus, &hint.path);
-            if !stop.load(Ordering::Acquire)
-                && !sink.is_closed()
-                && sequence.load(Ordering::Acquire) == hint.sequence
-            {
-                tracing::trace!(
-                    state_read = state.is_ok(),
-                    focused = state.is_ok_and(|bits| bits & (1 << 12) != 0 && bits & (1 << 6) == 0),
-                    "passive AT-SPI structural probe"
-                );
-            }
-        }
     }
-    // The subscription and provider are dropped after this point. A closed
+    // The subscription is dropped after this point. A closed
     // ingress cannot be treated as a fresh startup while cleanup is blocked.
     admission.disarm();
     stop.store(true, Ordering::Release);
@@ -319,6 +307,100 @@ mod tests {
     use super::*;
     use okur_core::settings::KeyboardSettings;
     use okur_runtime::command_profile::CommandProfile;
+
+    #[test]
+    #[ignore = "requires an explicitly isolated dbus-run-session with persistent fixture peer"]
+    fn native_raw_lifetime_boundaries() -> Result<(), Box<dyn std::error::Error>> {
+        if std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref() != Ok("1")
+            || std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some()
+        {
+            return Err("not isolated".into());
+        }
+        let owner = std::env::var("ALLALOUD_FIXTURE_OWNER")?;
+        let bus_id = std::env::var("ALLALOUD_FIXTURE_BUS_ID")?;
+        let boundaries = Arc::new(AtomicU64::new(0));
+        let losses = Arc::new(AtomicU64::new(0));
+        let unexpected = Arc::new(AtomicBool::new(false));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = EventSink::new(tx);
+        let admission = CommandAdmission::new(
+            sink,
+            CommandProfile::inherited(1, KeyboardSettings::default()).map_err(|_| "profile")?,
+        )
+        .map_err(|_| "admission")?;
+        let sub = {
+            let expected = owner.clone();
+            let bus_id = bus_id.clone();
+            let boundaries = boundaries.clone();
+            let losses = losses.clone();
+            let unexpected = unexpected.clone();
+            let admission = admission.clone();
+            LinuxProvider::subscribe_passive_lifetime(Box::new(move |event| {
+                admission.disarm();
+                match event {
+                    RawLifetime::Boundary {
+                        bus_id: id,
+                        sender,
+                        path,
+                    } if sender == expected => {
+                        if id != bus_id || path != "/org/allaloud/DocumentFixture" {
+                            unexpected.store(true, Ordering::Release);
+                        }
+                        boundaries.fetch_add(1, Ordering::AcqRel);
+                    }
+                    RawLifetime::ProviderLost { bus_id: id, sender } if sender == expected => {
+                        if id != bus_id {
+                            unexpected.store(true, Ordering::Release);
+                        }
+                        losses.fetch_add(1, Ordering::AcqRel);
+                    }
+                    RawLifetime::TransportLost { .. } | RawLifetime::Uncertain { .. } => {
+                        unexpected.store(true, Ordering::Release);
+                    }
+                    _ => {}
+                }
+            }))?
+        };
+        let call = |method: &str| -> Result<(), Box<dyn std::error::Error>> {
+            let output = std::process::Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--timeout",
+                    "2",
+                    "--dest",
+                    &owner,
+                    "--object-path",
+                    "/org/allaloud/DocumentFixture",
+                    "--method",
+                    method,
+                ])
+                .output()?;
+            if !output.status.success() {
+                return Err("fixture call failed".into());
+            }
+            Ok(())
+        };
+        let wait = |counter: &AtomicU64, n| {
+            let start = Instant::now();
+            while counter.load(Ordering::Acquire) < n && start.elapsed() < Duration::from_secs(2) {
+                thread::sleep(POLL);
+            }
+            assert_eq!(counter.load(Ordering::Acquire), n);
+        };
+        call("org.allaloud.FixtureControl.EmitBoundaries")?;
+        wait(&boundaries, 128);
+        assert_eq!(losses.load(Ordering::Acquire), 0);
+        call("org.allaloud.FixtureControl.Retire")?;
+        wait(&losses, 1);
+        assert!(!unexpected.load(Ordering::Acquire));
+        assert!(matches!(sub.recv_status(POLL), RecvStatus::Timeout));
+        assert_eq!(admission.accounting().committed, 0);
+        eprintln!("PASS: 128 content-free raw boundaries, exact daemon/bus/sender loss, no normalized event or command");
+        drop(sub);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires an explicitly isolated dbus-run-session"]

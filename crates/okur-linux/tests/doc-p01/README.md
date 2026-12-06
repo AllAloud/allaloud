@@ -548,3 +548,48 @@ identity and composition/security evidence before any positive grant.
 No physical interception, key synthesis or production transport change.
 The duplicated extent diagnostic helper in gtk_range_probe.py was
 removed without changing the previous size sweep or deadlines.
+
+## Authorized raw lifetime provider review
+
+D0 66ad1450 authorizes the narrow additive passive xa11y interface.
+The existing event module now exposes borrowed RawLifetime notifications:
+all AT-SPI event headers conservatively invalidate (including unknown
+state/defunct/role/parent) without decoding detail, arbitrary variant,
+properties or a legacy snapshot. The bus-scoped unique-owner loss is
+decoded only from the daemon's exact signal sender/interface/path/member,
+with a small identity-only body allowance. The bus identity comes from
+the daemon's GetId reply. Strict launcher selection resolves its original
+unique name and checks reply sender; a failed selection does not fall back
+to a session connection. The raw subscription starts its drain worker
+before installing matches/registering; it never enqueues content-bearing
+events or performs native acquisition in the callback. Stream end/error
+notifies the independent loss callback before cleanup. Connection close
+releases registration without blocking foreign deregistration/Ping calls.
+
+The Linux passive owner uses this raw mode instead of the inherited
+normalized snapshot-filter path. Every boundary disarms conservatively;
+transport end disarms before notifying the owner, which retires the
+existing session. No positive grant or activation. Individual unrelated
+sender loss currently disarms too; there is no authoritative scoped
+registration yet. The old diagnostic GetState-on-focus-hint path is
+not invoked in this review candidate (it used a separate connection
+and lacked bounded role/lifetime proof). Its historical filter tests
+remain as regression evidence, not the production raw path.
+
+New opt-in test drives 128 ordinary raw signals from a persistent
+independent fixture sender (defunct, role, parent, unknown state), then
+retires the exact sender and independently checks daemon owner absence.
+Assertions include all 128 notifications, exact bus/sender/path, one
+matching retirement and no normalized event or command. Existing
+passive startup and actual bus loss tests exercise the changed owner.
+Initial additive seam compiled against the current locked dependency.
+Final integration C fixture syntax, Rust formatting, OpenSpec and diff
+checks passed; final Rust/native execution requires hosted CI because
+local available space dropped below 6 GiB. No claim of final tests
+passing yet. A count limit of 32 on the existing zbus queue is NOT a
+byte ceiling or proof against every event loss/pressure interleaving.
+The identity-only header/body bounds are post-receive on the unmodified
+dependency. The existing bounded-receive proposal must be qualified
+and adopted by D0 before production authority; strict callback must
+remain nonblocking. No new scheduler, transport stack, budget, hook,
+shared-runtime edit or main merge.
