@@ -1427,3 +1427,84 @@ The new "group" ARIA protocol literal is explicitly classified
 nonspoken. Hosted successor CI requested. Native end-to-end
 acceptance, dynamic browser behavior, common cursor integration
 and compact fragment metadata/query optimization remain open.
+
+## Recovery efficiency and corrected practical navigation reference
+
+D0's source-policy finding in d955bad7 was a test-only expect in
+the original word-line oracle. ed9b0b0b replaces it with fallible
+error propagation without skipping missing words. Exact hosted
+47678597807 succeeded. D0 common f5276bf2 remains separate and
+unchanged; W3 does not repin platform or W2 lanes.
+
+CompactPieceDescriptor removes the redundant transfer keys in
+every retained source page header and its requested/next
+continuations. The original common transaction key is checked
+when admitting the descriptor into history. Preserve original
+sequence, continuation identity and optional native range, source
+record, object/occurrence, all normalized/raw coordinates and
+closure flags; reconstruct the exact public descriptor only at
+lookup/comparison boundaries. This is metadata, not a forward
+admission token. Original public API and checkpoint slot limits
+remain unchanged. Same charged allocation for fixed history;
+measured x64 entry size 464 B rather than 944 B. Actual original
+1,920-slot lease 890,912 B rather than 1,812,512 B (50.84% less).
+Not allocator telemetry. Further deduplicating per-fragment
+scanner/extent metadata is possible but not required for this
+preview improvement.
+
+Opt-in PlainRefetchCredit.finish_retaining_fragment keeps the
+actual already-reserved frozen acquisition alive after preparing
+a pending piece. It still cannot reopen its native destination.
+DocumentPlainFieldBuilder.reuse_plain_fragment retargets only to
+the next adjacent known evicted original piece of the exact same
+page/record/fragment extent and original digest, after the previous
+exact demand actually installed. Original transfer instance,
+serial, retained bytes, native observation and C1 validation
+remain mandatory; abandoned, forgotten, stale or unrelated work
+cannot claim the reuse path. New demand serial, same underlying
+acquisition. Different source fragments or nonadjacent pieces
+require normal fresh acquisition after dropping the retained
+credit. No independent cache, worker, provider call or budget.
+The original full raw digest is verified once on the frozen
+acquisition; each piece retains its own original normalization
+checkpoint, output extent, flags and digest validation. No
+normalization is repeated after late Busy. Retargeting performs
+no native/render work under the commit lock. Rendering still
+reserves its own charged piece output. Old finish API drops raw
+as before. The opt-in caller must retain native backing leases
+where applicable and release the original credit at fragment
+boundary or retirement; reuse does not independently establish
+fresh native revision/permission. W2 FencedPlainRefetch can adopt
+this only after D0 reconciliation, with exact original session
+binding and actual provider retirement, not a second cache.
+
+Affected two-pass 40 MiB regression now exercises the optimization:
+3,836 distinct demand recoveries still produce exactly the original
+bytes/words and unchanged progress. 1,280 controlled source-fragment
+queries versus 3,836 previously, 83,886,080 acquisition bytes versus
+251,396,096 (=3836*65536), 66.63% reduction. Original distinct
+alternating source contents, exact independent numeric range checks,
+four resident slots and two resident directory entries between
+demands. Same original worker held while reusing; fresh worker only
+after actual drop. Full-slot/late-install Busy and original recovery
+negative cases retained. Retargeting under actual live writer Busy
+keeps original request and charge. Explicit cancellation of a
+reused raw acquisition plus prepared adjacent piece under live
+writer leaves charge intact until actual discard; late finish stale,
+no reopened destination or publication, abandon and ingress/cache
+drain exact. Retarget before prior installation returns Busy.
+Controlled measured first recovered content 786.616 us, total
+two traversals 1.766520314 s, all-runtime test elapsed 3.80 s.
+This includes local fixture copy/hash/normalization; not actual
+native query, provider RSS, GUI first-content or acoustic evidence.
+Peak charged 32MiB includes deliberate pressure reservation.
+
+Final local runtime 218 passed / 2 ignored, DOC-P01 50 cases,
+strict scoped runtime Clippy, formatting/diff and OpenSpec 29/29
+passed. Core unchanged from navigation qualification (804 passing,
+7 catalog). Exact hosted successor requested. Remaining preview
+integration is actual native host composition and dynamic browser
+updates, original provider revision/focus retirement, W2 terminal
+cursor commitment and W1-HOST real native contention. Do not
+substitute fixture measurements for those gates. No new budget,
+production activation, automatic pin, Complete or main merge.
