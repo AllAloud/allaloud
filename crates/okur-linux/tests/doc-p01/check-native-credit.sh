@@ -8,7 +8,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
 cc -Wall -Wextra -Werror -O2 "$here/document_range_peer.c" -o "$lab/peer" $(pkg-config --cflags --libs gio-2.0)
-for case in native_shared_full_unicode_and_retry native_shared_revision_change native_shared_retained_cancel_pressure native_shared_provider_retirement; do
+for case in native_shared_full_unicode_and_retry native_shared_revision_change native_shared_retained_cancel_pressure native_shared_provider_retirement native_shared_cancel_inflight; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"
     env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
         XDG_RUNTIME_DIR="$lab/$case" XDG_CACHE_HOME="$lab/$case/cache" ALLALOUD_ISOLATED_ATSPI_TEST=1 \

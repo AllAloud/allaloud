@@ -26,6 +26,8 @@ typedef struct {
     gchar *text;
 } Delayed;
 
+static Delayed *held_reply = NULL;
+
 static gboolean deliver(gpointer data) {
     Delayed *reply = data;
     g_dbus_method_invocation_return_value(reply->invocation, g_variant_new("(s)", reply->text));
@@ -51,6 +53,7 @@ static const char xml[] =
     "<property name='Pending' type='u' access='read'/>"
     "<method name='Advance'/>"
     "<method name='Retire'/>"
+    "<method name='Release'/>"
     "<method name='SetMode'><arg type='u' direction='in'/></method>"
     "</interface></node>";
 
@@ -64,6 +67,18 @@ static void method(GDBusConnection *connection, const gchar *sender,
         if (!strcmp(name, "Retire")) {
             g_dbus_method_invocation_return_value(invocation, NULL);
             g_timeout_add(25, retire_fixture, NULL);
+            return;
+        }
+        if (!strcmp(name, "Release")) {
+            if (!held_reply) {
+                g_dbus_method_invocation_return_dbus_error(invocation,
+                    "org.freedesktop.DBus.Error.InvalidArgs", "No held fixture reply");
+                return;
+            }
+            Delayed *reply = held_reply;
+            held_reply = NULL;
+            deliver(reply);
+            g_dbus_method_invocation_return_value(invocation, NULL);
             return;
         }
         if (!strcmp(name, "Advance")) {
@@ -105,18 +120,19 @@ static void method(GDBusConnection *connection, const gchar *sender,
             GString *text = g_string_sized_new((gsize)(end - start) * 4);
             for (gint i = start; i < end; ++i)
                 g_string_append_unichar(text, pattern[i % 4]);
-            if (mode == 1 && pending != 0) {
+            if ((mode == 1 || mode == 4) && pending != 0) {
                 g_string_free(text, TRUE);
                 g_dbus_method_invocation_return_dbus_error(invocation,
                     "org.freedesktop.DBus.Error.LimitsExceeded", "Fixture already has a pending reply");
                 return;
             }
-            if (mode == 1) {
+            if (mode == 1 || mode == 4) {
                 Delayed *reply = g_new(Delayed, 1);
                 reply->invocation = g_object_ref(invocation);
                 reply->text = g_string_free(text, FALSE);
                 ++pending;
-                g_timeout_add(500, deliver, reply);
+                if (mode == 4) held_reply = reply;
+                else g_timeout_add(500, deliver, reply);
             } else {
                 g_dbus_method_invocation_return_value(invocation, g_variant_new("(s)", text->str));
                 g_string_free(text, TRUE);
