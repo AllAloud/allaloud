@@ -253,3 +253,33 @@ remain isolated; no production dependency, shared transport or budget
 change. Header/scratch/metadata/decoded/allocator/opaque remote accounting,
 D0 shared-credit sublease ownership and real-provider qualification remain
 open. No C1 publication or physical interception.
+
+## Pinned shared-credit adapter review
+
+The D0-approved W3 pin 0321f2cc is used on isolated review ref
+`review/doc-p01-linux-fixture-0321f2cc`, commit
+472adcbbfa84efba4f78f6c0b77e465a59f827bd. No new checkout or integration
+merge. Linux-owned source `tests/doc-p01/shared-credit-review.rs` is
+included ONLY inside the existing shared runtime test module on that
+review ref, to access its bounded fixture constructor and deterministic
+admission-lock contention test. No shared production APIs changed.
+
+The candidate takes the actual noncloneable DocumentCredit and immutable
+request, reserves output before the fixture callback, retains original
+source identity/revision/cancellation, checks exact scalar extent and
+logical UTF-8 coverage, validates immediately before and after acquisition,
+and carries the exact acquired page across consumer retry. It advances
+native cursor/continuation only on shared acceptance. The two controlled
+source tests cover full 600000-scalar/1350000-byte streaming, forced
+shared live-lock retry without acquisition, post-return cancellation,
+revision change before acceptance, final cache release and disabled
+Complete. Test identities and source are synthetic; no actual AT-SPI
+call, authoritative C1 registration or transport ownership proof in
+these particular tests. Exact hosted CI 47592648197 dispatched; results
+pending. Neither dependency proposal nor live document path adopted.
+
+Native integrated qualification requires D0 review of dbbda712 and
+actual shared scratch/transport-owner lifetime coupling. The previous
+actual D-Bus range, frame, backing-store, cancellation and retirement
+fixtures remain separate evidence and must not be conflated with this
+shared test. Existing GTK and inotify failures remain open.
