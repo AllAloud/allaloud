@@ -3,7 +3,8 @@
 mod document_window;
 pub use document_window::{
     BoundDocumentReading, BoundPlainUnitReading, DocumentWindowCursor, FencedPlainRefetch,
-    FencedWindowPreparation, PlainReadingOpen, PlainReadingStep, WindowReadingStep,
+    FencedWindowPreparation, PlainReadingContext, PlainReadingOpen, PlainReadingStep,
+    WindowReadingStep,
 };
 
 use crate::command_admission::{

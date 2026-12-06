@@ -13,7 +13,8 @@ use okur_core::semantic_contract::{DocumentAdmissionError as Rejection, Document
 use okur_core::settings::SayAllUnit;
 use okur_core::{VirtualBuffer, VirtualCursor};
 pub use plain_reading::{
-    BoundPlainUnitReading, FencedPlainRefetch, PlainReadingOpen, PlainReadingStep,
+    BoundPlainUnitReading, FencedPlainRefetch, PlainReadingContext, PlainReadingOpen,
+    PlainReadingStep,
 };
 use std::borrow::Borrow;
 
@@ -53,7 +54,8 @@ pub struct BoundDocumentReading {
     expected_cursor: Option<CursorBefore>,
     has_progress: bool,
     completed_window: Option<(OutputTag, ClosedCursorAnchor)>,
-    plain_selected: bool,
+    plain_continuation: Option<plain_reading::PlainContinuation>,
+    plain_refetch: Option<crate::events::document_publication::PlainRefetchRequest>,
     whole: Option<WholeUnitProgress>,
     pending: Option<PendingLine>,
 }
@@ -105,7 +107,8 @@ impl OutputPort {
             expected_cursor: None,
             has_progress: false,
             completed_window: None,
-            plain_selected: false,
+            plain_continuation: None,
+            plain_refetch: None,
             whole: None,
             pending: None,
         })
@@ -519,7 +522,10 @@ impl BoundDocumentReading {
         unit: SayAllUnit,
         global_utf8: Option<u64>,
     ) -> Result<DocumentWindowCursor, ErrorCode> {
-        if self.plain_selected || self.next_line.is_some() {
+        if self.plain_continuation.is_some()
+            || self.plain_refetch.is_some()
+            || self.next_line.is_some()
+        {
             return Err(ErrorCode::Busy);
         }
         let ClosedLineLookup::Resident {
