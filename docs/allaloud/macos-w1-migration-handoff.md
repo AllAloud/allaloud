@@ -336,3 +336,37 @@ formatting, shell syntax, strict OpenSpec 29/29 and whitespace
 passed. New native execution pending. Keep commits local while
 47589305331 is active, avoiding cancellation. No shared document
 port change, D0 approval still outstanding. No new local builds.
+
+## Checkpoint 9 — D0-approved fixture seam
+
+D0 binding be6d9c9cd3b0045571d4953d77cc59b002bfe28f approves
+0321f2cc5f6b34b177c1a224b1579d0b077c66b8 solely for isolated fixture
+adapter work, not merging W3 into native lanes. Corrected scalar
+ARM64 run 47589305331 at 6b1ee72a passed all 16 synthetic capabilities;
+inspected artifact 15962510629: 4 role/name queries, two scopes, two
+pre-dispatch cancellations, reservations drained. Package 15962147605.
+Physical acceptance NOT RUN. Published b06fce08 after preserving CI.
+Exhaustive native run 47590244869 targets exact b06fce08; pending.
+
+19cb1662716fc2ff536f231775a6ea0d6d79232f introduces native direct
+AX range decoding into caller-supplied UTF-16 scratch and UTF-8
+destination. Strict two-pass scalar decode, no intermediate Rust
+String allocation in direct path; no lossy normalization or clipping.
+Native lab exercises 8192 bytes scratch and 12288 bytes destination,
+exact original synthetic range and denial before copying after native
+return. Native unit tests cover invalid surrogate and inadequate
+destination without modifying the destination. This test alone uses
+caller stack, NOT actual shared credits. Native verification pending.
+
+tests/macos/doc-p01-credit-adapter.rs is a narrow candidate for D0/W3
+review and isolated compile-check against the approved port. It
+reserves real page and scratch credit before acquisition, validates
+original key/sequence/continuation, decodes into reserved storage,
+validates pre/post native call, records exact reply length, and
+preserves the acquired page and original header on acceptance retry.
+The caller must independently establish and retain fixture original
+revision/cancellation authority; no invented AX revision. This file
+is not yet in the W1 crate graph and has not been compile-checked
+against W3. W3/D0 must choose the isolated example or review the
+narrow integration patch; no shared runtime or Cargo changes here.
+No native opaque allocation proof, live install, or Complete.
