@@ -428,3 +428,33 @@ preflight, retained Busy and cancellation fences preserved.
 Cross-space Unicode or edge-whitespace patterns, nonresident
 closure/rewind integration, unbounded indivisible lexical runs and
 actual native backing/physical qualification remain separate gates.
+
+## Native backing and staged nonresident reading
+
+fb5237a7: before native backing construction, the actual selected
+TtsManager owner calls reserve_fenced_native_backing(port, original
+route, &dispatch, measured_supported_bytes). Retain returned exact
+NativeBackingReservation with original handle/buffers; identity()
+contains full original tag and manager revision. Busy allocates
+nothing. Release only after actual supported backing drain using
+release_after_drain(exact_identity); Busy retains token. Terminal
+Busy until shared payload AND backing drain. No Drop-as-release,
+global idle, timeout or synthetic terminal proof; abandoned token
+fails closed. No numeric production allowance or opaque OS bound.
+W1-MAC must measure actual operation capacity and separately
+qualify route-lifetime owner, main-thread selected manager,
+partial construction/delayed deallocation, tagged stop/release.
+
+0078d44e: compile-checked isolated BoundDocumentReading::
+open_plain_line for one exact closed oversized plain Line, with
+PlainReadingOpen and BoundPlainUnitReading::advance. Existing W3
+Demand/Unknown and two-pass exact reader; same charged worker,
+certified literal separator context, retained native-ready
+publication on Busy, one native operation at a time. Actual
+native Start/Mark receipt, exact ReleasedNativeDispatch::
+acknowledge_plain_completion required for source checkpoint;
+last genuine terminal yields exact PlainUnitExtent. Not a
+global semantic cursor or document end; no automatic host
+navigation or production route. End-to-end fixture not executed,
+do not pin as qualified. Actual cursor mapping, W3 complete
+recovery successor reconciliation and native acceptance required.

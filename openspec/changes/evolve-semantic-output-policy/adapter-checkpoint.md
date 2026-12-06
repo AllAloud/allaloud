@@ -1939,3 +1939,102 @@ actual selected TTS manager/physical native qualification pending.
 No claim of completed nonresident grammar or native delivery.
 Root ~6.3GiB; existing cached scoped tests only. No W3 field/queue/
 memory limit increase, no new worktree, main merge or activation.
+
+## Native backing reservation and initial nonresident output candidate
+
+D0 accepted 6e55e1b6 and W3 repeatable input b13f9cf2, approved
+42c7ca92d80e4fafd4a0938a43e5e936ac3dc35d. W2 fast-forwarded the
+existing worktree. Exact common CI47654803374 all eight enabled jobs
+PASS; OpenSpec47654806151 PASS, optional ingress soak skipped.
+No independent common/native repin.
+
+fb5237a7aa6063aef41d8b6dda5963c83833a959 implements single-use
+TtsManager::reserve_fenced_native_backing for the original selected
+operation. Exact tag, route and process-local manager revision checked
+before native construction; no second slot. Additional supported
+capacity charged to the same entry using the existing class ceiling
+and unused urgent reserves. Token retains exact operation identity,
+reserved bytes and ledger owner. release_after_drain requires matching
+identity and genuine backing owner evidence, retains charge on Busy,
+rejects repeated/foreign release. Terminal acknowledgement blocks
+until both shared payload and separately reserved backing have
+drained; release after original interruption/route retirement remains
+possible. Released unused backing cannot subsequently invoke.
+Abandoned token fails closed by revoking the original operation and
+retaining the charge; no automatic Drop-as-drain/retry/replacement.
+Actual native owner must measure supported operation capacities and
+retain real buffers/handles, including partial construction and delayed
+deallocation. No numeric production allowance, opaque AVFoundation
+allocation bound or route-lifetime capacity claim. Compatibility
+invocation remains unchanged, not qualified unreserved native backing.
+Two targeted tests verify original ceiling, independent urgent class
+headroom, Busy, wrong manager, exact drain, interruption and abandonment.
+Full runtime293 PASS at this checkpoint. Mac/D0 interface communicated.
+
+3bfc5b075f45bd66aa858afbd33725b8f5d71db5 extracts the same
+WholeUnitBarrier for resident and streamed original source. Unicode
+multiword dictionary patterns now allowed at certified literal ASCII
+space cuts between ASCII alphanumeric neighbors; conservative ASCII
+left mask includes possible Unicode lowercase mapping (e.g. Kelvin K).
+Leading/trailing whitespace patterns still reject. Preferred fragment
+size preserved; if no eligible preferred cut, use a safe boundary or
+whole remaining run within actual stage ceiling, subject to complete
+bounded renderer preflight. Supports previously refused indivisible
+runs exceeding preferred size but fitting actual stage, not arbitrary
+oversized unspaced tokens. Same inherited grammar, no new matching
+rules or extra allowance. Exact core multilingual phrase/long-run
+oracle PASS at two allowances and punctuation levels; prior phrase/
+Unicode/borrowed-slice regressions retained.
+
+0078d44ef792b1fd8bbda40859b6597cd96c6a8c stages actual isolated
+nonresident closed oversized plain Line output path using approved
+PlainUnitReader, not independent transport-piece speech. Original
+BoundDocumentReading exclusively selects one exact closed line before
+resident cursor initialization. PlainUnitExtent is field-local, not
+a fabricated VirtualCursor coordinate; no global cursor/end claim.
+Same existing charged worker (actual stage source upper bound, no
+placeholder payload) owns bounded source assembly and pronunciation
+temporaries; exact intra-slice checkpoint across original W3 pins.
+Only actual literal separators using shared barrier with left/right
+context, never transport edges. First pass preflights every candidate,
+one exact rewind on exhaustion, second traversal uses same profile
+and actual W3 input consumption. Demand/Unknown explicit, caller uses
+existing W3 recovery. No whole-unit allocation. Native-ready audible
+payload committed to existing ledger, one outstanding tag, exact
+retained commit on Busy, no empty utterance. Silent source attached
+to following audible checkpoint; last audible payload retained through
+silent suffix to original exhaustion. Entirely silent unit refuses.
+Exact NativeProgress Mark and ReleasedNativeDispatch::
+acknowledge_plain_completion required for source checkpoint, existing
+terminal fence and native backing drain apply. Completion reports
+exact original closed extent, not semantic cursor progress or a
+document end. Actual host mapping and continued nonresident cursor
+integration require coordinated review. Ordinary resident unit start-
+mark and fragmented resident final-completion semantics unchanged.
+
+Retained finish_payload helper leaves actual prepared payload and
+original permit intact on Busy and transfers ownership only after
+final existing authority/manager fence. Initial implementation storing
+full PlainFragmentBinding inline enlarged every Entry; existing
+critical_reserve_preserves_count_and_byte_headroom failed at background
+slot57, entry charge3120. Corrected by separately allocating/charging
+exact plain fragment metadata only when used, compact native backing
+state (nonzero revision/u32 capacity within unchanged256KiB cap).
+Existing count and byte reserve regression now PASS, no weaker test
+or raised budget.
+
+Exact final local core810/runtime293 PASS / 0 failed / 3 optional
+ignored each; prior resident combined regression at1MiB stack PASS.
+Strict core/runtime all-target/all-feature Clippy, fmt/diff pass.
+New actual nonresident end-to-end fixture edit was blocked by the
+execution environment, not applied or retried. Existing test counts
+do NOT establish actual new nonresident rendering, recovery, retained
+publication Busy or native terminal qualification. Treat 0078d44e as
+compile-checked staged candidate, not accepted output path. D0's
+new b3f44ca4 recovery development approval noted, not independently
+adopted. Remaining general oversized indivisible/no-separator runs,
+Unicode phrases without certified ASCII cuts, edge-whitespace patterns,
+nonresident rich/sentence/paragraph closure, actual native acquisition/
+acoustic qualification and global semantic cursor mapping open.
+Root~6.9GiB. No new worktree, heavy workspace build, field/queue/
+cache/budget increase, production activation or common/main merge.
