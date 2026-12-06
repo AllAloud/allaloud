@@ -331,6 +331,8 @@ pub struct ScreenReaderEngine {
     pending_edit: Option<crate::editing::EditKey>,
     edit_read_sequence: u64,
     pending_text_read: Option<u64>,
+    /// Original content-free clipboard stamp for the pending tagged edit.
+    pending_clipboard_stamp: Option<u64>,
     /// Ctrl+Home (true) or Ctrl+End (false) pressed in an application's grid: the cell it
     /// reaches is followed by "top of file" or "Bottom of file" and the cell again.
     pending_file_edge: Option<bool>,
@@ -766,6 +768,7 @@ impl ScreenReaderEngine {
             pending_edit: None,
             edit_read_sequence: 0,
             pending_text_read: None,
+            pending_clipboard_stamp: None,
             pending_file_edge: None,
             forms_mode_by_enter: false,
             forms_mode_by_delay: None,

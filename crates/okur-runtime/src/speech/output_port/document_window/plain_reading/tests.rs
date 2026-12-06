@@ -83,6 +83,8 @@ fn error(e: impl std::fmt::Debug) -> String {
 enum Case {
     Complete,
     NumberWords,
+    BoundedHistory,
+    AbandonAcquisition,
     RetireRefetch,
     RetireTerminal,
     Forgotten,
@@ -95,8 +97,18 @@ fn closed_plain_line_commits_only_on_native_terminal() -> Result<(), String> {
 }
 
 #[test]
+fn closed_plain_line_recovers_evicted_closure_and_full_replay_history() -> Result<(), String> {
+    run_case(Case::BoundedHistory)
+}
+
+#[test]
 fn closed_plain_line_retirement_and_unknown_do_not_commit() -> Result<(), String> {
-    for case in [Case::RetireRefetch, Case::RetireTerminal, Case::Forgotten] {
+    for case in [
+        Case::RetireRefetch,
+        Case::RetireTerminal,
+        Case::Forgotten,
+        Case::AbandonAcquisition,
+    ] {
         run_case(case)?;
     }
     Ok(())
@@ -236,15 +248,24 @@ fn run_case(case: Case) -> Result<(), String> {
         StructuredAdmission::Accepted(page) => page,
         _ => return Err("actual page not admitted".into()),
     };
+    let bounded = case == Case::BoundedHistory;
+    let resident_limit = if bounded { 4 } else { 64 };
     let mut builder = linked
-        .reserve_published_plain_field_with_history(&page, 1, 7, 64)
+        .reserve_published_plain_field_with_replay_history(&page, 1, 7, resident_limit, 64)
         .map_err(error)?;
-    loop {
-        let piece = builder.publish_next_piece(&page, 2).map_err(error)?;
-        if piece.descriptor().field_done {
-            break;
+    let mut residents = std::collections::VecDeque::new();
+    let closure = loop {
+        if residents.len() == resident_limit {
+            let old = residents.pop_front().ok_or("old resident")?;
+            assert!(builder.evict_published_piece(old).is_some());
         }
-    }
+        let piece = builder.publish_next_piece(&page, 2).map_err(error)?;
+        let desc = piece.descriptor();
+        residents.push_back(desc.ordinal);
+        if desc.field_done {
+            break desc;
+        }
+    };
     drop(page);
     let work = commit_reading(&mut f)?;
     let session = port
@@ -269,6 +290,62 @@ fn run_case(case: Case) -> Result<(), String> {
         backend_revision: 1,
         settings_revision: 1,
     };
+    if bounded {
+        assert!(residents.len() == resident_limit);
+        assert!(builder.evict_published_piece(closure.ordinal).is_some());
+        assert_eq!(residents.pop_back(), Some(closure.ordinal));
+        assert!(
+            matches!(bound.open_plain_line(&port, &session, tx, &builder, 0, &manager, route, 96).map_err(error)?,
+            PlainReadingOpen::Demand(desc) if desc == closure)
+        );
+        // Withdraw an unused request without cancelling the original.
+        let unused = bound
+            .reserve_plain_line_refetch(
+                &port,
+                &session,
+                tx,
+                &mut builder,
+                0,
+                closure,
+                allowance,
+                64 * 1024,
+            )
+            .map_err(error)?;
+        drop(unused);
+        assert_eq!(port.reading_session_current(&session), Ok(true));
+        let mut recovery = bound
+            .reserve_plain_line_refetch(
+                &port,
+                &session,
+                tx,
+                &mut builder,
+                0,
+                closure,
+                allowance,
+                64 * 1024,
+            )
+            .map_err(error)?;
+        let observation = PlainRefetchObservation {
+            source: key.source,
+            before: f.context.resolved,
+            after: f.context.resolved,
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            extent: recovery.request().fragment(),
+        };
+        recovery
+            .native_destination()
+            .map_err(error)?
+            .1
+            .copy_from_slice(text.as_bytes());
+        recovery.set_reply_len(text.len()).map_err(error)?;
+        recovery.prepare(&observation).map_err(error)?;
+        recovery.finish().map_err(error)?;
+        recovery.install().map_err(error)?;
+        drop(recovery);
+        residents.push_back(closure.ordinal);
+        assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
+    }
     let mut reading = match bound
         .open_plain_line(&port, &session, tx, &builder, 0, &manager, route, 96)
         .map_err(error)?
@@ -277,6 +354,7 @@ fn run_case(case: Case) -> Result<(), String> {
         _ => return Err("no closed line".into()),
     };
     let extent = reading.extent();
+    assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
     assert_eq!(extent.end - extent.start, text.len() as u64);
     let expected = okur_core::pronounce::spoken_in(
         &text,
@@ -296,18 +374,23 @@ fn run_case(case: Case) -> Result<(), String> {
     let mut first_publication = None;
     let mut largest_step = Duration::ZERO;
     let mut retired = false;
-    assert!(builder.evict_published_piece(0).is_some());
+    if !bounded {
+        assert!(builder.evict_published_piece(0).is_some());
+    }
     if case == Case::Forgotten {
         assert!(builder.forget_published_piece(0));
     }
     for _ in 0..512 {
-        if reading.phase == Phase::Rendering && !rewind_eviction {
+        if !bounded && reading.phase == Phase::Rendering && !rewind_eviction {
             // The original first pass has completed and rewound. The
             // second pass must recover an original, not a new unit.
             assert!(builder.evict_published_piece(1).is_some());
             rewind_eviction = true;
         }
         let prior = reading.completed_through();
+        if prior != extent.end {
+            assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
+        }
         if reading.prepared.is_some() {
             let before = port.accounting().map_err(error)?;
             f.sink
@@ -377,6 +460,17 @@ fn run_case(case: Case) -> Result<(), String> {
                     })
                     .map_err(error)?;
                 recovery.finish().map_err(error)?;
+                if case == Case::AbandonAcquisition {
+                    drop(recovery);
+                    assert_eq!(port.reading_session_current(&session), Ok(false));
+                    assert_eq!(
+                        reading.advance(&port, tx, &builder, &manager),
+                        Err(ErrorCode::Stale)
+                    );
+                    assert_eq!(reading.completed_through(), extent.start);
+                    retired = true;
+                    break;
+                }
                 if case == Case::RetireRefetch {
                     assert!(session.revocation().cancel());
                     assert_eq!(recovery.install(), Err(ErrorCode::Stale));
@@ -395,6 +489,18 @@ fn run_case(case: Case) -> Result<(), String> {
                         assert_eq!(recovery.install(), Err(ErrorCode::Busy));
                     })
                     .map_err(error)?;
+                if bounded {
+                    // The resident directory is actually full, not an
+                    // injected error. The original pending piece survives.
+                    assert_eq!(recovery.install(), Err(ErrorCode::Busy));
+                    assert_eq!(
+                        recovery.evict_resident_piece(descriptor.ordinal),
+                        Err(ErrorCode::Stale)
+                    );
+                    let old = residents.pop_front().ok_or("resident capacity")?;
+                    assert!(recovery.evict_resident_piece(old).map_err(error)?);
+                    residents.push_back(descriptor.ordinal);
+                }
                 recovery.install().map_err(error)?;
                 drop(recovery);
                 assert_eq!(port.accounting().map_err(error)?, before);
@@ -445,6 +551,7 @@ fn run_case(case: Case) -> Result<(), String> {
                     .map_err(error)?;
                 assert_eq!(mark.acknowledge(&port), Ok(CallbackDisposition::Current));
                 assert_eq!(reading.completed_through(), prior);
+                assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
                 if case == Case::RetireTerminal {
                     assert!(session.revocation().cancel());
                     manager
@@ -466,6 +573,10 @@ fn run_case(case: Case) -> Result<(), String> {
                         Ok(CallbackDisposition::StaleRetired)
                     );
                     assert_eq!(reading.completed_through(), prior);
+                    assert_eq!(
+                        reading.completed_global_unit(&port, tx),
+                        Err(ErrorCode::Stale)
+                    );
                     assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
                     retired = true;
                     break;
@@ -502,18 +613,46 @@ fn run_case(case: Case) -> Result<(), String> {
             PlainReadingStep::Completed(done) => {
                 assert_eq!(done, extent);
                 assert_eq!(reading.completed_through(), extent.end);
+                let global = reading
+                    .completed_global_unit(&port, tx)
+                    .map_err(error)?
+                    .ok_or("exact completed global unit")?;
+                assert_eq!(global.key, key);
+                assert_eq!(
+                    (global.object, global.occurrence, global.unit, global.line),
+                    (child, 1, PlainLogicalUnit::Line(0), 0)
+                );
+                let reference = okur_core::VirtualBuffer::from_aom_owned(
+                    AomNode::new(0, Role::Document).with_children(vec![AomNode::new(
+                        1,
+                        Role::Paragraph,
+                    )
+                    .with_text(&text)]),
+                );
+                let original = reference.lines.first().ok_or("original line")?;
+                assert_eq!(
+                    (global.start, global.end),
+                    (original.start_offset as u64, original.end_offset as u64)
+                );
                 final_seen = true;
                 break;
             }
             other => return Err(format!("unexpected step {other:?}")),
         }
     }
-    if matches!(case, Case::Complete | Case::NumberWords) {
+    if matches!(
+        case,
+        Case::Complete | Case::NumberWords | Case::BoundedHistory
+    ) {
         assert!(final_seen);
         assert!(spoken.len() > 1);
         assert_eq!(retained_busy, spoken.len());
         assert_eq!(spoken.join(" "), expected);
-        assert_eq!(demands, 2);
+        if bounded {
+            assert!(demands > resident_limit);
+        } else {
+            assert_eq!(demands, 2);
+        }
         eprintln!("portable plain-line: {} source bytes, {} fragments, {} demands, first publication {:?}, max advance {:?}, total {:?}",
             text.len(), spoken.len(), demands, first_publication, largest_step, start.elapsed());
     } else if case == Case::Forgotten {

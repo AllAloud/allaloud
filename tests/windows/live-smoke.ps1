@@ -571,15 +571,37 @@ try {
         Check-TextState 'text-review-reduce' 'abcd' 2 0
         Invoke-Lab keys --allow $fixtureApp --title $title 'Shift+Left'
         Check-TextState 'text-review-reverse' 'abcd' 1 1
+        # Observe the content-free native sequence before opening the clipboard.
+        # Polling clipboard data while the application is copying can contend
+        # with its native write. Keep the exact selected-text oracle, no retry.
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class AllAloudTextReviewClipboard {
+    [DllImport("user32.dll")]
+    public static extern uint GetClipboardSequenceNumber();
+}
+'@
+        function Check-NativeClipboard([string]$Chord,[string]$NativeKey,[string]$Expected) {
+            Set-Clipboard -Value 'synthetic clipboard canary'
+            $sequence=[AllAloudTextReviewClipboard]::GetClipboardSequenceNumber()
+            if (!$sequence) {throw 'Original native clipboard sequence unavailable'}
+            $before=@(Read-FixtureEvents).Count
+            Invoke-Lab keys --allow $fixtureApp --title $title $Chord
+            Wait-Condition {
+                @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object {
+                    $_.kind -eq 'clipboard-key-down' -and $_.pid -eq $fixtureProcess.Id -and $_.value -ceq $NativeKey
+                }).Count -eq 1
+            } 'independent application clipboard chord delivery' 5
+            Wait-Condition { [AllAloudTextReviewClipboard]::GetClipboardSequenceNumber() -gt $sequence } 'actual clipboard sequence advance' 5
+            Wait-Condition {
+                try { (Get-Clipboard -Raw -ErrorAction Stop) -ceq $Expected } catch { $false }
+            } 'actual selected clipboard content' 5
+        }
         $phase='text-review-copy'
-        Set-Clipboard -Value 'synthetic clipboard canary'
-        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+C'
-        Wait-Condition { (Get-Clipboard -Raw) -ceq 'b' } 'actual selected text copied' 5
+        Check-NativeClipboard 'Ctrl+C' 'C' 'b'
         Check-TextState $phase 'abcd' 1 1
         $phase='text-review-cut'
-        Set-Clipboard -Value 'synthetic clipboard canary'
-        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+X'
-        Wait-Condition { (Get-Clipboard -Raw) -ceq 'b' } 'actual selected text cut' 5
+        Check-NativeClipboard 'Ctrl+X' 'X' 'b'
         Check-TextState $phase 'acd' 1 0
         Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+V'
         Check-TextState 'text-review-paste' 'abcd' 2 0

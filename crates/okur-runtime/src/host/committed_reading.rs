@@ -3,8 +3,8 @@
 //! No input policy, new reducer, queue, native call or legacy speech route.
 use crate::command_admission::{CommandAdmission, CommandWork, RunningPhase, TerminalOutcome};
 use crate::events::document_publication::{
-    ClosedEndReceipt, ClosedLineLookup, ClosedRefetchRequest, ClosedWindowDescriptor,
-    DocumentDirectory, DocumentReadingBinding, DocumentTransaction,
+    ClosedCursorAnchor, ClosedEndReceipt, ClosedLineLookup, ClosedRefetchRequest,
+    ClosedWindowDescriptor, DocumentDirectory, DocumentReadingBinding, DocumentTransaction,
 };
 use crate::speech::output_port::{
     BoundDocumentReading, CallbackDisposition, DocumentWindowCursor, NativeProgressReceipt,
@@ -64,8 +64,10 @@ impl AttachedReading {
     }
 
     /// Validate the exact already-issued host demand without allocating
-    /// or claiming another acquisition. W3 still owns native credit and
-    /// final install authority.
+    /// or claiming another acquisition. This remains valid while an
+    /// original acquisition is retained. Before the sole reserve, the
+    /// native owner additionally calls W3's validate_unclaimed_closed_refetch.
+    /// W3 still owns native credit and final install authority.
     pub fn validate_native_demand(
         &self,
         port: &OutputPort,
@@ -86,6 +88,24 @@ impl AttachedReading {
             ClosedLineLookup::Demand(actual) if actual == request.descriptor() => Ok(()),
             _ => Err(ErrorCode::Stale),
         }
+    }
+
+    /// Retired original only. Never infer absence from unrelated output
+    /// inventory, Busy, a cancel request, or native callback delivery.
+    /// W2 alone may reap a withdrawn pre-invocation entry; native-owned
+    /// backing remains charged until its own exact release.
+    pub fn reconcile_withdrawn_output(&mut self, port: &OutputPort) -> Result<bool, ErrorCode> {
+        if !self.retired {
+            return Err(ErrorCode::Unsupported);
+        }
+        let Some(tag) = self.pending_tag else {
+            return Ok(true);
+        };
+        if port.original_tag_pending(tag)? {
+            return Ok(false);
+        }
+        self.pending_tag = None;
+        Ok(true)
     }
 
     /// Advance the original semantic owner by at most one bounded step.
@@ -218,6 +238,23 @@ impl AttachedReading {
             self.pending_tag = None;
         }
         Ok(result)
+    }
+
+    /// Observe the last genuine completed unit from the existing W2
+    /// cursor and original W3 pin. Call with the exact terminal tag before
+    /// servicing another unit. Busy permits retry of this observation,
+    /// not replay of the native operation or its consumed receipt.
+    pub fn completed_window_anchor(
+        &self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        tag: OutputTag,
+    ) -> Result<Option<ClosedCursorAnchor>, ErrorCode> {
+        if self.retired {
+            return Err(ErrorCode::Stale);
+        }
+        self.reader
+            .completed_window_anchor(port, &self.session, transaction, tag)
     }
 
     /// Queue only the exact original evicted line. The native document owner
@@ -643,6 +680,18 @@ impl HostReading {
             .validate_native_demand(&self.port, transaction, directory, request)
     }
 
+    /// Logical withdrawal is only possible after this original session
+    /// retires. An actual native terminal must still use its receipt path.
+    pub fn reconcile_withdrawn_output(&mut self) -> Result<bool, ErrorCode> {
+        if !self.retired {
+            return Err(ErrorCode::Unsupported);
+        }
+        match self.attached.as_mut() {
+            Some(attached) => attached.reconcile_withdrawn_output(&self.port),
+            None => Ok(true),
+        }
+    }
+
     pub fn pending_tag(&self) -> Option<OutputTag> {
         self.attached
             .as_ref()
@@ -669,6 +718,22 @@ impl HostReading {
             .as_mut()
             .ok_or(ErrorCode::Stale)?
             .acknowledge_terminal(&self.port, transaction, receipt)
+    }
+
+    /// Same exact terminal-derived coordinate. It is a semantic anchor,
+    /// not a native range, renewed action authority or a second cursor.
+    pub fn completed_window_anchor(
+        &self,
+        transaction: &DocumentTransaction,
+        tag: OutputTag,
+    ) -> Result<Option<ClosedCursorAnchor>, ErrorCode> {
+        if self.retired || !self.binding.same_transfer(transaction) {
+            return Err(ErrorCode::Stale);
+        }
+        self.attached
+            .as_ref()
+            .ok_or(ErrorCode::Stale)?
+            .completed_window_anchor(&self.port, transaction, tag)
     }
 
     /// Independent logical retirement. Native handles and original cursor
@@ -731,6 +796,13 @@ impl HostReading {
         if let Some(attached) = self.attached.as_ref() {
             if !self.port.reading_session_current(&attached.session)? {
                 self.retire();
+            } else if let Some(tag) = attached.pending_tag() {
+                // A native owner may withdraw a prepared operation before
+                // invocation. Exact absence is a discontinuity, never
+                // completion or permission to skip to the next unit.
+                if !self.port.original_tag_pending(tag)? {
+                    self.retire();
+                }
             }
         }
         Ok(())
@@ -740,6 +812,8 @@ impl HostReading {
         self.retired
     }
 
+    /// Host-side inventory only. The native owner must additionally
+    /// attest actual retirement of its exact original acquisition/backing.
     pub fn drained(&self) -> bool {
         self.retired
             && self.attachment.is_none()
