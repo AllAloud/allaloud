@@ -1135,6 +1135,37 @@ impl ReaderSession {
         })
     }
 
+    /// Attest only the immutable synthetic shared-credit fixture's native
+    /// root, on the original native owner. The independently authored
+    /// revision journal remains a separate caller obligation.
+    pub fn fixture_credit_root_matches(
+        &self,
+        pid: i32,
+        anchor: ReaderAnchor,
+        allowed: impl Fn() -> bool,
+    ) -> bool {
+        if !allowed()
+            || self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                != Some(anchor)
+        {
+            return false;
+        }
+        let Some(focus) = self.fixture_focus(pid, anchor.focus_generation) else {
+            return false;
+        };
+        if !allowed() {
+            return false;
+        }
+        let identifier = fixture_identifier(&focus);
+        identifier.as_deref() == Ok("allaloud.doc.credit.root")
+            && ax_string(focus.as_ptr(), "AXRole").as_deref() == Some("AXTextArea")
+            && ax_string(focus.as_ptr(), "AXSubrole").as_deref() != Some("AXSecureTextField")
+            && allowed()
+            && self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                == Some(anchor)
+            && allowed()
+    }
+
     /// DOC-P01 fixture capability probe. This is not a document revision or
     /// continuation authority. The fixture must independently hold its content
     /// stable. Do not use the extent as proof of unchanged content.

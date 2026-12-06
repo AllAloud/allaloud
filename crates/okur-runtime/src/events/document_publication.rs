@@ -1090,3 +1090,8 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_fixture_adapter;
+#[cfg(all(test, target_os = "macos"))]
+mod macos_native_fixture;
