@@ -300,3 +300,45 @@ Escalate to host owner/D0 for coordinated cleanup of identified leaked
 sessions/keyrings or explicit temporary host limit mitigation. Cannot
 safely fix host-global exhaustion from a single allocated lane by killing
 all orphaned buses. Owned fixture launchers continue explicit cleanup.
+
+## Actual GTK role/state and action effect capability
+
+`check-gtk-ranges.sh gtk-action` tests only a runner-owned GTK3 application
+on the existing isolated authenticated display and private bus. The probe
+binds the original daemon ID and unique application sender to the spawned
+application PID and current UID; navigates bounded child indexes; uses
+numeric roles (button 43, protected password 40) and exactly two native
+state words (DEFUNCT 6, ENABLED 8, SENSITIVE 24, VISIBLE 30, confirmed
+against installed AT-SPI headers). The protected entry is skipped before
+any name or text acquisition. The independently known one-shot fixture
+button is checked immediately before one native action. The GTK callback
+writes its own journal and disables itself; the native role remains the
+same but the state is no longer eligible. A positive D-Bus action receipt
+alone is not accepted as proof of effect. No second action is dispatched.
+Both runs passed; ordinary GTK and WebKitGTK regressions rerun. This is
+native protocol/fixture capability, not authoritative foreground,
+composition, C1 registration, original-object revision or shared typed
+command dispatch qualification. No active input or user desktop access.
+
+## W3 subordinate lease review
+
+Read W3-WEB 54ee4b07 scratch.rs without switching the approved 0321f2cc
+fixture pin. Its DocumentCredit::scratch_pool moves the original CacheLease
+into Arc<ScratchBacking>, and DocumentScratchPool::try_reserve produces
+an Arc<DocumentScratchLease> with checked payload plus lease metadata,
+nonblocking original-authority validation and exact final release. The
+worker lease remains registered while the pool or any child survives.
+This is the appropriate candidate for native lifetime overlap: replace
+the isolated scoped-count subpartition with the actual shared pool only
+after D0 pins it. The existing transport hook can carry a guard containing
+the returned Arc; separately charge the Box wrapper/transport structures,
+header/handshake/ancillary/decoded and control storage against that same
+pool, not an additional budget. A pool handle itself retains the complete
+original scratch reservation; close and drop the native owner's pool on
+retirement and let actual last backing owner determine final release.
+Validate original authority after returned reply and before acceptance;
+map pool refusal to terminal native retirement, never implicit retry.
+Independent wait_closed is a local revocation signal, not remote drain.
+No new shared API, production adoption or pin change here. D0 combined
+W2/W3 candidate 3a2cfd11 uses earlier W3 cbe8b4e3; 54ee4b07 needs separate
+review. Exact combined native fixture CI still running at this checkpoint.

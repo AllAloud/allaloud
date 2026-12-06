@@ -25,6 +25,14 @@ static gboolean mutate(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static void fixture_clicked(GtkButton *button, gpointer data) {
+    (void)data;
+    const gchar *journal = g_getenv("ALLALOUD_FIXTURE_ACTION_JOURNAL");
+    if (!journal || !g_file_set_contents(journal, "1\n", -1, NULL))
+        g_error("could not record fixture action");
+    gtk_widget_set_sensitive(GTK_WIDGET(button), FALSE);
+}
+
 int main(int argc, char **argv) {
     gtk_init(&argc, &argv);
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -58,6 +66,11 @@ int main(int argc, char **argv) {
     gtk_entry_set_text(GTK_ENTRY(password), "fixture-only");
     atk_object_set_name(gtk_widget_get_accessible(password), "Fixture protected entry");
     gtk_box_pack_start(GTK_BOX(box), password, FALSE, FALSE, 0);
+    if (g_getenv("ALLALOUD_FIXTURE_ACTION")) {
+        GtkWidget *button = gtk_button_new_with_label("Fixture one-shot button");
+        g_signal_connect(button, "clicked", G_CALLBACK(fixture_clicked), NULL);
+        gtk_box_pack_start(GTK_BOX(box), button, FALSE, FALSE, 0);
+    }
     gtk_window_set_default_size(GTK_WINDOW(window), 400, 300);
     g_unix_signal_add(SIGUSR1, mutate, gtk_text_view_get_buffer(GTK_TEXT_VIEW(
         g_getenv("ALLALOUD_FIXTURE_MUTATE_LARGE") ? text : small)));

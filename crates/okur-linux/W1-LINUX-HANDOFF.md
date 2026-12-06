@@ -310,3 +310,15 @@ attributed further to orphaned session daemons with established peers,
 including 127 keyring endpoints and one live XFCE-associated daemon;
 no safe proof of ownership for host-global cleanup. Host-owner/D0 action
 required. Details in tests/doc-p01/README.md.
+
+## Native action capability and subordinate scratch review
+
+Actual GTK3 one-shot action capability fixture passed twice. Original bus
+and unique sender bound to fixture PID/UID, numeric role and exact state
+words, protected entry skipped before content, independent application
+click journal and disabled-state rejection verified. No C1 authority,
+foreground proof, active interception, or shared dispatch activation.
+W3 54ee4b07 subordinate scratch implementation inspected: suitable
+candidate for native Data backing ownership via existing receive guard,
+requires D0 pin review and separately charged native metadata/scratch.
+0321f2cc remains current fixture pin. No dependency or API changes.
