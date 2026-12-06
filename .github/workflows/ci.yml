@@ -40,11 +40,29 @@ jobs:
             grep -F '"event":"doc_p01_ax_linked_rich","status":"PASS"' diagnostics/linked-rich.txt
             grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/linked-rich.txt
           fi
+      - name: Actual original linked refetch retirement on provider revision
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          if test -f diagnostics/doc-p01-fixture-cleanup-blocked; then
+            echo 'BLOCKED: previous fixture cleanup unconfirmed; refusing overlapping provider launch'
+            exit 1
+          fi
+          bash tests/macos/run-doc-p01-shared-credit-scenario.sh linked-revision 2>&1 | tee diagnostics/linked-revision.txt
+          if grep -Fq '"event":"doc_p01_ax_linked_rich","status":"BLOCKED"' diagnostics/linked-revision.txt; then
+            echo 'BLOCKED: native Accessibility permission unavailable; not a pass'
+          else
+            grep -F '"event":"doc_p01_ax_linked_revision","status":"PASS"' diagnostics/linked-revision.txt
+            grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/linked-revision.txt
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: doc-p01-macos-linked-rich
           path: |
             diagnostics/linked-rich.txt
+            diagnostics/linked-revision.txt
             diagnostics/doc-p01-fixture-cleanup-blocked
           if-no-files-found: warn

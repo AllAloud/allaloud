@@ -4,7 +4,7 @@ set -euo pipefail
 test "$(uname -m)" = arm64
 mode="$1"
 case "$mode" in
-  full|full-lines|demand-revision|demand-lines|linked-rich) test "$#" -eq 1; cargo build -p okur-lab --bin doc-p01-macos-fixture ;;
+  full|full-lines|demand-revision|demand-lines|linked-rich|linked-revision) test "$#" -eq 1; cargo build --locked -p okur-lab --bin doc-p01-macos-fixture ;;
   exit-only) test "$#" -eq 1 ;;
   scalar-command|scalar-revision|scalar-stop)
     test "$#" -eq 2
@@ -94,6 +94,9 @@ journal=revision
 if [[ "$mode" == scalar-command || "$mode" == scalar-revision || "$mode" == scalar-stop ]]; then
   journal=scalar-revision
   open -n dist/AllAloudValidation.app --args --typed-scalar-revision-directory "$scratch" --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
+elif [[ "$mode" == linked-revision ]]; then
+  journal=rich-revision
+  open -n dist/AllAloudValidation.app --args --document-linked-rich-fixture --document-linked-rich-revision --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
 elif [[ "$mode" == linked-rich ]]; then
   journal=rich-revision
   open -n dist/AllAloudValidation.app --args --document-linked-rich-fixture --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
