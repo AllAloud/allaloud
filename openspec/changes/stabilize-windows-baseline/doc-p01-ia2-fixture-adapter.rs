@@ -100,7 +100,7 @@ pub struct PendingFixturePage<'a> {
     acquired: AcquiredDocumentBytes,
 }
 
-fn check_live(cancel: &CancellationToken, current: &impl Fn() -> bool) -> Result<(), FixtureError> {
+fn check_live(cancel: &CancellationToken, current: &dyn Fn() -> bool) -> Result<(), FixtureError> {
     if cancel.is_cancelled() {
         return Err(FixtureError::Cancelled);
     }
