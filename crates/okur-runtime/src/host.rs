@@ -1685,6 +1685,23 @@ async fn run_inner(
                 if !source_document.accepts(scope) || event_fault.is_closed() {
                     continue;
                 }
+                if reading_pilot
+                    && matches!(
+                        event,
+                        Some(
+                            AccessibilityEvent::DocumentLoaded { .. }
+                                | AccessibilityEvent::PagePartsLoaded(_)
+                                | AccessibilityEvent::PageElements(_)
+                        )
+                    )
+                {
+                    // A shared-reading owner must publish through original
+                    // W3 bounded acquisition/install. A legacy whole-page
+                    // tree cannot become a second buffer/cursor or silently
+                    // stand in for failed W3 qualification.
+                    event_fault.fault("legacy document payload in shared reading pilot");
+                    break;
+                }
                 if !matches!(event, Some(AccessibilityEvent::MouseMoved { .. })) {
                     quiet_since = tokio::time::Instant::now();
                 }

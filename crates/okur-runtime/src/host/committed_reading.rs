@@ -3,8 +3,8 @@
 //! No input policy, new reducer, queue, native call or legacy speech route.
 use crate::command_admission::{CommandAdmission, CommandWork, RunningPhase, TerminalOutcome};
 use crate::events::document_publication::{
-    ClosedEndReceipt, ClosedLineLookup, ClosedRefetchRequest, ClosedWindowDescriptor,
-    DocumentDirectory, DocumentReadingBinding, DocumentTransaction,
+    ClosedCursorAnchor, ClosedEndReceipt, ClosedLineLookup, ClosedRefetchRequest,
+    ClosedWindowDescriptor, DocumentDirectory, DocumentReadingBinding, DocumentTransaction,
 };
 use crate::speech::output_port::{
     BoundDocumentReading, CallbackDisposition, DocumentWindowCursor, NativeProgressReceipt,
@@ -64,8 +64,10 @@ impl AttachedReading {
     }
 
     /// Validate the exact already-issued host demand without allocating
-    /// or claiming another acquisition. W3 still owns native credit and
-    /// final install authority.
+    /// or claiming another acquisition. This remains valid while an
+    /// original acquisition is retained. Before the sole reserve, the
+    /// native owner additionally calls W3's validate_unclaimed_closed_refetch.
+    /// W3 still owns native credit and final install authority.
     pub fn validate_native_demand(
         &self,
         port: &OutputPort,
@@ -236,6 +238,23 @@ impl AttachedReading {
             self.pending_tag = None;
         }
         Ok(result)
+    }
+
+    /// Observe the last genuine completed unit from the existing W2
+    /// cursor and original W3 pin. Call with the exact terminal tag before
+    /// servicing another unit. Busy permits retry of this observation,
+    /// not replay of the native operation or its consumed receipt.
+    pub fn completed_window_anchor(
+        &self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        tag: OutputTag,
+    ) -> Result<Option<ClosedCursorAnchor>, ErrorCode> {
+        if self.retired {
+            return Err(ErrorCode::Stale);
+        }
+        self.reader
+            .completed_window_anchor(port, &self.session, transaction, tag)
     }
 
     /// Queue only the exact original evicted line. The native document owner
@@ -699,6 +718,22 @@ impl HostReading {
             .as_mut()
             .ok_or(ErrorCode::Stale)?
             .acknowledge_terminal(&self.port, transaction, receipt)
+    }
+
+    /// Same exact terminal-derived coordinate. It is a semantic anchor,
+    /// not a native range, renewed action authority or a second cursor.
+    pub fn completed_window_anchor(
+        &self,
+        transaction: &DocumentTransaction,
+        tag: OutputTag,
+    ) -> Result<Option<ClosedCursorAnchor>, ErrorCode> {
+        if self.retired || !self.binding.same_transfer(transaction) {
+            return Err(ErrorCode::Stale);
+        }
+        self.attached
+            .as_ref()
+            .ok_or(ErrorCode::Stale)?
+            .completed_window_anchor(&self.port, transaction, tag)
     }
 
     /// Independent logical retirement. Native handles and original cursor
