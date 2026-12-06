@@ -1496,14 +1496,8 @@ fn fixture_ordinary_role(focus: &AXElement) -> std::result::Result<Role, ReaderT
 
 // Synthetic fixture IDs only; never copy an unbounded attribute into Rust.
 fn fixture_identifier(node: &AXElement) -> std::result::Result<String, ReaderTextError> {
-    use ReaderTextError::*;
     let value = checked_attribute(node, "AXIdentifier")?;
-    let count = usize::try_from(unsafe { safe_reader_string_length(value.as_ptr()) })
-        .map_err(|_| Malformed)?;
-    if count > 128 {
-        return Err(Oversize);
-    }
-    bounded_string(&value, count).ok_or(Malformed)
+    fixture_bounded_string(&value, 128)
 }
 
 fn fixture_children_slice(
@@ -1628,6 +1622,32 @@ mod tests {
         assert_eq!(unsafe { safe_reader_string_length(ptr) }, -1);
         let mut range = NativeRange::default();
         assert!(!unsafe { safe_reader_extract_range(ptr, &mut range) });
+    }
+
+    #[test]
+    fn fixture_scalar_copy_rejects_wrong_type_and_oversize_without_truncation() {
+        let number = CFNumber::from(42i64);
+        let raw = AXElement::from_borrowed(number.as_concrete_TypeRef() as CFTypeRef);
+        assert_eq!(
+            fixture_bounded_string(&raw, 128),
+            Err(ReaderTextError::Malformed)
+        );
+        for (text, limit, expected) in [
+            ("", 0, Ok(String::new())),
+            ("A😀e\u{301}אב", 7, Ok("A😀e\u{301}אב".to_owned())),
+            ("A😀e\u{301}אב", 6, Err(ReaderTextError::Oversize)),
+            ("😀", 1, Err(ReaderTextError::Oversize)),
+        ] {
+            let value = CFString::new(text);
+            let raw = AXElement::from_borrowed(value.as_concrete_TypeRef() as CFTypeRef);
+            assert_eq!(fixture_bounded_string(&raw, limit), expected);
+        }
+        let value = CFString::new(&"x".repeat(129));
+        let raw = AXElement::from_borrowed(value.as_concrete_TypeRef() as CFTypeRef);
+        assert_eq!(
+            fixture_bounded_string(&raw, 129),
+            Err(ReaderTextError::Oversize)
+        );
     }
 
     #[test]
