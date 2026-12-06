@@ -1068,3 +1068,71 @@ connection tree; separate fixture tracks. Hosted47622088854 queued
 at review. No production general foreground authority inferred.
 Keep inotify warning and GTK provider defect outstanding.
 Root7.9GiB verified, no heavy local build/new checkout or activation.
+
+## Restricted whole-unit reading, Mac host attachment and combined reference
+
+D0 verified exact W2 4f4e7668f0012dc044ec96eb48c544551747fc89
+CI47621636970 and b590d3272c6fde85b091da55a3516a606cce9e0b
+CI47623682734 all eight enabled jobs green; OpenSpec47621639349/
+47623685080 green, ingress soak skipped. Reviewed 78fe0849
+WholeUnitPlan and aa589e27 final terminal reduction. Accept restricted
+resident logical line/paragraph continuation, original pinned segment,
+exact manager/profile and retained progress/terminal ownership.
+Intermediate genuine completion advances only source checkpoint;
+final original completed mark/terminal plus release commits cursor,
+with final original authority recheck; deterministic cancellation
+before final check rejects. This is portable controlled reducer
+evidence, not physical playback/atomic external effect proof.
+Normal nonfragmented units retain start-mark cursor semantics.
+Agent local807 core/278 runtime and 32 profiles >16KiB comparison
+not independently rerun. Actual resident fixture >512 B render
+allowance, not >16KiB native resident field. ASCII letters/digits/
+spaces/role markers only, active custom dictionary/ByJaws, arbitrary
+punctuation/Unicode, oversized sentence/nonresident units remain
+unsupported. Do not relax field or output budgets or infer acoustic
+equivalence from normalized concatenated text. Continue exact grammar
+and closure-aware streamed reading jointly with W3.
+
+Exact W3 db35c0beab8b35f8f1c9d342703c477eac69f5b7 CI47621112603
+now all seven standard jobs green (stress/soak skipped). Accept
+isolated portable retained-refetch seam qualification.
+
+D0 reviewed Mac b8150fb9aca84c432898403d7432164f567b1f33
+host_refetch_attachment.rs and native_speech_progress.rs.
+Accept narrow candidate direction: borrows original owner/provider/
+transaction/directory; exact shared demand; one native acquisition
+retained through later stages; normal reading withdrawal abandons
+only exact demand, unexpected drop fails closed on exact transfer.
+Actual shared build exhaustion harness and modeled metadata/reading
+Busy are not real shared writer-lock or actual W2 output qualification.
+Keep borrow/step outside host locks, preserve essential work during
+wait; after installation re-resolve original bound logical unit.
+ProgressService retains exact occurrence through shared lifecycle/
+mark reduction then local acknowledgment; no terminal overtake,
+lost order faults original op, never infer actual backing release.
+Agent five portable callback tests and 13 classifier tests reported,
+not rerun. Main-thread exact tagged invocation, actual delegate
+and resource release, cancellation during native acquisition, actual
+table/refetch/host/reading integration remain unqualified. No bypass
+or retry of previously blocked Mac publication/dispatch operation.
+
+D0 created separate common review branch
+integration/review-w2-w3-retained-reading from authoritative e03a2e08,
+merged exact W2 b590d327 and W3 db35c0be, resolved three conflicts:
+retain W2 borrowed sentence iterator and make W3 visitor/count/lookup
+delegate to it (one grammar); retain W2 local-start lazy range scanner;
+retain W3 zero-Busy-word assertion and later tests. Preserved unified
+epoch wake, both text-unit binding and same-transfer check, W2
+crate-private end validation. Exact W2 speech/pronounce/notification
+and W3 retained refetch/coverage/native connection/segment sources
+unchanged. Fmt/diff/OpenSpec29/reconciliation pass. Published combined
+c0a33a0f0360dba55e32b1148a2b7fc0d3b4ae8a, fresh CI47650349230
+including command stress/ingress soak, OpenSpec47650351842 queued.
+APPROVE exact common reference for isolated W1-MAC/W2/W3 development
+and permitted native qualification, pending exact hosted compilation
+and tests. Optional Windows notification/native output adoption of
+exact retained bind/tagged identity only after review and qualification;
+no mandatory native repin. This is distinct ordinary D0 common-source
+reconciliation, not Mac blocked publication. Prior qualified baseline
+remains authoritative, no production adoption/activation/main merge.
+Server root ~6.7GiB, no heavy local build or new worktree.
