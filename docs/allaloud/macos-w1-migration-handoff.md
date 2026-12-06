@@ -979,3 +979,85 @@ CI47604520760 pending. Actual command owner-stop11bc1c03
 CI47604273363 remains queued and separate; it uses earlier equivalent
 counter API (targeted test, not strict qualification). Native wake
 and direct demand passes already recorded remain valid.
+
+## Checkpoint 19 — command stop accepted; original document receipt and passive lifecycle guards
+
+Exact11bc1c03 CI47604273363 targeted native wake/command job SUCCESS.
+Independently inspected artifact15968054612: normal original role/name
+role2646us, total5159us, two broker wake signals, one reducer delivery;
+independent revision-revoked role3686us, retirement286us, zero
+deliveries; owner-stop-between-role/name role2557us, total2595us,
+retirement15us, original provider revision unchanged, actual stop gate
+checked, original observation irreversibly retired, zero deliveries.
+All three one terminal, exact reservations drained, two original
+signals and actual cooperative provider self-exit. Native pre-wait
+wake unit PASS. Simulated contract-test input only, no native input
+suppression, effect, or speech. This qualifies the new owner-stop
+scenario at exact tested revision, not packaged production activation.
+
+8003f9b2 integrates independently original owner receipt into the
+actual pinned shared-credit demand/revision fixture before admission,
+with permanent original retirement on independent witness loss;
+combined original-authority/privacy predicate at final acceptance and
+additional checks between root metadata/count calls. Full historical
+fixture keeps its prior original scope; no accepted exhaustive
+standalone rerun. First94cd14e6 CI47604925200 strict native lint FAIL:
+Rust1.99 try_update is newer than vendored xa11y declared MSRV1.88.
+Owner e507fdcd CI47604520760 same independently inspected lint failure.
+2f8fbcba replaces the purely diagnostic wake counter with one wrapping
+fetch_add atomic, no retry loop, authority or MSRV change. Counter
+comparisons only bounded fixture runs; wrap not authoritative.
+Exact ec164c0b CI47605138696 strict native lint and layout oracle PASS;
+actual receipt-bound long-line demand FAIL after two accepted exact
+ranges (38513us and40081us). Artifact15969370917 inspected:
+native paired focus/window -25204 post-range, post-focus229328us;
+original C1 lease and epoch still current at rejection. Owner joined,
+provider exited cooperatively. Provider elapsed4376.604ms,
+CPU4337.190ms, peakRSS463650816 bytes, max loop gap3021.734ms,
+3 observed >150ms intervals. Further evidence of pathological layout
+association, not exact internal AppKit cause or a completed demand pass.
+
+06e5f620 ordinary passive compatibility worker checks actual stop and
+shared host retirement in its existing acquisition and publication
+predicates; preserves Secure Input/TCC guards, no new active input/
+command transport or positive shared authority. Unexpected remaining
+worker/privacy failure retires shared state, reports runtime fault.
+4a868469 additionally guards bounded existing TextEdit/synthetic pilot
+AXStringForRange, AXValue fallback, visual-line parameter queries,
+role/subrole and final original checks. Refuse protected or denied
+visual-line results rather than silently falling through. No new
+native content acquisition after a denied check; actual synchronous
+IPC and legacy send are not atomic with policy transitions. Adds
+native unit pre-acquisition denial assertion. No physical text
+acceptance claim. d0cbe318 validates actual CFRunLoop source validity
+and original owner attachment at registration and in negative
+receipt/fence checks; detached source retires local observer, bounded
+existing retry only for a new observation. No positive notification
+or revision proof. Wake unit also checks source detached on retirement.
+
+b5e6a960 adds separate equal-size line-broken independently revisioned
+demand control, preserves original pathological long-line case and
+independent markers/witnesses. Demand early failure now exits all
+partial transfer/acquired scopes first (pinned transaction Drop
+cancels), explicitly retires original receipt and shared authority,
+checks exact cache/ingress drain, remains failed even if cleanup passes.
+No fake completion, retry, deadline extension or relaxed cleanup.
+Exact95b11d0b89bc7ac63beb69665688b85f3710f2b3
+CI47605650173 targeted original and line-broken demand receipt cases
+queued, exact core/runtime0321f2cc. Owner exact4634c20e225490da4be4c5c6ebe8243b136c19f8
+CI47605654391 pending standard/native packaged passive and unit gates.
+Older pending 2ca6b7bf/47605143564 was superseded by GitHub concurrency
+when dispatching latest same-ref review (was pending/no jobs at
+previous check); retain all actual executed evidence.
+
+D0 still e97c6eb5 (Windows-only3cb47061 isolated approval; combined
+cc052a64 not common qualified pin). W3 now94a31455 adds original
+reading binding and streamed word boundaries. Need D0 exact approved
+Mac common revision before actual rich directory/linked page,
+subordinate scratch and traversal lease integration. Request narrow
+Mac isolated pin with concrete native demand root/ordinal projection
+and original owner/credit receipt; do not create substitute transport,
+generic revision authority from AX notification silence, or new budget.
+No main merge, activation, physical Mac, heavy local build or accepted
+exhaustive standalone rerun. Local format/overlay format, shell syntax,
+classifier13/13, strict OpenSpec29/29 and diff PASS; disk6.0GiB.
