@@ -516,3 +516,98 @@ and dictionary help, Apple VoiceOver pronunciation and speech settings)
 establishes expected punctuation, dictionary, capital and reading-unit
 controls, not an empirical native parity result. No preview activation
 or common/main merge is authorized by these portable qualifications.
+
+## Third common original-tag and terminal-anchor handoff
+
+Use D0 isolated common 5979e6d7 and reviewed W2 successors, not older
+native branches wholesale. e7f4755b OutputPort::original_tag_pending
+observes only exact tag inventory; Busy retains, no global counts or
+forced native retirement. W1-HOST reconciles withdrawn original tag
+only after exact retired session. Native backing must still genuinely
+drain and original terminal must be acknowledged.
+
+30cdc9f6 terminal mapping uses the existing W3 pinned original
+coordinate at the genuine Completed+mark boundary. Ordinary resident
+start mark moves the existing cursor, terminal observes it; fragmented
+resident final completion moves it and maps it at the same fence.
+completed_window_anchor returns exact latest tagged observation under
+still-current original authority. No arbitrary offset, fresh query or
+native action authority. Plain completed_global_unit maps W3 exact
+original extent only at final terminal.
+
+faf7f24b sequential plain producer retains original profile, monotonic
+mark and exact next-line checkpoint. Stage-fit lines render whole in
+one utterance. completed_plain_unit after the per-unit borrow drops
+returns last exact tagged mapped extent. at_verified_plain_end
+requires independent original W3 end receipt plus sequential progress.
+No input-derived cursor movement. Original builder/reader ownership
+must be composed by W1-HOST in its existing host/reducer; do not make a
+self-referential object, second cursor, scheduler or output manager.
+
+841ec324 optional reserve_refetch_reusing_fragment uses existing W3
+retained raw owner; reuses_original_fragment means no native call,
+no new destination or length acknowledgement; finish/install same
+frozen original reply. Exact W3 descriptor/serial/digest validation,
+retained Busy and cache eviction, no parallel worker; drops raw before
+native speech, rewind, incompatible source or retirement. The actual
+native owner must independently maintain original provider permission/
+revision and stop, not infer them from portable fixture or reuse.
+Physical AVSpeech/SAPI/OneCore/other backing drainage, native latency,
+and Mac main-thread scoped owner placement remain platform gates.
+No activation or product acceptance.
+
+## Owned original unit and refetch service boundary (supersedes borrowed path)
+
+19e36d980fdb21a4cea644b49baea8d593635b57 is the narrow four-file
+W2 delta from 5afea688. BoundPlainUnitReading owns the exact original
+W3 reader; PlainReadingOpen and FencedPlainRefetch no longer retain
+host lifetimes. For each operation construct a short-lived
+PlainReadingContext::new(&mut original_bound, &original_session,
+&original_port, &original_transaction). Exact weak binding, session,
+port, transaction and active unit mark are independently rechecked.
+The context is not authority and is never retained across a poll.
+The existing host must remain the sole semantic owner.
+
+Keep the original DocumentPlainFieldBuilder in an Option slot.
+Reserve recovery with BoundDocumentReading::reserve_plain_line_refetch
+for closure Demand or the active units reserve_refetch /
+reserve_refetch_reusing_fragment for interior Demand. Only successful
+W3 reservation moves the same builder out of that slot. Poll the
+same owned FencedPlainRefetch, not a renewed request. Native
+destination is single-use; reported length and observation frozen.
+For exact adjacent raw reuse skip native_destination and length
+report; preserve original observation. Finish retains pending piece;
+evict_resident_piece can release existing resident content on full
+history without forgetting original metadata. Install returns the
+same builder to the empty slot, and optionally retained raw credit to
+the exact active unit. Post-install Busy retains ownership and never
+reinstalls. Withdraw on retirement returns the same builder even after
+authority retirement; unused withdrawal preserves original reading,
+acquired withdrawal revokes original. Lost owned recovery fails
+closed. No second query queue or extra cache. No self-reference,
+held reducer, or native call under ledger.
+
+For plain output, retain actual Started/Mark receipts with ordinary
+acknowledge; do not route plain marks through the resident cursor
+reducer. Route terminal to acknowledge_plain_completion with original
+context and active unit, after actual native backing drain. Final
+actual terminal alone yields exact PlainGlobalUnit; do not translate
+it into a guessed ClosedCursorAnchor. Use completed_plain_unit with
+the final original tag before the next publication clears the
+last-completed observation. Sequential end also needs original
+PublishedPlainEndReceipt. Busy retains receipts and ownership. Exact
+original-tag inventory remains independent of native drainage.
+
+D0 fifth ce3c240e qualified eight enabled jobs and was integrated
+only into isolated W2 branch (93e58ebb). W1-HOST owns executable
+attachment; review the narrow 19e36d98 delta and use D0-approved
+common reference, not historical branch wholesale. W1-MAC confirmed
+correct separate plain mark/terminal routing; its rich fixture
+does not exercise the plain owner. Physical native evidence remains
+separate. Windows f22616a8 exact47701014309 failed both architectures:
+registered event masks correct, zero queued events/signals and
+missing genuine START/END despite successful file PCM output and
+completion/status. No inferred terminal or selected audible health.
+The existing file route does not qualify physical output. Preserve
+failure and require actual supported native event evidence; no
+further mask/deadline changes without material hypothesis.
