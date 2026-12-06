@@ -67,3 +67,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
+
+[[bin]]
+name = "doc-p01-macos-fixture"
+path = "src/bin/doc-p01-macos-fixture.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xa11y-macos.workspace = true

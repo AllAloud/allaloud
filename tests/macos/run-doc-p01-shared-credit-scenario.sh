@@ -2,7 +2,7 @@
 # Isolated hosted test; never use a founder machine or any non-fixture target.
 set -euo pipefail
 test "$(uname -m)" = arm64
-cargo test -p okur-runtime --lib doc_p01_ax_native_credit_fixture --no-run
+cargo build -p okur-lab --bin doc-p01-macos-fixture
 bash tests/macos/build-fixture.sh
 scratch="$(mktemp -d /tmp/allaloud-credit-fixture.XXXXXX)"
 cleanup() {
@@ -32,6 +32,6 @@ test -s "$scratch/ready"
 test -s "$scratch/revision"
 pid="$(cat "$scratch/ready")"
 [[ "$pid" =~ ^[0-9]+$ ]]
-ALLALOUD_DOC_P01_FIXTURE_PID="$pid" ALLALOUD_DOC_P01_FIXTURE_DIRECTORY="$scratch" cargo test -p okur-runtime --lib doc_p01_ax_native_credit_fixture -- --ignored --nocapture
+ALLALOUD_DOC_P01_FIXTURE_PID="$pid" ALLALOUD_DOC_P01_FIXTURE_DIRECTORY="$scratch" target/debug/doc-p01-macos-fixture
 trap - EXIT
 cleanup

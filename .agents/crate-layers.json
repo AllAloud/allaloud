@@ -87,7 +87,8 @@
         "okur-windows-model",
         "okur-corpus",
         "okur-ui-model",
-        "xa11y-windows"
+        "xa11y-windows",
+        "xa11y-macos"
       ]
     },
     "okur-speech-recorder": { "kind": "lab", "allow": [] },

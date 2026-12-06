@@ -8,7 +8,7 @@ use okur_core::semantic_contract::{
     DocumentAdmissionError as Rejection, DocumentPageAllowance, DocumentPageHeader,
     DocumentTransferKey,
 };
-use crate::events::document_publication::{
+use okur_runtime::events::document_publication::{
     AcquiredDocumentBytes, DocumentTransaction, PageAcceptance,
 };
 use xa11y_macos::{ReaderAnchor, ReaderSession, ReaderTextError};
@@ -95,7 +95,7 @@ impl FixtureRange<'_> {
 
 #[allow(clippy::large_enum_variant)]
 pub enum AxPageAcceptance<'a> {
-    Accepted(crate::events::document_publication::RetainedDocumentBytes),
+    Accepted(okur_runtime::events::document_publication::RetainedDocumentBytes),
     Retry(PreparedAxPage<'a>),
     Rejected(Rejection),
 }

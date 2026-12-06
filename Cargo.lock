@@ -1370,6 +1370,7 @@ dependencies = [
  "tracing",
  "windows",
  "windows-core",
+ "xa11y-macos",
  "xa11y-windows",
 ]
 
@@ -1427,7 +1428,6 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
- "xa11y-macos",
 ]
 
 [[package]]
