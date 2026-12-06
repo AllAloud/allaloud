@@ -511,3 +511,64 @@ another unnecessary exhaustive run; review branch contains all actual
 new source. Need exact shared-credit runtime qualification, D0-reviewed
 directory pin, production revision/opaque accounting and typed command
 servicing. No activation, main merge or extra worktree.
+
+## Checkpoint 13 — provider lifecycle, original root and typed owner
+
+D0 binding review 1703555248d12d6eb28be03def91b7fce2319c7e accepts
+individual requested-range/revision/drain assertions from dc6333f6
+artifact15964172460, NOT whole scenario; self-exit unconfirmed. Full
+shared-credit Stale remains open. No exhaustive standalone rerun.
+
+Inspected latest 501486a5 exact CI47594576945 artifact15963669440:
+full mode failed native-post-root at seq1, 324846us, zero accepted
+pages, sink open, lease not current, original epoch current; no
+native-policy denial logged. The observation establishes root check
+failure and simultaneous lack of current lease, not causal ordering.
+Demand mode three exact ranges 29959/13783/12973us; then Stale before
+revision-retirement PASS; no new accepted revision assertion. Do not
+conflate with previous successful internal demand assertions. Preserve
+both negative artifacts.
+
+ae0e7955 services cooperative fixture exit timer in main runloop common
+modes, adds provider PID-bound receipts for revision entry/return,
+exit observation, termination callback, run return and autonomous exit.
+b781ccc3 requires original process disappearance AND cooperative exit
+receipts in existing 100x100ms polling window. Failure retains scratch
+and exit signal, logs process state, blocks overlapping fixture launch.
+No forced termination or timeout extension. Exit-only scenario separate
+from full and demand/revision. 119c7d87 requires actual successful
+bounded native worker join in addition to the expected host outcome.
+Root cause of prior self-exit failure remains unconfirmed.
+
+2fb158e5 classifies native root check substage, reuses actual fixture
+focus/window/launch verification rather than nested full anchor
+checks, preserves original owner, role, root ID, final focus/window
+and launch identity and privacy gates. No C1 lease extension,
+deadline or budget change. Shared review 9720ae58c5d4975d8cb4d14603f09d8efc25cadf
+has byte-identical 0321f2cc core/runtime, run47596038077 dispatched.
+
+c61c7c7d makes native FocusScope non-Send, adds exact original
+scope comparison and owner-specific transition that permanently
+retires on process replacement (new provider registration required).
+Typed scalar fixture now checks exact original translated scope,
+registered source provider's current lease/generation/context
+before and after native revalidation, disarms and invalidates on
+provider retirement. Original structural tracker remains available
+for existing tests; no new native command activation. New regression
+checks stale original focus and replaced provider. Production provider
+revision semantics, generic ordinary-target policy, cooperative
+retirement/recovery and actual typed command dispatch remain open.
+Native lane original source published via a99d2a05a44084a86793829a07f5a22e54d8cb8f
+review/w1-mac-original-owner, targeted strict lint and adapter unit
+tests only (CI47596150985), no change to existing exhaustive native
+workflow or common interface. No additional checkout.
+
+W3 54ee4b07 rich closed-block pipeline and subordinate scratch
+proposal reviewed for coordination only; original pin unchanged.
+Request original revision/native UTF16 coordinate mapping, subordinate
+lease conservation and release at last native backing owner; no
+claim that scratch lease bounds opaque AX/CF allocation. Await D0
+approval for any repin. Local formatting, shell syntax, classifier
+13/13, strict OpenSpec29/29, diff check passed. Hosted tests pending.
+Root free 6.3 GiB; no local heavy build, physical Mac or production
+activation/main merge.
