@@ -3057,6 +3057,27 @@ async fn combined_window_reading_refetch_progress_and_retirement() -> Result<(),
             let mut progress = native
                 .retain_progress(NativeProgress::Mark(mark))
                 .map_err(map)?;
+            if unit_index == 0 {
+                // Even identical public transfer coordinates in a
+                // different runtime cannot consume the original mark.
+                let (foreign, _foreign_port) = reading_fixture()?;
+                let (foreign_transaction, foreign_key) =
+                    begin(&foreign.sink, foreign.context, generation, second).map_err(map)?;
+                assert_eq!(foreign_key, key);
+                assert_eq!(
+                    progress.acknowledge_window_line(
+                        &port,
+                        &mut reader,
+                        &session,
+                        &foreign_transaction,
+                        &mut cursor,
+                    ),
+                    Err(ErrorCode::Stale)
+                );
+                assert_eq!((cursor.offset, cursor.current_node_id), before);
+                assert!(port.reading_session_current(&session).map_err(map)?);
+                drop(foreign_transaction);
+            }
             f.sink
                 .with_live_write_held(|| {
                     assert_eq!(

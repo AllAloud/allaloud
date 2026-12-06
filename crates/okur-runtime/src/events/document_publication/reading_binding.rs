@@ -96,6 +96,13 @@ impl DocumentReadingBinding {
         self.state.wait_revoked(&self.sink).await
     }
 
+    /// Structural identity only, independent of current/retired state.
+    /// Distinguishes a misrouted callback from retirement of its real
+    /// original transfer. Does not authorize any operation.
+    pub(crate) fn same_transfer(&self, transaction: &DocumentTransaction) -> bool {
+        Arc::ptr_eq(&self.state, &transaction.state)
+    }
+
     /// Reject even an identically keyed transaction from another runtime,
     /// or a different transfer of the same original document revision.
     pub fn validate_transaction(
@@ -103,7 +110,7 @@ impl DocumentReadingBinding {
         admission: &CommandAdmission,
         transaction: &DocumentTransaction,
     ) -> Result<(), Rejection> {
-        if !Arc::ptr_eq(&self.state, &transaction.state) {
+        if !self.same_transfer(transaction) {
             return Err(Rejection::Stale);
         }
         self.validate(admission)

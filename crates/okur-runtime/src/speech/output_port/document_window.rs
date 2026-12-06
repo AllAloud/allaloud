@@ -525,6 +525,24 @@ impl NativeProgressReceipt {
         let NativeProgress::Mark(mark) = self.event else {
             return Err(ErrorCode::Unsupported);
         };
+        // Reject routing errors before checking whether the original
+        // authority retired. A different reader/transfer/cursor is
+        // not evidence that this exact native operation is stale.
+        if reader.revocation.id != session.id
+            || !reader.revocation.owner.ptr_eq(&Arc::downgrade(&port.0))
+            || !session.origin.owner.ptr_eq(&Arc::downgrade(&port.0))
+            || !reader.binding.same_transfer(transaction)
+            || !cursor
+                .buffer
+                .binding
+                .ptr_eq(&Arc::downgrade(&reader.binding))
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let pending = reader.pending.as_ref().ok_or(ErrorCode::Stale)?;
+        if pending.tag != self.tag || pending.target.mark != mark || pending.progressed {
+            return Ok(CallbackDisposition::InvalidOrder);
+        }
         // Preserve exact Busy. A definitely stale original transfer
         // cannot advance any cursor, even if its pin remains resident.
         match reader.check(port, session, transaction) {
@@ -537,9 +555,6 @@ impl NativeProgressReceipt {
         }
         let cursor_current = reader.cursor_current(cursor);
         let pending = reader.pending.as_mut().ok_or(ErrorCode::Stale)?;
-        if pending.tag != self.tag || pending.target.mark != mark || pending.progressed {
-            return Ok(CallbackDisposition::InvalidOrder);
-        }
         if !cursor_current
             || !pending
                 .before
