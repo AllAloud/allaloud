@@ -361,7 +361,7 @@ try {
           'user_pref("browser.startup.homepage_override.mstone", "ignore");') |
             Set-Content -Encoding ascii (Join-Path $profile 'user.js')
         $html=Join-Path $diag 'firefox-fixture.html'
-        '<!doctype html><html lang="en"><title>AllAloud Firefox CI</title><h1>Firefox synthetic heading</h1><label>Firefox synthetic edit<input id="fixtureEdit" autofocus oninput="document.title=&quot;AllAloud Firefox CI typed &quot;+this.value"></label><button>Firefox synthetic button</button><script>const edit=document.getElementById("fixtureEdit");const timer=setInterval(()=>{if(edit.value){clearInterval(timer);return;}document.title=(document.hasFocus()&&document.activeElement===edit)?"AllAloud Firefox CI ready":"AllAloud Firefox CI";},100);setTimeout(()=>clearInterval(timer),30000);</script></html>' | Set-Content -Encoding utf8 $html
+        '<!doctype html><html lang="en"><title>AllAloud Firefox CI</title><h1>Firefox synthetic heading</h1><label>Firefox synthetic edit<input id="fixtureEdit" autofocus oninput="document.title=&quot;AllAloud Firefox CI typed &quot;+this.value"></label><button>Firefox synthetic button</button><script>const edit=document.getElementById("fixtureEdit");function report(){if(edit.value)return;document.title=(document.hasFocus()&&document.activeElement===edit)?"AllAloud Firefox CI ready":"AllAloud Firefox CI";}function changed(){setTimeout(report,0);}for(const type of ["focus","blur","pageshow"])window.addEventListener(type,changed);for(const type of ["focusin","focusout","visibilitychange"])document.addEventListener(type,changed);report();const timer=setInterval(()=>{if(edit.value){clearInterval(timer);return;}report();},100);setTimeout(()=>clearInterval(timer),30000);</script></html>' | Set-Content -Encoding utf8 $html
         $firefoxLaunch=[DateTime]::UtcNow
         $fixtureUri=([uri]$html).AbsoluteUri
         $browserProcess=Start-Process $firefox -ArgumentList @('-no-remote','-new-instance','-profile',('"' + $profile + '"'),('"' + $fixtureUri + '"')) -PassThru
@@ -400,23 +400,34 @@ try {
                 $browserProcess=$ownedFirefox
                 $ownedStart=$ownedFirefox.StartTime
                 $setupCount=0
-                for ($attempt=0; $attempt -lt 3; $attempt++) {
+                $tabCount=0
+                function Assert-OwnedFirefoxSetupTarget {
                     $f=Get-LabForeground
                     if ($f.process -ne 'firefox' -or $f.pid -ne $setupTarget.pid -or $f.handle -ne $setupTarget.handle -or
                         (Get-Process -Id $f.pid -ErrorAction Stop).StartTime -ne $ownedStart) {
                         throw 'Owned Firefox fixture changed before focus setup'
                     }
-                    if ($f.title -match '^AllAloud Firefox CI ready(?:\s+[-—].*)?$') {break}
-                    if ($f.title -notmatch '^AllAloud Firefox CI(?:\s+[-—].*)?$') {
+                    if ($f.title -notmatch '^AllAloud Firefox CI(?: ready)?(?:\s+[-—].*)?$') {
                         throw 'Owned Firefox fixture title changed before focus setup'
                     }
-                    # F6 is normal browser pane navigation in this isolated
-                    # lab, not an accessibility-provider or DOM focus override.
+                    return $f
+                }
+                for ($attempt=0; $attempt -lt 3; $attempt++) {
+                    $f=Assert-OwnedFirefoxSetupTarget
+                    if ($f.title -match '^AllAloud Firefox CI ready(?:\s+[-—].*)?$') {break}
+                    # F6 cycles browser panes, not necessarily focusable
+                    # document controls. A single ordinary Tab can enter
+                    # the fixture edit. Neither key asserts DOM readiness.
                     Invoke-Lab keys --allow 'firefox' --title 'AllAloud Firefox CI' 'F6'
                     $setupCount++
                     Start-Sleep -Milliseconds 350
+                    $f=Assert-OwnedFirefoxSetupTarget
+                    if ($f.title -match '^AllAloud Firefox CI ready(?:\s+[-—].*)?$') {break}
+                    Invoke-Lab keys --allow 'firefox' --title 'AllAloud Firefox CI' 'Tab'
+                    $tabCount++
+                    Start-Sleep -Milliseconds 350
                 }
-                Record 'firefox-focus-setup' 'info' 'Bounded owned-browser pane navigation before independent DOM readiness' @{attempts=$setupCount}
+                Record 'firefox-focus-setup' 'info' 'Bounded owned-browser pane and control navigation before independent DOM readiness' @{attempts=$setupCount;tab_attempts=$tabCount}
             } else {
                 Record 'firefox-focus-setup' 'info' 'No setup input: exact disposable profile and fixture URI ownership not established' @{
                     foreground_is_firefox=($setupTarget.process -eq 'firefox')
