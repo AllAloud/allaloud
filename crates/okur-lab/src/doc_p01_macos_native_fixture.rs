@@ -436,98 +436,135 @@ fn doc_p01_ax_native_credit_fixture(
     let mut pages = 0usize;
     let mut max_page_us = 0u128;
     let traversal = Instant::now();
-    while start < extent {
-        if !independent() {
-            return Err(ErrorCode::Stale);
-        }
-        // An actual independent native observation precedes renewal of the
-        // original shared context; no identity/generation refresh.
-        if sink.publish_live_contexts(generation, &[context])? != generation {
-            return Err(ErrorCode::Stale);
-        }
-        let mut end = (start + 4096).min(extent);
-        // Exact independent fixture oracle: avoid splitting the surrogate.
-        // No general revision or range authority is inferred from this.
-        if start < 550001 && end > 550001 {
-            end = 550001;
-        }
-        let last = end == extent;
-        let next = (!last).then_some(DocumentContinuation {
-            key,
-            id: continuation,
-            native_range: None,
-        });
-        let header = DocumentPageHeader {
-            key,
-            sequence,
-            requested,
-            next,
-        };
-        let page_start = Instant::now();
-        let mut prepared = acquire_fixture_range(
-            &transaction,
-            header,
-            FixtureRange {
-                reader: &reader,
-                pid,
-                anchor,
-                original_key: key,
-                extent_utf16: extent,
-                range_utf16: start..end,
-                original_authority: &basic,
-                native_policy: &basic,
-            },
-        )
-        .map_err(diagnose)?;
-        let retained = loop {
-            match prepared.accept(&mut transaction) {
-                AxPageAcceptance::Accepted(bytes) => break bytes,
-                AxPageAcceptance::Rejected(error) => return Err(diagnose(error)),
-                AxPageAcceptance::Retry(page) => {
-                    if !independent() || page_start.elapsed() >= Duration::from_millis(100) {
-                        return Err(ErrorCode::Deadline);
-                    }
-                    prepared = page;
-                    reader.wait(Duration::from_millis(1));
-                }
+    let acquisition = (|| -> Result<(), ErrorCode> {
+        while start < extent {
+            if !independent() {
+                return Err(ErrorCode::Stale);
             }
-        };
-        let text = std::str::from_utf8(retained.bytes()).map_err(|_| ErrorCode::InvalidBoundary)?;
-        if !exact_fixture_units(start, end - start, text) {
-            return Err(ErrorCode::InvalidBoundary);
-        }
-        coverage.accept(
-            &DocumentTextFragment {
+            // An actual independent native observation precedes renewal of the
+            // original shared context; no identity/generation refresh.
+            if sink.publish_live_contexts(generation, &[context])? != generation {
+                return Err(ErrorCode::Stale);
+            }
+            let mut end = (start + 4096).min(extent);
+            // Exact independent fixture oracle: avoid splitting the surrogate.
+            // No general revision or range authority is inferred from this.
+            if start < 550001 && end > 550001 {
+                end = 550001;
+            }
+            let last = end == extent;
+            let next = (!last).then_some(DocumentContinuation {
                 key,
-                object,
-                field: DocumentTextField::Text,
-                utf8_start: coverage.utf8_end(),
-                coordinate: FragmentCoordinate::Numeric {
-                    unit: OffsetUnit::Utf16,
-                    start: u64::try_from(start).map_err(|_| ErrorCode::InvalidBoundary)?,
-                    end: u64::try_from(end).map_err(|_| ErrorCode::InvalidBoundary)?,
+                id: continuation,
+                native_range: None,
+            });
+            let header = DocumentPageHeader {
+                key,
+                sequence,
+                requested,
+                next,
+            };
+            let page_start = Instant::now();
+            let mut prepared = acquire_fixture_range(
+                &transaction,
+                header,
+                FixtureRange {
+                    reader: &reader,
+                    pid,
+                    anchor,
+                    original_key: key,
+                    extent_utf16: extent,
+                    range_utf16: start..end,
+                    original_authority: &basic,
+                    native_policy: &basic,
                 },
-                text,
-                last,
-            },
-            false,
-        )?;
-        drop(retained);
-        pages += 1;
-        acquired_pages.set(pages);
-        max_page_us = max_page_us.max(page_start.elapsed().as_micros());
-        start = end;
-        if !last {
-            sequence = sequence.checked_next().ok_or(ErrorCode::Fault)?;
-            continuation = continuation.checked_next().ok_or(ErrorCode::Fault)?;
-            requested = next;
-            // Between accepted pages, give the EXISTING AX owner's run
-            // loop an opportunity to service native notifications. This
-            // neither renews C1 nor schedules/retries the next request.
-            // The next iteration must independently revalidate its
-            // original native anchor and current shared generation.
-            reader.wait(Duration::from_millis(1));
+            )
+            .map_err(diagnose)?;
+            let retained = loop {
+                match prepared.accept(&mut transaction) {
+                    AxPageAcceptance::Accepted(bytes) => break bytes,
+                    AxPageAcceptance::Rejected(error) => return Err(diagnose(error)),
+                    AxPageAcceptance::Retry(page) => {
+                        if !independent() || page_start.elapsed() >= Duration::from_millis(100) {
+                            return Err(ErrorCode::Deadline);
+                        }
+                        prepared = page;
+                        reader.wait(Duration::from_millis(1));
+                    }
+                }
+            };
+            let text =
+                std::str::from_utf8(retained.bytes()).map_err(|_| ErrorCode::InvalidBoundary)?;
+            if !exact_fixture_units(start, end - start, text) {
+                return Err(ErrorCode::InvalidBoundary);
+            }
+            coverage.accept(
+                &DocumentTextFragment {
+                    key,
+                    object,
+                    field: DocumentTextField::Text,
+                    utf8_start: coverage.utf8_end(),
+                    coordinate: FragmentCoordinate::Numeric {
+                        unit: OffsetUnit::Utf16,
+                        start: u64::try_from(start).map_err(|_| ErrorCode::InvalidBoundary)?,
+                        end: u64::try_from(end).map_err(|_| ErrorCode::InvalidBoundary)?,
+                    },
+                    text,
+                    last,
+                },
+                false,
+            )?;
+            drop(retained);
+            pages += 1;
+            acquired_pages.set(pages);
+            max_page_us = max_page_us.max(page_start.elapsed().as_micros());
+            start = end;
+            if !last {
+                sequence = sequence.checked_next().ok_or(ErrorCode::Fault)?;
+                continuation = continuation.checked_next().ok_or(ErrorCode::Fault)?;
+                requested = next;
+                // Between accepted pages, give the EXISTING AX owner's run
+                // loop an opportunity to service native notifications. This
+                // neither renews C1 nor schedules/retries the next request.
+                // The next iteration must independently revalidate its
+                // original native anchor and current shared generation.
+                reader.wait(Duration::from_millis(1));
+            }
         }
+        Ok(())
+    })();
+    if let Err(error) = acquisition {
+        // An unavailable native target is not a reason to restamp or
+        // retry the failed page. Assert explicit terminal/credit cleanup
+        // independently of whether complete traversal was successful.
+        let terminal = transaction.terminal();
+        let terminal_ok = match terminal {
+            None => transaction.terminate(DocumentTerminal::Failed(error)),
+            Some(DocumentTerminal::Complete) => false,
+            Some(_) => true,
+        } && transaction.terminal().is_some()
+            && !transaction.terminate(DocumentTerminal::Cancelled);
+        let declared_end = transaction.declared_end();
+        drop(transaction);
+        let cache_drained = sink
+            .document_cache_usage()
+            .is_some_and(|(current, _)| current == 0);
+        let ingress_drained = sink
+            .ingress_bytes()
+            .is_some_and(|(current, _)| current == 0);
+        // Retire original authority rather than leaving an apparently
+        // healthy lease after a failed independent native observation.
+        if !sink.is_closed() {
+            sink.invalidate_live(LiveInvalidation::UnknownFocus);
+        }
+        println!(
+            r#"{{"event":"doc_p01_ax_full_failure_cleanup","status":"FAIL","error":"{error:?}","accepted_pages":{pages},"terminal_once":{terminal_ok},"declared_end":{declared_end},"cache_drained":{cache_drained},"ingress_drained":{ingress_drained},"original_retired":{}}}"#,
+            sink.is_closed()
+        );
+        if !terminal_ok || !cache_drained || !ingress_drained || !sink.is_closed() {
+            return Err(ErrorCode::Fault);
+        }
+        return Err(error);
     }
     if pages != 270
         || !coverage.is_complete()

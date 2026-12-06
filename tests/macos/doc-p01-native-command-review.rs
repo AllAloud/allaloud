@@ -1,0 +1,269 @@
+// Test-only exact-pin overlay. Real native AX owner/fixture, existing
+// C1 contract test admission and reducer. No OS key injection, real
+// input witness, activation, speech or production authorization.
+use super::*;
+use std::io::Read;
+use std::time::Duration;
+use xa11y_macos::ReaderSession;
+
+mod focus_scope {
+    include!("macos-focus-scope-review.rs");
+}
+mod scalar_service {
+    include!("macos-scalar-service-review.rs");
+}
+
+// Same public native security-state query as the Mac runtime. Read only.
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+fn secure_input_active() -> bool {
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+fn allowed(pid: i32) -> bool {
+    xa11y_macos::reader_accessibility_trusted()
+        && !secure_input_active()
+        && xa11y_macos::reader_application_matches(pid, &["org.allaloud.validation"])
+        && xa11y_macos::reader_frontmost_pid() == Some(pid)
+        && !secure_input_active()
+}
+fn invalidation() -> crate::events::LiveInvalidation {
+    use crate::events::LiveInvalidation::*;
+    if !xa11y_macos::reader_accessibility_trusted() {
+        PermissionLost
+    } else if secure_input_active() {
+        ProtectedFocus
+    } else {
+        UnknownFocus
+    }
+}
+fn exact_journal(path: &std::path::Path, expected: &[u8]) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0u8; 64];
+    let Some(slice) = buffer.get_mut(..expected.len()) else {
+        return false;
+    };
+    if file.read_exact(slice).is_err() || slice != expected {
+        return false;
+    }
+    let mut extra = [0u8; 1];
+    file.read(&mut extra).is_ok_and(|n| n == 0)
+}
+
+fn native_scalar_command(revoke: bool) -> Result<(), String> {
+    if std::env::var("ALLALOUD_ISOLATED_MACOS_COMMAND").as_deref() != Ok("1")
+        || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+    {
+        return Err("Only the hosted isolated fixture may run this test".into());
+    }
+    let pid = std::env::var("ALLALOUD_DOC_P01_FIXTURE_PID")
+        .checked()?
+        .parse::<i32>()
+        .checked()?;
+    let directory = std::env::var_os("ALLALOUD_DOC_P01_FIXTURE_DIRECTORY")
+        .map(std::path::PathBuf::from)
+        .checked()?;
+    if !xa11y_macos::reader_accessibility_trusted() {
+        println!(
+            r#"{{"event":"native_macos_command","status":"BLOCKED","permission":"accessibility"}}"#
+        );
+        return Ok(());
+    }
+    let journal = directory.join("scalar-revision");
+    let revision_one = format!("{pid}:scalar-button:1");
+    let witness = || exact_journal(&journal, revision_one.as_bytes());
+    let privacy = || allowed(pid) && witness();
+    let mut reader = ReaderSession::new().checked()?;
+    let start = Instant::now();
+    let anchor = loop {
+        if start.elapsed() >= Duration::from_secs(4) {
+            return Err("Independent scalar root not acquired".into());
+        }
+        if privacy() {
+            if let Some(sample) = reader.snapshot_for_pid_guarded(pid, privacy) {
+                if !sample.password && sample.element.role == xa11y_core::Role::Button {
+                    if let Some(anchor) =
+                        reader.verified_anchor(sample.focus_generation, sample.window_generation)
+                    {
+                        if reader.fixture_scalar_root_matches(pid, anchor, privacy) {
+                            break anchor;
+                        }
+                    }
+                }
+            }
+        }
+        reader.wait(Duration::from_millis(20));
+    };
+    // Drain already queued notifications before the original capture.
+    // No authority has yet been established in the contract test lane.
+    reader.wait(Duration::from_millis(5));
+    if !reader.fixture_scalar_root_matches(pid, anchor, privacy) {
+        return Err("Original fixture root changed before capture".into());
+    }
+    let fence = reader.capture_notice_fence(anchor, privacy).checked()?;
+    let mut scopes = focus_scope::FocusScope::new(SessionId::FIRST, ProviderInstanceId::FIRST);
+    let structural = scopes.observe_owned(anchor.into()).checked()?;
+    let source = scopes.source();
+    let object = ObjectRef {
+        scope: ObjectScope {
+            session: structural.scope.session,
+            provider: ProviderInstanceId::FIRST,
+            process: structural.scope.process.checked()?,
+            window: structural.scope.window.checked()?,
+            root: None,
+            generation: ObjectGeneration::FIRST,
+        },
+        token: ObjectToken::FIRST,
+    };
+    let revision = RevisionRef {
+        object,
+        revision: Revision::FIRST,
+    };
+    let resolved = ScopeState {
+        object: Some(object),
+        revision: Some(revision),
+        ..structural
+    };
+
+    // The existing contract-test lane provides deliberately simulated input
+    // eligibility. It must not be mistaken for OS composition/layout or
+    // modality qualification. Native object/revision evidence above is real.
+    let mut f = fixture(Fact::Known(false))?;
+    f.admission.disarm();
+    f.context.resolved = resolved;
+    let generation = f
+        .sink
+        .publish_live_contexts(f.eligibility.lease.generation, &[f.context])
+        .checked()?;
+    f.eligibility.lease = f.sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+    f.eligibility.expires_at = f.eligibility.lease.expires_at;
+    f.eligibility.document_epoch = f.sink.document_epoch().current();
+    f.eligibility.native.scope = resolved.scope;
+    f.eligibility.mode = ReaderMode::NativeFocus;
+    f.sink.register_live_source(generation, source).checked()?;
+    let broker = f.sink.native_broker();
+    let owner = broker.register_owner(ProviderInstanceId::FIRST).checked()?;
+    if !privacy() || !fence.is_unrevoked_for(&reader, anchor) {
+        return Err("Original native observation retired before test command".into());
+    }
+    rearm(&mut f)?;
+    let work = commit_focus(&mut f)?;
+    let id = work.id();
+    let mut route = work.begin_focus_read().checked()?;
+    let service = scalar_service::FixtureScalarService {
+        sink: &f.sink,
+        owner: &owner,
+        session: &reader,
+        scopes: &scopes,
+        pid,
+        anchor,
+        context: f.context,
+        source,
+        ticket: generation,
+        revision_current: Some(&witness),
+        notice_fence: Some(&fence),
+    };
+    let began = Instant::now();
+    let first = owner.pending_command_request().checked()?.checked()?;
+    assert!(first.typed_query && first.request.capability == Capability::Role);
+    assert_eq!(first.request.target, RequestTarget::Object(object));
+    assert_eq!(first.request.revision, Some(revision));
+    assert_eq!(first.original_generation, generation);
+    assert!(service.serve_pending_fixture_query().checked()?);
+    assert_eq!(
+        route.poll(|_, _| Err(ErrorCode::Fault)).checked()?,
+        FocusReadPoll::Progress
+    );
+    let role_us = began.elapsed().as_micros();
+    let second = owner.pending_command_request().checked()?.checked()?;
+    assert!(second.typed_query && second.request.capability == Capability::Name);
+    assert_eq!(second.request.target, first.request.target);
+    assert_eq!(second.request.revision, first.request.revision);
+    assert_eq!(second.original_generation, first.original_generation);
+    assert_ne!(second.request.id, first.request.id);
+
+    let mut delivered = 0usize;
+    let outcome = if revoke {
+        // Provider performs the actual independent title revision. Do not
+        // renew the original lease or attempt a replacement native query.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.join("scalar-revise"))
+            .checked()?;
+        let changed = Instant::now();
+        let revision_two = format!("{pid}:scalar-button:2");
+        let pid_text = pid.to_string();
+        while !exact_journal(&journal, revision_two.as_bytes())
+            || !exact_journal(&directory.join("scalar-revised"), pid_text.as_bytes())
+            || fence.is_unrevoked_for(&reader, anchor)
+        {
+            if changed.elapsed() >= Duration::from_millis(700) || !allowed(pid) {
+                return Err("Independent revision/notification retirement not observed".into());
+            }
+            reader.wait(Duration::from_millis(5));
+        }
+        assert!(!witness());
+        assert!(!fence.is_unrevoked_for(&reader, anchor));
+        // A still-pending request must reject; an expired request is already
+        // retired by the shared broker. Neither can read or deliver a name.
+        let result = service.serve_pending_fixture_query();
+        assert!(matches!(result, Ok(false) | Err(ErrorCode::Stale)));
+        f.sink
+            .invalidate_live(crate::events::LiveInvalidation::UnknownFocus);
+        match route
+            .poll(|_, _| {
+                delivered += 1;
+                Err(ErrorCode::Fault)
+            })
+            .checked()?
+        {
+            FocusReadPoll::Finished(outcome) if outcome != TerminalOutcome::Completed => outcome,
+            other => return Err(format!("Revoked command did not retire: {other:?}")),
+        }
+    } else {
+        assert!(service.serve_pending_fixture_query().checked()?);
+        let result = route
+            .poll(|role, name| {
+                delivered += 1;
+                assert_eq!(role.source, source);
+                assert_eq!(name.source, source);
+                assert_eq!(role.fact, Fact::Known(okur_core::Role::Button));
+                assert_eq!(name.fact, Fact::Known("Open sample".into()));
+                assert_eq!(broker.outstanding(ProviderInstanceId::FIRST), Ok(2));
+                Ok(())
+            })
+            .checked()?;
+        assert_eq!(result, FocusReadPoll::Finished(TerminalOutcome::Completed));
+        TerminalOutcome::Completed
+    };
+    assert_eq!(delivered, usize::from(!revoke));
+    let terminal = f.reducer.take_terminal().checked()?;
+    assert_eq!(terminal.id, id);
+    assert_eq!(terminal.outcome, outcome);
+    assert!(f.reducer.take_terminal().is_none());
+    assert_eq!(broker.outstanding(ProviderInstanceId::FIRST).checked()?, 0);
+    assert_eq!(
+        broker.reserved_bytes(ProviderInstanceId::FIRST).checked()?,
+        0
+    );
+    println!(
+        r#"{{"event":"native_macos_command","status":"PASS","revoked":{revoke},"role_us":{role_us},"elapsed_us":{},"reducer_deliveries":{delivered},"reservations_drained":true,"terminal_once":true,"simulated_input":true,"native_effect":false,"speech":false}}"#,
+        began.elapsed().as_micros()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit hosted native fixture"]
+fn native_macos_typed_scalar_command() -> Result<(), String> {
+    native_scalar_command(false)
+}
+#[test]
+#[ignore = "explicit hosted native fixture"]
+fn native_macos_typed_scalar_revision_revoked() -> Result<(), String> {
+    native_scalar_command(true)
+}

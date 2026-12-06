@@ -4,12 +4,16 @@ set -euo pipefail
 test "$(uname -m)" = arm64
 mode="$1"
 case "$mode" in
-  full|demand-revision|exit-only) ;;
+  full|demand-revision) test "$#" -eq 1; cargo build -p okur-lab --bin doc-p01-macos-fixture ;;
+  exit-only) test "$#" -eq 1 ;;
+  scalar-command|scalar-revision)
+    test "$#" -eq 2
+    test "${GITHUB_ACTIONS:-}" = true
+    test "${ALLALOUD_ISOLATED_MACOS_COMMAND:-}" = 1
+    test -x "$2"
+    ;;
   *) exit 2 ;;
 esac
-if [[ "$mode" != exit-only ]]; then
-  cargo build -p okur-lab --bin doc-p01-macos-fixture
-fi
 bash tests/macos/build-fixture.sh
 scratch="$(mktemp -d /tmp/allaloud-credit-fixture.XXXXXX)"
 cleanup() {
@@ -26,7 +30,7 @@ cleanup() {
         if ! kill -0 "$pid" 2>/dev/null; then break; fi
         sleep 0.1
       done
-      for phase in revision-started revision-returned exit-observed terminating run-returned autonomous-exit; do
+      for phase in revision-started revision-returned scalar-revised exit-observed terminating run-returned autonomous-exit; do
         if test -f "$scratch/$phase" && [[ "$(cat "$scratch/$phase")" == "$pid" ]]; then
           printf 'fixture_lifecycle phase=%s observed=true\n' "$phase"
         else
@@ -60,21 +64,32 @@ cleanup() {
 }
 # Preserve body failure; cleanup must also independently pass.
 trap 'status=$?; trap - EXIT; cleanup "$status"; exit $?' EXIT
-if [[ "$mode" == demand-revision ]]; then
+journal=revision
+if [[ "$mode" == scalar-command || "$mode" == scalar-revision ]]; then
+  journal=scalar-revision
+  open -n dist/AllAloudValidation.app --args --typed-scalar-revision-directory "$scratch" --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
+elif [[ "$mode" == demand-revision ]]; then
   open -n dist/AllAloudValidation.app --args --document-range-fixture --document-credit-revision-fixture --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
 else
   open -n dist/AllAloudValidation.app --args --document-range-fixture --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
 fi
 for i in {1..100}; do
-  if test -s "$scratch/ready" && test -s "$scratch/revision"; then break; fi
+  if test -s "$scratch/ready" && test -s "$scratch/$journal"; then break; fi
   sleep 0.1
 done
 test -s "$scratch/ready"
-test -s "$scratch/revision"
+test -s "$scratch/$journal"
 pid="$(cat "$scratch/ready")"
 [[ "$pid" =~ ^[0-9]+$ ]]
 if [[ "$mode" == exit-only ]]; then
   echo 'fixture_lifecycle isolated_exit_only=true'
+elif [[ "$mode" == scalar-command || "$mode" == scalar-revision ]]; then
+  if [[ "$mode" == scalar-command ]]; then
+    case_name=native_macos_typed_scalar_command
+  else
+    case_name=native_macos_typed_scalar_revision_revoked
+  fi
+  ALLALOUD_DOC_P01_FIXTURE_PID="$pid" ALLALOUD_DOC_P01_FIXTURE_DIRECTORY="$scratch" "$2" --ignored --exact "command_admission::tests::macos_native_command_review::$case_name" --nocapture
 else
   ALLALOUD_DOC_P01_FIXTURE_MODE="$mode" ALLALOUD_DOC_P01_FIXTURE_PID="$pid" ALLALOUD_DOC_P01_FIXTURE_DIRECTORY="$scratch" target/debug/doc-p01-macos-fixture
 fi

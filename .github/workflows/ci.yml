@@ -249,3 +249,33 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Extended actual shared admission offers
         run: cargo test --locked -p okur-runtime --lib extended_command_admission_soak -- --ignored --nocapture
+
+  # Review-only hosted test. The exact shared source pin and standard
+  # architecture gate are untouched. Only a disposable test archive
+  # receives the native test overlay, following the Linux review pattern.
+  doc-p01-macos-native-command-review:
+    name: DOC-P01 macOS native command-origin scalar fixture
+    if: github.ref == 'refs/heads/review/doc-p01-macos-fixture-0321f2cc'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Build exact-pin isolated test overlay and execute native command fixture
+        shell: bash
+        run: bash tests/macos/build-native-command-review.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: doc-p01-macos-command-fixture
+          path: |
+            diagnostics/doc-p01-scalar-command.txt
+            diagnostics/doc-p01-scalar-revision.txt
+            diagnostics/doc-p01-fixture-cleanup-blocked
+          if-no-files-found: warn
