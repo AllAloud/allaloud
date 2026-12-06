@@ -13,23 +13,17 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant};
-use windows::core::Interface;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-};
-use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{
-    AccessibleObjectFromWindow, IAccessible, IUIAutomation, IUIAutomationElement,
-    UIA_DocumentControlTypeId, UIA_IsPasswordPropertyId, UIA_ValueIsReadOnlyPropertyId,
-    WindowFromAccessibleObject,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GA_ROOT,
     GUITHREADINFO,
 };
+use xa11y_windows::uia_focus_observation::{FocusMetadataClient, FocusMetadataError, MsaaEvidence};
 
 /// Process identifier plus creation time, not PID alone.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -230,135 +224,15 @@ fn within_sample(started: Instant) -> Result<(), ErrorCode> {
     }
 }
 
-/// Exact HWND client-object evidence. UIA and MSAA may share a provider
-/// proxy; even agreement does not establish independent C1 authority.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MsaaEvidence {
-    role: i32,
-    state: u32,
-}
-
-fn exact_msaa_evidence(
-    uia: &IUIAutomation,
-    element: &IUIAutomationElement,
-    focus: HWND,
-    started: Instant,
-) -> Result<Option<MsaaEvidence>, ErrorCode> {
-    use xa11y_windows::ia2::msaa_states as states;
-    within_sample(started)?;
-    // Only a native object independently corroborated by the exact
-    // focused HWND, not a guessed descendant or a window's arbitrary child.
-    // SAFETY: read-only queries on valid native/UIA references.
-    unsafe {
-        if element.CurrentNativeWindowHandle().ok() != Some(focus) {
-            return Ok(None);
-        }
-        within_sample(started)?;
-        let Ok(own) = uia.ElementFromHandle(focus) else {
-            return Ok(None);
-        };
-        within_sample(started)?;
-        if !uia
-            .CompareElements(element, &own)
-            .is_ok_and(|same| same.as_bool())
-        {
-            return Ok(None);
-        }
-        within_sample(started)?;
-        const OBJID_CLIENT: u32 = 0xffff_fffc;
-        let mut raw = std::ptr::null_mut();
-        if AccessibleObjectFromWindow(focus, OBJID_CLIENT, &IAccessible::IID, &mut raw).is_err()
-            || raw.is_null()
-        {
-            return Ok(None);
-        }
-        let acc = IAccessible::from_raw(raw);
-        within_sample(started)?;
-        let mut hwnd = HWND::default();
-        if WindowFromAccessibleObject(&acc, Some(&mut hwnd)).is_err() || hwnd != focus {
-            return Ok(None);
-        }
-        within_sample(started)?;
-        let child = VARIANT::from(0i32);
-        let Some(state) = acc
-            .get_accState(&child)
-            .ok()
-            .and_then(|state| i32::try_from(&state).ok())
-        else {
-            return Ok(None);
-        };
-        let state = state as u32;
-        if state & states::STATE_SYSTEM_PROTECTED != 0 {
-            return Err(ErrorCode::Protected);
-        }
-        within_sample(started)?;
-        if state & states::STATE_SYSTEM_FOCUSED == 0
-            || state & states::STATE_SYSTEM_UNAVAILABLE != 0
-        {
-            return Ok(None);
-        }
-        let Some(role) = acc
-            .get_accRole(&child)
-            .ok()
-            .and_then(|role| i32::try_from(&role).ok())
-        else {
-            return Ok(None);
-        };
-        within_sample(started)?;
-        if role <= 0 {
-            return Ok(None);
-        }
-        // Transient selection/toggle state is not native identity.
-        let mask = states::STATE_SYSTEM_FOCUSED
-            | states::STATE_SYSTEM_PROTECTED
-            | states::STATE_SYSTEM_READONLY
-            | states::STATE_SYSTEM_UNAVAILABLE
-            | states::STATE_SYSTEM_FOCUSABLE;
-        Ok(Some(MsaaEvidence {
-            role,
-            state: state & mask,
-        }))
+fn provider_error(error: FocusMetadataError) -> ErrorCode {
+    match error {
+        FocusMetadataError::Stale => ErrorCode::Stale,
+        FocusMetadataError::Protected => ErrorCode::Protected,
+        FocusMetadataError::PermissionDenied => ErrorCode::PermissionDenied,
+        FocusMetadataError::Deadline => ErrorCode::Deadline,
+        FocusMetadataError::NativeFailure => ErrorCode::NativeFailure,
+        FocusMetadataError::Unsupported => ErrorCode::Unsupported,
     }
-}
-
-fn root_and_document(
-    uia: &IUIAutomation,
-    focus: &IUIAutomationElement,
-    root: &IUIAutomationElement,
-    started: Instant,
-) -> Result<Option<Vec<i32>>, ErrorCode> {
-    within_sample(started)?;
-    // SAFETY: metadata-only walk over native references, no content reads.
-    unsafe {
-        let walker = uia.RawViewWalker().map_err(|_| ErrorCode::NativeFailure)?;
-        let mut node = focus.clone();
-        let mut document = None;
-        for _ in 0..40 {
-            within_sample(started)?;
-            if document.is_none()
-                && node.CurrentControlType().map_err(|_| ErrorCode::Stale)?
-                    == UIA_DocumentControlTypeId
-            {
-                within_sample(started)?;
-                document =
-                    Some(xa11y_windows::uia_element::runtime_id(&node).ok_or(ErrorCode::Stale)?);
-            }
-            within_sample(started)?;
-            if uia
-                .CompareElements(&node, root)
-                .map_err(|_| ErrorCode::Stale)?
-                .as_bool()
-            {
-                within_sample(started)?;
-                return Ok(document);
-            }
-            within_sample(started)?;
-            node = walker
-                .GetParentElement(&node)
-                .map_err(|_| ErrorCode::Stale)?;
-        }
-    }
-    Err(ErrorCode::Stale)
 }
 
 /// Content-free acquisition evidence. Not cloneable, printable or transferable
@@ -421,7 +295,7 @@ fn classifications(
 /// before the apartment. No Send/Sync, no keyboard-thread calls, no native
 /// source registration or C1 permission from construction alone.
 pub struct NativeFocusSampler {
-    uia: IUIAutomation,
+    provider: FocusMetadataClient,
     _apartment: crate::com::Mta,
     _local: PhantomData<Rc<()>>,
 }
@@ -429,17 +303,16 @@ pub struct NativeFocusSampler {
 impl NativeFocusSampler {
     pub fn new() -> Result<Self, ErrorCode> {
         let apartment = crate::com::Mta::enter().map_err(|_| ErrorCode::NativeFailure)?;
-        let uia = crate::uia_capture::automation_within(100, 100)
-            .map_err(|_| ErrorCode::NativeFailure)?;
+        let provider = FocusMetadataClient::new(100, 100).map_err(provider_error)?;
         Ok(Self {
-            uia,
+            provider,
             _apartment: apartment,
             _local: PhantomData,
         })
     }
 
     pub fn sample(&self) -> Result<NativeFocusObservation, ErrorCode> {
-        sample_foreground_focus(&self.uia, Instant::now())
+        sample_foreground_focus(&self.provider, Instant::now())
     }
 
     /// Capture the original receipt ticket BEFORE the provider call.
@@ -495,11 +368,11 @@ pub fn observe_foreground_focus() -> Result<NativeFocusObservation, ErrorCode> {
     // The compatibility entry point retains the original acceptance
     // deadline, including client creation. Reusing an owner-local client
     // must not renew any previously acquired authority.
-    sample_foreground_focus(&sampler.uia, started)
+    sample_foreground_focus(&sampler.provider, started)
 }
 
 fn sample_foreground_focus(
-    uia: &IUIAutomation,
+    provider: &FocusMetadataClient,
     started: Instant,
 ) -> Result<NativeFocusObservation, ErrorCode> {
     within_sample(started)?;
@@ -508,126 +381,30 @@ fn sample_foreground_focus(
         return Err(ErrorCode::Protected);
     }
     within_sample(started)?;
-    // SAFETY: read-only queries on this worker's initialized COM client.
-    let (
-        provider_process,
-        root,
-        focus,
-        document,
-        provider_read_only,
-        control_type,
-        msaa,
-        sensitivity,
-        editable,
-    ) = unsafe {
-        let element = uia.GetFocusedElement().map_err(|_| ErrorCode::Stale)?;
-        let pid = u32::try_from(
-            element
-                .CurrentProcessId()
-                .map_err(|_| ErrorCode::NativeFailure)?,
-        )
-        .map_err(|_| ErrorCode::Stale)?;
-        let provider_process = process_stamp(pid)?;
-        if provider_process.session != before.session {
-            return Err(ErrorCode::PermissionDenied);
-        }
-        if provider_process != before.process && provider_process != before.focus_process {
-            // Native browser provider correlation must be independently qualified.
-            return Err(ErrorCode::Unsupported);
-        }
-        if !element
-            .CurrentHasKeyboardFocus()
-            .map_err(|_| ErrorCode::Stale)?
-            .as_bool()
-        {
-            return Err(ErrorCode::Stale);
-        }
-        let password = element
-            .GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
-            .ok()
-            .and_then(|value| bool::try_from(&value).ok());
-        if password != Some(false) {
-            return Err(ErrorCode::Protected);
-        }
-        let read_only = element
-            .GetCurrentPropertyValueEx(UIA_ValueIsReadOnlyPropertyId, true)
-            .ok()
-            .and_then(|value| bool::try_from(&value).ok());
-        let (sensitivity, editable) = classifications(password, false, read_only);
-        let root_element = uia
-            .ElementFromHandle(before.window)
-            .map_err(|_| ErrorCode::Stale)?;
-        let root = xa11y_windows::uia_element::runtime_id(&root_element).ok_or(ErrorCode::Stale)?;
-        let focus = xa11y_windows::uia_element::runtime_id(&element).ok_or(ErrorCode::Stale)?;
-        let control_type = element
-            .CurrentControlType()
-            .map_err(|_| ErrorCode::Stale)?
-            .0;
-        let document = root_and_document(uia, &element, &root_element, started)?;
-        let msaa = exact_msaa_evidence(uia, &element, before.focus, started)?;
-        within_sample(started)?;
-        let current = uia.GetFocusedElement().map_err(|_| ErrorCode::Stale)?;
-        if !uia
-            .CompareElements(&element, &current)
-            .map_err(|_| ErrorCode::Stale)?
-            .as_bool()
-            || xa11y_windows::uia_element::runtime_id(&current).as_ref() != Some(&focus)
-            || process_stamp(pid)? != provider_process
-            || current
-                .CurrentProcessId()
-                .ok()
-                .and_then(|value| u32::try_from(value).ok())
-                != Some(pid)
-            || !current
-                .CurrentHasKeyboardFocus()
-                .map_err(|_| ErrorCode::Stale)?
-                .as_bool()
-            || current
-                .GetCurrentPropertyValueEx(UIA_ValueIsReadOnlyPropertyId, true)
-                .ok()
-                .and_then(|value| bool::try_from(&value).ok())
-                != read_only
-            || current
-                .GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
-                .ok()
-                .and_then(|value| bool::try_from(&value).ok())
-                != Some(false)
-        {
-            return Err(ErrorCode::Stale);
-        }
-        within_sample(started)?;
-        // A stable focused runtime ID does not prove its enclosing document
-        // or root stayed the same. Independently read the ancestry again.
-        let after_root = uia
-            .ElementFromHandle(before.window)
-            .map_err(|_| ErrorCode::Stale)?;
-        if !uia
-            .CompareElements(&root_element, &after_root)
-            .map_err(|_| ErrorCode::Stale)?
-            .as_bool()
-            || xa11y_windows::uia_element::runtime_id(&after_root).as_ref() != Some(&root)
-            || root_and_document(uia, &current, &after_root, started)? != document
-            || current
-                .CurrentControlType()
-                .map_err(|_| ErrorCode::Stale)?
-                .0
-                != control_type
-            || exact_msaa_evidence(uia, &current, before.focus, started)? != msaa
-        {
-            return Err(ErrorCode::Stale);
-        }
-        (
-            provider_process,
-            root,
-            focus,
-            document,
-            read_only,
-            control_type,
-            msaa,
-            sensitivity,
-            editable,
-        )
-    };
+    let mut provider_process = None;
+    let metadata = provider
+        .observe(before.window, before.focus, started, SAMPLE_LIMIT, |pid| {
+            let observed = process_stamp(pid).map_err(|error| match error {
+                ErrorCode::PermissionDenied => FocusMetadataError::PermissionDenied,
+                ErrorCode::Stale => FocusMetadataError::Stale,
+                _ => FocusMetadataError::NativeFailure,
+            })?;
+            if observed.session != before.session {
+                return Err(FocusMetadataError::PermissionDenied);
+            }
+            if observed != before.process && observed != before.focus_process {
+                // Cross-process provider correlation still requires qualification.
+                return Err(FocusMetadataError::Unsupported);
+            }
+            if provider_process.is_some_and(|original| original != observed) {
+                return Err(FocusMetadataError::Stale);
+            }
+            provider_process = Some(observed);
+            Ok(())
+        })
+        .map_err(provider_error)?;
+    let provider_process = provider_process.ok_or(ErrorCode::Stale)?;
+    let (sensitivity, editable) = classifications(Some(false), false, metadata.read_only);
     let after = foreground_stamp()?;
     if before != after || crate::text_context::native_password_focus() {
         return Err(ErrorCode::Stale);
@@ -636,12 +413,12 @@ fn sample_foreground_focus(
     Ok(NativeFocusObservation {
         foreground: before,
         provider_process,
-        root,
-        focus,
-        document,
-        provider_read_only,
-        control_type,
-        msaa,
+        root: metadata.root,
+        focus: metadata.focus,
+        document: metadata.document,
+        provider_read_only: metadata.read_only,
+        control_type: metadata.control_type,
+        msaa: metadata.msaa,
         observed_at: Instant::now(),
         sensitivity,
         editable,
