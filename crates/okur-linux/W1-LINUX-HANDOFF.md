@@ -352,3 +352,19 @@ Independent supervisor checks one actual provider action call and journal
 state. Both GIO protocol oracles and prior aggregate transport pass;
 combined Rust tests pending hosted qualification. Production C1 authority
 and actual provider activation remain gated.
+
+## Approved shared subordinate scratch migration
+
+D0 9d460f99 approves isolated 62065fc8 pin. Replaced scoped local
+serialized-byte counter with actual DocumentScratchPool and
+DocumentScratchLease in native Data backing guard, same original
+scratch reservation, conservative separately reserved control/wrapper
+costs. Native tests retain actual clones through parent/owner/pool
+drop; concurrent reserve vs parent closure, terminal observation,
+post-close native refusal, worker/cache retention and final release,
+actual in-flight cancellation with independent remote pending/drain
+oracle. Exact old 639db88a all eight applicable jobs passed, including
+actual fifth native cancellation test. New pool tests await hosted
+compile/run, no new pass claim. Tracked shared source trees unchanged
+at new review ref. Full native allocation accounting and production
+adoption/authority remain gated; GTK/inotify open.

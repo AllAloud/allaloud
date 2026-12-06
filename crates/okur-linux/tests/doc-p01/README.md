@@ -426,3 +426,55 @@ Combined Rust activation tests await exact hosted execution. The existing
 synthetic registration is not a real foreground authority grant; the
 fixture journal is not a universal AT-SPI effect detector. No active
 interception, production dispatch or dependency adoption.
+
+## Approved subordinate scratch pin 62065fc8
+
+D0 decision 9d460f995f57ed3b719676ace93a6aef7e755ed0 permits isolated
+migration to 62065fc8cff060c7174cc7310ab471265203ae24. Prior exact
+0321f2cc review refs and results remain preserved. In particular
+639db88a run 47595355286 all eight applicable jobs passed, including
+three controlled and five independently executed native tests; log
+145911615120 confirms actual pending at cancellation, original late
+reply, retained charge, stale acceptance rejection and final drain.
+This is historical scoped ownership evidence, not new pool qualification.
+
+The new fixture converts the original DocumentCredit scratch once
+and supplies the actual DocumentScratchPool to native receive ownership.
+Each patched zvariant Data backing guard contains an Arc of a genuine
+DocumentScratchLease. There is no separate allocation counter or new
+budget. The fixed 8192-byte control reservation and per-frame wrapper
+allowance of 64 bytes come from the same existing 16 KiB scratch
+reservation; actual frame bytes and shared estimated lease overhead are
+charged before full frame allocation. The control lease is shared
+with retained backing guards. These are conservative fixture allowances,
+not verified bounds on all handshake/header/ancillary/decoded/queue
+allocations or allocator rounding. No unqualified full-memory claim.
+
+Normal native read closes/drains its local scope, revalidates the
+original pool and credit and retries admission without rereading.
+Pressure and parent-close tests deliberately retain actual native
+Data slices/clones across owner/parent/pool drop; the original scratch
+and worker registration must remain charged until last backing owner.
+Transfer metadata is measured separately from scratch; final transaction
+drop must drain all cache usage. Parent-close race uses a concurrent
+reservation contender and independently acquired pre-close lease,
+checks closure notification and denies post-close reservations and
+new frames. This tests sampled validation and ownership, not atomic
+allocation prevention against every interleaving. Cancellation during
+a manually held native request now requires new late frame reservation
+to fail; an independent fixture-only control connection observes remote
+Pending=1 at cancel, releases the original reply, then verifies Pending=0.
+It never acquires document content. Independent provider retirement
+retains the actual native reply through shared retirement and owner drop.
+Tests remain synthetic provider/registration, no user desktop access.
+
+New review ref starts from approved pin and adds only Linux-owned test
+files and the isolated hosted job. Its tracked okur-core/okur-runtime
+trees remain exactly the approved pin; test-only includes and dependency
+overrides are applied to temporary archived source by the runner.
+No new checkout, common CI, manifest/lock change, production dependency
+adoption or active interception. Formatting, shell syntax, diff integrity
+and prior aggregate dependency regression pass on aiserver. New combined
+Rust fixture requires hosted compilation/execution; no pass claimed yet.
+Earlier typed C1 action candidate retains its own exact CI evidence.
+GTK long-line mutation, inotify and full production authority remain open.

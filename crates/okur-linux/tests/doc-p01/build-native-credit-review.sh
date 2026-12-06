@@ -5,7 +5,7 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
-pin=0321f2cc5f6b34b177c1a224b1579d0b077c66b8
+pin=62065fc8cff060c7174cc7310ab471265203ae24
 target=${CARGO_TARGET_DIR:-"$repo/target"}
 mkdir -p "$target"
 test "$(df -Pk "$target" | awk 'NR==2{print $4}')" -ge 6291456

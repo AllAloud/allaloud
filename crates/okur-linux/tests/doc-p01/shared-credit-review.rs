@@ -1,4 +1,4 @@
-// Isolated DOC-P01 Linux fixture adapter against exact W3 pin 0321f2cc.
+// Isolated DOC-P01 Linux fixture adapter against exact W3 pin 62065fc8.
 // Included only in the review branch's runtime test module so its existing
 // bounded fixture constructor is available. No live provider activation.
 use super::*;
@@ -49,7 +49,7 @@ trait FixtureSource {
         original: Witness<'_>,
         range: Range<u64>,
         output: &mut [u8],
-        scratch_bytes: usize,
+        pool: DocumentScratchPool,
         current: &dyn Fn() -> bool,
     ) -> Result<Receipt<'_>, FixtureError>;
 }
@@ -116,7 +116,10 @@ fn fixture_char(offset: u64, revision: u64) -> char {
     }
 }
 
-fn acquire<'a>(cursor: &Cursor<'a>, credit: DocumentCredit) -> Result<Pending<'a>, FixtureError> {
+fn acquire<'a>(
+    cursor: &Cursor<'a>,
+    mut credit: DocumentCredit,
+) -> Result<Pending<'a>, FixtureError> {
     let request = credit.request();
     if cursor.end
         || request.key != cursor.key
@@ -135,6 +138,7 @@ fn acquire<'a>(cursor: &Cursor<'a>, credit: DocumentCredit) -> Result<Pending<'a
         .checked_add(UNITS)
         .ok_or(FixtureError::Oracle)?
         .min(EXTENT);
+    let pool = credit.scratch_pool()?;
     let mut acquired = credit.allocate_bytes(OUTPUT)?;
     acquired.validate()?;
     // The callback can only fill the already charged destination. This
@@ -143,7 +147,7 @@ fn acquire<'a>(cursor: &Cursor<'a>, credit: DocumentCredit) -> Result<Pending<'a
         cursor.witness,
         cursor.offset..end,
         acquired.bytes_mut(),
-        request.scratch_bytes,
+        pool,
         &|| cursor.live().is_ok(),
     )?;
     cursor.live()?;
@@ -292,7 +296,7 @@ impl FixtureSource for Source<'_> {
         original: Witness<'_>,
         range: Range<u64>,
         output: &mut [u8],
-        _scratch_bytes: usize,
+        _pool: DocumentScratchPool,
         current: &dyn Fn() -> bool,
     ) -> Result<Receipt<'_>, FixtureError> {
         if !current() || original != self.current() {

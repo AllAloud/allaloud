@@ -1,11 +1,8 @@
 // Included only in the temporary, isolated DOC-P01 native review harness.
-// The parent credit remains in the caller until all local frame guards drain.
+// Actual shared scratch lease survives parent and transport owner closure.
 // No access to an existing accessibility session or production C1 authority.
 use super::*;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::Arc;
 use std::time::Duration;
 use zbus::{
     blocking::{Connection, connection::Builder},
@@ -16,91 +13,85 @@ const PATH: &str = "/org/allaloud/DocumentFixture";
 const TEXT: &str = "org.a11y.atspi.Text";
 const CONTROL: &str = "org.allaloud.FixtureControl";
 const FRAME: usize = 4096;
-// Reserve the remainder of the existing scratch charge for non-frame work.
-// This is a fixture partition, not proof that metadata/allocator costs fit.
+// Conservative fixture allowance, taken from the SAME pool. Not a
+// measured upper bound on all native metadata or allocator rounding.
 const CONTROL_HEADROOM: usize = 8192;
+const FRAME_WRAPPER: usize = 64;
 
-#[derive(Debug)]
-struct Counts {
-    available: usize,
-    live: AtomicUsize,
-    peak: AtomicUsize,
-}
-#[derive(Debug)]
 struct Guard {
-    counts: Arc<Counts>,
-    bytes: usize,
+    _lease: Arc<DocumentScratchLease>,
+    _control: Arc<DocumentScratchLease>,
 }
-impl Drop for Guard {
-    fn drop(&mut self) {
-        self.counts.live.fetch_sub(self.bytes, Ordering::AcqRel);
+impl std::fmt::Debug for Guard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NativeFrameLease")
     }
 }
-#[derive(Debug)]
-struct Reservation(Arc<Counts>);
+struct Reservation {
+    pool: DocumentScratchPool,
+    control: Arc<DocumentScratchLease>,
+}
+impl std::fmt::Debug for Reservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedNativeReservation")
+    }
+}
 impl ReceiveStorageReservation for Reservation {
     fn reserve(&self, bytes: usize) -> zbus::Result<Box<dyn std::fmt::Debug + Send + Sync>> {
-        let old = self
-            .0
-            .live
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-                old.checked_add(bytes)
-                    .filter(|next| *next <= self.0.available)
-            })
+        let charge = bytes
+            .checked_add(FRAME_WRAPPER)
+            .ok_or(zbus::Error::ExcessData)?;
+        let lease = self
+            .pool
+            .try_reserve(charge)
             .map_err(|_| zbus::Error::ExcessData)?;
-        self.0.peak.fetch_max(old + bytes, Ordering::Relaxed);
+        lease.validate().map_err(|_| zbus::Error::ExcessData)?;
+        // The backing Data Arc owns the guard. No independent byte counter.
         Ok(Box::new(Guard {
-            counts: Arc::clone(&self.0),
-            bytes,
+            _lease: lease,
+            _control: self.control.clone(),
         }))
     }
 }
-fn drain(counts: &Counts) {
-    // The independent lab supervisor enforces a total test deadline.
-    // No return/release of the original shared credit while backing owners
-    // still exist. An opaque stall is a failed fixture, not a safe release.
-    while counts.live.load(Ordering::Acquire) != 0 {
+fn wait_until(mut condition: impl FnMut() -> bool) -> Result<(), ErrorCode> {
+    let start = std::time::Instant::now();
+    while !condition() {
+        if start.elapsed() >= Duration::from_secs(2) {
+            return Err(ErrorCode::Fault);
+        }
         std::thread::sleep(Duration::from_millis(2));
     }
+    Ok(())
 }
-struct Scope<'credit> {
+struct Scope {
     conn: Option<Connection>,
-    counts: Arc<Counts>,
-    // The parent acquired page is mutably borrowed until Drop drains.
-    output: &'credit mut [u8],
 }
-impl<'credit> Scope<'credit> {
-    fn new(scratch: usize, output: &'credit mut [u8]) -> Result<Self, FixtureError> {
-        let available = scratch
-            .checked_sub(CONTROL_HEADROOM)
-            .ok_or(FixtureError::Oracle)?;
-        if available < FRAME {
-            return Err(FixtureError::Oracle);
+impl Scope {
+    fn new(pool: DocumentScratchPool) -> Result<Self, FixtureError> {
+        let control = pool.try_reserve(CONTROL_HEADROOM)?;
+        control.validate()?;
+        let connection = Builder::session()
+            .and_then(|builder| builder.max_receive_frame_bytes(FRAME))
+            .and_then(|builder| {
+                builder.receive_storage_reservation(Arc::new(Reservation {
+                    pool: pool.clone(),
+                    control,
+                }))
+            })
+            .and_then(|builder| {
+                builder
+                    .max_queued(1)
+                    .method_timeout(Duration::from_secs(2))
+                    .build()
+            })
+            .map_err(|_| FixtureError::Oracle)?;
+        if let Err(error) = pool.validate() {
+            let _ = connection.close();
+            return Err(error.into());
         }
-        let counts = Arc::new(Counts {
-            available,
-            live: AtomicUsize::new(0),
-            peak: AtomicUsize::new(0),
-        });
-        let connection = (|| -> zbus::Result<Connection> {
-            Builder::session()?
-                .max_receive_frame_bytes(FRAME)?
-                .receive_storage_reservation(Arc::new(Reservation(Arc::clone(&counts))))?
-                .max_queued(1)
-                .method_timeout(Duration::from_secs(2))
-                .build()
-        })();
-        match connection {
-            Ok(conn) => Ok(Self {
-                conn: Some(conn),
-                counts,
-                output,
-            }),
-            Err(_) => {
-                drain(&counts);
-                Err(FixtureError::Oracle)
-            }
-        }
+        Ok(Self {
+            conn: Some(connection),
+        })
     }
     fn conn(&self) -> Result<&Connection, FixtureError> {
         self.conn.as_ref().ok_or(FixtureError::Oracle)
@@ -111,10 +102,9 @@ impl<'credit> Scope<'credit> {
         }
     }
 }
-impl Drop for Scope<'_> {
+impl Drop for Scope {
     fn drop(&mut self) {
         self.close();
-        drain(&self.counts);
     }
 }
 struct NativeSource {
@@ -229,13 +219,13 @@ impl FixtureSource for NativeSource {
         original: Witness<'_>,
         range: Range<u64>,
         output: &mut [u8],
-        scratch_bytes: usize,
+        pool: DocumentScratchPool,
         current: &dyn Fn() -> bool,
     ) -> Result<Receipt<'_>, FixtureError> {
         if !current() || original != self.current() {
             return Err(Rejection::Stale.into());
         }
-        let mut scope = Scope::new(scratch_bytes, output)?;
+        let mut scope = Scope::new(pool.clone())?;
         let conn = scope.conn()?;
         self.check_bus(conn)?;
         if self.revision(conn)? != original.revision || !current() {
@@ -248,8 +238,8 @@ impl FixtureSource for NativeSource {
             let body = msg.body();
             let text: &str = body.deserialize().map_err(|_| FixtureError::Oracle)?;
             let n = text.len();
-            scope
-                .output
+            pool.validate()?;
+            output
                 .get_mut(..n)
                 .ok_or(FixtureError::Oracle)?
                 .copy_from_slice(text.as_bytes());
@@ -275,7 +265,10 @@ impl FixtureSource for NativeSource {
         }
         // Local scoped backing storage must drain before the caller moves
         // its AcquiredDocumentBytes into acceptance.
+        scope.close();
         drop(scope);
+        wait_until(|| pool.usage().0 == 0).map_err(|_| FixtureError::Oracle)?;
+        pool.validate()?;
         Ok(Receipt {
             witness: self.current(),
             start,
@@ -342,7 +335,7 @@ fn native_shared_full_unicode_and_retry() -> Result<(), ErrorCode> {
     assert!(coverage.is_complete() && transaction.declared_end());
     assert!(!transaction.terminate(DocumentTerminal::Complete));
     drop(transaction);
-    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    final_drain(&sink)?;
     Ok(())
 }
 #[test]
@@ -362,66 +355,171 @@ fn native_shared_revision_change() -> Result<(), ErrorCode> {
     assert_eq!(cursor.offset, 0);
     assert!(transaction.terminate(DocumentTerminal::Superseded));
     drop(transaction);
-    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    final_drain(&sink)?;
     Ok(())
+}
+
+fn cache(sink: &EventSink) -> Result<usize, ErrorCode> {
+    Ok(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0)
+}
+fn final_drain(sink: &EventSink) -> Result<(), ErrorCode> {
+    wait_until(|| {
+        sink.document_cache_usage()
+            .is_some_and(|(used, _)| used == 0)
+    })
+}
+fn closed(pool: &DocumentScratchPool) -> Result<DocumentScratchEnd, ErrorCode> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|_| ErrorCode::Fault)?;
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), pool.wait_closed())
+            .await
+            .map_err(|_| ErrorCode::Fault)
+    })
 }
 #[test]
 #[ignore = "requires independently supervised private D-Bus range peer"]
 fn native_shared_retained_cancel_pressure() -> Result<(), ErrorCode> {
     let source = NativeSource::isolated(false)?;
     let (sink, _rx, context, generation) = fixture()?;
-    let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
-    let credit = reserve(&transaction)?;
-    let scratch = credit.request().scratch_bytes;
-    credit.validate().map_err(|_| ErrorCode::Fault)?;
-    // Hold the actual shared credit in acquired until ALL scopes/aliases end.
-    let mut acquired = credit
-        .allocate_bytes(OUTPUT)
-        .map_err(|_| ErrorCode::Fault)?;
-    let charged = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
-    let mut scope = Scope::new(scratch, acquired.bytes_mut()).map_err(|_| ErrorCode::Fault)?;
+    let (mut transaction, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let mut credit = reserve(&transaction)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let mut scope = Scope::new(pool.clone()).map_err(|_| ErrorCode::Fault)?;
     let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
     source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
-    assert_eq!(source.revision(conn).map_err(|_| ErrorCode::Fault)?, 1);
     let first = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
-    let first_size = first.data().len();
-    let body = first.body();
-    let held = body.data().slice(..);
-    drop(body);
+    let held = first.data().slice(..);
+    let clone = held.clone();
     drop(first);
-    let second = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
-    let third = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
-    let retained_bytes = first_size + second.data().len() + third.data().len();
-    assert_eq!(scope.counts.live.load(Ordering::Acquire), retained_bytes);
-    assert!(source.range(conn, 0..UNITS).is_err());
+    let mut more = Vec::with_capacity(4);
+    let mut rejected = false;
+    for _ in 0..4 {
+        match source.range(conn, 0..UNITS) {
+            Ok(msg) => more.push(msg),
+            Err(_) => {
+                rejected = true;
+                break;
+            }
+        }
+    }
+    assert!(rejected && !more.is_empty());
+    let (used, limit) = pool.usage();
+    assert!(used > CONTROL_HEADROOM && used <= limit);
+    // The original receive connection must independently retire under pressure.
+    conn.closed();
     assert!(transaction.terminate(DocumentTerminal::Cancelled));
-    scope.close();
-    assert_eq!(
-        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        charged
-    );
-    drop(second);
-    drop(third);
-    assert_eq!(scope.counts.live.load(Ordering::Acquire), first_size);
-    assert_eq!(
-        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        charged
-    );
-    drop(held);
-    drop(scope);
-    assert!(acquired.validate().is_err());
-    let header = DocumentPageHeader {
-        key,
-        sequence: Sequence::FIRST,
-        requested: None,
-        next: None,
-    };
     assert!(matches!(
-        transaction.accept_bytes(&header, 1, acquired),
-        PageAcceptance::Rejected(Rejection::Stale)
+        closed(&pool)?,
+        DocumentScratchEnd::Terminal(DocumentTerminal::Cancelled)
     ));
+    assert!(pool.try_reserve(1).is_err());
+    assert!(reserve(&transaction).is_err());
+    let charged = cache(&sink)?;
+    scope.close();
+    drop(scope);
+    assert_eq!(cache(&sink)?, charged);
+    drop(more);
+    drop(held);
+    // Drop the actual parent AND every pool handle while the native Data clone
+    // is still live. The scratch allocation and worker must not be recycled.
+    drop(credit);
+    drop(pool);
+    assert_eq!(cache(&sink)?, baseline + SCRATCH);
+    assert!(
+        transaction
+            .state
+            .worker_active
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    drop(clone);
+    wait_until(|| {
+        cache(&sink).ok() == Some(baseline)
+            && !transaction
+                .state
+                .worker_active
+                .load(std::sync::atomic::Ordering::Acquire)
+    })?;
+    assert!(
+        !transaction
+            .state
+            .worker_active
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
     drop(transaction);
-    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    final_drain(&sink)?;
+    eprintln!(
+        "PASS: actual native pressure, terminal, parent/owner/pool drop with retained clone; original scratch charge {SCRATCH}, final zero (peak sampled {used}/{limit})"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires independently supervised private D-Bus range peer"]
+fn native_shared_parent_close_race() -> Result<(), ErrorCode> {
+    let source = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut transaction, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let mut credit = reserve(&transaction)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let mut scope = Scope::new(pool.clone()).map_err(|_| ErrorCode::Fault)?;
+    let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
+    let msg = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
+    let held = msg.data().slice(..);
+    drop(msg);
+    // A reservation won before parent closure retains its original lease.
+    let won = pool.try_reserve(32).map_err(|_| ErrorCode::Fault)?;
+    let barrier = std::sync::Barrier::new(2);
+    let result = std::thread::scope(|threads| {
+        let contender = threads.spawn(|| {
+            barrier.wait();
+            pool.try_reserve(32)
+        });
+        barrier.wait();
+        drop(credit);
+        contender.join().map_err(|_| ErrorCode::Fault)
+    })?;
+    assert_eq!(closed(&pool)?, DocumentScratchEnd::ParentReleased);
+    assert!(won.validate().is_err());
+    if let Ok(lease) = result {
+        assert!(lease.validate().is_err());
+        drop(lease);
+    }
+    assert!(pool.try_reserve(1).is_err());
+    assert_eq!(cache(&sink)?, baseline + SCRATCH);
+    assert!(reserve(&transaction).is_err());
+    // A native response after observed parent closure must fail at receive.
+    assert!(source.range(conn, 0..UNITS).is_err());
+    conn.closed();
+    scope.close();
+    drop(scope);
+    drop(pool);
+    drop(won);
+    assert_eq!(cache(&sink)?, baseline + SCRATCH);
+    drop(held);
+    wait_until(|| {
+        cache(&sink).ok() == Some(baseline)
+            && !transaction
+                .state
+                .worker_active
+                .load(std::sync::atomic::Ordering::Acquire)
+    })?;
+    assert!(
+        !transaction
+            .state
+            .worker_active
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    assert!(transaction.terminate(DocumentTerminal::Cancelled));
+    drop(transaction);
+    final_drain(&sink)?;
+    eprintln!(
+        "PASS: parent-close reservation race, pre-close charge survives, post-close allocation denied, retained native slice drains last"
+    );
     Ok(())
 }
 
@@ -430,13 +528,11 @@ fn native_shared_retained_cancel_pressure() -> Result<(), ErrorCode> {
 fn native_shared_provider_retirement() -> Result<(), ErrorCode> {
     let source = NativeSource::isolated(false)?;
     let (sink, _rx, context, generation) = fixture()?;
-    let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
-    let credit = reserve(&transaction)?;
-    let scratch = credit.request().scratch_bytes;
-    let mut acquired = credit
-        .allocate_bytes(OUTPUT)
-        .map_err(|_| ErrorCode::Fault)?;
-    let mut scope = Scope::new(scratch, acquired.bytes_mut()).map_err(|_| ErrorCode::Fault)?;
+    let (mut transaction, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let mut credit = reserve(&transaction)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let mut scope = Scope::new(pool.clone()).map_err(|_| ErrorCode::Fault)?;
     let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
     source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
     let msg = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
@@ -450,29 +546,28 @@ fn native_shared_provider_retirement() -> Result<(), ErrorCode> {
         &(),
     )
     .map_err(|_| ErrorCode::Fault)?;
-    let start = std::time::Instant::now();
-    while source.check_bus(conn).is_ok() {
-        if start.elapsed() >= Duration::from_secs(2) {
-            return Err(ErrorCode::Fault);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    // The exact original unique destination is now retired, not retargeted.
+    wait_until(|| source.check_bus(conn).is_err())?;
     assert!(source.range(conn, 0..UNITS).is_err());
     assert!(transaction.terminate(DocumentTerminal::Superseded));
-    let charged = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    assert!(matches!(
+        closed(&pool)?,
+        DocumentScratchEnd::Terminal(DocumentTerminal::Superseded)
+    ));
     scope.close();
-    assert_eq!(
-        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        charged
-    );
-    assert!(scope.counts.live.load(Ordering::Acquire) > 0);
-    drop(held);
     drop(scope);
-    assert!(acquired.validate().is_err());
-    drop(acquired);
+    drop(credit);
+    drop(pool);
+    assert_eq!(cache(&sink)?, baseline + SCRATCH);
+    drop(held);
+    wait_until(|| {
+        cache(&sink).ok() == Some(baseline)
+            && !transaction
+                .state
+                .worker_active
+                .load(std::sync::atomic::Ordering::Acquire)
+    })?;
     drop(transaction);
-    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    final_drain(&sink)?;
     Ok(())
 }
 
@@ -482,20 +577,26 @@ fn native_shared_cancel_inflight() -> Result<(), ErrorCode> {
     let source = NativeSource::isolated(false)?;
     let (sink, _rx, context, generation) = fixture()?;
     let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
-    let credit = reserve(&transaction)?;
-    let scratch = credit.request().scratch_bytes;
-    let mut acquired = credit
+    let mut credit = reserve(&transaction)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let acquired = credit
         .allocate_bytes(OUTPUT)
         .map_err(|_| ErrorCode::Fault)?;
-    let charged = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
-    let scope = Scope::new(scratch, acquired.bytes_mut()).map_err(|_| ErrorCode::Fault)?;
+    let charged = cache(&sink)?;
+    let mut scope = Scope::new(pool.clone()).map_err(|_| ErrorCode::Fault)?;
     let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
     source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
+    // Independent fixture control only. Never acquires document content.
+    let controller = Builder::session()
+        .and_then(|b| b.max_receive_frame_bytes(FRAME))
+        .and_then(|b| b.method_timeout(Duration::from_secs(2)).build())
+        .map_err(|_| ErrorCode::Fault)?;
     let owner = source.owner.as_str();
-    conn.call_method(Some(owner), PATH, Some(CONTROL), "SetMode", &(4u32,))
+    controller
+        .call_method(Some(owner), PATH, Some(CONTROL), "SetMode", &(4u32,))
         .map_err(|_| ErrorCode::Fault)?;
     let pending = || -> Result<u32, ErrorCode> {
-        let msg = conn
+        let msg = controller
             .call_method(
                 Some(owner),
                 PATH,
@@ -511,58 +612,29 @@ fn native_shared_cancel_inflight() -> Result<(), ErrorCode> {
             msg.body().deserialize().map_err(|_| ErrorCode::Fault)?;
         u32::try_from(value).map_err(|_| ErrorCode::Fault)
     };
-    let held = std::thread::scope(|threads| -> Result<_, ErrorCode> {
+    std::thread::scope(|threads| -> Result<(), ErrorCode> {
         let worker = threads
             .spawn(|| conn.call_method(Some(owner), PATH, Some(TEXT), "GetText", &(0i32, 1024i32)));
-        let start = std::time::Instant::now();
-        while pending()? != 1 {
-            if start.elapsed() >= Duration::from_secs(1) {
-                return Err(ErrorCode::Fault);
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        // The independent peer has entered the operation and cannot deliver
-        // until explicitly released. This is not inferred from a client timer.
+        wait_until(|| pending() == Ok(1))?;
         assert!(transaction.terminate(DocumentTerminal::Cancelled));
         assert_eq!(pending()?, 1);
-        assert_eq!(
-            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-            charged
-        );
-        assert!(reserve(&transaction).is_err());
-        conn.call_method(Some(owner), PATH, Some(CONTROL), "Release", &())
+        assert_eq!(cache(&sink)?, charged);
+        assert!(pool.try_reserve(1).is_err());
+        assert!(matches!(
+            closed(&pool)?,
+            DocumentScratchEnd::Terminal(DocumentTerminal::Cancelled)
+        ));
+        controller
+            .call_method(Some(owner), PATH, Some(CONTROL), "Release", &())
             .map_err(|_| ErrorCode::Fault)?;
-        let reply = worker
-            .join()
-            .map_err(|_| ErrorCode::Fault)?
-            .map_err(|_| ErrorCode::Fault)?;
-        assert_eq!(
-            reply.header().sender().map(|name| name.as_str()),
-            Some(owner)
-        );
-        let body = reply.body();
-        let text: &str = body.deserialize().map_err(|_| ErrorCode::Fault)?;
-        assert_eq!(text.chars().count(), 1024);
-        assert!(
-            text.chars()
-                .enumerate()
-                .all(|(i, c)| c == fixture_char(i as u64, 1))
-        );
+        // Late receive must refuse a NEW backing lease, not accept stale text.
+        assert!(worker.join().map_err(|_| ErrorCode::Fault)?.is_err());
+        conn.closed();
         assert_eq!(pending()?, 0);
-        assert_eq!(
-            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-            charged
-        );
-        Ok(reply.data().slice(..))
+        Ok(())
     })?;
-    assert!(scope.counts.live.load(Ordering::Acquire) > 0);
-    assert_eq!(
-        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        charged
-    );
-    drop(held);
+    scope.close();
     drop(scope);
-    assert!(acquired.validate().is_err());
     let header = DocumentPageHeader {
         key,
         sequence: Sequence::FIRST,
@@ -573,10 +645,12 @@ fn native_shared_cancel_inflight() -> Result<(), ErrorCode> {
         transaction.accept_bytes(&header, 1, acquired),
         PageAcceptance::Rejected(Rejection::Stale)
     ));
+    drop(pool);
     drop(transaction);
-    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    controller.close().map_err(|_| ErrorCode::Fault)?;
+    final_drain(&sink)?;
     eprintln!(
-        "PASS: provider pending at shared cancellation, original late reply returned, retained backing charged, rejected acceptance and final cache drain"
+        "PASS: independently pending native call at cancel; remote drain confirmed; new late frame reservation refused and publication rejected"
     );
     Ok(())
 }
