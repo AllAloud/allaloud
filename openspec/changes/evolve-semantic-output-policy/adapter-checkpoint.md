@@ -1796,3 +1796,78 @@ Full local core 807 PASS / 0 failed / 3 ignored; runtime 278 PASS /
 Strict core/runtime all-target/all-feature Clippy, fmt/diff passed.
 Existing scoped build cache only, ~881MiB, disk ~6.7GiB at inspection.
 No production activation, common/main merge, new checkout or budget.
+
+## Common reconciliation and multilingual whole-unit continuation
+
+D0 71acb694 accepted b590d327 and authorized c0a33a0f0360dba55e32b1148a2b7fc0d3b4ae8a
+(common W2/W3 retained reading). W2 fast-forwarded its existing worktree.
+Exact common CI47650349230 failed, locally reproduced E0609 in
+native_connection.rs:402 obsolete DocumentEpoch.1.notified(). Local
+one-line correction 60791137 was identical in full tracked tree to
+D0-approved corrected 86d57c5e885696a9cd39c06eb708e24a00fbac65.
+Rebased unpublished local correction by exact tree equality, without
+discarding work; no independent common branch edit. D0 24745945 approves
+86d57c5e for isolated development. New common hosted qualification
+separate/pending at adoption. W2 candidate descends from corrected pin.
+
+8d03a49352374cad6f8a0980154d67df13cee7b4 extends the inherited
+WholeUnitPlan to actual literal ASCII-space lexical barriers regardless
+of Unicode, punctuation and role/context text within bounded runs.
+Active dictionary rules without whitespace in actual pattern allowed
+(including case-insensitive Unicode whole-word, root and symbol
+rules). Rule metadata remains bounded by existing stage allowance.
+Dictionary patterns containing whitespace still reject, since symbol
+rules may consume the separator; ByJaws mode remains unsupported.
+All preceding stages retain actual ASCII space when those rules
+cannot consume it; no new grammar or independent transport renderer.
+Partition the exact original sentence's three borrowed lead/content/
+trail slices without inventing separators at slice boundaries or
+copying complete source. Core checks exact UTF-8 slice boundaries.
+Eight-byte allowance factor is a conservative source cap, NOT a
+universal expansion proof. Before first publication, run every planned
+fragment through existing bounded pronunciation under the same charged
+detached worker reservation, outside ledger; drop each temporary before
+next. Independently recheck original manager and output/session
+authority per piece and at final publication. Any empty or oversized
+render, unsupported context, cancellation or Busy refuses before first
+commit. No extra queue, persistent full-unit text, capacity increase,
+or uncharged scratch. Dictionary Arc dropped before reservation on
+preflight failure. Same existing pin and exact profile across all
+fragments. Ordinary path retains start-mark cursor semantics; only
+fragmented final completion commits cursor, including correct next
+sentence ordinal (same-line continuation), no early advance.
+
+Core exact normalized concatenation oracle covers >16KiB ASCII source
+across prior 32 profiles and multilingual >16KiB source across 4
+punctuation x 4 number x 2 date modes with active bounded dictionary
+(root, symbol and Unicode whole-word rules), Hebrew/Arabic/CJK,
+combining marks, emoji, money/date/numeric punctuation, role slices,
+split words/numbers across borrowed slice boundaries. Controlled
+combined actual W3 resident paragraph (>512-byte stage allowance)
+with Unicode/punctuation/dictionary and sentence (>64-byte allowance)
+followed by next sentence, inherited oracle, exact final progress,
+retirement mid/final, retained Busy, original pin eviction, wrong
+allowance and original replacement isolation. Additional late
+dictionary expansion refuses before *any* fragment commitment,
+retains unchanged cursor and zero residual output charge. No W3
+field limit increase, no source-wide native text/prosody guarantee.
+Huge indivisible tokens, cross-space dictionary patterns, empty
+render fragments, no ASCII barrier (e.g. many unspaced scripts),
+arbitrary grapheme/native prosody continuity and nonresident unit
+closure/coverage remain explicit limitations. Preflight validates
+the resident subset only, not full streaming grammar.
+
+Exact local core808 PASS / 0 failed / 3 ignored; runtime286 PASS /
+0 failed / 3 ignored; 1MiB combined regression PASS. Strict core and
+runtime all-target/all-feature Clippy (including indexing/string
+slice), fmt/diff pass. W3 PlainUnitReader at 892e33b2 reviewed
+read-only; not in corrected approved common pin. Requested exact
+repeatable traversal/rewind and immutable original unit closure
+for preflight plus render from W3, not per-transport pronunciation.
+W1-MAC instructed to use corrected D0 pin, actual owner-thread tagged
+invoke/control, original retained mark and terminal reducers, no
+synthetic/native submission progress or unfenced async dispatch.
+Physical native interruption/completion remains platform-owner
+qualification. No retry of previously blocked Mac publication.
+No new worktree, heavy workspace build, field/queue/budget increase,
+main merge or production activation. Root ~6.6GiB.
