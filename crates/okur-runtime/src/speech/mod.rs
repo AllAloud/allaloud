@@ -447,6 +447,27 @@ impl TtsManager {
         )
     }
 
+    /// A charged reading job exclusively borrows the original semantic
+    /// cursor, not the TTS manager. Drop/Busy/stale never advances its
+    /// producer position. The native mark remains the cursor fence.
+    pub fn prepare_fenced_page_unit<'a, 'cursor>(
+        &self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        reading: &'a mut output_port::FencedPageReading<'cursor>,
+        stage_limit: usize,
+    ) -> Result<
+        output_port::FencedPagePreparation<'a, 'cursor>,
+        okur_core::semantic_contract::ErrorCode,
+    > {
+        port.prepare_detached_page(
+            reading,
+            self.fenced_preparation(route, true, stage_limit)?,
+            &self.dictionary,
+            &self.manager_revision,
+        )
+    }
+
     /// Same logical Line/Paragraph/Sentence producer and cursor binding,
     /// with the actual selected profile's native-ready speech.
     pub fn queue_fenced_page_unit(

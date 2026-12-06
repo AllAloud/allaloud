@@ -248,6 +248,89 @@ impl FencedPageReading<'_> {
     }
 }
 
+struct ReadingPiece<'a> {
+    binding: PageLineBinding,
+    chunks: [&'a str; 3],
+    next_line: usize,
+    next_sentence: usize,
+    next_mark: u64,
+    bytes: usize,
+}
+
+fn reading_piece<'a>(reading: &'a FencedPageReading<'_>) -> Result<ReadingPiece<'a>, ErrorCode> {
+    if reading.unit != okur_core::settings::SayAllUnit::Sentence {
+        let (binding, next_line, text) =
+            page_reading_piece(reading.cursor, reading.unit, reading.next_line)?;
+        if text.is_empty() || text.len() > MAX_UTTERANCE_BYTES {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        return Ok(ReadingPiece {
+            binding,
+            chunks: [text, "", ""],
+            next_line,
+            next_sentence: reading.next_sentence,
+            next_mark: reading.next_sentence_mark,
+            bytes: text.len(),
+        });
+    }
+    let index = reading.next_line;
+    let line = reading
+        .cursor
+        .buffer
+        .lines
+        .get(index)
+        .ok_or(ErrorCode::Partial)?;
+    if line.line_index != index {
+        return Err(ErrorCode::InvalidBoundary);
+    }
+    let mut pieces = reading
+        .cursor
+        .bounded_sentence_pieces(index, MAX_UTTERANCE_BYTES)?
+        .skip(reading.next_sentence)
+        .peekable();
+    let (offset, chunks) = pieces.next().ok_or(ErrorCode::Partial)?;
+    if !reading.cursor.buffer.text.is_char_boundary(offset)
+        || offset < line.start_offset
+        || offset > line.end_offset
+    {
+        return Err(ErrorCode::InvalidBoundary);
+    }
+    let bytes = chunks
+        .iter()
+        .try_fold(0usize, |total, chunk| total.checked_add(chunk.len()))
+        .filter(|n| *n != 0 && *n <= MAX_UTTERANCE_BYTES)
+        .ok_or(ErrorCode::InvalidBudget)?;
+    let (next_line, next_sentence) = if pieces.peek().is_some() {
+        (
+            index,
+            reading
+                .next_sentence
+                .checked_add(1)
+                .ok_or(ErrorCode::Fault)?,
+        )
+    } else {
+        (index.checked_add(1).ok_or(ErrorCode::Fault)?, 0)
+    };
+    let mark = reading.next_sentence_mark;
+    let next_mark = mark.checked_add(1).ok_or(ErrorCode::Fault)?;
+    let binding = PageLineBinding {
+        index,
+        offset,
+        node: line.node_id,
+        mark,
+        paragraph: None,
+        sentence: Some(reading.next_sentence),
+    };
+    Ok(ReadingPiece {
+        binding,
+        chunks,
+        next_line,
+        next_sentence,
+        next_mark,
+        bytes,
+    })
+}
+
 /// Bind native progress to the exact original logical line at admission.
 /// Only fixed structural data, included in the existing Entry charge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1095,21 +1178,71 @@ pub struct FencedSpeechPreparation<'a> {
     priority: Priority,
     text: &'a str,
     marks: &'a [SpeechMark],
+    render: DetachedRender,
+}
+
+#[must_use = "run or drop this charged reading preparation"]
+pub struct FencedPagePreparation<'a, 'cursor> {
+    reading: &'a mut FencedPageReading<'cursor>,
+    binding: PageLineBinding,
+    render: DetachedRender,
+}
+
+struct DetachedRender {
     policy: AdmissionPolicy,
     profile: NativePronunciation,
     stage_limit: usize,
     generation: Weak<AtomicU64>,
     dictionary: Arc<[okur_core::dictionary::DictionaryEntry]>,
-    permit: RenderPermit, // last: dictionary is released before charge
+    permit: RenderPermit, // last: dictionary released before charge
 }
 
 impl FencedSpeechPreparation<'_> {
     pub fn run(self) -> Result<OutputTag, ErrorCode> {
+        self.render
+            .run(self.origin, self.priority, &[self.text], self.marks)
+    }
+}
+
+impl FencedPagePreparation<'_, '_> {
+    pub fn run(self) -> Result<OutputTag, ErrorCode> {
+        let ReadingPiece {
+            binding,
+            chunks,
+            next_line,
+            next_sentence,
+            next_mark,
+            ..
+        } = reading_piece(self.reading)?;
+        if binding != self.binding {
+            return Err(ErrorCode::Stale);
+        }
+        let marks = [SpeechMark {
+            id: binding.mark,
+            byte_offset: 0,
+        }];
+        let tag = self.render.run(
+            &self.reading.session.origin,
+            Priority::Reading,
+            &chunks,
+            &marks,
+        )?;
+        self.reading.next_line = next_line;
+        self.reading.next_sentence = next_sentence;
+        self.reading.next_sentence_mark = next_mark;
+        Ok(tag)
+    }
+}
+
+impl DetachedRender {
+    fn run(
+        self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        chunks: &[&str],
+        marks: &[SpeechMark],
+    ) -> Result<OutputTag, ErrorCode> {
         let Self {
-            origin,
-            priority,
-            text,
-            marks,
             policy,
             profile,
             stage_limit,
@@ -1122,12 +1255,20 @@ impl FencedSpeechPreparation<'_> {
             .upgrade()
             .is_some_and(|current| current.load(Ordering::Acquire) == profile.manager_revision)
         {
-            // Explicit ordering on early failure, too.
             drop(dictionary);
             return Err(ErrorCode::Stale);
         }
+        // Avoid starting known-obsolete expensive work. This check
+        // never replaces the final commitment under the original origin.
+        match port.reading_or_output_current(origin, priority) {
+            Ok(true) => {}
+            result => {
+                drop(dictionary);
+                return Err(result.err().unwrap_or(ErrorCode::Stale));
+            }
+        }
         let result = OutputPort::render_pronounced(
-            &[text],
+            chunks,
             NativePreparation {
                 profile,
                 dictionary: &dictionary,
@@ -2004,99 +2145,16 @@ impl OutputPort {
         if !self.reading_session_current(&reading.session)? {
             return Err(ErrorCode::Stale);
         }
-        if reading.unit == okur_core::settings::SayAllUnit::Sentence {
-            return self.submit_next_sentence(reading, preparation);
-        }
-        let (binding, next, text) =
-            page_reading_piece(reading.cursor, reading.unit, reading.next_line)?;
+        let ReadingPiece {
+            binding,
+            chunks,
+            next_line,
+            next_sentence,
+            next_mark,
+            bytes,
+        } = reading_piece(reading)?;
         let marks = [SpeechMark {
             id: binding.mark,
-            byte_offset: 0,
-        }];
-        let policy = AdmissionPolicy {
-            page_line: Some(binding),
-            ..AdmissionPolicy::default()
-        };
-        let tag = if let Some(preparation) = preparation {
-            self.submit_pronounced_parts(
-                &reading.session.origin,
-                Priority::Reading,
-                &[text],
-                &marks,
-                preparation,
-                policy,
-            )?
-        } else {
-            self.submit_marked_at_boundary(
-                &reading.session.origin,
-                Priority::Reading,
-                text,
-                &marks,
-                policy,
-                || {},
-            )?
-        };
-        reading.next_line = next;
-        Ok(tag)
-    }
-
-    fn submit_next_sentence(
-        &self,
-        reading: &mut FencedPageReading<'_>,
-        preparation: Option<NativePreparation<'_>>,
-    ) -> Result<OutputTag, ErrorCode> {
-        let index = reading.next_line;
-        let line = reading
-            .cursor
-            .buffer
-            .lines
-            .get(index)
-            .ok_or(ErrorCode::Partial)?;
-        if line.line_index != index {
-            return Err(ErrorCode::InvalidBoundary);
-        }
-        let mut pieces = reading
-            .cursor
-            .bounded_sentence_pieces(index, MAX_UTTERANCE_BYTES)?
-            .skip(reading.next_sentence)
-            .peekable();
-        let (offset, chunks) = pieces.next().ok_or(ErrorCode::Partial)?;
-        if !reading.cursor.buffer.text.is_char_boundary(offset)
-            || offset < line.start_offset
-            || offset > line.end_offset
-        {
-            return Err(ErrorCode::InvalidBoundary);
-        }
-        let bytes = chunks
-            .iter()
-            .try_fold(0usize, |total, chunk| total.checked_add(chunk.len()))
-            .filter(|n| *n != 0 && *n <= MAX_UTTERANCE_BYTES)
-            .ok_or(ErrorCode::InvalidBudget)?;
-        let (next_line, next_sentence) = if pieces.peek().is_some() {
-            (
-                index,
-                reading
-                    .next_sentence
-                    .checked_add(1)
-                    .ok_or(ErrorCode::Fault)?,
-            )
-        } else {
-            (index.checked_add(1).ok_or(ErrorCode::Fault)?, 0)
-        };
-        let mark = reading.next_sentence_mark;
-        let next_mark = mark.checked_add(1).ok_or(ErrorCode::Fault)?;
-        let binding = PageLineBinding {
-            index,
-            offset,
-            node: line.node_id,
-            mark,
-            paragraph: None,
-            sentence: Some(reading.next_sentence),
-        };
-        // All source text is borrowed. Materialize exactly one rendered
-        // utterance only after the existing queue has reserved its charge.
-        let marks = [SpeechMark {
-            id: mark,
             byte_offset: 0,
         }];
         let policy = AdmissionPolicy {
@@ -2340,6 +2398,15 @@ impl OutputPort {
         Ok(())
     }
 
+    fn reading_or_output_current(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+    ) -> Result<bool, ErrorCode> {
+        let ledger = self.ledger()?;
+        self.presentation_current(&ledger, origin, priority)
+    }
+
     /// Advisory check for the existing Say All producer to stop acquiring
     /// further units. This never authorizes output or a cursor mutation;
     /// the final admission/dispatch fence rechecks the immutable origin.
@@ -2532,13 +2599,71 @@ impl OutputPort {
         dictionary: &Arc<[okur_core::dictionary::DictionaryEntry]>,
         generation: &Arc<AtomicU64>,
     ) -> Result<FencedSpeechPreparation<'a>, ErrorCode> {
-        let policy = Self::pronounced_policy(
+        let render = self.reserve_detached(
             origin,
+            priority,
             &[text],
             marks,
             preparation,
+            dictionary,
+            generation,
             AdmissionPolicy::default(),
         )?;
+        Ok(FencedSpeechPreparation {
+            origin,
+            priority,
+            text,
+            marks,
+            render,
+        })
+    }
+
+    pub(crate) fn prepare_detached_page<'a, 'cursor>(
+        &self,
+        reading: &'a mut FencedPageReading<'cursor>,
+        preparation: NativePreparation<'_>,
+        dictionary: &Arc<[okur_core::dictionary::DictionaryEntry]>,
+        generation: &Arc<AtomicU64>,
+    ) -> Result<FencedPagePreparation<'a, 'cursor>, ErrorCode> {
+        let piece = reading_piece(reading)?;
+        let binding = piece.binding;
+        let marks = [SpeechMark {
+            id: binding.mark,
+            byte_offset: 0,
+        }];
+        let render = self.reserve_detached(
+            &reading.session.origin,
+            Priority::Reading,
+            &piece.chunks,
+            &marks,
+            preparation,
+            dictionary,
+            generation,
+            AdmissionPolicy {
+                page_line: Some(binding),
+                ..AdmissionPolicy::default()
+            },
+        )?;
+        Ok(FencedPagePreparation {
+            reading,
+            binding,
+            render,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_detached(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        chunks: &[&str],
+        marks: &[SpeechMark],
+        preparation: NativePreparation<'_>,
+        dictionary: &Arc<[okur_core::dictionary::DictionaryEntry]>,
+        generation: &Arc<AtomicU64>,
+        policy: AdmissionPolicy,
+    ) -> Result<DetachedRender, ErrorCode> {
+        let policy = Self::pronounced_policy(origin, chunks, marks, preparation, policy)?;
         let expected = preparation.profile.manager_revision;
         if generation.load(Ordering::Acquire) != expected {
             return Err(ErrorCode::Stale);
@@ -2561,11 +2686,7 @@ impl OutputPort {
             self.reserve_capacity(origin, priority, preparation.stage_limit, marks, policy)?;
         let permit = self.reserve_render(&mut ledger, origin, priority, peak)?;
         drop(ledger);
-        Ok(FencedSpeechPreparation {
-            origin,
-            priority,
-            text,
-            marks,
+        Ok(DetachedRender {
             policy,
             profile: preparation.profile,
             stage_limit: preparation.stage_limit,

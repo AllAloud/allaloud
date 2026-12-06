@@ -4191,15 +4191,7 @@ mod tests {
                 // manager borrow. The SAME owner can prepare and invoke
                 // essential feedback before that job returns.
                 let ordinary = owner
-                    .prepare_fenced_speech(
-                        &port,
-                        route,
-                        &feedback,
-                        Priority::Background,
-                        "ordinary pending",
-                        &[],
-                        512,
-                    )
+                    .prepare_fenced_page_unit(&port, route, &mut reading, 512)
                     .checked()?;
                 let occupied = port.accounting().checked()?;
                 assert_eq!((occupied.rendering, occupied.committed), (1, 0));
@@ -4236,10 +4228,15 @@ mod tests {
                 assert_eq!(calls.lock().checked()?.len(), 1);
                 calls.lock().checked()?.clear();
                 drop(ordinary);
+                assert_eq!(reading.next_line(), next_line);
+                assert_eq!(reading.cursor_offset(), *initial);
                 assert_eq!(port.accounting().checked()?.charged_bytes, 0);
             }
-            let tag = owner
-                .queue_fenced_page_unit(&port, route, &mut reading, 512)
+            let job = owner
+                .prepare_fenced_page_unit(&port, route, &mut reading, 512)
+                .checked()?;
+            let tag = std::thread::scope(|scope| scope.spawn(move || job.run()).join())
+                .map_err(|_| "worker")?
                 .checked()?;
             assert_eq!(reading.cursor_offset(), *initial);
             assert_eq!(
