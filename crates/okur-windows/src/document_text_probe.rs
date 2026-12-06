@@ -242,7 +242,9 @@ mod tests {
                     start
                 );
             }
-            let expected_units: Vec<u16> = expected[start as usize..(start + length) as usize]
+            let expected_units: Vec<u16> = expected
+                .get(start as usize..(start + length) as usize)
+                .ok_or(ErrorCode::InvalidBoundary)?
                 .encode_utf16()
                 .collect();
             let observed = probe_text_with(&range, length as usize, &cancel, |units| {

@@ -85,7 +85,10 @@ fn probe_children_with(
             std::array::from_fn(|_| VARIANT::default());
         let mut obtained = 0i32;
         // SAFETY: the output slice has exactly the requested length.
-        unsafe { AccessibleChildren(parent, start, &mut children[..requested], &mut obtained) }
+        let output = children
+            .get_mut(..requested)
+            .ok_or(ErrorCode::InvalidBudget)?;
+        unsafe { AccessibleChildren(parent, start, output, &mut obtained) }
             .map_err(|_| ErrorCode::NativeFailure)?;
         check_cancel(cancel)?;
         let obtained = usize::try_from(obtained).map_err(|_| ErrorCode::InvalidBoundary)?;
@@ -96,7 +99,8 @@ fn probe_children_with(
             // A short reply is not verified end-of-document.
             return Err(ErrorCode::Partial);
         }
-        for (index, child) in children[..obtained].iter().enumerate() {
+        let returned = children.get(..obtained).ok_or(ErrorCode::InvalidBoundary)?;
+        for (index, child) in returned.iter().enumerate() {
             check_cancel(cancel)?;
             // SAFETY: VARIANT's active field is selected by its discriminant.
             unsafe {
