@@ -1156,10 +1156,10 @@ impl ReaderSession {
         if !allowed() {
             return false;
         }
-        let identifier = fixture_identifier(&focus);
-        identifier.as_deref() == Ok("allaloud.doc.credit.root")
-            && ax_string(focus.as_ptr(), "AXRole").as_deref() == Some("AXTextArea")
-            && ax_string(focus.as_ptr(), "AXSubrole").as_deref() != Some("AXSecureTextField")
+        let identifier = checked_attribute(&focus, "AXIdentifier")
+            .and_then(|value| fixture_matches_literal(&value, "allaloud.doc.credit.root"));
+        identifier == Ok(true)
+            && fixture_text_area_ordinary(&focus).is_ok()
             && allowed()
             && self.verified_anchor(anchor.focus_generation, anchor.window_generation)
                 == Some(anchor)
@@ -1180,11 +1180,7 @@ impl ReaderSession {
             return Err(Protected);
         }
         let focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
-        if ax_string(focus.as_ptr(), "AXRole").as_deref() != Some("AXTextArea")
-            || ax_string(focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField")
-        {
-            return Err(Unsupported);
-        }
+        fixture_text_area_ordinary(&focus)?;
         let count = checked_count(&focus)?;
         if !allowed() {
             return Err(Protected);
@@ -1274,11 +1270,7 @@ impl ReaderSession {
             return Err(Protected);
         }
         let focus = self.fixture_focus(pid, generation).ok_or(Stale)?;
-        if ax_string(focus.as_ptr(), "AXRole").as_deref() != Some("AXTextArea")
-            || ax_string(focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField")
-        {
-            return Err(Unsupported);
-        }
+        fixture_text_area_ordinary(&focus)?;
         if checked_count(&focus)? != extent {
             return Err(Stale);
         }
@@ -1299,6 +1291,12 @@ impl ReaderSession {
         if !unsafe { safe_reader_copy_utf16(value.as_ptr(), count, units.as_mut_ptr()) } {
             return Err(Malformed);
         }
+        // The exact native payload has been copied into the caller's
+        // reserved scratch. Release both owned CF objects before further
+        // identity/extent IPC. RAII also releases them on all error paths.
+        // Internal AX/CF transport allocation sizes remain opaque.
+        drop(value);
+        drop(range);
         let current = self.fixture_focus(pid, generation).ok_or(Stale)?;
         if !same(Some(&focus), Some(&current)) || checked_count(&current)? != extent {
             return Err(Stale);
@@ -1640,6 +1638,45 @@ fn strict_utf16_into(
     Ok(written)
 }
 
+// Exact bounded native scalar comparison with no Rust heap-backed string.
+// Never interpret a failed native metadata read as an ordinary value.
+fn fixture_matches_literal(
+    value: &AXElement,
+    expected: &str,
+) -> std::result::Result<bool, ReaderTextError> {
+    use ReaderTextError::*;
+    let count = usize::try_from(unsafe { safe_reader_string_length(value.as_ptr()) })
+        .map_err(|_| Malformed)?;
+    let mut units = [0u16; 128];
+    let range = units.get_mut(..count).ok_or(Oversize)?;
+    if !unsafe { safe_reader_copy_utf16(value.as_ptr(), count as isize, range.as_mut_ptr()) } {
+        return Err(Malformed);
+    }
+    // Validate native scalar boundaries even for a nonmatching string.
+    if char::decode_utf16(range.iter().copied()).any(|unit| unit.is_err()) {
+        return Err(Malformed);
+    }
+    Ok(range.iter().copied().eq(expected.encode_utf16()))
+}
+
+// Used exclusively after fixture_focus has verified the consented synthetic
+// application. Explicit native Missing/Unsupported subrole is permitted for
+// this known TextArea fixture. Transient failures, malformed metadata, and
+// secure subroles never authorize a range read. Not a generic app policy.
+fn fixture_text_area_ordinary(focus: &AXElement) -> std::result::Result<(), ReaderTextError> {
+    use ReaderTextError::*;
+    let role = checked_attribute(focus, "AXRole")?;
+    if !fixture_matches_literal(&role, "AXTextArea")? {
+        return Err(Unsupported);
+    }
+    drop(role);
+    match checked_attribute(focus, "AXSubrole") {
+        Ok(value) if fixture_matches_literal(&value, "AXSecureTextField")? => Err(Protected),
+        Ok(_) | Err(Missing | Unsupported) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn fixture_bounded_string(
     value: &AXElement,
     limit: usize,
@@ -1815,6 +1852,33 @@ mod tests {
             Err(ReaderTextError::Oversize)
         );
         assert_eq!(unchanged, [42; 3]);
+    }
+
+    #[test]
+    fn bounded_native_literal_comparison_preserves_exact_scalars() {
+        for (actual, expected, result) in [
+            ("AXTextArea", "AXTextArea", Ok(true)),
+            ("AXSecureTextField", "AXTextArea", Ok(false)),
+            ("A😀e\u{301}אב", "A😀e\u{301}אב", Ok(true)),
+            ("e\u{301}", "é", Ok(false)),
+            ("", "", Ok(true)),
+        ] {
+            let value = CFString::new(actual);
+            let raw = AXElement::from_borrowed(value.as_concrete_TypeRef() as CFTypeRef);
+            assert_eq!(fixture_matches_literal(&raw, expected), result);
+        }
+        let value = CFString::new(&"x".repeat(129));
+        let raw = AXElement::from_borrowed(value.as_concrete_TypeRef() as CFTypeRef);
+        assert_eq!(
+            fixture_matches_literal(&raw, "x"),
+            Err(ReaderTextError::Oversize)
+        );
+        let number = CFNumber::from(42i64);
+        let raw = AXElement::from_borrowed(number.as_concrete_TypeRef() as CFTypeRef);
+        assert_eq!(
+            fixture_matches_literal(&raw, "42"),
+            Err(ReaderTextError::Malformed)
+        );
     }
 
     #[test]

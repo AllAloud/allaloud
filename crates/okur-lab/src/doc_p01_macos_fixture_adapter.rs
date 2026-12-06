@@ -11,6 +11,7 @@ use okur_core::semantic_contract::{
 use okur_runtime::events::document_publication::{
     AcquiredDocumentBytes, DocumentTransaction, PageAcceptance,
 };
+use std::time::Instant;
 use xa11y_macos::{ReaderAnchor, ReaderSession, ReaderTextError};
 
 pub struct FixtureRange<'a> {
@@ -20,8 +21,9 @@ pub struct FixtureRange<'a> {
     pub original_key: DocumentTransferKey,
     pub extent_utf16: usize,
     pub range_utf16: std::ops::Range<usize>,
-    /// Independent fixture revision/cancellation and native privacy guard.
+    /// Independent fixture revision/cancellation witness.
     /// Must not be derived from the credit itself or from matching extent.
+    /// Native root attestation is performed directly by this adapter.
     pub original_authority: &'a dyn Fn() -> bool,
     /// Lightweight privacy, original provider witness and cancellation gate
     /// at each internal native acquisition boundary. Full root attestation
@@ -37,14 +39,20 @@ pub struct PreparedAxPage<'a> {
     native: FixtureRange<'a>,
     initialized: usize,
     units: usize,
+    began: Instant,
 }
 
 impl<'a> PreparedAxPage<'a> {
     pub fn accept(mut self, transaction: &mut DocumentTransaction) -> AxPageAcceptance<'a> {
         // Recheck the actual original owner and revision at every retry.
         // Shared credit alone is not native revision authority.
-        if !self.native.current() {
-            return AxPageAcceptance::Rejected(Rejection::Stale);
+        if !self.native.policy_current() {
+            return AxPageAcceptance::Rejected(report_rejection(
+                self.header,
+                self.began,
+                "accept-policy",
+                Rejection::Stale,
+            ));
         }
         let validation = self
             .acquired
@@ -59,11 +67,23 @@ impl<'a> PreparedAxPage<'a> {
             });
         match validation {
             Err(Rejection::WouldBlock) => return AxPageAcceptance::Retry(self),
-            Err(error) => return AxPageAcceptance::Rejected(error),
+            Err(error) => {
+                return AxPageAcceptance::Rejected(report_rejection(
+                    self.header,
+                    self.began,
+                    "accept-validate",
+                    error,
+                ))
+            }
             Ok(()) => {}
         }
         if !self.native.current() {
-            return AxPageAcceptance::Rejected(Rejection::Stale);
+            return AxPageAcceptance::Rejected(report_rejection(
+                self.header,
+                self.began,
+                "accept-root",
+                Rejection::Stale,
+            ));
         }
         let Self {
             header,
@@ -71,6 +91,7 @@ impl<'a> PreparedAxPage<'a> {
             native,
             initialized,
             units,
+            began,
         } = self;
         match transaction.accept_bytes(&header, 0, acquired) {
             PageAcceptance::Accepted(bytes) => AxPageAcceptance::Accepted(bytes),
@@ -80,22 +101,41 @@ impl<'a> PreparedAxPage<'a> {
                 native,
                 initialized,
                 units,
+                began,
             }),
-            PageAcceptance::Rejected(error) => AxPageAcceptance::Rejected(error),
+            PageAcceptance::Rejected(error) => {
+                AxPageAcceptance::Rejected(report_rejection(header, began, "accept-shared", error))
+            }
         }
     }
 }
 
 impl FixtureRange<'_> {
+    fn policy_current(&self) -> bool {
+        (self.native_policy)() && (self.original_authority)()
+    }
+
     fn current(&self) -> bool {
-        (self.native_policy)()
-            && (self.original_authority)()
+        self.policy_current()
             && self
                 .reader
-                .verified_anchor(self.anchor.focus_generation, self.anchor.window_generation)
-                == Some(self.anchor)
-            && (self.native_policy)()
+                .fixture_credit_root_matches(self.pid, self.anchor, self.native_policy)
+            && self.policy_current()
     }
+}
+
+fn report_rejection(
+    header: DocumentPageHeader,
+    began: Instant,
+    stage: &'static str,
+    error: Rejection,
+) -> Rejection {
+    eprintln!(
+        "DOC-P01 credit stage={stage} seq={} elapsed_us={} error={error:?}",
+        header.sequence.get(),
+        began.elapsed().as_micros()
+    );
+    error
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -114,6 +154,8 @@ pub fn acquire_fixture_range<'a>(
     header: DocumentPageHeader,
     native: FixtureRange<'a>,
 ) -> Result<PreparedAxPage<'a>, Rejection> {
+    let began = Instant::now();
+    let annotate = |stage, error| report_rejection(header, began, stage, error);
     let length = native
         .range_utf16
         .end
@@ -124,7 +166,7 @@ pub fn acquire_fixture_range<'a>(
         || header.key != native.original_key
         || !native.current()
     {
-        return Err(Rejection::Stale);
+        return Err(annotate("acquire-root", Rejection::Stale));
     }
     // Worst-case UTF-8 bytes per UTF-16 unit, plus shared carrier metadata.
     // Reservation includes actual fixed caller scratch. Opaque AX/CF
@@ -132,19 +174,27 @@ pub fn acquire_fixture_range<'a>(
     // production bounded-native-memory claim.
     let allowance =
         DocumentPageAllowance::new(0, 16 * 1024).map_err(|_| Rejection::InvalidChunk)?;
-    let credit = transaction.reserve_page_with_scratch(allowance, 8192)?;
+    let credit = transaction
+        .reserve_page_with_scratch(allowance, 8192)
+        .map_err(|error| annotate("reserve", error))?;
     let request = credit.request();
     if request.key != header.key
         || request.sequence != header.sequence
         || request.continuation != header.requested
         || request.scratch_bytes < 8192
     {
-        return Err(Rejection::Stale);
+        return Err(annotate("request", Rejection::Stale));
     }
-    credit.validate()?;
-    let mut acquired = credit.allocate_bytes(length * 3)?;
+    credit
+        .validate()
+        .map_err(|error| annotate("credit-pre", error))?;
+    let mut acquired = credit
+        .allocate_bytes(length * 3)
+        .map_err(|error| annotate("allocate", error))?;
     let mut scratch = [0u16; 4096];
-    acquired.validate()?;
+    acquired
+        .validate()
+        .map_err(|error| annotate("native-pre", error))?;
     let actual = native
         .reader
         .fixture_text_fragment_into(
@@ -173,11 +223,11 @@ pub fn acquire_fixture_range<'a>(
     // allocation and original coordinates. Acceptance retries finalize
     // the initialized length without reacquiring the native range.
     if !native.current() {
-        return Err(Rejection::Stale);
+        return Err(annotate("native-post-root", Rejection::Stale));
     }
     match acquired.validate() {
         Ok(()) | Err(Rejection::WouldBlock) => {}
-        Err(error) => return Err(error),
+        Err(error) => return Err(annotate("native-post-credit", error)),
     }
     Ok(PreparedAxPage {
         header,
@@ -185,5 +235,6 @@ pub fn acquire_fixture_range<'a>(
         native,
         initialized: actual,
         units: length,
+        began,
     })
 }
