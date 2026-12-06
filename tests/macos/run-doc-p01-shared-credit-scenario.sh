@@ -4,7 +4,7 @@ set -euo pipefail
 test "$(uname -m)" = arm64
 mode="$1"
 case "$mode" in
-  full|full-lines|demand-revision|demand-lines|linked-rich|linked-revision) test "$#" -eq 1; cargo build --locked -p okur-lab --bin doc-p01-macos-fixture ;;
+  full|full-lines|demand-revision|demand-lines|linked-rich|linked-revision|linked-scratch|linked-scratch-cancel) test "$#" -eq 1; cargo build --locked -p okur-lab --bin doc-p01-macos-fixture ;;
   exit-only) test "$#" -eq 1 ;;
   scalar-command|scalar-revision|scalar-stop)
     test "$#" -eq 2
@@ -97,7 +97,7 @@ if [[ "$mode" == scalar-command || "$mode" == scalar-revision || "$mode" == scal
 elif [[ "$mode" == linked-revision ]]; then
   journal=rich-revision
   open -n dist/AllAloudValidation.app --args --document-linked-rich-fixture --document-linked-rich-revision --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
-elif [[ "$mode" == linked-rich ]]; then
+elif [[ "$mode" == linked-rich || "$mode" == linked-scratch || "$mode" == linked-scratch-cancel ]]; then
   journal=rich-revision
   open -n dist/AllAloudValidation.app --args --document-linked-rich-fixture --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit"
 elif [[ "$mode" == full-lines ]]; then

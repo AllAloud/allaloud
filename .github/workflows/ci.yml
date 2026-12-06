@@ -1,19 +1,19 @@
-# Exact D0-approved isolated macOS linked review only.
-name: CI (isolated macOS linked native rich review)
+# Targeted scratch backing qualification against the approved original pin.
+name: CI (isolated macOS native scratch review)
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ci-w1-mac-linked-rich
+  group: ci-w1-mac-native-scratch
   cancel-in-progress: false
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
 jobs:
-  native-linked:
-    if: github.ref == 'refs/heads/review/w1-mac-linked-rich-259aaee0'
+  native-scratch:
+    if: github.ref == 'refs/heads/review/w1-mac-native-scratch-259aaee0'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -21,48 +21,48 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - name: Native strict lint and locked lab build
+      - name: Strict native lint and locked lab build
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           cargo clippy --locked -p xa11y-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
           cargo build --locked -p okur-lab --bin doc-p01-macos-fixture
-      - name: Actual linked native traversal and directory demand
+      - name: Actual retained UTF-16 backing and original worker exclusion
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p diagnostics
-          bash tests/macos/run-doc-p01-shared-credit-scenario.sh linked-rich 2>&1 | tee diagnostics/linked-rich.txt
-          if grep -Fq '"event":"doc_p01_ax_linked_rich","status":"BLOCKED"' diagnostics/linked-rich.txt; then
+          bash tests/macos/run-doc-p01-shared-credit-scenario.sh linked-scratch 2>&1 | tee diagnostics/scratch.txt
+          if grep -Fq '"status":"BLOCKED"' diagnostics/scratch.txt; then
             echo 'BLOCKED: native Accessibility permission unavailable; not a pass'
           else
-            grep -F '"event":"doc_p01_ax_linked_rich","status":"PASS"' diagnostics/linked-rich.txt
-            grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/linked-rich.txt
+            grep -F '"event":"doc_p01_ax_scratch_backing","status":"PASS","cancelled":false' diagnostics/scratch.txt
+            grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/scratch.txt
           fi
-      - name: Actual original linked refetch retirement on provider revision
+      - name: Actual native backing retained across original cancellation
         if: always() && !cancelled()
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p diagnostics
           if test -f diagnostics/doc-p01-fixture-cleanup-blocked; then
-            echo 'BLOCKED: previous fixture cleanup unconfirmed; refusing overlapping provider launch'
+            echo 'BLOCKED: previous fixture cleanup unconfirmed'
             exit 1
           fi
-          bash tests/macos/run-doc-p01-shared-credit-scenario.sh linked-revision 2>&1 | tee diagnostics/linked-revision.txt
-          if grep -Fq '"event":"doc_p01_ax_linked_rich","status":"BLOCKED"' diagnostics/linked-revision.txt; then
+          bash tests/macos/run-doc-p01-shared-credit-scenario.sh linked-scratch-cancel 2>&1 | tee diagnostics/scratch-cancel.txt
+          if grep -Fq '"status":"BLOCKED"' diagnostics/scratch-cancel.txt; then
             echo 'BLOCKED: native Accessibility permission unavailable; not a pass'
           else
-            grep -F '"event":"doc_p01_ax_linked_revision","status":"PASS"' diagnostics/linked-revision.txt
-            grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/linked-revision.txt
+            grep -F '"event":"doc_p01_ax_scratch_backing","status":"PASS","cancelled":true' diagnostics/scratch-cancel.txt
+            grep -F 'fixture_lifecycle cooperative_exit=true process_gone=true' diagnostics/scratch-cancel.txt
           fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: doc-p01-macos-linked-rich
+          name: doc-p01-macos-native-scratch
           path: |
-            diagnostics/linked-rich.txt
-            diagnostics/linked-revision.txt
+            diagnostics/scratch.txt
+            diagnostics/scratch-cancel.txt
             diagnostics/doc-p01-fixture-cleanup-blocked
           if-no-files-found: warn

@@ -192,9 +192,23 @@ impl FixtureRichRoot<'_> {
         destination: &mut [u8],
         allowed: impl Fn() -> bool,
     ) -> std::result::Result<(usize, usize), ReaderTextError> {
+        let mut units = [0u16; 128];
+        self.paragraph_into_with_scratch(ordinal, destination, &mut units, allowed)
+    }
+
+    /// Same original native acquisition, with caller-owned UTF-16 backing.
+    /// The caller must reserve its actual capacity before allocation and
+    /// retain that reservation until the final storage owner drains.
+    pub fn paragraph_into_with_scratch(
+        &self,
+        ordinal: usize,
+        destination: &mut [u8],
+        units: &mut [u16],
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<(usize, usize), ReaderTextError> {
         use ReaderTextError::*;
         let result = (|| {
-            if ordinal >= self.extent || destination.len() > 384 {
+            if ordinal >= self.extent || destination.len() > 384 || units.len() > 128 {
                 return Err(Oversize);
             }
             let guard = || allowed() && self.reader.observation_unrevoked(self.receipt);
@@ -240,7 +254,6 @@ impl FixtureRichRoot<'_> {
             }
             let count = usize::try_from(unsafe { safe_reader_string_length(value.as_ptr()) })
                 .map_err(|_| Malformed)?;
-            let mut units = [0u16; 128];
             let slice = units.get_mut(..count).ok_or(Oversize)?;
             if !unsafe {
                 safe_reader_copy_utf16(value.as_ptr(), count as isize, slice.as_mut_ptr())

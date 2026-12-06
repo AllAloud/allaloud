@@ -13,6 +13,163 @@ const PAGE_BYTES: usize = 16 * 1024;
 // for structured headers; never spend a converted subordinate pool too.
 const SCRATCH_BYTES: usize = 16 * 1024;
 const OWNER_BYTES: usize = 1024;
+// Distinct raw-page fixture only: this owned allocation carries the
+// original subordinate lease in its final backing owner. No direct scratch
+// header accounting is used with this converted pool.
+struct NativeUtf16Backing {
+    units: [u16; 128],
+    _lease: Arc<DocumentScratchLease>,
+}
+
+fn native_scratch_backing(
+    sink: &EventSink,
+    t: &mut DocumentTransaction,
+    key: DocumentTransferKey,
+    reader: &ReaderSession,
+    receipt: &ReaderObservationReceipt,
+    original: &dyn Fn() -> bool,
+    cancel_before_admission: bool,
+) -> Result<(), ErrorCode> {
+    let allowance = DocumentPageAllowance::new(0, PAGE_BYTES)?;
+    let mut credit = t
+        .reserve_page_with_scratch(allowance, SCRATCH_BYTES)
+        .map_err(native_error)?;
+    let pool = credit.scratch_pool().map_err(native_error)?;
+    let (_, usable) = pool.usage();
+    if pool.try_reserve(usable).err() != Some(DocumentAdmissionError::WouldBlock) {
+        return Err(ErrorCode::Fault);
+    }
+    // Actual caller-owned UTF-16 allocation plus conservative Arc metadata.
+    // The shared API charges lease metadata separately. Local metadata and
+    // temporary native handle slots use their own child of the SAME pool.
+    let backing_bytes =
+        std::mem::size_of::<NativeUtf16Backing>() + 2 * std::mem::size_of::<usize>() + 32;
+    let lease = pool.try_reserve(backing_bytes).map_err(native_error)?;
+    let mut backing = Arc::new(NativeUtf16Backing {
+        units: [0; 128],
+        _lease: lease,
+    });
+    let temporary = pool.try_reserve(8192).map_err(native_error)?;
+    let header = DocumentPageHeader {
+        key,
+        sequence: credit.request().sequence,
+        requested: credit.request().continuation,
+        next: Some(DocumentContinuation {
+            key,
+            id: ContinuationId::FIRST,
+            native_range: None,
+        }),
+    };
+    let mut acquired = credit.allocate_bytes(384).map_err(native_error)?;
+    let (written, units) = {
+        let (credit, destination) = acquired.native_destination().map_err(native_error)?;
+        let guard = || original() && credit.validate().is_ok() && temporary.validate().is_ok();
+        let root = reader
+            .fixture_bind_rich_root(receipt, guard)
+            .map_err(native)
+            .map_err(native_error)?;
+        let backing = Arc::get_mut(&mut backing).ok_or(ErrorCode::Fault)?;
+        let result = root
+            .paragraph_into_with_scratch(1, destination, &mut backing.units, guard)
+            .map_err(native)
+            .map_err(native_error)?;
+        drop(root);
+        if !guard() {
+            return Err(ErrorCode::Stale);
+        }
+        result
+    };
+    drop(temporary);
+    acquired.set_reply_len(written).map_err(native_error)?;
+    let original_text = acquired.text().map_err(native_error)?;
+    if original_text != EXPECTED[1]
+        || original_text.encode_utf16().count() != units
+        || !backing
+            .units
+            .get(..units)
+            .is_some_and(|slice| slice.iter().copied().eq(original_text.encode_utf16()))
+    {
+        return Err(ErrorCode::Fault);
+    }
+    // Retain the actual storage, not a synthetic lease or a copy of its
+    // native units. All clones of this backing share the exact same lease.
+    let retained_backing = backing.clone();
+    if !Arc::ptr_eq(&backing, &retained_backing) {
+        return Err(ErrorCode::Fault);
+    }
+    drop(backing);
+    let retained_page = if cancel_before_admission {
+        if !t.cancellation().cancel() {
+            return Err(ErrorCode::Fault);
+        }
+        match t.accept_bytes(&header, 0, acquired) {
+            PageAcceptance::Rejected(DocumentAdmissionError::Stale) => None,
+            _ => return Err(ErrorCode::Fault),
+        }
+    } else {
+        match t.accept_bytes(&header, 0, acquired) {
+            PageAcceptance::Accepted(page) => Some(page),
+            _ => return Err(ErrorCode::Fault),
+        }
+    };
+    if pool.validate() != Err(DocumentAdmissionError::Stale)
+        || pool.try_reserve(1).err() != Some(DocumentAdmissionError::Stale)
+    {
+        return Err(ErrorCode::Fault);
+    }
+    let expected_rejection = if cancel_before_admission {
+        DocumentAdmissionError::Stale
+    } else {
+        DocumentAdmissionError::WouldBlock
+    };
+    if t.reserve_page(allowance).err() != Some(expected_rejection) {
+        return Err(ErrorCode::Fault);
+    }
+    let held = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    drop(pool);
+    if sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 != held {
+        return Err(ErrorCode::Fault);
+    }
+    // The actual allocation remains readable locally while the parent
+    // is retired, but cannot authorize another acquisition or publication.
+    if !retained_backing
+        .units
+        .get(..units)
+        .is_some_and(|slice| slice.iter().copied().eq(EXPECTED[1].encode_utf16()))
+    {
+        return Err(ErrorCode::Fault);
+    }
+    drop(retained_backing);
+    let drained = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    if held.checked_sub(drained) != Some(SCRATCH_BYTES) {
+        return Err(ErrorCode::Fault);
+    }
+    if cancel_before_admission {
+        if t.terminal() != Some(DocumentTerminal::Cancelled)
+            || t.reserve_page(allowance).err() != Some(DocumentAdmissionError::Stale)
+        {
+            return Err(ErrorCode::Fault);
+        }
+    } else {
+        if !original() {
+            return Err(ErrorCode::Stale);
+        }
+        let next = t.reserve_page(allowance).map_err(native_error)?;
+        if next.request().sequence != Sequence::FIRST.checked_next().ok_or(ErrorCode::Fault)?
+            || next.request().continuation != header.next
+        {
+            return Err(ErrorCode::Fault);
+        }
+        drop(next);
+    }
+    drop(retained_page);
+    println!(
+        r#"{{"event":"doc_p01_ax_scratch_backing","cancelled":{cancel_before_admission},"actual_utf16_units":{units},"actual_backing_bytes":{backing_bytes},"scratch_released":{},"last_backing_drained":true,"original_worker_exclusion":true,"closed_pool_rejects":true}}"#,
+        held - drained
+    );
+    Ok(())
+}
+
 const EXPECTED: [&str; 3] = ["First paragraph.", "A😀e\u{301} אב", "Last paragraph."];
 
 fn native(error: ReaderTextError) -> DocumentAdmissionError {
@@ -225,6 +382,41 @@ pub(super) fn run(
             epoch,
         )
         .map_err(native_error)?;
+    let scratch_mode = std::env::var("ALLALOUD_DOC_P01_FIXTURE_MODE").ok();
+    if matches!(
+        scratch_mode.as_deref(),
+        Some("linked-scratch" | "linked-scratch-cancel")
+    ) {
+        let cancelled = scratch_mode.as_deref() == Some("linked-scratch-cancel");
+        let result =
+            native_scratch_backing(sink, &mut t, key, &reader, &receipt, &original, cancelled);
+        if result.is_err() {
+            reader.retire_observation(&receipt);
+            t.terminate(DocumentTerminal::Failed(ErrorCode::Fault));
+            sink.invalidate_live(LiveInvalidation::DocumentRetired);
+        } else if !cancelled && !t.terminate(DocumentTerminal::Cancelled) {
+            return Err(ErrorCode::Fault);
+        }
+        let terminal_once = t
+            .terminal()
+            .is_some_and(|terminal| terminal != DocumentTerminal::Complete)
+            && !t.terminate(DocumentTerminal::Cancelled);
+        drop(t);
+        if !terminal_once
+            || !sink
+                .document_cache_usage()
+                .is_some_and(|usage| usage.0 == 0)
+            || !sink.ingress_bytes().is_some_and(|usage| usage.0 == 0)
+        {
+            return Err(ErrorCode::Fault);
+        }
+        result?;
+        println!(
+            r#"{{"event":"doc_p01_ax_scratch_backing","status":"PASS","cancelled":{cancelled},"terminal_once":true,"cache_drained":true,"ingress_drained":true,"live_install":false}}"#
+        );
+        exit.send(ExitReason::Interrupted);
+        return Ok(FixtureCompletion::Interrupted);
+    }
     let result = (|| {
         let allowance = DocumentPageAllowance::new(2, PAGE_BYTES)?;
         let mut dir = t.reserve_directory(3).map_err(native_error)?;

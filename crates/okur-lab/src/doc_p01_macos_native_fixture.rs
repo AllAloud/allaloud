@@ -87,7 +87,7 @@ fn doc_p01_ax_native_credit_fixture(
     active: &AtomicBool,
     exit: &ExitSender,
 ) -> Result<FixtureCompletion, ErrorCode> {
-    if matches!(std::env::var("ALLALOUD_DOC_P01_FIXTURE_MODE").as_deref(), Ok("linked-rich" | "linked-revision")) {
+    if matches!(std::env::var("ALLALOUD_DOC_P01_FIXTURE_MODE").as_deref(), Ok("linked-rich" | "linked-revision" | "linked-scratch" | "linked-scratch-cancel")) {
         return linked_rich::run(sink, active, exit);
     }
     use super::macos_fixture_adapter::{
