@@ -63,12 +63,14 @@ fn drain(counts: &Counts) {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
-struct Scope {
+struct Scope<'credit> {
     conn: Option<Connection>,
     counts: Arc<Counts>,
+    // The parent acquired page is mutably borrowed until Drop drains.
+    output: &'credit mut [u8],
 }
-impl Scope {
-    fn new(scratch: usize) -> Result<Self, FixtureError> {
+impl<'credit> Scope<'credit> {
+    fn new(scratch: usize, output: &'credit mut [u8]) -> Result<Self, FixtureError> {
         let available = scratch
             .checked_sub(CONTROL_HEADROOM)
             .ok_or(FixtureError::Oracle)?;
@@ -92,6 +94,7 @@ impl Scope {
             Ok(conn) => Ok(Self {
                 conn: Some(conn),
                 counts,
+                output,
             }),
             Err(_) => {
                 drain(&counts);
@@ -108,7 +111,7 @@ impl Scope {
         }
     }
 }
-impl Drop for Scope {
+impl Drop for Scope<'_> {
     fn drop(&mut self) {
         self.close();
         drain(&self.counts);
@@ -232,7 +235,7 @@ impl FixtureSource for NativeSource {
         if !current() || original != self.current() {
             return Err(Rejection::Stale.into());
         }
-        let scope = Scope::new(scratch_bytes)?;
+        let mut scope = Scope::new(scratch_bytes, output)?;
         let conn = scope.conn()?;
         self.check_bus(conn)?;
         if self.revision(conn)? != original.revision || !current() {
@@ -245,12 +248,14 @@ impl FixtureSource for NativeSource {
             let body = msg.body();
             let text: &str = body.deserialize().map_err(|_| FixtureError::Oracle)?;
             let n = text.len();
-            output
+            scope
+                .output
                 .get_mut(..n)
                 .ok_or(FixtureError::Oracle)?
                 .copy_from_slice(text.as_bytes());
             n
         };
+        let conn = scope.conn()?;
         if self.mutate {
             let _ = conn
                 .call_method(
@@ -370,11 +375,11 @@ fn native_shared_retained_cancel_pressure() -> Result<(), ErrorCode> {
     let scratch = credit.request().scratch_bytes;
     credit.validate().map_err(|_| ErrorCode::Fault)?;
     // Hold the actual shared credit in acquired until ALL scopes/aliases end.
-    let acquired = credit
+    let mut acquired = credit
         .allocate_bytes(OUTPUT)
         .map_err(|_| ErrorCode::Fault)?;
     let charged = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
-    let mut scope = Scope::new(scratch).map_err(|_| ErrorCode::Fault)?;
+    let mut scope = Scope::new(scratch, acquired.bytes_mut()).map_err(|_| ErrorCode::Fault)?;
     let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
     source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
     assert_eq!(source.revision(conn).map_err(|_| ErrorCode::Fault)?, 1);
@@ -390,7 +395,6 @@ fn native_shared_retained_cancel_pressure() -> Result<(), ErrorCode> {
     assert_eq!(scope.counts.live.load(Ordering::Acquire), retained_bytes);
     assert!(source.range(conn, 0..UNITS).is_err());
     assert!(transaction.terminate(DocumentTerminal::Cancelled));
-    assert!(acquired.validate().is_err());
     scope.close();
     assert_eq!(
         sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
@@ -405,6 +409,7 @@ fn native_shared_retained_cancel_pressure() -> Result<(), ErrorCode> {
     );
     drop(held);
     drop(scope);
+    assert!(acquired.validate().is_err());
     let header = DocumentPageHeader {
         key,
         sequence: Sequence::FIRST,
@@ -428,10 +433,10 @@ fn native_shared_provider_retirement() -> Result<(), ErrorCode> {
     let (mut transaction, key) = begin(&sink, context, generation, SourceId::FIRST)?;
     let credit = reserve(&transaction)?;
     let scratch = credit.request().scratch_bytes;
-    let acquired = credit
+    let mut acquired = credit
         .allocate_bytes(OUTPUT)
         .map_err(|_| ErrorCode::Fault)?;
-    let mut scope = Scope::new(scratch).map_err(|_| ErrorCode::Fault)?;
+    let mut scope = Scope::new(scratch, acquired.bytes_mut()).map_err(|_| ErrorCode::Fault)?;
     let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
     source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
     let msg = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
@@ -455,7 +460,6 @@ fn native_shared_provider_retirement() -> Result<(), ErrorCode> {
     // The exact original unique destination is now retired, not retargeted.
     assert!(source.range(conn, 0..UNITS).is_err());
     assert!(transaction.terminate(DocumentTerminal::Superseded));
-    assert!(acquired.validate().is_err());
     let charged = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
     scope.close();
     assert_eq!(
@@ -465,6 +469,7 @@ fn native_shared_provider_retirement() -> Result<(), ErrorCode> {
     assert!(scope.counts.live.load(Ordering::Acquire) > 0);
     drop(held);
     drop(scope);
+    assert!(acquired.validate().is_err());
     drop(acquired);
     drop(transaction);
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
