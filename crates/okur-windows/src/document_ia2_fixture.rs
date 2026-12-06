@@ -10,7 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    EnumWindows, FindWindowExW, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindowVisible,
 };
 use xa11y_windows::ia2::{FixtureIa2Node, Ia2RangeError};
 
@@ -53,7 +54,7 @@ unsafe extern "system" fn find_fixture(hwnd: HWND, param: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-fn exact_render(pid: u32, title: &[u16]) -> Option<HWND> {
+fn exact_top(pid: u32, title: &[u16]) -> Option<HWND> {
     let mut query = WindowQuery {
         pid,
         title,
@@ -71,7 +72,11 @@ fn exact_render(pid: u32, title: &[u16]) -> Option<HWND> {
     if query.ambiguous {
         return None;
     }
-    let top = query.found?;
+    query.found
+}
+
+fn exact_render(pid: u32, title: &[u16]) -> Option<HWND> {
+    let top = exact_top(pid, title)?;
     let mut after = None;
     let mut selected = None;
     // A tiny fixture has a single visible render child. Ambiguity and
@@ -222,6 +227,141 @@ fn find_field(
         }
     }
     Ok(None)
+}
+
+fn firefox_fixture_window(pid: u32, title: &[u16]) -> Option<HWND> {
+    let window = exact_top(pid, title)?;
+    let mut class = [0u16; 64];
+    // SAFETY: exact private fixture process, read-only class metadata.
+    let count = unsafe { GetClassNameW(window, &mut class) };
+    let length = usize::try_from(count).ok()?;
+    if !class
+        .get(..length)?
+        .iter()
+        .copied()
+        .eq("MozillaWindowClass".encode_utf16())
+    {
+        return None;
+    }
+    Some(window)
+}
+
+/// Independent Firefox document discovery, with no DOM focus assumption,
+/// OS input, existing profile or Chromium render window. The process
+/// handle from launch is the only authorized process incarnation. A
+/// replaced launcher is explicitly unqualified, not searched by title.
+#[test]
+#[ignore = "isolated owned Firefox provider discovery"]
+fn native_firefox_bounded_document_range() -> Result<(), String> {
+    let _fixture = FIXTURE_BROWSER_LOCK
+        .lock()
+        .map_err(|_| "previous owned fixture failed")?;
+    let executable = ["ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(|base| PathBuf::from(base).join("Mozilla Firefox/firefox.exe"))
+        .find(|path| path.is_file())
+        .ok_or("Firefox not installed")?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "fixture clock unavailable")?
+        .as_nanos();
+    let title = format!("AllAloud-Firefox-IA2-{}-{nonce}", std::process::id());
+    let directory = std::env::temp_dir().join(&title);
+    std::fs::create_dir(&directory).map_err(|e| format!("fixture directory: {e}"))?;
+    let mut browser = Browser {
+        process: None,
+        directory,
+    };
+    let profile = browser.directory.join("profile");
+    std::fs::create_dir(&profile).map_err(|e| format!("fixture profile: {e}"))?;
+    std::fs::write(
+        profile.join("user.js"),
+        concat!(
+            "user_pref(\"accessibility.force_disabled\", 0);\n",
+            "user_pref(\"browser.aboutwelcome.enabled\", false);\n",
+            "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n",
+            "user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\n"
+        ),
+    )
+    .map_err(|e| format!("fixture preferences: {e}"))?;
+    let page = browser.directory.join("fixture.html");
+    let text = "Synthetic Firefox e\u{301} 😀 range";
+    std::fs::write(&page, format!(
+        "<!doctype html><meta charset=utf-8><title>{title}</title><textarea aria-label='Synthetic Firefox field'>{text}</textarea>"
+    )).map_err(|e| format!("fixture HTML: {e}"))?;
+    let process = Command::new(executable)
+        .args(["-no-remote", "-new-instance", "-profile"])
+        .arg(profile)
+        .arg(page)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("owned Firefox start: {e}"))?;
+    let pid = process.id();
+    browser.process = Some(process);
+    let units: Vec<u16> = title.encode_utf16().collect();
+    let apartment = crate::com::Mta::enter().map_err(|e| format!("COM: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut window_seen = false;
+    let mut last_failure = None;
+    let (window, document) = loop {
+        if browser
+            .process
+            .as_mut()
+            .ok_or("fixture process missing")?
+            .try_wait()
+            .map_err(|e| format!("fixture process: {e}"))?
+            .is_some()
+        {
+            return Err(
+                "original Firefox launch process exited; replacement not authorized".into(),
+            );
+        }
+        if let Some(window) = firefox_fixture_window(pid, &units) {
+            window_seen = true;
+            let current =
+                || firefox_fixture_window(pid, &units) == Some(window) && Instant::now() < deadline;
+            match FixtureIa2Node::open_document_in_client(window, current) {
+                Ok(document) => break (window, document),
+                Err(error) => last_failure = Some(error),
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Firefox document discovery timed out: owned_window={window_seen} last_failure={last_failure:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let cancel = CancellationToken::new();
+    let current = || {
+        !cancel.is_cancelled()
+            && firefox_fixture_window(pid, &units) == Some(window)
+            && Instant::now() < deadline
+    };
+    let extent =
+        i32::try_from(text.encode_utf16().count()).map_err(|e| format!("fixture extent: {e}"))?;
+    let mut remaining = 64usize;
+    let field = find_field(document, extent, 0, &mut remaining, &current)
+        .map_err(|e| format!("Firefox field: {e:?}"))?
+        .ok_or("Firefox exact range field not found")?;
+    let reply = field
+        .read_utf16_range(0, extent, current)
+        .map_err(|e| format!("Firefox range: {e:?}"))?;
+    assert!(reply.iter().copied().eq(text.encode_utf16()));
+    let mut output = [0u8; 128];
+    let measured = decode_fixture_utf8(&reply, &mut output, &cancel)
+        .map_err(|e| format!("Firefox Unicode: {e:?}"))?;
+    assert_eq!(output.get(..measured.utf8_bytes), Some(text.as_bytes()));
+    drop(reply);
+    let _ = cancel.cancel();
+    assert!(matches!(
+        field.text_extent(current),
+        Err(Ia2RangeError::Stale)
+    ));
+    drop(field);
+    drop(apartment);
+    browser.close()
 }
 
 pub(super) const BUTTON_NAME: &str = "Synthetic native button";

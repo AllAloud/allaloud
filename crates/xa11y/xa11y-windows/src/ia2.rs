@@ -1229,6 +1229,115 @@ mod com {
             Ok(())
         }
 
+        // Each wrapper retains only one COM frame per level, and one
+        // child VARIANT per step. Search all bounded siblings to reject
+        // ambiguity. An unknown role/child is not proof of uniqueness.
+        fn discover_fixture_document(
+            acc: IAccessible,
+            top: HWND,
+            pid: u32,
+            depth: usize,
+            remaining: &mut usize,
+            found: &mut Option<FixtureIa2Node>,
+            current: &impl Fn() -> bool,
+        ) -> Result<(), Ia2RangeError> {
+            use windows::Win32::UI::Accessibility::WindowFromAccessibleObject;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetAncestor, GetWindowThreadProcessId, GA_ROOT,
+            };
+            fixture_current(current)?;
+            if depth > 12 || *remaining == 0 {
+                return Err(Ia2RangeError::InvalidBudget);
+            }
+            *remaining -= 1;
+            let mut owner = HWND::default();
+            // SAFETY: read-only native ownership query on this object.
+            unsafe { WindowFromAccessibleObject(&acc, Some(&mut owner)) }?;
+            fixture_current(current)?;
+            let mut owner_pid = 0;
+            // SAFETY: compare the actual owner to the caller-pinned window.
+            if owner.is_invalid()
+                || unsafe { GetAncestor(owner, GA_ROOT) } != top
+                || unsafe { GetWindowThreadProcessId(owner, Some(&mut owner_pid)) } == 0
+                || owner_pid != pid
+            {
+                return Err(Ia2RangeError::Stale);
+            }
+            fixture_current(current)?;
+            // SAFETY: metadata-only, no names/values/text read.
+            let role = unsafe { acc.get_accRole(&self_child()) }?;
+            fixture_current(current)?;
+            let role = i32::try_from(&role).map_err(|_| Ia2RangeError::Unsupported)?;
+            if role == 0x0f {
+                if found.is_some() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let document = FixtureIa2Node::from_object(acc, current)?;
+                if document.identity.0 != owner {
+                    return Err(Ia2RangeError::Stale);
+                }
+                *found = Some(document);
+                return Ok(());
+            }
+            // Do not expand an unsupported or inaccessible wrapper.
+            fixture_ordinary(&acc, current)?;
+            // SAFETY: one bounded extent query; the loop spends the same
+            // caller-owned visit allowance, never allocates count slots.
+            let count = unsafe { acc.accChildCount() }?;
+            fixture_current(current)?;
+            if count < 0 {
+                return Err(Ia2RangeError::InvalidBoundary);
+            }
+            for index in 0..count {
+                fixture_current(current)?;
+                if *remaining == 0 {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                let mut slot = [VARIANT::default()];
+                let mut obtained = 0;
+                // SAFETY: exactly one initialized result slot.
+                unsafe { AccessibleChildren(&acc, index, &mut slot, &mut obtained) }?;
+                fixture_current(current)?;
+                if obtained != 1 {
+                    return Err(Ia2RangeError::Partial);
+                }
+                let value = slot.first().ok_or(Ia2RangeError::Partial)?;
+                if let Some(child) = dispatch_child(value) {
+                    fixture_current(current)?;
+                    discover_fixture_document(
+                        child,
+                        top,
+                        pid,
+                        depth + 1,
+                        remaining,
+                        found,
+                        current,
+                    )?;
+                } else {
+                    // A simple MSAA child has no own descendant tree.
+                    // Count it, require a valid ID and reject a simple
+                    // document, which cannot supply original IA2 identity.
+                    let id = i32::try_from(value).map_err(|_| Ia2RangeError::Unsupported)?;
+                    if id <= 0 {
+                        return Err(Ia2RangeError::Unsupported);
+                    }
+                    *remaining -= 1;
+                    fixture_current(current)?;
+                    let role = unsafe { acc.get_accRole(value) }?;
+                    fixture_current(current)?;
+                    if i32::try_from(&role).map_err(|_| Ia2RangeError::Unsupported)? == 0x0f {
+                        return Err(Ia2RangeError::Unsupported);
+                    }
+                }
+            }
+            fixture_current(current)?;
+            if unsafe { acc.accChildCount() }? != count {
+                return Err(Ia2RangeError::Stale);
+            }
+            fixture_current(current)?;
+            Ok(())
+        }
+
         /// Owned native node of an explicitly supplied synthetic fixture.
         /// No Send/Sync: COM object stays on its acquisition owner.
         pub struct FixtureIa2Node {
@@ -1266,6 +1375,52 @@ mod com {
                     return Err(Ia2RangeError::Stale);
                 }
                 Ok(node)
+            }
+
+            /// Discover one document in an explicitly owned native client
+            /// (e.g. a disposable Firefox top-level window). Unlike
+            /// open_render, the client can contain MSAA-only wrappers.
+            /// No names, text, attributes, actions, foreground lookup,
+            /// fallback root or full-tree acquisition. Bounded fixture
+            /// discovery only; it does not attest production authority.
+            pub fn open_document_in_client(
+                top: HWND,
+                current: impl Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetAncestor, GetWindowThreadProcessId, GA_ROOT,
+                };
+                fixture_current(&current)?;
+                if top.is_invalid() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let mut pid = 0u32;
+                // SAFETY: read-only identity query on the caller's exact HWND.
+                if unsafe { GetAncestor(top, GA_ROOT) } != top
+                    || unsafe { GetWindowThreadProcessId(top, Some(&mut pid)) } == 0
+                    || pid == 0
+                {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let live = || {
+                    if !current() {
+                        return false;
+                    }
+                    let mut observed = 0;
+                    // SAFETY: read-only recheck, not a new window search.
+                    (unsafe { GetWindowThreadProcessId(top, Some(&mut observed)) }) != 0
+                        && observed == pid
+                };
+                fixture_current(&live)?;
+                let client = render_document(top).map_err(|_| Ia2RangeError::NativeFailure)?;
+                fixture_current(&live)?;
+                let mut remaining = 256usize;
+                let mut found = None;
+                discover_fixture_document(client, top, pid, 0, &mut remaining, &mut found, &live)?;
+                fixture_current(&live)?;
+                let document = found.ok_or(Ia2RangeError::Unsupported)?;
+                document.validate(&live)?;
+                Ok(document)
             }
 
             fn validate(&self, current: &impl Fn() -> bool) -> Result<(), Ia2RangeError> {
