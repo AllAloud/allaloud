@@ -641,7 +641,6 @@ impl UiSpawner for NoUi {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "isolated owned Chromium typed command fixture, no OS hook"]
 async fn native_chromium_typed_role_name_through_host() -> Result<(), String> {
     use okur_core::settings::{Settings, Synthesizer};
     use okur_core::settings_layers::SettingsLayers;
