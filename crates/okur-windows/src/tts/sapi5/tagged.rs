@@ -20,8 +20,8 @@ use windows::{
     Win32::{
         Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
         Media::Speech::{
-            SPEI_END_INPUT_STREAM, SPEI_START_INPUT_STREAM, SPEVENT, SPF_ASYNC, SPF_IS_NOT_XML,
-            SPF_PURGEBEFORESPEAK, SPRS_DONE, SPVOICESTATUS,
+            SPEI_END_INPUT_STREAM, SPEI_START_INPUT_STREAM, SPEVENT, SPEVENTSOURCEINFO, SPF_ASYNC,
+            SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SPRS_DONE, SPVOICESTATUS,
         },
         System::{Com::CoTaskMemFree, Threading::WaitForSingleObject},
     },
@@ -29,7 +29,24 @@ use windows::{
 
 const UTF16_CAPACITY: usize = 513;
 // sapi.h SPFEI_FLAGCHECK bits, plus START/END_INPUT_STREAM.
-const INTEREST: u64 = (1 << 30) | (1 << 33) | (1 << 1) | (1 << 2);
+const INTEREST: u64 =
+    (1 << 30) | (1 << 33) | (1 << SPEI_START_INPUT_STREAM.0) | (1 << SPEI_END_INPUT_STREAM.0);
+
+// Query the provider's actual registered interest and pending count, not
+// merely the successful setter return. This never reads event payloads.
+fn event_source_info(engine: &Sapi5Engine) -> Result<SPEVENTSOURCEINFO, TtsError> {
+    let mut info = SPEVENTSOURCEINFO::default();
+    unsafe { engine.voice.GetInfo(&mut info) }.map_err(|e| stage("ISpEventSource::GetInfo", e))?;
+    let expected = (1u64 << SPEI_START_INPUT_STREAM.0) | (1u64 << SPEI_END_INPUT_STREAM.0);
+    if info.ullEventInterest & expected != expected || info.ullQueuedInterest & expected != expected
+    {
+        return Err(failure(format!(
+            "native SAPI event interest mismatch: notify={:#x} queued={:#x}",
+            info.ullEventInterest, info.ullQueuedInterest
+        )));
+    }
+    Ok(info)
+}
 
 #[derive(Clone, Copy)]
 struct Operation {
@@ -133,6 +150,14 @@ impl TaggedSapiFactory {
         }
         unsafe { engine.voice.SetInterest(INTEREST, INTEREST) }
             .map_err(|e| stage("ISpVoice::SetInterest", e))?;
+        let info = event_source_info(&engine)?;
+        eprintln!(
+            "SAPI original event source: notify={:#x} queued={:#x} count={}",
+            info.ullEventInterest, info.ullQueuedInterest, info.ulCount
+        );
+        if info.ulCount != 0 {
+            return Err(failure("unexpected preexisting event queue"));
+        }
         let last_stream = route.probe(&engine)?;
         let route_identity = route.identity()?;
         let selected = SelectedVoice {

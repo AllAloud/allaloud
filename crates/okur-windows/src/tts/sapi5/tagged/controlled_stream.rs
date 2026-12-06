@@ -119,7 +119,11 @@ impl ControlledStream {
                     SPFM_CREATE_ALWAYS,
                     Some(&wave_id),
                     Some(&wave),
-                    0,
+                    // BindToFile has a separate native event-interest
+                    // argument. The plain sample render deliberately
+                    // uses zero; this tagged route must request events
+                    // from both the destination and the voice.
+                    super::INTEREST,
                 )
                 .map_err(|e| stage("ISpStream::BindToFile", e))?;
             engine
@@ -181,14 +185,18 @@ impl ControlledStream {
         if notify.is_invalid() {
             return Err(failure("route probe notification handle unavailable"));
         }
+        let mut notifications = 0u32;
+        let mut maximum_queued = 0u32;
         loop {
+            let info = super::event_source_info(engine)?;
+            maximum_queued = maximum_queued.max(info.ulCount);
             if Instant::now() >= deadline {
                 let mut status = SPVOICESTATUS::default();
                 let query = unsafe { engine.voice.GetStatus(&mut status, std::ptr::null_mut()) };
                 let done = unsafe { WaitForSingleObject(engine.voice.SpeakCompleteEvent(), 0) };
                 let position = self.position();
                 return Err(failure(format!(
-                    "SAPI route probe deadline: started={started} ended={ended} stream={stream} status={query:?} native_result={:?} running={} queued={} done={done:?} before={before} position={position:?}",
+                    "SAPI route probe deadline: started={started} ended={ended} stream={stream} status={query:?} native_result={:?} running={} queued={} done={done:?} before={before} position={position:?} notify_signals={notifications} maximum_queued={maximum_queued}",
                     status.hrLastResult, status.dwRunningState, status.ulLastStreamQueued
                 )));
             }
@@ -198,6 +206,10 @@ impl ControlledStream {
                 .map_err(|e| stage("ISpVoice::GetEvents(route probe)", e))?;
             if fetched != 0 {
                 let kind = super::event_kind(&event, fetched)?;
+                eprintln!(
+                    "SAPI route probe native event: kind={kind} stream={} offset={}",
+                    event.ulStreamNum, event.ullAudioStreamOffset
+                );
                 if event.ulStreamNum != stream {
                     return Err(failure("route probe foreign stream"));
                 }
@@ -233,7 +245,9 @@ impl ControlledStream {
                 return Err(failure("route probe completion handle failed"));
             }
             let signal = unsafe { WaitForSingleObject(notify, 2) };
-            if signal != WAIT_TIMEOUT && signal != WAIT_OBJECT_0 {
+            if signal == WAIT_OBJECT_0 {
+                notifications = notifications.saturating_add(1);
+            } else if signal != WAIT_TIMEOUT {
                 return Err(failure("SAPI route probe notification wait failed"));
             }
         }

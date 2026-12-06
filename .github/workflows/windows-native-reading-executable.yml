@@ -2,7 +2,7 @@
 name: Windows native reading executable
 on:
   push:
-    branches: ['review/windows-preview-common-4']
+    branches: ['review/windows-preview-common-5']
   workflow_dispatch:
 permissions:
   contents: read
