@@ -2107,70 +2107,91 @@ impl ReaderSession {
             return Err(Stale);
         }
         let window = self.previous_window.as_ref().ok_or(Stale)?;
-        let (window_count, roots) = fixture_children_slice(window, pid, 0, 16, &guard)?;
+        let (window_count, roots) = fixture_fixed_children::<16>(window, pid, 0, 16, &guard)?;
         // Never silently truncate the bounded root resolution.
         if window_count > 16 {
             return Err(Oversize);
         }
         let mut root = None;
-        for candidate in roots {
+        for candidate in roots.into_iter().flatten() {
             if !guard() {
                 return Err(Protected);
             }
-            match fixture_identifier(&candidate) {
-                Ok(identifier) if identifier == "allaloud.doc.structure" => {
+            match fixture_identifier_matches(&candidate, format_args!("allaloud.doc.structure")) {
+                Ok(true) => {
                     if root.is_some() {
                         return Err(Malformed);
                     }
                     root = Some(candidate);
                 }
-                Ok(_) | Err(Missing | Unsupported) => {}
+                Ok(false) | Err(Missing | Unsupported) => {}
                 Err(error) => return Err(error),
             }
         }
         let root = root.ok_or(Unsupported)?;
+        if !guard() {
+            return Err(Protected);
+        }
         let parent = checked_attribute(&root, "AXParent")?;
-        if !same(Some(window), Some(&parent)) {
+        if !unsafe { safe_reader_is_element(parent.as_ptr()) } || !same(Some(window), Some(&parent))
+        {
             return Err(Stale);
         }
         drop(parent);
-        let (group_count, groups) = fixture_children_slice(&root, pid, group_index, 1, &guard)?;
-        if group_count != 4 || groups.len() != 1 {
+        let (group_count, groups) =
+            fixture_fixed_children::<1>(&root, pid, group_index, 1, &guard)?;
+        if group_count != 4 {
             return Err(Malformed);
         }
-        let group = groups.into_iter().next().ok_or(Malformed)?;
-        if fixture_identifier(&group)? != format!("wide-{extent}") {
+        let group = groups.into_iter().flatten().next().ok_or(Malformed)?;
+        if !guard() {
+            return Err(Protected);
+        }
+        if !fixture_identifier_matches(&group, format_args!("wide-{extent}"))? {
             return Err(Stale);
         }
+        if !guard() {
+            return Err(Protected);
+        }
         let parent = checked_attribute(&group, "AXParent")?;
-        if !same(Some(&root), Some(&parent)) {
+        if !unsafe { safe_reader_is_element(parent.as_ptr()) } || !same(Some(&root), Some(&parent))
+        {
             return Err(Stale);
         }
         drop(parent);
         let (total, children) =
-            fixture_children_slice(&group, pid, offset, destination.len(), &guard)?;
+            fixture_fixed_children::<64>(&group, pid, offset, destination.len(), &guard)?;
         let count = destination.len().min(extent - offset);
-        if total != extent || children.len() != count {
+        if total != extent || children.iter().flatten().count() != count {
             return Err(Stale);
         }
         // Validate the complete requested slice before touching caller
         // output. Only exact provider-observed fixture identity/order is
         // projected; native handles are dropped before final admission.
         let mut verified = [0usize; 64];
-        for (index, child) in children.iter().enumerate() {
+        for (index, child) in children.iter().flatten().enumerate() {
             if !guard() {
                 return Err(Protected);
             }
             let ordinal = offset.checked_add(index).ok_or(Oversize)?;
-            if fixture_identifier(child)? != format!("leaf-{extent}-{ordinal}") {
+            if !fixture_identifier_matches(child, format_args!("leaf-{extent}-{ordinal}"))? {
                 return Err(Stale);
+            }
+            if !guard() {
+                return Err(Protected);
             }
             let role = checked_attribute(child, "AXRole")?;
             if !fixture_matches_literal(&role, "AXStaticText")? {
                 return Err(Malformed);
             }
+            drop(role);
+            if !guard() {
+                return Err(Protected);
+            }
             let parent = checked_attribute(child, "AXParent")?;
-            if !same(Some(&group), Some(&parent)) {
+            if !unsafe { safe_reader_is_element(parent.as_ptr()) }
+                || !same(Some(&group), Some(&parent))
+            {
                 return Err(Stale);
             }
             *verified.get_mut(index).ok_or(Oversize)? = ordinal;
@@ -2511,6 +2532,26 @@ fn fixture_identifier(node: &AXElement) -> std::result::Result<String, ReaderTex
     fixture_bounded_string(&value, 128)
 }
 
+// Fixed stack formatting of synthetic numeric fixture identifiers. The
+// provider still owns the actual identifier and its CF allocation.
+fn fixture_identifier_matches(
+    node: &AXElement,
+    expected: std::fmt::Arguments<'_>,
+) -> std::result::Result<bool, ReaderTextError> {
+    use std::io::Write;
+    use ReaderTextError::*;
+    let mut bytes = [0u8; 64];
+    let mut writer = bytes.as_mut_slice();
+    writer.write_fmt(expected).map_err(|_| Oversize)?;
+    let length = 64 - writer.len();
+    let expected =
+        std::str::from_utf8(bytes.get(..length).ok_or(Oversize)?).map_err(|_| Malformed)?;
+    let value = checked_attribute(node, "AXIdentifier")?;
+    fixture_matches_literal(&value, expected)
+}
+
+// One native child-slice implementation. The existing accepted standalone
+// fixture retains its bounded Vec; the new demand path uses fixed slots.
 fn fixture_children_slice(
     node: &AXElement,
     pid: i32,
@@ -2518,6 +2559,45 @@ fn fixture_children_slice(
     limit: usize,
     allowed: &dyn Fn() -> bool,
 ) -> std::result::Result<(usize, Vec<AXElement>), ReaderTextError> {
+    let mut result = Vec::new();
+    let total =
+        fixture_visit_children(node, pid, offset, limit, allowed, |index, count, child| {
+            if index == 0 {
+                result = Vec::with_capacity(count);
+            }
+            result.push(child);
+            Ok(())
+        })?;
+    Ok((total, result))
+}
+
+fn fixture_fixed_children<const N: usize>(
+    node: &AXElement,
+    pid: i32,
+    offset: usize,
+    limit: usize,
+    allowed: &dyn Fn() -> bool,
+) -> std::result::Result<(usize, [Option<AXElement>; N]), ReaderTextError> {
+    use ReaderTextError::*;
+    if N == 0 || N > 64 || limit > N {
+        return Err(Oversize);
+    }
+    let mut slots = std::array::from_fn(|_| None);
+    let total = fixture_visit_children(node, pid, offset, limit, allowed, |index, _, child| {
+        *slots.get_mut(index).ok_or(Oversize)? = Some(child);
+        Ok(())
+    })?;
+    Ok((total, slots))
+}
+
+fn fixture_visit_children(
+    node: &AXElement,
+    pid: i32,
+    offset: usize,
+    limit: usize,
+    allowed: &dyn Fn() -> bool,
+    mut visit: impl FnMut(usize, usize, AXElement) -> std::result::Result<(), ReaderTextError>,
+) -> std::result::Result<usize, ReaderTextError> {
     use ReaderTextError::*;
     if limit == 0 || limit > 64 {
         return Err(Oversize);
@@ -2535,7 +2615,6 @@ fn fixture_children_slice(
         return Err(Stale);
     }
     let requested = limit.min(total - offset);
-    let mut result = Vec::new();
     if !allowed() {
         return Err(Protected);
     }
@@ -2562,7 +2641,6 @@ fn fixture_children_slice(
         {
             return Err(Malformed);
         }
-        result = Vec::with_capacity(requested);
         for i in 0..requested {
             if !allowed() {
                 return Err(Protected);
@@ -2577,7 +2655,7 @@ fn fixture_children_slice(
             {
                 return Err(Malformed);
             }
-            result.push(AXElement::from_borrowed(child));
+            visit(i, requested, AXElement::from_borrowed(child))?;
         }
     }
     let mut after = 0;
@@ -2589,7 +2667,7 @@ fn fixture_children_slice(
     if !allowed() {
         return Err(Protected);
     }
-    Ok((total, result))
+    Ok(total)
 }
 
 fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>> {
