@@ -703,3 +703,106 @@ acceptance claimed. Remaining common revision is D0-owned; W3
 validated logical units/anchors, real producer cursor commitment,
 native owners, modality integration, historical baseline and actual
 acoustic/device/real-user evidence must qualify the same source.
+
+### Exact watchdog claims and bounded typed announcements — 2026-12-06
+
+Exact code candidate 80d020ad4e448001f282d087dfcdb44c59c97f2e
+(previous qualification handoff 6afea046). D0 integration at be6d9c9c,
+W3 latest inspected cbe8b4e3. No new command routes, no other-lane changes.
+
+- The existing native-owner atomic now encodes exact utterance ID,
+  failure claim and terminal-seen state. A watchdog CAS must win against
+  terminal retirement. If retirement wins, the delayed claim is rejected;
+  if the failure claim wins, genuine terminal evidence can drain resources
+  but a replacement cannot start dispatch until the epoch transition
+  resolves. Duplicate claims and stale epoch changes cannot authorize
+  another failure. No ledger wait. This closes the earlier conservative
+  owner-read/terminal/replacement gap. Output IDs use 62 bits, monotonic
+  exhaustion rejected before allocation; no budget increase. A current
+  failure may conservatively retire the old epoch including pending output;
+  stale terminal failure/unknown after a reading cut merely releases its
+  inventory. Independent actual route failure must be reported separately
+  by native health/watchdog evidence, not inferred from stale callbacks.
+- Existing Announcement/Line/Part model now supports a borrowed bounded
+  rendering reservation; line+part count and UTF-8 byte length measured
+  before allocation. 1024 structural items per presentation is a new
+  conservative work bound, not a document limit. Existing 16 KiB payload,
+  queue count and byte caps unchanged. Preserve historical JAWS role/state
+  markers, exact line separation, caller-applied verbosity and short form;
+  no truncation. Materialize only inside the existing W2 reservation,
+  retain exactly one rendered owned payload; scalar focus uses the same
+  allocation boundary. Original authority wins at the final fence, not
+  during measurement. The source Announcement belongs to its producer;
+  native conversion/SSML, source and provider buffers remain separately
+  accountable. No replacement formatter or semantic engine.
+- Continuous-read selection now uses existing Command::output_policy_intent
+  rather than direct key/command matching; the other eight policy
+  operations remain detached until their existing settings/producer owners
+  are integrated. Typed presentation is an additional compile-checked
+  adapter pattern, not a new live route, language switching or TTS rewrite.
+- Four new runtime tests: failure claim/terminal race with replacement
+  blocked, stale terminal failures preserve independent alerts, typed
+  role/state rendering and intentional repeat with exact byte charge,
+  typed protection/budget/final-commit race. One core regression verifies
+  exact legacy marker/line equivalence, Unicode, empty lines and byte/item
+  limits. Strict Clippy for core/runtime all targets/features, fmt,
+  reference separation, OpenSpec 29/29 passed. Combined compile+test
+  command hit its 180s limit after Clippy and during test execution;
+  cached full lib rerun 788 core passed / 3 ignored, 211 runtime passed /
+  2 ignored, zero failures, 0.35s and 2.21s test execution. Adapter-only
+  final edit compile-checked before commit. Target 819 MiB, root free
+  approximately 6.9 GiB. All work on aiserver. No increased budgets.
+
+Hosted evidence: 47591188927 at 43698654 completed all seven standard
+jobs successfully (two optional jobs skipped), including Windows
+workspace test/Clippy and both Linux/macOS portable/native-build jobs.
+Windows log explicitly reports jaws_parity_matches_baseline,
+atspi_parity_matches_baseline, buffer_invariants_match_baseline,
+linux_replay_matches_its_baseline and linux_live_runs_match_their_baseline
+passed. Unchanged committed speech baselines: IA2 12818/13414, AT-SPI
+12549/13414, 392 accepted divergences each and zero errors. Those
+are exact earlier revision replay results, not native audio or final
+descendant replay. 47592321955 OpenSpec success at 6afea046; CI
+47592319523 at that revision has passed command-admission stress,
+Linux/macOS portable and native checks, format and RustSec, with Windows
+and 30-minute ingress soak still running at inspection. New exact source
+needs hosted CI and replay, particularly after bounded renderer change.
+
+D0 common revision: W3 cbe8b4e3 adds broadcast Notify on the SAME
+DocumentEpoch transition and wait_revoked currently uses document.1.
+W2 adds atomic expected-epoch retire_if_current and AtomicWaker for
+native cancellation. D0 should combine into one shared epoch state
+with both wake mechanisms; both successful transition APIs must publish
+both wakes AFTER advancing the value, with no wake/retirement on stale
+expected epoch. Preserve the W3 register-before-check broadcast pattern
+and W2 exact tag comparison. Keep transfer cancellation separate from
+committed retirement and preserve transfer/credit/pin lifetimes.
+No second epoch or scheduler. The shared reading-session start remains
+root-only until actual W3 committed logical anchor coverage is validated.
+W3 directory eviction/forgotten range is not logical end; do not speak
+transport fragments or fabricate continuation. Bind original anchor and
+revision at existing reducer's final cursor mutation; no external calls
+inside the bounded final fence. D0 alone combines overlapping files.
+
+Acceptance coverage (portable evidence only, not final acceptance):
+AC-AA-SPK-01 typed role/state and independent/intentional repeats; full
+native state/verbosity fixture open. AC-AA-SPK-02 original command,
+session/cut/epoch/marker and exact cancellation; native producer/cursor,
+physical stop and LAB-P02 open. AC-AA-SPK-03 voice ID persistence,
+fallback/device actual recovery open. AC-AA-SPK-04 typed UTF-8 marker
+boundary and renderer, existing legacy pronunciation; new native
+language/profile/punctuation path unqualified. AC-AA-SPK-05 health,
+deadline, failure and exact resource accounting; actual native device
+and acoustic recovery open. AC-AA-SPK-06/07 nonordinary rejection,
+history and text-free structural summaries; live input/IME and native
+privacy canaries, explicit UI copy/export open. AC-AA-SPK-09 and
+SPK-CUES Braille/independent selected modality and actual sound cues
+unqualified. AC-AA-VIS-02 geometry remains unqualified. Source-specific
+obligations remain in normative acceptance.md. No final production
+checkbox or archive. No main merge, activation, release or scope bypass.
+
+Remaining completion depends on D0 integration and native owner
+implementations/qualification. Do not extend W1 command lease, count
+synthetic timings as acoustic, or independently merge conflicting
+W2/W3 runtime patches. Keep legacy rollback path until common candidate
+passes acceptance.
