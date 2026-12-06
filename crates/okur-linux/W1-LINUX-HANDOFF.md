@@ -511,3 +511,15 @@ both passed locally, 50ms incl supervisor; original whole-bus loss 25ms.
 and OpenSpec pass. Initial callback lifetime compile error corrected
 using higher-ranked borrowed callback. Still no positive C1 grant,
 fully accounted receive or general object/window identity.
+
+Exact 0722a95e raw lifetime hosted 47600462940 now all eight applicable
+jobs success. Registry incarnation successor b129a952 locally passed
+20 unit tests and all native lifecycle checks including two new modes;
+review 19b61503 dispatched. Fixed native layout review 76d61829 job
+145931151804 passed; actual log records 320 B fixed layout/guard plus
+allowance per frame, first serialized frame 2373 B, sampled pressure
+13794/16112 B, original 16384 B retained through actual final clone,
+final zero; all 16 parent-close races and independent pending/drain
+late receive rejection passed. Full allocator/dynamic/queue/handshake
+accounting remains open, no production adoption. Standard layout and
+XRes workflow jobs still pending at inspection.
