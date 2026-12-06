@@ -1,10 +1,10 @@
 //! Common host orchestration for an original reducer-committed reading.
 //! Only the existing reducer may hand its actual running CommandWork here.
 //! No input policy, new reducer, queue, native call or legacy speech route.
-use crate::command_admission::{CommandWork, RunningPhase, TerminalOutcome};
+use crate::command_admission::{CommandAdmission, CommandWork, RunningPhase, TerminalOutcome};
 use crate::events::document_publication::{
     ClosedEndReceipt, ClosedLineLookup, ClosedRefetchRequest, ClosedWindowDescriptor,
-    DocumentDirectory, DocumentTransaction,
+    DocumentDirectory, DocumentReadingBinding, DocumentTransaction,
 };
 use crate::speech::output_port::{
     BoundDocumentReading, CallbackDisposition, DocumentWindowCursor, NativeProgressReceipt,
@@ -12,6 +12,7 @@ use crate::speech::output_port::{
 };
 use crate::speech::TtsManager;
 use okur_core::{command::Command, semantic_contract::ErrorCode, settings::SayAllUnit};
+use std::sync::Arc;
 
 /// Transfer to the existing host reading owner. The cursor is the original
 /// W2 resident-pin VirtualCursor, not a second semantic cursor or copy.
@@ -282,13 +283,10 @@ pub enum AttachProgress {
 /// or lifecycle lock over a native operation (none occurs in this module).
 #[must_use = "service or explicitly refuse the original committed command"]
 pub struct CommittedReading<'a> {
-    work: Option<CommandWork>,
+    state: AttachmentState,
     port: &'a OutputPort,
     transaction: &'a DocumentTransaction,
     directory: &'a DocumentDirectory,
-    session: Option<ReadingSession>,
-    reader: Option<BoundDocumentReading>,
-    unit: SayAllUnit,
 }
 
 impl<'a> CommittedReading<'a> {
@@ -299,13 +297,38 @@ impl<'a> CommittedReading<'a> {
         directory: &'a DocumentDirectory,
         unit: SayAllUnit,
     ) -> Result<Self, ErrorCode> {
+        Ok(Self {
+            state: AttachmentState::begin(work, unit)?,
+            port,
+            transaction,
+            directory,
+        })
+    }
+
+    pub fn step(&mut self) -> Result<AttachProgress, ErrorCode> {
+        self.state.step(self.port, self.transaction, self.directory)
+    }
+
+    pub fn refuse(&mut self, outcome: TerminalOutcome) -> Result<AttachProgress, ErrorCode> {
+        self.state.refuse(outcome)
+    }
+}
+
+/// The actual committed command can span event-loop iterations without a
+/// self-reference. The live host separately pins the exact W3 transfer.
+struct AttachmentState {
+    work: Option<CommandWork>,
+    session: Option<ReadingSession>,
+    reader: Option<BoundDocumentReading>,
+    unit: SayAllUnit,
+}
+impl AttachmentState {
+    fn begin(work: CommandWork, unit: SayAllUnit) -> Result<Self, ErrorCode> {
         if work.intent().command != &Command::SayAll {
             work.finish(TerminalOutcome::Unsupported)
                 .map_err(|_| ErrorCode::Fault)?;
             return Err(ErrorCode::Unsupported);
         }
-        // Only logical attachment; no native dispatch or cursor/output
-        // progress occurs until the existing bound reader services a unit.
         if work.mark_phase(RunningPhase::SemanticExecuting).is_err() {
             work.finish(TerminalOutcome::OutcomeUnknown)
                 .map_err(|_| ErrorCode::Fault)?;
@@ -313,23 +336,25 @@ impl<'a> CommittedReading<'a> {
         }
         Ok(Self {
             work: Some(work),
-            port,
-            transaction,
-            directory,
             session: None,
             reader: None,
             unit,
         })
     }
 
-    pub fn step(&mut self) -> Result<AttachProgress, ErrorCode> {
+    fn step(
+        &mut self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+    ) -> Result<AttachProgress, ErrorCode> {
         let work = self.work.as_ref().ok_or(ErrorCode::Stale)?;
         // This is the existing C1 atomic original command check, not
         // a new lock-dependent native lease sample. No deadline renewal.
         if let Some(outcome) = work.stale_outcome() {
             return self.refuse(outcome);
         }
-        if self.transaction.terminal().is_some() {
+        if transaction.terminal().is_some() {
             return self.refuse(TerminalOutcome::CancelledStale);
         }
         if self.session.is_none() {
@@ -338,7 +363,7 @@ impl<'a> CommittedReading<'a> {
             let (Some(root), Some(anchor)) = (scope.revision, scope.object) else {
                 return self.refuse(TerminalOutcome::Unsupported);
             };
-            match self.port.start_reading(&origin, root, anchor) {
+            match port.start_reading(&origin, root, anchor) {
                 Ok(session) => {
                     self.session = Some(session);
                     return Ok(AttachProgress::Pending);
@@ -349,7 +374,7 @@ impl<'a> CommittedReading<'a> {
         }
         let session = self.session.as_ref().ok_or(ErrorCode::Fault)?;
         if self.reader.is_none() {
-            match self.port.bind_document_reading(session, self.transaction) {
+            match port.bind_document_reading(session, transaction) {
                 Ok(reader) => {
                     self.reader = Some(reader);
                     return Ok(AttachProgress::Pending);
@@ -361,13 +386,13 @@ impl<'a> CommittedReading<'a> {
         // Current common anchor contract is root-only, so original line
         // zero is selected. Do not guess an arbitrary native caret offset.
         let reader = self.reader.as_mut().ok_or(ErrorCode::Fault)?;
-        let start = match reader.line(self.port, session, self.transaction, self.directory, 0) {
+        let start = match reader.line(port, session, transaction, directory, 0) {
             Ok(ClosedLineLookup::Resident { .. }) => {
                 match reader.initial_cursor_for_unit(
-                    self.port,
+                    port,
                     session,
-                    self.transaction,
-                    self.directory,
+                    transaction,
+                    directory,
                     0,
                     self.unit,
                 ) {
@@ -437,7 +462,7 @@ impl Drop for AttachedReading {
     }
 }
 
-impl Drop for CommittedReading<'_> {
+impl Drop for AttachmentState {
     fn drop(&mut self) {
         if let Some(session) = self.session.take() {
             session.cancel();
@@ -451,5 +476,236 @@ impl Drop for CommittedReading<'_> {
                 .unwrap_or(TerminalOutcome::CancelledBeforeExecution);
             let _ = work.finish(outcome);
         }
+    }
+}
+
+/// One original attachment owned by the existing host event loop. The
+/// document owner supplies the existing, cache-charged W3 identity pin at
+/// readiness, before a command can be accepted. No native adapter can
+/// dequeue, replace the work or refresh its origin.
+#[must_use = "service or retire the original host reading"]
+pub struct HostReading {
+    attachment: Option<AttachmentState>,
+    attached: Option<AttachedReading>,
+    binding: Arc<DocumentReadingBinding>,
+    admission: CommandAdmission,
+    port: OutputPort,
+    retired: bool,
+}
+
+impl HostReading {
+    pub(crate) fn begin(
+        work: CommandWork,
+        binding: Arc<DocumentReadingBinding>,
+        admission: CommandAdmission,
+        port: OutputPort,
+        unit: SayAllUnit,
+    ) -> Result<Self, ErrorCode> {
+        let origin = work.output_origin();
+        let expected = binding.origin();
+        if Some(expected.root) != origin.scope_state().revision
+            || expected.scope != origin.scope()
+            || expected.generation != origin.generation()
+            || expected.document_epoch != origin.document_epoch()
+        {
+            work.finish(TerminalOutcome::CancelledStale)
+                .map_err(|_| ErrorCode::Fault)?;
+            return Err(ErrorCode::Stale);
+        }
+        Ok(Self {
+            attachment: Some(AttachmentState::begin(work, unit)?),
+            attached: None,
+            binding,
+            admission,
+            port,
+            retired: false,
+        })
+    }
+
+    pub fn port(&self) -> &OutputPort {
+        &self.port
+    }
+
+    /// The same bound transfer must be offered at every service step.
+    /// Busy retains the existing command, binding, session and reader.
+    pub fn attach(
+        &mut self,
+        transaction: &DocumentTransaction,
+        directory: &DocumentDirectory,
+    ) -> Result<bool, ErrorCode> {
+        if self.retired {
+            return Err(ErrorCode::Stale);
+        }
+        use okur_core::semantic_contract::DocumentAdmissionError as Rejection;
+        match self
+            .binding
+            .validate_transaction(&self.admission, transaction)
+        {
+            Ok(()) => {}
+            Err(Rejection::WouldBlock) => return Err(ErrorCode::Busy),
+            Err(_) => {
+                self.retire();
+                return Err(ErrorCode::Stale);
+            }
+        }
+        if self.attached.is_some() {
+            return Ok(true);
+        }
+        let state = self.attachment.as_mut().ok_or(ErrorCode::Stale)?;
+        match state.step(&self.port, transaction, directory)? {
+            AttachProgress::Pending => Ok(false),
+            AttachProgress::Busy => Err(ErrorCode::Busy),
+            AttachProgress::Accepted(attached) => {
+                self.attachment = None;
+                self.attached = Some(attached);
+                Ok(true)
+            }
+            AttachProgress::Refused(_) => {
+                self.attachment = None;
+                self.retired = true;
+                Err(ErrorCode::Stale)
+            }
+        }
+    }
+
+    /// The native owner supplies only its existing selected manager and
+    /// original directory; all semantic progression remains in the host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn service(
+        &mut self,
+        transaction: &DocumentTransaction,
+        directory: &mut DocumentDirectory,
+        manager: &TtsManager,
+        route: Route,
+        stage_limit: usize,
+        end: Option<&ClosedEndReceipt>,
+    ) -> Result<ReadingService, ErrorCode> {
+        if !self.attach(transaction, directory)? {
+            return Err(ErrorCode::Busy);
+        }
+        let attached = self.attached.as_mut().ok_or(ErrorCode::Fault)?;
+        let result = attached.service(
+            &self.port,
+            transaction,
+            directory,
+            manager,
+            route,
+            stage_limit,
+            end,
+        );
+        if matches!(
+            result,
+            Ok(ReadingService::End | ReadingService::Unknown { .. })
+        ) {
+            attached.cancel_initial(directory);
+            self.retired = true;
+        }
+        result
+    }
+
+    pub fn pending_tag(&self) -> Option<OutputTag> {
+        self.attached
+            .as_ref()
+            .and_then(AttachedReading::pending_tag)
+    }
+
+    pub fn acknowledge_mark(
+        &mut self,
+        transaction: &DocumentTransaction,
+        receipt: &mut NativeProgressReceipt,
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        self.attached
+            .as_mut()
+            .ok_or(ErrorCode::Stale)?
+            .acknowledge_mark(&self.port, transaction, receipt)
+    }
+
+    pub fn acknowledge_terminal(
+        &mut self,
+        transaction: &DocumentTransaction,
+        receipt: &mut ReleasedNativeDispatch,
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        self.attached
+            .as_mut()
+            .ok_or(ErrorCode::Stale)?
+            .acknowledge_terminal(&self.port, transaction, receipt)
+    }
+
+    /// Independent logical retirement. Native handles and original cursor
+    /// remain retained for the actual owner to drain, even after revocation.
+    pub fn retire(&mut self) {
+        self.retired = true;
+        if let Some(mut state) = self.attachment.take() {
+            let outcome = state
+                .work
+                .as_ref()
+                .and_then(CommandWork::stale_outcome)
+                .unwrap_or(TerminalOutcome::CancelledBeforeExecution);
+            let _ = state.refuse(outcome);
+        }
+        if let Some(attached) = self.attached.as_mut() {
+            attached.session.cancel();
+            attached.retired = true;
+        }
+    }
+
+    /// Only the original directory may withdraw its exact request. Calling
+    /// this after logical retirement does not require live authority.
+    pub fn withdraw(
+        &mut self,
+        transaction: &DocumentTransaction,
+        directory: &mut DocumentDirectory,
+    ) -> bool {
+        if !self.retired || !self.binding.same_transfer(transaction) {
+            return false;
+        }
+        self.attached
+            .as_mut()
+            .is_some_and(|a| a.cancel_initial(directory))
+    }
+
+    /// Observe independent lifecycle loss without renewing either origin.
+    /// Busy never withdraws or fabricates a terminal.
+    pub(crate) fn check_current(&mut self) -> Result<(), ErrorCode> {
+        if self.retired {
+            return Ok(());
+        }
+        if self
+            .attachment
+            .as_ref()
+            .and_then(|state| state.work.as_ref())
+            .is_some_and(|work| work.stale_outcome().is_some())
+        {
+            self.retire();
+            return Ok(());
+        }
+        use okur_core::semantic_contract::DocumentAdmissionError as Rejection;
+        match self.binding.validate(&self.admission) {
+            Ok(()) => {}
+            Err(Rejection::WouldBlock) => return Err(ErrorCode::Busy),
+            Err(_) => {
+                self.retire();
+                return Ok(());
+            }
+        }
+        if let Some(attached) = self.attached.as_ref() {
+            if !self.port.reading_session_current(&attached.session)? {
+                self.retire();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn retired(&self) -> bool {
+        self.retired
+    }
+
+    pub fn drained(&self) -> bool {
+        self.retired
+            && self.attachment.is_none()
+            && self
+                .attached
+                .as_ref()
+                .is_none_or(|a| a.pending_tag.is_none() && a.initial_request.is_none())
     }
 }
