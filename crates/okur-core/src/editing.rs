@@ -689,6 +689,102 @@ fn deleted_before_caret(before: Option<&TextContext>, after: &TextContext) -> St
         .collect()
 }
 
+/// A borrowed native edit observation, without copying or logging text.
+/// The native owner must establish the original target and revision and
+/// must never acquire a protected payload to construct this value.
+pub struct ObservedReplacement<'a> {
+    pub before: crate::semantic_contract::LegacyTextView<'a>,
+    pub after: crate::semantic_contract::LegacyTextView<'a>,
+    pub original_range: crate::semantic_contract::TextRange,
+    pub replacement: &'a str,
+    pub sensitivity: crate::semantic_contract::Sensitivity,
+}
+
+/// Finish the existing C0 dispatch only after verifying the exact observed
+/// text replacement and collapsed native selection. This does not execute a
+/// native edit, and a native success receipt alone is never an observed effect.
+pub fn finish_observed_replacement(
+    dispatch: crate::semantic_contract::ActionDispatch,
+    current: &crate::semantic_contract::ScopeState,
+    now: crate::semantic_contract::MonoInstant,
+    receipt: crate::semantic_contract::NativeReceipt,
+    evidence: crate::semantic_contract::EffectEvidence,
+    observation: ObservedReplacement<'_>,
+) -> crate::semantic_contract::ActionOutcome {
+    use crate::semantic_contract::*;
+    let before = &observation.before;
+    let after = &observation.after;
+    let request = dispatch.request();
+    let verified = observation.sensitivity == Sensitivity::Ordinary
+        && receipt == NativeReceipt::ReportedSuccess
+        && request.capability == Capability::Edit
+        && request.text_revision == Some(before.revision)
+        && request.target == RequestTarget::Object(before.revision.object)
+        && request.scope.focus.is_some()
+        && request.scope.focus == current.scope.focus
+        && after.revision.object == before.revision.object
+        && after.revision.revision.get() > before.revision.revision.get()
+        && evidence.request == request.id
+        && evidence.target == after.revision.object
+        && evidence.text_revision == Some(after.revision)
+        && current.text_revision == evidence.text_revision
+        && before
+            .text
+            .len()
+            .checked_add(after.text.len())
+            .and_then(|n| n.checked_add(observation.replacement.len()))
+            .is_some_and(|n| n <= request.budget.max_bytes as usize)
+        && before.text != after.text
+        && replacement_postcondition(&observation).is_some();
+    dispatch.finish(current, now, verified.then_some(evidence))
+}
+
+fn replacement_postcondition(observation: &ObservedReplacement<'_>) -> Option<()> {
+    use crate::semantic_contract::Selection;
+    let before = &observation.before;
+    let after = &observation.after;
+    let sensitivity = observation.sensitivity;
+    let prior_caret = before
+        .caret
+        .byte_range(before.revision, before.text, sensitivity)
+        .ok()?;
+    if !prior_caret.is_empty() {
+        return None;
+    }
+    let range = observation
+        .original_range
+        .byte_range(before.revision, before.text, sensitivity)
+        .ok()?;
+    let prefix = before.text.get(..range.start)?;
+    let suffix = before.text.get(range.end..)?;
+    if after
+        .text
+        .strip_prefix(prefix)?
+        .strip_prefix(observation.replacement)?
+        != suffix
+    {
+        return None;
+    }
+    let expected = range.start.checked_add(observation.replacement.len())?;
+    let caret = after
+        .caret
+        .byte_range(after.revision, after.text, sensitivity)
+        .ok()?;
+    if caret.start != expected || caret.end != expected {
+        return None;
+    }
+    match after.selection {
+        Selection::None => Some(()),
+        Selection::Range { range, .. } => {
+            let selected = range
+                .byte_range(after.revision, after.text, sensitivity)
+                .ok()?;
+            (selected == caret).then_some(())
+        }
+        Selection::Unavailable => None,
+    }
+}
+
 /// Verify removal using legacy scalar snapshots, not a native action receipt.
 fn deleted_selection(
     before: &TextContext,
@@ -1247,6 +1343,136 @@ mod tests {
                 (String::new(), String::new())
             );
         }
+    }
+
+    #[test]
+    fn native_replacement_requires_original_receipt_and_observed_effect(
+    ) -> Result<(), crate::semantic_contract::ErrorCode> {
+        use crate::semantic_contract::*;
+        let at = |nanos| MonoInstant {
+            clock: ClockId::FIRST,
+            nanos,
+        };
+        let scope = Scope {
+            session: SessionId::FIRST,
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            root: None,
+            document: None,
+            focus: Some(FocusGeneration::FIRST),
+        };
+        let object = ObjectRef {
+            scope: ObjectScope {
+                session: scope.session,
+                provider: ProviderInstanceId::FIRST,
+                process: ProcessIncarnation::FIRST,
+                window: WindowIncarnation::FIRST,
+                root: None,
+                generation: ObjectGeneration::FIRST,
+            },
+            token: ObjectToken::FIRST,
+        };
+        let prior = TextRevisionRef {
+            object,
+            revision: TextRevision::FIRST,
+        };
+        let next = TextRevisionRef {
+            object,
+            revision: prior.revision.checked_next().ok_or(ErrorCode::Fault)?,
+        };
+        let initial = ScopeState {
+            scope,
+            object: Some(object),
+            revision: None,
+            text_revision: Some(prior),
+        };
+        let range = TextRange::numeric(prior, OffsetUnit::Utf16, 1, 5)?;
+        for scenario in 0..9 {
+            let request = RequestMeta {
+                id: RequestId::FIRST,
+                scope,
+                target: RequestTarget::Object(object),
+                required_match: ScopeMatch::TextRevision,
+                revision: None,
+                text_revision: Some(prior),
+                deadline: at(100),
+                budget: Budget {
+                    max_items: 8,
+                    max_bytes: 4096,
+                    max_depth: 1,
+                },
+                cancellation: CancellationToken::new(),
+                capability: Capability::Edit,
+            };
+            let dispatch = request.begin_action(
+                &initial,
+                at(10),
+                CapabilityState::Supported,
+                Permission::Granted,
+                Sensitivity::Ordinary,
+                ActionAuthorization::Ordinary,
+            )?;
+            let mut current = ScopeState {
+                text_revision: Some(next),
+                ..initial
+            };
+            if scenario == 5 {
+                current.scope.focus = FocusGeneration::FIRST.checked_next();
+            }
+            let evidence = EffectEvidence {
+                request: if scenario == 4 {
+                    RequestId::FIRST.checked_next().ok_or(ErrorCode::Fault)?
+                } else {
+                    request.id
+                },
+                target: object,
+                observed_at: at(20),
+                revision: None,
+                text_revision: Some(next),
+            };
+            let before = ctx("A😀e\u{301}אב", 1, Some((1, 4)));
+            let after = ctx(
+                match scenario {
+                    1 => "Bאב",
+                    2 => "A😀e\u{301}אב",
+                    _ => "Aאב",
+                },
+                1,
+                if scenario == 6 { None } else { Some((1, 1)) },
+            );
+            if scenario == 8 {
+                request.cancellation.cancel();
+            }
+            let result = finish_observed_replacement(
+                dispatch,
+                &current,
+                at(21),
+                if scenario == 3 {
+                    NativeReceipt::DispatchUnknown
+                } else {
+                    NativeReceipt::ReportedSuccess
+                },
+                evidence,
+                ObservedReplacement {
+                    before: before.semantic_text_view(prior, Sensitivity::Ordinary)?,
+                    after: after.semantic_text_view(next, Sensitivity::Ordinary)?,
+                    original_range: range,
+                    replacement: "",
+                    sensitivity: if scenario == 7 {
+                        Sensitivity::Protected
+                    } else {
+                        Sensitivity::Ordinary
+                    },
+                },
+            );
+            assert_eq!(
+                matches!(result, ActionOutcome::Observed(_)),
+                scenario == 0,
+                "scenario {scenario}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
