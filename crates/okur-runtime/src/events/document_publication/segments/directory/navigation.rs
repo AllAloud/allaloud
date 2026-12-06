@@ -499,6 +499,80 @@ pub enum ClosedCursorLookup {
     },
 }
 
+impl PublishedDocumentSegment {
+    fn anchor_for_original(
+        &self,
+        transaction: &DocumentTransaction,
+        original: OriginalDocumentNode,
+        offset: usize,
+    ) -> Result<ClosedCursorAnchor, Rejection> {
+        if !self.state.ptr_eq(&Arc::downgrade(&transaction.state)) {
+            return Err(Rejection::Stale);
+        }
+        transaction.state.validate(&transaction.sink)?;
+        let position = self.closed_position.ok_or(Rejection::Unsupported)?;
+        let end = self.closed_end.ok_or(Rejection::Unsupported)?;
+        let buffer = self.buffer();
+        if !buffer.text.is_char_boundary(offset) {
+            return Err(Rejection::InvalidChunk);
+        }
+        let line = buffer
+            .line_at_offset(offset)
+            .filter(|line| line.start_offset <= offset && offset <= line.end_offset)
+            .ok_or(Rejection::Unsupported)?;
+        let anchor = ClosedCursorAnchor {
+            key: transaction.state.key,
+            range: self.range,
+            original,
+            local_utf8: offset,
+            global_utf8: position
+                .utf8
+                .checked_add(offset as u64)
+                .ok_or(Rejection::InvalidChunk)?,
+            global_line: position
+                .lines
+                .checked_add(line.line_index as u64)
+                .ok_or(Rejection::InvalidChunk)?,
+        };
+        if anchor.global_utf8 > end.utf8 || anchor.global_line >= end.lines {
+            return Err(Rejection::InvalidChunk);
+        }
+        transaction.state.validate(&transaction.sink)?;
+        Ok(anchor)
+    }
+
+    /// Read the exact original coordinate from an already installed,
+    /// actually retained cursor window. The directory may since have
+    /// evicted or forgotten its entry; this caller still owns the charged
+    /// immutable content. This never reinstalls a window, resurrects
+    /// forgotten metadata, moves a cursor or authorizes native output.
+    /// Pending (uninstalled) owners cannot be obtained via this public API.
+    pub fn pinned_cursor_anchor(
+        &self,
+        transaction: &DocumentTransaction,
+        offset: usize,
+    ) -> Result<ClosedCursorAnchor, Rejection> {
+        if !self.state.ptr_eq(&Arc::downgrade(&transaction.state)) {
+            return Err(Rejection::Stale);
+        }
+        transaction.state.validate(&transaction.sink)?;
+        let buffer = self.buffer();
+        if !buffer.text.is_char_boundary(offset) {
+            return Err(Rejection::InvalidChunk);
+        }
+        let id = buffer
+            .node_at_offset(offset)
+            .map(|node| node.id)
+            .or_else(|| buffer.line_at_offset(offset).map(|line| line.node_id))
+            .ok_or(Rejection::Unsupported)?;
+        let original = self
+            .original_nodes
+            .ok_or(Rejection::Unsupported)?
+            .by_node(id)?;
+        self.anchor_for_original(transaction, original, offset)
+    }
+}
+
 impl DocumentDirectory {
     fn anchor_for(
         &self,
@@ -508,31 +582,10 @@ impl DocumentDirectory {
         original: OriginalDocumentNode,
         offset: usize,
     ) -> Result<ClosedCursorLookup, Rejection> {
-        let descriptor = entry.descriptor().ok_or(Rejection::InvalidChunk)?;
-        let buffer = segment.buffer();
-        if !buffer.text.is_char_boundary(offset) {
-            return Err(Rejection::InvalidChunk);
+        if segment.range() != entry.anchor.range || segment.original_nodes != entry.original_nodes {
+            return Err(Rejection::Stale);
         }
-        let line = buffer
-            .line_at_offset(offset)
-            .filter(|line| line.start_offset <= offset && offset <= line.end_offset)
-            .ok_or(Rejection::Unsupported)?;
-        let anchor = ClosedCursorAnchor {
-            key: self.state.key,
-            range: descriptor.anchor.range,
-            original,
-            local_utf8: offset,
-            global_utf8: descriptor
-                .start
-                .utf8
-                .checked_add(offset as u64)
-                .ok_or(Rejection::InvalidChunk)?,
-            global_line: descriptor
-                .start
-                .lines
-                .checked_add(line.line_index as u64)
-                .ok_or(Rejection::InvalidChunk)?,
-        };
+        let anchor = segment.anchor_for_original(transaction, original, offset)?;
         self.validate(transaction)?;
         Ok(ClosedCursorLookup::Resident {
             segment: segment.clone(),
@@ -566,20 +619,12 @@ impl DocumentDirectory {
         let Some(segment) = &entry.resident else {
             return Ok(ClosedCursorLookup::Demand(descriptor));
         };
-        let buffer = segment.buffer();
-        if !buffer.text.is_char_boundary(offset) {
-            return Err(Rejection::InvalidChunk);
-        }
-        let id = buffer
-            .node_at_offset(offset)
-            .map(|node| node.id)
-            .or_else(|| buffer.line_at_offset(offset).map(|line| line.node_id))
-            .ok_or(Rejection::Unsupported)?;
-        let original = entry
-            .original_nodes
-            .ok_or(Rejection::Unsupported)?
-            .by_node(id)?;
-        self.anchor_for(transaction, entry, segment, original, offset)
+        let anchor = segment.pinned_cursor_anchor(transaction, offset)?;
+        self.validate(transaction)?;
+        Ok(ClosedCursorLookup::Resident {
+            segment: segment.clone(),
+            anchor,
+        })
     }
 
     /// Resolve an independently observed original object and its exact

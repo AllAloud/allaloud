@@ -239,4 +239,20 @@ impl DocumentReadingBinding {
         self.validate(admission)?;
         Ok(result)
     }
+    /// W2's existing resident cursor can retain a pin through eviction.
+    /// Derive the original coordinate from that pin, not a new query.
+    /// The caller must still establish its exact original session and
+    /// genuine native terminal/progress at its independent mutation fence.
+    pub fn pinned_cursor_anchor(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        segment: &PublishedDocumentSegment,
+        offset: usize,
+    ) -> Result<ClosedCursorAnchor, Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        let result = segment.pinned_cursor_anchor(transaction, offset)?;
+        self.validate(admission)?;
+        Ok(result)
+    }
 }

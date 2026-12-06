@@ -1508,3 +1508,64 @@ updates, original provider revision/focus retirement, W2 terminal
 cursor commitment and W1-HOST real native contention. Do not
 substitute fixture measurements for those gates. No new budget,
 production activation, automatic pin, Complete or main merge.
+
+## Retained resident cursor mapping and common integration preparation
+
+Exact f59452f1 hosted47679541590 all seven standard jobs passed.
+D0's isolated common f5276bf2 hosted47678222935 all eight enabled
+jobs passed (soak skipped); native product qualification remains
+red at previous integrated reference. D0 issue 6 assigns executable
+composition to W1-HOST and terminal/cursor mutation to W2.
+
+A real retained W2 resident cursor must not need a second native
+acquisition merely because the directory evicted its original entry.
+PublishedDocumentSegment.pinned_cursor_anchor and the registered
+DocumentReadingBinding wrapper now resolve the exact original
+object/occurrence, line and global UTF-8 coordinate from that already
+installed immutable pin, using the same original span lookup and
+shared coordinate validation as directory navigation. No new cursor,
+publication, action authority or native read. The original exact
+transfer instance is compared using a Weak identity reference, so
+an identically keyed new runtime/transfer is not sufficient. A weak
+reference keeps the original Arc allocation from being recycled but
+does not retain its value or transfer lease. The retained estimate
+conservatively includes the size of that allocation plus Arc margin
+within the existing charged window reservation (no additional byte
+budget; provisional compaction accounting still applies). The initial
+strong-identity experiment failed six existing exact post-transaction
+drain assertions by retaining 2312 bytes of transaction reservations;
+the correction does not weaken those assertions.
+
+The moved practical_navigation regression preserves the original
+form navigation/identity/refetch assertions and adds original registered
+binding lookup from a retained pin through actual writer Busy, eviction
+and explicit directory forgetting. Directory-only lookup still
+reports Unknown; the old caller's actual content pin remains readable
+while original authority is current. No forgotten directory metadata
+is republished. Independently published same-root changed revision
+through existing C1 publish_live_contexts advances original generation
+and epoch; both old directory and old pinned anchor reject as stale.
+New transaction at the changed revision rejects the old pin; actual
+pin drain remains charged until release. This is shared lifecycle
+qualification, not evidence of an actual browser callback or native
+focus action.
+
+Practical-navigation test moved to a distinct submodule to eliminate
+the mechanical append conflict with W1-HOST's committed_reading test
+module on f5276bf2. No D0 or platform branch edited. W2 may use the
+bound pinned-coordinate query before its original terminal fence,
+not transport input or cache admission, and still needs its own final
+current-session/reducer check. Native supported bounded acquisition
+and exact executable attachment remain W1-HOST/platform-owner
+dependencies. For the supported route the existing host must own
+the original transaction/directory, drive actual admitted records
+and semantic window install, and select resident/demand/unknown via
+the original bound reader; never fall back to an oversized legacy
+DocumentLoaded when bounded publication is selected. No main merge,
+production activation, alternate owner or budget increase.
+
+Final exact local verification: runtime 218 passed, 2 existing
+ignored, all 50 DOC-P01 cases, original exact release checks green,
+strict scoped runtime Clippy, fmt/diff and OpenSpec 29/29 passed.
+Core unchanged from accepted 804 core / 7 catalog baseline.
+Server ~7.1 GiB free; no other worktree edits or cleanup.

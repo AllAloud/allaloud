@@ -181,6 +181,8 @@ impl DocumentBuildCredit {
                 })
             })
             .and_then(|bytes| bytes.checked_add(ARC_OVERHEAD))
+            .and_then(|bytes| bytes.checked_add(std::mem::size_of::<TransferState>()))
+            .and_then(|bytes| bytes.checked_add(ARC_OVERHEAD))
             .ok_or(Rejection::InvalidChunk)?;
         if retained > self.retained.bytes {
             return Err(Rejection::InvalidChunk);
@@ -204,9 +206,10 @@ impl DocumentBuildCredit {
             ..
         } = self;
         PendingDocumentSegment {
-            state,
+            state: state.clone(),
             _worker: worker,
             segment: Arc::new(PublishedDocumentSegment {
+                state: Arc::downgrade(&state),
                 range,
                 buffer,
                 retained,
@@ -287,6 +290,10 @@ impl OriginalNodeMap {
 /// Read-only, independently leased window. A pin is not a native action or
 /// speech authorization. W2's origin fence is still mandatory.
 pub struct PublishedDocumentSegment {
+    // Weak identity prevents address reuse without extending the original
+    // transfer lease. Its retained allocation is conservatively charged
+    // in this pin's measured reservation even after strong owners drain.
+    state: Weak<TransferState>,
     range: DocumentSegmentRange,
     buffer: VirtualBuffer,
     retained: usize,
