@@ -1,5 +1,8 @@
 //! W2 native output checkpoint. No native call, payload logging or second
 //! semantic reducer lives here. Native owners must drain/cancel independently.
+mod document_window;
+pub use document_window::BoundDocumentReading;
+
 use crate::command_admission::{
     CommandAdmission, CommandId, CommandOutputOrigin, OutputAvailability, OutputState,
 };
@@ -2467,9 +2470,6 @@ impl OutputPort {
     /// sessions remain available for legacy regression isolation.
     /// The supplied fence must already be bound to this session's
     /// immutable root/scope/generation/document epoch and runtime lane.
-    // The W3 module is intentionally not copied into the isolated W2
-    // branch; remove this allowance on the common reviewed integration.
-    #[allow(dead_code)]
     pub(crate) fn attach_reading_document(
         &self,
         session: &ReadingSession,
