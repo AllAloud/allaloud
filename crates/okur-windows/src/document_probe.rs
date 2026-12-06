@@ -50,6 +50,16 @@ pub fn probe_fixture_children(
     limit: usize,
     cancel: &CancellationToken,
 ) -> Result<ChildBatchObservation, ErrorCode> {
+    probe_children_with(parent, start, limit, cancel, |_, _| Ok(()))
+}
+
+fn probe_children_with(
+    parent: &IAccessible,
+    start: i32,
+    limit: usize,
+    cancel: &CancellationToken,
+    mut verify: impl FnMut(usize, &VARIANT) -> Result<(), ErrorCode>,
+) -> Result<ChildBatchObservation, ErrorCode> {
     if limit == 0 || limit > MAX_PROBE_CHILDREN {
         return Err(ErrorCode::InvalidBudget);
     }
@@ -86,7 +96,8 @@ pub fn probe_fixture_children(
             // A short reply is not verified end-of-document.
             return Err(ErrorCode::Partial);
         }
-        for child in &children[..obtained] {
+        for (index, child) in children[..obtained].iter().enumerate() {
+            check_cancel(cancel)?;
             // SAFETY: VARIANT's active field is selected by its discriminant.
             unsafe {
                 match child.Anonymous.Anonymous.vt {
@@ -104,6 +115,8 @@ pub fn probe_fixture_children(
                     _ => return Err(ErrorCode::Unsupported),
                 }
             }
+            verify(index, child)?;
+            check_cancel(cancel)?;
         }
         batch.obtained = obtained;
     }
@@ -143,11 +156,12 @@ mod tests {
     /// install hooks, read another app or depend on browser/reader startup.
     #[test]
     fn native_msaa_listbox_indexed_batches() -> Result<(), Box<dyn std::error::Error>> {
-        use windows::core::{w, Interface};
-        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::core::{w, Interface, PCWSTR};
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
         use windows::Win32::UI::Accessibility::AccessibleObjectFromWindow;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, SendMessageW, LB_ADDSTRING, WINDOW_EX_STYLE, WS_POPUP,
+            CreateWindowExW, DestroyWindow, SendMessageW, LB_ADDSTRING, LB_DELETESTRING,
+            LB_INSERTSTRING, WINDOW_EX_STYLE, WS_POPUP,
         };
 
         struct FixtureWindow(HWND);
@@ -178,14 +192,18 @@ mod tests {
         });
         const CHILDREN: i32 = 257;
         for index in 0..CHILDREN {
+            let label: Vec<u16> = format!("Synthetic item {index:04}")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             // SAFETY: this synchronous message is sent only to our owned
-            // listbox; the static UTF-16 string remains valid for the call.
+            // listbox; the UTF-16 string remains valid for the call.
             let inserted = unsafe {
                 SendMessageW(
                     window.0,
                     LB_ADDSTRING,
                     None,
-                    Some(LPARAM(w!("Synthetic item").0 as isize)),
+                    Some(LPARAM(PCWSTR(label.as_ptr()).0 as isize)),
                 )
             };
             assert_eq!(inserted.0, index as isize);
@@ -202,7 +220,31 @@ mod tests {
         let parent = unsafe { IAccessible::from_raw(raw) };
         let cancel = CancellationToken::new();
         for (start, expected) in [(0, 64), (128, 64), (256, 1), (257, 0)] {
-            let observation = probe_fixture_children(&parent, start, 64, &cancel)?;
+            let observation = probe_children_with(&parent, start, 64, &cancel, |index, child| {
+                // The independently generated fixture labels establish order,
+                // not count or coincident native numeric identity.
+                // SAFETY: the child VARIANT is owned by the current probe.
+                let label = unsafe {
+                    if child.Anonymous.Anonymous.vt == VT_I4 {
+                        parent.get_accName(child)
+                    } else {
+                        let dispatch: &Option<windows::Win32::System::Com::IDispatch> =
+                            &child.Anonymous.Anonymous.Anonymous.pdispVal;
+                        let object: IAccessible = dispatch
+                            .as_ref()
+                            .ok_or(ErrorCode::Unsupported)?
+                            .cast()
+                            .map_err(|_| ErrorCode::Unsupported)?;
+                        object.get_accName(&VARIANT::from(0i32))
+                    }
+                }
+                .map_err(|_| ErrorCode::NativeFailure)?;
+                let expected = format!("Synthetic item {:04}", start as usize + index);
+                if label.to_string() != expected {
+                    return Err(ErrorCode::Stale);
+                }
+                Ok(())
+            })?;
             assert_eq!(observation.child_count, CHILDREN);
             assert_eq!(observation.start, start);
             assert_eq!(observation.obtained, expected);
@@ -215,7 +257,50 @@ mod tests {
             probe_fixture_children(&parent, 0, 65, &cancel),
             Err(ErrorCode::InvalidBudget)
         );
-        let _ = cancel.cancel();
+        // A separate fixture journal witnesses a mutation that preserves
+        // count; the before/after count probe alone cannot prove continuity.
+        let revision = std::cell::Cell::new(1u64);
+        let original = revision.get();
+        let observed = probe_children_with(&parent, 0, 1, &cancel, |_, _| {
+            // SAFETY: synchronous messages to this owned fixture only.
+            unsafe {
+                assert_eq!(
+                    SendMessageW(window.0, LB_DELETESTRING, Some(WPARAM(0)), None).0,
+                    (CHILDREN - 1) as isize
+                );
+                assert_eq!(
+                    SendMessageW(
+                        window.0,
+                        LB_INSERTSTRING,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(w!("Replacement item").0 as isize))
+                    )
+                    .0,
+                    0
+                );
+            }
+            revision.set(original + 1);
+            Ok(())
+        })?;
+        assert_eq!(observed.child_count, CHILDREN);
+        let fenced = (revision.get() == original)
+            .then_some(observed)
+            .ok_or(ErrorCode::Stale);
+        assert_eq!(fenced, Err(ErrorCode::Stale));
+        // This fixture journal is not the production provider's revision.
+        assert_eq!(
+            probe_fixture_children(&parent, 0, 1, &cancel)?.child_count,
+            CHILDREN
+        );
+        // Cancellation after native return must discard the result even
+        // when the request and response were otherwise valid.
+        assert_eq!(
+            probe_children_with(&parent, 0, 1, &cancel, |_, _| {
+                let _ = cancel.cancel();
+                Ok(())
+            }),
+            Err(ErrorCode::Cancelled)
+        );
         assert_eq!(
             probe_fixture_children(&parent, 0, 64, &cancel),
             Err(ErrorCode::Cancelled)
