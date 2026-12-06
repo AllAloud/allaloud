@@ -1260,3 +1260,83 @@ core/runtime Clippy, fmt/diff and OpenSpec 29/29 passed. Initial
 OpenSpec invocation lacked npm-global PATH; reran successfully
 with pipefail. Server approximately 6.6 GiB free. All work on
 aiserver; no other worktrees or native pins changed.
+
+## Next review candidate: bounded complete two-pass nonresident input
+
+D0 accepted b13f9cf2 after exact hosted47651894914 (all seven
+standard jobs green) and W2 restricted phrase/silent source
+6e55e1b6; combined isolated 42c7ca92 is D0-owned and unchanged
+by this lane. Previous portable 86d57c5e passed all nine jobs,
+including stress and soak, and was promoted by D0 to d6c20810.
+No new native or combined pin is assumed here.
+
+Optional reserve_published_plain_field_with_replay_history
+separates exact checkpoint capacity from the resident text owner
+limit within the SAME exclusive original publisher and SAME cache
+ledger. The old API retains its original equal limits (0..256).
+New opt-in limits: resident 1..256, metadata at least resident and
+at most 16,384 slots, or both zero. This is a proposed logical
+metadata-slot ceiling, not an increase in the byte budget.
+Reserve exact Entry capacity before allocation/one-shot claim.
+Full metadata or resident capacity blocks forward preparation
+without consuming original input; full resident capacity also
+blocks refetch installation, preserving the exact pending owner.
+Eviction retains the existing original descriptor, source page/
+record, numeric fragment extent and SHA256, piece digest and
+normalizer/word scanner checkpoint. Explicit forget still destroys
+that metadata and gives Unknown; no resurrection of truly forgotten
+intervals, guessed native coordinates or implicit snapshot renewal.
+Monotone committed ordinals and logical endpoints permit binary
+lookup by piece, normalized byte, closed word and line closure;
+empty text/zero-word pieces never supply a false range. Count and
+metadata-charge observers report exact logical slots and existing
+ledger reservation, not physical RSS.
+
+New actual admitted 40MiB plain-field fixture retains 1,920 exact
+checkpoints, four resident slots; actual metadata lease 1,812,512 B
+(944 B per entry plus 32 B margin). Distinct alternating interior
+source pages, independently checked original numeric UTF-16
+fixture range, same exact raw/piece digests. The original registered
+DocumentReadingBinding/PlainUnitReader preflight and render traversals
+each reconstruct all 41,943,040 original normalized bytes, matching
+reference hash, true single closed logical word, without whole-unit
+allocation. First/final owners retained between demands, at most
+three directory entries during traversal (four at pressure test).
+3,836 distinct fresh demand recoveries across the two passes.
+The current recovery granularity can reread the same original
+fragment for distinct pieces/passes; not a native performance claim
+and no repeat acquisition/normalization due to Busy. Full directory
+test retains the same pending owner/charge then installs after
+eviction, no progress changes. Invalid limits and actual cache
+pressure reject without claiming publication or leaking charge.
+Changed-content, late writer/commit Busy, exact restore, explicit
+forget/late install and final cancellation/drain checks preserved.
+Prior 1.17MiB/40MiB explicit-forget cases remain unchanged in
+behavior. Fixture publishes same live observation during the
+long replay after an initial generic failure consistent with lease
+expiry; no authority renewal to a different revision/generation,
+freshness/deadline modification or bypass.
+
+The bounded metadata option enables complete replay when all
+original checkpoints fit; it does not solve arbitrary forgotten
+history beyond reserved metadata capacity, opaque native coordinates
+or native revision authority. Actual W2 pronunciation preflight/
+render integration, original session/dispatch and native completion
+remain W2/D0 gates. Native owner must independently observe before/
+after revision/permission, and preserve backing and retirement.
+A more compact per-fragment range checkpoint strategy may reduce
+the 944-byte descriptor density and repeated distinct demands;
+review before making this the default. Arbitrary oversized individual
+list items, inline runs and cells remain unsupported. D0's opt-in
+native real-writer contention seam is separately coordinated with
+W2/W1-MAC; no new general lock access in this change. Provisional
+sealed-window charge reduction unchanged. No new byte budget,
+production activation, Complete or main merge.
+
+Final local qualification: 217 runtime passed / 2 existing ignored,
+49 DOC-P01 cases, strict scoped runtime Clippy, fmt/diff and
+OpenSpec29/29 green. Core source unchanged from accepted b13f9cf2
+(804 passing core tests). Old generated test executable cleanup:
+435 MiB reclaimed after verifying no active processes or shared
+links; current runtime executable rebuilt. Root free ~6.6 GiB.
+Exact successor hosted verification requested; no approval implied.

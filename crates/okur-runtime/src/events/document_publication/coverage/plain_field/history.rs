@@ -69,19 +69,29 @@ struct Entry {
 pub(super) struct PlainHistory {
     entries: Vec<Entry>,
     capacity: usize,
+    resident_capacity: usize,
+    resident_count: usize,
     serial: u64,
     demand: Option<PlainRefetchRequest>,
     _lease: CacheLease,
 }
 impl PlainHistory {
+    /// Separate recoverable metadata from resident content. The old API
+    /// uses equal limits; the optional replay history can retain more
+    /// exact descriptors than text owners, all under the same cache.
     pub(super) fn new(
         state: &Arc<TransferState>,
+        resident_capacity: usize,
         capacity: usize,
     ) -> Result<Option<Self>, Rejection> {
-        if capacity == 0 {
+        if capacity == 0 && resident_capacity == 0 {
             return Ok(None);
         }
-        if capacity > 256 {
+        if resident_capacity == 0
+            || resident_capacity > 256
+            || capacity < resident_capacity
+            || capacity > 16_384
+        {
             return Err(Rejection::InvalidChunk);
         }
         let bytes = capacity
@@ -99,13 +109,17 @@ impl PlainHistory {
         Ok(Some(Self {
             entries,
             capacity,
+            resident_capacity,
+            resident_count: 0,
             serial: 0,
             demand: None,
             _lease: lease,
         }))
     }
     pub(super) fn can_append(&self) -> bool {
-        self.demand.is_none() && self.entries.len() < self.capacity
+        self.demand.is_none()
+            && self.entries.len() < self.capacity
+            && self.resident_count < self.resident_capacity
     }
     pub(super) fn append(
         &mut self,
@@ -131,6 +145,7 @@ impl PlainHistory {
                 .ok_or(Rejection::InvalidChunk)?,
             resident: Some(piece.clone()),
         });
+        self.resident_count += 1;
         Ok(())
     }
 }
@@ -232,27 +247,52 @@ impl DocumentPlainFieldBuilder {
     fn lookup_history(
         &self,
         transaction: &DocumentTransaction,
-        matches: impl Fn(&Entry) -> bool,
+        select: impl FnOnce(&[Entry]) -> Option<&Entry>,
     ) -> Result<PlainHistoryLookup, Rejection> {
-        let result = self
-            .history(transaction)?
-            .entries
-            .iter()
-            .find(|entry| matches(entry))
-            .map_or(PlainHistoryLookup::Unknown, |entry| match &entry.resident {
+        let history = self.history(transaction)?;
+        let result = select(&history.entries).map_or(PlainHistoryLookup::Unknown, |entry| {
+            match &entry.resident {
                 Some(pin) => PlainHistoryLookup::Resident(pin.clone()),
                 None => PlainHistoryLookup::Demand(entry.descriptor),
-            });
+            }
+        });
         self.state.validate(&self.sink)?;
         Ok(result)
     }
+
+    /// Actual committed checkpoint count and resident content count.
+    /// These are logical slot counts, not allocator telemetry.
+    pub fn plain_history_counts(
+        &self,
+        transaction: &DocumentTransaction,
+    ) -> Result<(usize, usize), Rejection> {
+        let history = self.history(transaction)?;
+        Ok((history.entries.len(), history.resident_count))
+    }
+
+    /// Original fixed history reservation, including unused slots.
+    /// Excludes text owners and builder output; this is ledger charge,
+    /// not physical allocator or provider memory telemetry.
+    pub fn plain_history_metadata_charge(
+        &self,
+        transaction: &DocumentTransaction,
+    ) -> Result<usize, Rejection> {
+        Ok(self.history(transaction)?._lease.bytes)
+    }
+
     pub fn published_piece(
         &self,
         transaction: &DocumentTransaction,
         ordinal: u64,
     ) -> Result<PlainHistoryLookup, Rejection> {
-        self.lookup_history(transaction, |entry| entry.descriptor.ordinal == ordinal)
+        self.lookup_history(transaction, |entries| {
+            entries
+                .binary_search_by_key(&ordinal, |entry| entry.descriptor.ordinal)
+                .ok()
+                .and_then(|index| entries.get(index))
+        })
     }
+
     /// Word ordinal locates the piece containing its closed range, NOT
     /// necessarily all text of that word (which may span evicted pieces).
     pub fn published_word(
@@ -260,18 +300,26 @@ impl DocumentPlainFieldBuilder {
         transaction: &DocumentTransaction,
         ordinal: u64,
     ) -> Result<PlainHistoryLookup, Rejection> {
-        self.lookup_history(transaction, |entry| {
-            entry.words_start <= ordinal && ordinal < entry.words_end
+        self.lookup_history(transaction, |entries| {
+            let index = entries.partition_point(|entry| entry.words_end <= ordinal);
+            entries
+                .get(index)
+                .filter(|entry| entry.words_start <= ordinal && ordinal < entry.words_end)
         })
     }
+
     /// Concatenated normalized field byte offset (no inter-line separators).
+    /// Empty output pieces never count as a byte interval.
     pub fn published_byte(
         &self,
         transaction: &DocumentTransaction,
         offset: u64,
     ) -> Result<PlainHistoryLookup, Rejection> {
-        self.lookup_history(transaction, |entry| {
-            entry.descriptor.utf8_start <= offset && offset < entry.normalized_end
+        self.lookup_history(transaction, |entries| {
+            let index = entries.partition_point(|entry| entry.normalized_end <= offset);
+            entries.get(index).filter(|entry| {
+                entry.descriptor.utf8_start <= offset && offset < entry.normalized_end
+            })
         })
     }
     /// Locate a true logical line closure, not an arbitrary fragment edge.
@@ -280,8 +328,14 @@ impl DocumentPlainFieldBuilder {
         transaction: &DocumentTransaction,
         ordinal: u64,
     ) -> Result<PlainHistoryLookup, Rejection> {
-        self.lookup_history(transaction, |entry| {
-            entry.descriptor.line_ordinal == ordinal && entry.descriptor.line_end
+        self.lookup_history(transaction, |entries| {
+            let index = entries.partition_point(|entry| {
+                entry.descriptor.line_ordinal < ordinal
+                    || (entry.descriptor.line_ordinal == ordinal && !entry.descriptor.line_end)
+            });
+            entries.get(index).filter(|entry| {
+                entry.descriptor.line_ordinal == ordinal && entry.descriptor.line_end
+            })
         })
     }
 
@@ -310,14 +364,17 @@ impl DocumentPlainFieldBuilder {
         Ok(Some(result))
     }
 
+    /// Evict content while retaining the exact authenticated checkpoint.
+    /// Forget is a separate destructive metadata operation.
     pub fn evict_published_piece(&mut self, ordinal: u64) -> Option<Arc<PublishedPlainPiece>> {
-        self.history_mut()
-            .ok()?
+        let history = self.history_mut().ok()?;
+        let index = history
             .entries
-            .iter_mut()
-            .find(|entry| entry.descriptor.ordinal == ordinal)?
-            .resident
-            .take()
+            .binary_search_by_key(&ordinal, |entry| entry.descriptor.ordinal)
+            .ok()?;
+        let pin = history.entries.get_mut(index)?.resident.take()?;
+        history.resident_count -= 1;
+        Some(pin)
     }
     pub fn forget_published_piece(&mut self, ordinal: u64) -> bool {
         let Ok(history) = self.history_mut() else {
@@ -354,10 +411,14 @@ impl DocumentPlainFieldBuilder {
         if history.demand.is_some() {
             return Err(Rejection::WouldBlock);
         }
+        let index = history
+            .entries
+            .binary_search_by_key(&descriptor.ordinal, |entry| entry.descriptor.ordinal)
+            .map_err(|_| Rejection::Stale)?;
         let entry = history
             .entries
-            .iter()
-            .find(|entry| entry.resident.is_none() && entry.descriptor == descriptor)
+            .get(index)
+            .filter(|entry| entry.resident.is_none() && entry.descriptor == descriptor)
             .ok_or(Rejection::Stale)?;
         let checkpoint = entry.checkpoint;
         let digest = entry.digest;
@@ -423,13 +484,22 @@ impl DocumentPlainFieldBuilder {
         if history.demand != Some(pending.request) {
             return Err(Rejection::Stale);
         }
+        let index = history
+            .entries
+            .binary_search_by_key(&pending.request.descriptor.ordinal, |entry| {
+                entry.descriptor.ordinal
+            })
+            .map_err(|_| Rejection::Stale)?;
         let entry = history
             .entries
-            .iter_mut()
-            .find(|entry| {
+            .get_mut(index)
+            .filter(|entry| {
                 entry.resident.is_none() && entry.descriptor == pending.request.descriptor
             })
             .ok_or(Rejection::Stale)?;
+        if history.resident_count >= history.resident_capacity {
+            return Err(Rejection::WouldBlock);
+        }
         let live = sink.live.try_read().map_err(|_| Rejection::WouldBlock)?;
         validate_locked(&sink, &live, state.key, state.generation, state.epoch)?;
         let _commit = state.commit.try_lock().map_err(|_| Rejection::WouldBlock)?;
@@ -437,6 +507,7 @@ impl DocumentPlainFieldBuilder {
             return Err(Rejection::Stale);
         }
         entry.resident = Some(pending.piece.clone());
+        history.resident_count += 1;
         history.demand = None;
         Ok(())
     }

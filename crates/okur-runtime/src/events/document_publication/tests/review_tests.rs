@@ -938,18 +938,25 @@ fn scratch_close_reserve_race_keeps_won_backing_and_never_reopens() -> Result<()
 
 #[test]
 fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<(), ErrorCode> {
-    qualify_published_plain_history(300, 1024, 127)
+    qualify_published_plain_history(300, 1024, 127, false)
 }
 
 #[test]
 fn published_plain_field_exceeds_cache_capacity_with_exact_recovery() -> Result<(), ErrorCode> {
-    qualify_published_plain_history(640, 16384, 32767)
+    qualify_published_plain_history(640, 16384, 32767, false)
+}
+
+#[test]
+fn published_plain_field_replays_entire_40mib_unit_twice_from_evicted_checkpoints(
+) -> Result<(), ErrorCode> {
+    qualify_published_plain_history(640, 16384, 32767, true)
 }
 
 fn qualify_published_plain_history(
     pages: usize,
     scalars: usize,
     output_bytes: usize,
+    replay: bool,
 ) -> Result<(), ErrorCode> {
     let (sink, _rx, context, generation) = fixture()?;
     let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
@@ -968,6 +975,14 @@ fn qualify_published_plain_history(
     let mut ordinal = 0u64;
     let mut raw_published = 0u64;
     let text = "😀".repeat(scalars);
+    let alternate = if replay {
+        "😁".repeat(scalars)
+    } else {
+        String::new()
+    };
+    let metadata_capacity = pages
+        .checked_mul(scalars.div_ceil(output_bytes / 4))
+        .ok_or(ErrorCode::Fault)?;
     let total = (text.len() as u64)
         .checked_mul(pages as u64)
         .ok_or(ErrorCode::Fault)?;
@@ -986,14 +1001,19 @@ fn qualify_published_plain_history(
             generation
         );
         let last = n + 1 == pages;
+        let page_text = if replay && n % 2 == 1 && !last {
+            &alternate
+        } else {
+            &text
+        };
         let credit = consumer
             .reserve_page(page_allowance()?, 64 * 1024)
             .map_err(|_| ErrorCode::Fault)?;
         let request = credit.request();
         let mut acquired = credit
-            .allocate_bytes(text.len())
+            .allocate_bytes(page_text.len())
             .map_err(|_| ErrorCode::Fault)?;
-        acquired.bytes_mut().copy_from_slice(text.as_bytes());
+        acquired.bytes_mut().copy_from_slice(page_text.as_bytes());
         let mut page = acquired.allocate_records(4).map_err(|_| ErrorCode::Fault)?;
         if n == 0 {
             page.push(DocumentPageRecord::Enter(DocumentNodeEnter {
@@ -1038,7 +1058,7 @@ fn qualify_published_plain_history(
             .map_err(|_| ErrorCode::Fault)?;
         }
         let fragment_index = 2 * usize::from(n == 0);
-        let next_native = native_end + document_fragment_units(&text, OffsetUnit::Utf16)?;
+        let next_native = native_end + document_fragment_units(page_text, OffsetUnit::Utf16)?;
         page.push(DocumentPageRecord::Fragment {
             object: child,
             occurrence: 1,
@@ -1050,7 +1070,7 @@ fn qualify_published_plain_history(
                 end: next_native,
             },
             page_start: 0,
-            page_end: text.len(),
+            page_end: page_text.len(),
             last,
             native_continuity_attested: false,
         })
@@ -1084,11 +1104,63 @@ fn qualify_published_plain_history(
                 .0,
             1
         );
+        if n == 0 && replay {
+            assert!(matches!(
+                consumer.reserve_published_plain_field_with_replay_history(
+                    &page,
+                    1,
+                    output_bytes,
+                    0,
+                    1
+                ),
+                Err(Rejection::InvalidChunk)
+            ));
+            assert!(matches!(
+                consumer.reserve_published_plain_field_with_replay_history(
+                    &page,
+                    1,
+                    output_bytes,
+                    4,
+                    16_385
+                ),
+                Err(Rejection::InvalidChunk)
+            ));
+            let before = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+            let pressure = CacheBudget::reserve(
+                &consumer.transaction().state._lease.0,
+                DOCUMENT_CACHE_BYTES - before,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+            assert!(matches!(
+                consumer.reserve_published_plain_field_with_replay_history(
+                    &page,
+                    1,
+                    output_bytes,
+                    4,
+                    metadata_capacity
+                ),
+                Err(Rejection::WouldBlock)
+            ));
+            drop(pressure);
+            assert_eq!(
+                sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+                before
+            );
+        }
         if n == 0 {
             builder = Some(
-                consumer
-                    .reserve_published_plain_field_with_history(&page, 1, output_bytes, 4)
-                    .map_err(|_| ErrorCode::Fault)?,
+                if replay {
+                    consumer.reserve_published_plain_field_with_replay_history(
+                        &page,
+                        1,
+                        output_bytes,
+                        4,
+                        metadata_capacity,
+                    )
+                } else {
+                    consumer.reserve_published_plain_field_with_history(&page, 1, output_bytes, 4)
+                }
+                .map_err(|_| ErrorCode::Fault)?,
             );
             assert_eq!(
                 consumer
@@ -1155,7 +1227,9 @@ fn qualify_published_plain_history(
                 // Leave the first evicted descriptor and the two most
                 // recent pieces; history capacity is never expanded.
                 assert!(builder.evict_published_piece(forget).is_some());
-                assert!(builder.forget_published_piece(forget));
+                if !replay {
+                    assert!(builder.forget_published_piece(forget));
+                }
             }
             let piece = builder
                 .publish_next_piece(&page, fragment_index)
@@ -1173,7 +1247,7 @@ fn qualify_published_plain_history(
             assert_eq!(desc.line_ordinal, 0);
             assert_eq!(desc.line_start, 0);
             assert!(piece.text().len() <= output_bytes);
-            assert!(piece.text().chars().all(|ch| ch == '😀'));
+            assert!(piece.text().chars().all(|ch| page_text.starts_with(ch)));
             assert_eq!(piece.validate(consumer.transaction()), Ok(()));
             normalized_end += piece.text().len() as u64;
             boundaries += usize::from(desc.line_end);
@@ -1205,12 +1279,12 @@ fn qualify_published_plain_history(
             Err(Rejection::InvalidChunk | Rejection::WouldBlock)
         ));
         drop(page);
-        for byte in text.bytes() {
+        for byte in page_text.bytes() {
             reference_hash = reference_hash
                 .wrapping_mul(31)
                 .wrapping_add(u64::from(byte));
         }
-        raw_end += text.len() as u64;
+        raw_end += page_text.len() as u64;
         native_end = next_native;
         id = id.checked_next().ok_or(ErrorCode::Fault)?;
     }
@@ -1285,10 +1359,29 @@ fn qualify_published_plain_history(
     let builder_ref = builder.as_mut().ok_or(ErrorCode::Fault)?;
     let first = first_pin.as_ref().ok_or(ErrorCode::Fault)?;
     let final_piece = final_pin.as_ref().ok_or(ErrorCode::Fault)?;
-    assert!(matches!(
-        builder_ref.published_piece(consumer.transaction(), 1),
-        Ok(PlainHistoryLookup::Unknown)
-    ));
+    if replay {
+        assert_eq!(
+            builder_ref.plain_history_counts(consumer.transaction()),
+            Ok((metadata_capacity, 3))
+        );
+        let metadata_charge = builder_ref
+            .plain_history_metadata_charge(consumer.transaction())
+            .map_err(|_| ErrorCode::Fault)?;
+        assert!(metadata_charge > 0 && metadata_charge < DOCUMENT_CACHE_BYTES);
+        eprintln!(
+            "replay history: {metadata_capacity} fixed slots, {metadata_charge} bytes reserved"
+        );
+
+        assert!(matches!(
+            builder_ref.published_piece(consumer.transaction(), 1),
+            Ok(PlainHistoryLookup::Demand(_))
+        ));
+    } else {
+        assert!(matches!(
+            builder_ref.published_piece(consumer.transaction(), 1),
+            Ok(PlainHistoryLookup::Unknown)
+        ));
+    }
     assert!(
         matches!(builder_ref.published_word(consumer.transaction(),0),Ok(PlainHistoryLookup::Resident(pin)) if Arc::ptr_eq(&pin,final_piece))
     );
@@ -1414,95 +1507,287 @@ fn qualify_published_plain_history(
         assert_eq!(restored.words(), original.words());
         assert_eq!(builder_ref.published_progress(), Some(coverage.progress()));
     }
-    // Closing metadata proves the whole unit, not just the final slice.
-    // Unknown intervening history must not advance or fabricate input.
-    for unit in [PlainLogicalUnit::Word(0), PlainLogicalUnit::Line(0)] {
-        let mut reader = match builder_ref
-            .open_logical_unit(consumer.transaction(), unit)
+    if replay {
+        use crate::command_admission::CommandAdmission;
+        use crate::command_profile::CommandProfile;
+        use okur_core::settings::KeyboardSettings;
+        let profile = CommandProfile::new(1, 1, KeyboardSettings::default(), Vec::new())
+            .map_err(|_| ErrorCode::Fault)?;
+        let lane = CommandAdmission::new(sink.clone(), profile).map_err(|_| ErrorCode::Fault)?;
+        let binding = consumer
+            .transaction()
+            .bind_reading(
+                &lane,
+                DocumentReadingOrigin {
+                    root: key.root,
+                    scope: key.scope,
+                    generation,
+                    document_epoch: sink.document_epoch().current(),
+                },
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        // Fixture owner independently maps the original numeric UTF-16
+        // range to the actual original page content. Interior pages have
+        // distinct content, so a wrong raw range cannot silently pass.
+        let source_for = |extent: PlainFragmentExtent| -> Result<&str, ErrorCode> {
+            let page = usize::try_from(extent.utf8_start / (text.len() as u64))
+                .map_err(|_| ErrorCode::Fault)?;
+            assert!(page < pages);
+            assert_eq!(extent.object, child);
+            assert_eq!(extent.utf8_start, page as u64 * text.len() as u64);
+            assert_eq!(extent.utf8_bytes, text.len());
+            assert_eq!(extent.last, page + 1 == pages);
+            assert_eq!(
+                extent.coordinate,
+                FragmentCoordinate::Numeric {
+                    unit: OffsetUnit::Utf16,
+                    start: (page * scalars * 2) as u64,
+                    end: ((page + 1) * scalars * 2) as u64,
+                }
+            );
+            Ok(if page % 2 == 1 && page + 1 != pages {
+                alternate.as_str()
+            } else {
+                text.as_str()
+            })
+        };
+        let fetch = |builder: &mut DocumentPlainFieldBuilder,
+                     desc: PlainPieceDescriptor|
+         -> Result<PendingPlainRefetch, ErrorCode> {
+            let mut credit = builder
+                .reserve_plain_refetch(consumer.transaction(), desc, page_allowance()?, 64 * 1024)
+                .map_err(|_| ErrorCode::Fault)?;
+            let extent = credit.request().fragment();
+            let original = source_for(extent)?;
+            credit
+                .native_destination()
+                .map_err(|_| ErrorCode::Fault)?
+                .1
+                .copy_from_slice(original.as_bytes());
+            credit
+                .set_reply_len(original.len())
+                .map_err(|_| ErrorCode::Fault)?;
+            credit
+                .finish(&PlainRefetchObservation {
+                    source: key.source,
+                    before: context.resolved,
+                    after: context.resolved,
+                    permission: Permission::Granted,
+                    sensitivity: Sensitivity::Ordinary,
+                    extent,
+                })
+                .map_err(|_| ErrorCode::Fault)
+        };
+        // Retain the exact pending owner when all resident slots are
+        // occupied, then install without reacquisition or rendering.
+        assert_eq!(
+            builder_ref.plain_history_counts(consumer.transaction()),
+            Ok((metadata_capacity, 4))
+        );
+        let demand = match builder_ref
+            .published_piece(consumer.transaction(), 1)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            PlainHistoryLookup::Demand(desc) => desc,
+            _ => return Err(ErrorCode::Fault),
+        };
+        let pending = fetch(builder_ref, demand)?;
+        let charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        assert_eq!(
+            builder_ref.install_plain_refetch(consumer.transaction(), &pending),
+            Err(Rejection::WouldBlock)
+        );
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            charge
+        );
+        assert!(builder_ref.evict_published_piece(ordinal - 2).is_some());
+        builder_ref
+            .install_plain_refetch(consumer.transaction(), &pending)
+            .map_err(|_| ErrorCode::Fault)?;
+        drop(pending);
+        for i in 1..ordinal - 1 {
+            drop(builder_ref.evict_published_piece(i));
+        }
+        assert_eq!(
+            builder_ref.plain_history_counts(consumer.transaction()),
+            Ok((metadata_capacity, 2))
+        );
+        let mut reader = match binding
+            .open_plain_unit(
+                &lane,
+                consumer.transaction(),
+                builder_ref,
+                PlainLogicalUnit::Word(0),
+            )
             .map_err(|_| ErrorCode::Fault)?
         {
             PlainUnitOpen::Ready(reader) => reader,
             _ => return Err(ErrorCode::Fault),
         };
-        assert_eq!(reader.extent().start, 0);
-        assert_eq!(reader.extent().end, total);
-        let evicted = builder_ref
-            .evict_published_piece(0)
-            .ok_or(ErrorCode::Fault)?;
-        assert!(
-            matches!(reader.input(consumer.transaction(),builder_ref),Ok(PlainUnitInput::Demand(desc)) if desc==evicted.descriptor())
-        );
-        let mut credit = builder_ref
-            .reserve_plain_refetch(
-                consumer.transaction(),
-                evicted.descriptor(),
-                page_allowance()?,
-                64 * 1024,
-            )
-            .map_err(|_| ErrorCode::Fault)?;
-        let extent = credit.request().fragment();
-        credit
-            .native_destination()
-            .map_err(|_| ErrorCode::Fault)?
-            .1
-            .copy_from_slice(text.as_bytes());
-        credit
-            .set_reply_len(text.len())
-            .map_err(|_| ErrorCode::Fault)?;
-        let pending = credit
-            .finish(&PlainRefetchObservation {
-                source: key.source,
-                before: context.resolved,
-                after: context.resolved,
-                permission: Permission::Granted,
-                sensitivity: Sensitivity::Ordinary,
-                extent,
-            })
-            .map_err(|_| ErrorCode::Fault)?;
-        drop(credit);
-        builder_ref
-            .install_plain_refetch(consumer.transaction(), &pending)
-            .map_err(|_| ErrorCode::Fault)?;
-        let stop = match reader
-            .input(consumer.transaction(), builder_ref)
-            .map_err(|_| ErrorCode::Fault)?
-        {
-            PlainUnitInput::Slice {
-                text,
-                start: 0,
-                end,
-            } => {
-                assert_eq!(text, first.text());
-                end
+        assert_eq!((reader.extent().start, reader.extent().end), (0, total));
+        let mut acquisitions = 0usize;
+        for pass in 0..2 {
+            let mut actual_hash = 0u64;
+            let mut actual_bytes = 0u64;
+            loop {
+                // The fixture native owner keeps the SAME original
+                // live context observed; no revision or generation renewal.
+                assert_eq!(
+                    sink.publish_live_contexts(generation, &[context])?,
+                    generation
+                );
+                let (start, end) = match binding
+                    .plain_input(&lane, consumer.transaction(), builder_ref, &mut reader)
+                    .map_err(|_| ErrorCode::Fault)?
+                {
+                    PlainUnitInput::Demand(desc) => {
+                        let pending = fetch(builder_ref, desc)?;
+                        builder_ref
+                            .install_plain_refetch(consumer.transaction(), &pending)
+                            .map_err(|_| ErrorCode::Fault)?;
+                        acquisitions += 1;
+                        continue;
+                    }
+                    PlainUnitInput::Slice { text, start, end } => {
+                        for byte in text.bytes() {
+                            actual_hash =
+                                actual_hash.wrapping_mul(31).wrapping_add(u64::from(byte));
+                        }
+                        actual_bytes += text.len() as u64;
+                        (start, end)
+                    }
+                    PlainUnitInput::Exhausted => break,
+                    PlainUnitInput::Unknown { .. } => return Err(ErrorCode::Fault),
+                };
+                binding
+                    .consume_plain_input(&lane, consumer.transaction(), &mut reader, start, end)
+                    .map_err(|_| ErrorCode::Fault)?;
+                let descriptor = match builder_ref
+                    .published_byte(consumer.transaction(), start)
+                    .map_err(|_| ErrorCode::Fault)?
+                {
+                    PlainHistoryLookup::Resident(pin) => pin.descriptor(),
+                    _ => return Err(ErrorCode::Fault),
+                };
+                if descriptor.ordinal != 0 && descriptor.ordinal != ordinal - 1 {
+                    assert!(builder_ref
+                        .evict_published_piece(descriptor.ordinal)
+                        .is_some());
+                }
+                assert_eq!(
+                    builder_ref.plain_history_counts(consumer.transaction()),
+                    Ok((metadata_capacity, 2))
+                );
             }
-            _ => return Err(ErrorCode::Fault),
-        };
-        assert_eq!(reader.next_offset(), 0);
+            assert_eq!(actual_hash, reference_hash);
+            assert_eq!(actual_bytes, total);
+            assert_eq!(reader.next_offset(), total);
+            assert_eq!(builder_ref.published_progress(), Some(coverage.progress()));
+            if pass == 0 {
+                binding
+                    .rewind_plain_unit(&lane, consumer.transaction(), &mut reader)
+                    .map_err(|_| ErrorCode::Fault)?;
+            }
+        }
+        assert_eq!(acquisitions, 2 * (metadata_capacity - 2));
         assert_eq!(
-            reader.consume(consumer.transaction(), 0, stop + 1),
-            Err(Rejection::Stale)
+            binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
+            Err(Rejection::InvalidChunk)
         );
-        let guard = consumer
-            .transaction()
-            .state
-            .commit
-            .lock()
-            .map_err(|_| ErrorCode::Fault)?;
-        assert_eq!(
-            reader.consume(consumer.transaction(), 0, stop),
-            Err(Rejection::WouldBlock)
-        );
-        drop(guard);
-        assert!(
-            matches!(reader.input(consumer.transaction(),builder_ref),Ok(PlainUnitInput::Slice {start:0,end,..}) if end==stop)
-        );
-        reader
-            .consume(consumer.transaction(), 0, stop)
-            .map_err(|_| ErrorCode::Fault)?;
-        assert!(
-            matches!(reader.input(consumer.transaction(),builder_ref),Ok(PlainUnitInput::Unknown{offset}) if offset==stop)
-        );
-        assert_eq!(reader.next_offset(), stop);
+        eprintln!("complete two-pass original unit: {} bytes per pass, {} authenticated checkpoints, {} distinct demand recoveries, two resident owners between demands",total,metadata_capacity,acquisitions);
+        drop((reader, binding, lane));
+    } else {
+        // Closing metadata proves the whole unit, not just the final slice.
+        // Unknown intervening history must not advance or fabricate input.
+        for unit in [PlainLogicalUnit::Word(0), PlainLogicalUnit::Line(0)] {
+            let mut reader = match builder_ref
+                .open_logical_unit(consumer.transaction(), unit)
+                .map_err(|_| ErrorCode::Fault)?
+            {
+                PlainUnitOpen::Ready(reader) => reader,
+                _ => return Err(ErrorCode::Fault),
+            };
+            assert_eq!(reader.extent().start, 0);
+            assert_eq!(reader.extent().end, total);
+            let evicted = builder_ref
+                .evict_published_piece(0)
+                .ok_or(ErrorCode::Fault)?;
+            assert!(
+                matches!(reader.input(consumer.transaction(),builder_ref),Ok(PlainUnitInput::Demand(desc)) if desc==evicted.descriptor())
+            );
+            let mut credit = builder_ref
+                .reserve_plain_refetch(
+                    consumer.transaction(),
+                    evicted.descriptor(),
+                    page_allowance()?,
+                    64 * 1024,
+                )
+                .map_err(|_| ErrorCode::Fault)?;
+            let extent = credit.request().fragment();
+            credit
+                .native_destination()
+                .map_err(|_| ErrorCode::Fault)?
+                .1
+                .copy_from_slice(text.as_bytes());
+            credit
+                .set_reply_len(text.len())
+                .map_err(|_| ErrorCode::Fault)?;
+            let pending = credit
+                .finish(&PlainRefetchObservation {
+                    source: key.source,
+                    before: context.resolved,
+                    after: context.resolved,
+                    permission: Permission::Granted,
+                    sensitivity: Sensitivity::Ordinary,
+                    extent,
+                })
+                .map_err(|_| ErrorCode::Fault)?;
+            drop(credit);
+            builder_ref
+                .install_plain_refetch(consumer.transaction(), &pending)
+                .map_err(|_| ErrorCode::Fault)?;
+            let stop = match reader
+                .input(consumer.transaction(), builder_ref)
+                .map_err(|_| ErrorCode::Fault)?
+            {
+                PlainUnitInput::Slice {
+                    text,
+                    start: 0,
+                    end,
+                } => {
+                    assert_eq!(text, first.text());
+                    end
+                }
+                _ => return Err(ErrorCode::Fault),
+            };
+            assert_eq!(reader.next_offset(), 0);
+            assert_eq!(
+                reader.consume(consumer.transaction(), 0, stop + 1),
+                Err(Rejection::Stale)
+            );
+            let guard = consumer
+                .transaction()
+                .state
+                .commit
+                .lock()
+                .map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(
+                reader.consume(consumer.transaction(), 0, stop),
+                Err(Rejection::WouldBlock)
+            );
+            drop(guard);
+            assert!(
+                matches!(reader.input(consumer.transaction(),builder_ref),Ok(PlainUnitInput::Slice {start:0,end,..}) if end==stop)
+            );
+            reader
+                .consume(consumer.transaction(), 0, stop)
+                .map_err(|_| ErrorCode::Fault)?;
+            assert!(
+                matches!(reader.input(consumer.transaction(),builder_ref),Ok(PlainUnitInput::Unknown{offset}) if offset==stop)
+            );
+            assert_eq!(reader.next_offset(), stop);
+        }
     }
     // An abandoned/forgotten request cannot reconstruct known coverage.
     assert!(builder_ref.evict_published_piece(0).is_some());
