@@ -328,6 +328,12 @@ fn check_dictionary_budget(
 pub struct WholeUnitPlan {
     source_len: usize,
     source_limit: usize,
+    // When a symbol rule can match a phrase, only a single space
+    // between unchanged ASCII word characters may be a cut. Block
+    // every possible left character of an internal pattern space.
+    // Fixed metadata: no source-sized separator list.
+    phrase_left: u128,
+    guarded: bool,
 }
 
 impl WholeUnitPlan {
@@ -355,13 +361,32 @@ impl WholeUnitPlan {
         stage_limit: usize,
     ) -> Result<Self, ErrorCode> {
         check_dictionary_budget(processing, dictionary, stage_limit)?;
-        if processing.numbers == NumberProcessing::ByJaws
-            || (processing.use_dictionary
-                && dictionary
-                    .iter()
-                    .any(|rule| rule.actual.chars().any(char::is_whitespace)))
-        {
+        if processing.numbers == NumberProcessing::ByJaws {
             return Err(ErrorCode::Unsupported);
+        }
+        let mut phrase_left = 0u128;
+        let mut guarded = false;
+        if processing.use_dictionary {
+            for rule in dictionary {
+                if !rule.actual.contains(' ') {
+                    continue;
+                }
+                // Leading/trailing spaces can consume the very
+                // separator we omit. Non-ASCII phrase matching needs
+                // its own case-fold/context proof. Do not guess.
+                if !rule.actual.is_ascii()
+                    || rule.actual.starts_with(char::is_whitespace)
+                    || rule.actual.ends_with(char::is_whitespace)
+                {
+                    return Err(ErrorCode::Unsupported);
+                }
+                guarded = true;
+                for pair in rule.actual.as_bytes().windows(2) {
+                    if let [left, b' '] = pair {
+                        phrase_left |= 1u128 << left.to_ascii_lowercase();
+                    }
+                }
+            }
         }
         let source_limit = stage_limit / 8;
         if source_limit == 0 {
@@ -390,6 +415,8 @@ impl WholeUnitPlan {
         Ok(Self {
             source_len,
             source_limit,
+            phrase_left,
+            guarded,
         })
     }
 
@@ -465,16 +492,30 @@ impl WholeUnitPlan {
             len
         } else {
             // Inspect bytes without slicing a possibly multibyte scalar.
+            // In guarded mode a cut must be surrounded by ASCII
+            // alphanumerics: direction stripping, repeated symbol
+            // filtering and the inherited respelling preserve those
+            // two neighboring characters. A crossing phrase would
+            // necessarily contain this left character + literal space.
             let mut last = None;
-            for (i, byte) in rest
-                .into_iter()
-                .flat_map(str::bytes)
-                .take(self.source_limit + 1)
-                .enumerate()
-            {
+            let mut bytes = rest.into_iter().flat_map(str::bytes).peekable();
+            let mut previous = None;
+            for i in 0..=self.source_limit {
+                let Some(byte) = bytes.next() else {
+                    break;
+                };
                 if byte == b' ' {
-                    last = Some(i);
+                    let safe = !self.guarded
+                        || previous.is_some_and(|left: u8| {
+                            left.is_ascii_alphanumeric()
+                                && (self.phrase_left & (1u128 << left.to_ascii_lowercase())) == 0
+                                && bytes.peek().is_some_and(u8::is_ascii_alphanumeric)
+                        });
+                    if safe {
+                        last = Some(i);
+                    }
                 }
+                previous = Some(byte);
             }
             start
                 .checked_add(last.filter(|i| *i != 0).ok_or(ErrorCode::InvalidBudget)?)
@@ -1433,15 +1474,24 @@ mod tests {
         }
         let settings = TextProcessing::default();
         assert!(WholeUnitPlan::new("one two!", settings, &[], 512).is_ok());
-        assert!(matches!(
-            WholeUnitPlan::new(
-                "one two",
-                settings,
-                &[crate::dictionary::DictionaryEntry::new("one two", "three")],
-                512
-            ),
-            Err(ErrorCode::Unsupported)
-        ));
+        assert!(WholeUnitPlan::new(
+            "one two",
+            settings,
+            &[crate::dictionary::DictionaryEntry::new("one two", "three")],
+            512
+        )
+        .is_ok());
+        for pattern in [" one", "one ", "café noir"] {
+            assert!(matches!(
+                WholeUnitPlan::new(
+                    "one two",
+                    settings,
+                    &[crate::dictionary::DictionaryEntry::new(pattern, "three")],
+                    512
+                ),
+                Err(ErrorCode::Unsupported)
+            ));
+        }
         assert!(matches!(
             WholeUnitPlan::new(&"x".repeat(65), settings, &[], 512),
             Err(ErrorCode::InvalidBudget)
@@ -1514,6 +1564,69 @@ mod tests {
         assert!(matches!(
             plan.next_parts(parts, 1),
             Err(ErrorCode::InvalidBoundary)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn whole_unit_phrase_dictionary_never_cuts_a_possible_match() -> Result<(), ErrorCode> {
+        use crate::dictionary::DictionaryEntry;
+        // Includes a phrase whose input appears only after inherited
+        // respelling, overlapping rules, case-insensitive phrases and
+        // a symbol deletion. Actual matching stays in the dictionary.
+        let dictionary = [
+            DictionaryEntry::new("new york", "NY"),
+            DictionaryEntry::new("space Bar total", "sum"),
+            DictionaryEntry::new("Bar total", "ignored"),
+            DictionaryEntry::new("ignore me", ""),
+            DictionaryEntry::new("next  phrase", "paired"),
+        ];
+        let source = "alpha new YORK beta spacebar total gamma ignore me delta next  phrase omega café שלום ".repeat(256);
+        let split = source.find("YORK").ok_or(ErrorCode::InvalidBoundary)? + 2;
+        let parts = [
+            source.get(..split).ok_or(ErrorCode::InvalidBoundary)?,
+            source.get(split..).ok_or(ErrorCode::InvalidBoundary)?,
+            "",
+        ];
+        for stage in [512, 768, 1024] {
+            for level in [
+                Punctuation::None,
+                Punctuation::Some,
+                Punctuation::Most,
+                Punctuation::All,
+            ] {
+                let processing = TextProcessing::default();
+                let plan = WholeUnitPlan::new_parts(parts, processing, &dictionary, stage)?;
+                let mut offset = 0;
+                let mut rendered = Vec::new();
+                while let Some((range, next)) = plan.next_parts(parts, offset)? {
+                    let text = WholeUnitPlan::slice_parts(parts, range)?.concat();
+                    let result = spoken_bounded(&text, level, processing, &dictionary, stage)?;
+                    if !result.is_empty() {
+                        rendered.push(result);
+                    }
+                    assert!(next > offset);
+                    offset = next;
+                }
+                assert_eq!(offset, source.len());
+                assert_eq!(
+                    rendered.join(" "),
+                    spoken_in(&source, level, processing, &dictionary)
+                );
+            }
+        }
+        // The only separator might be inside a possible match. Refuse
+        // rather than split it or increase the caller's allowance.
+        let one = [DictionaryEntry::new("abcdefghij klmnopqrst", "x")];
+        let plan = WholeUnitPlan::new(
+            "abcdefghij klmnopqrst",
+            TextProcessing::default(),
+            &one,
+            144,
+        )?;
+        assert!(matches!(
+            plan.next("abcdefghij klmnopqrst", 0),
+            Err(ErrorCode::InvalidBudget)
         ));
         Ok(())
     }
