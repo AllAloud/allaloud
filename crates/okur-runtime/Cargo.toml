@@ -5,6 +5,10 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+# Isolated cross-crate native fixture only. Never enabled by default.
+native-refetch-qualification = []
+
 [dependencies]
 # Already pinned in the workspace lockfile; coalesced command wakeup.
 atomic-waker = "1.1.2"

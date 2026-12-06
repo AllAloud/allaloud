@@ -5,9 +5,16 @@
 #![cfg(windows)]
 
 pub mod actions;
+pub mod bounded_document_consumer;
+#[cfg(test)]
+mod bounded_document_consumer_fixture;
 pub mod clock;
 pub mod com;
 pub mod desktop;
+#[cfg(test)]
+mod document_ia2_fixture;
+pub mod document_probe;
+pub mod document_text_probe;
 pub mod ease_of_access;
 pub mod elevation;
 pub mod error;
@@ -21,10 +28,16 @@ pub mod instance;
 pub mod key_input;
 pub mod lowered_process;
 pub mod mouse_point;
+#[cfg(test)]
+mod native_command_fixture;
+pub mod native_context;
+#[cfg(test)]
+mod native_traversal_fixture;
 pub mod notification_listener;
 pub mod ocr;
 pub mod process;
 pub mod registry;
+pub mod retained_refetch;
 pub mod screen_lines;
 pub mod signature;
 pub mod sound;
