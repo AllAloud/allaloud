@@ -488,3 +488,82 @@ Recovery 9.9 GiB free, preserve 5 GiB floor and existing budgets,
 hosted CI first. No new heavy local builds, activation, main merge,
 release or budget/oracle relaxation. Assignments published, not
 claimed acknowledged/executed. Product HOLD.
+
+## D0 coordinated delivery checkpoint — seventh integration (2026-12-07)
+
+Binding directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7466565058
+
+Sixth common 1c65c13a81dd530ca816d6e35138496d31877893 passed exact
+CI47704822784 eight enabled (stress included, soak skipped), OpenSpec
+47704832940. W5 bd5a9850 accepted as scoped independent evidence:
+72 native browser assertions across two runs, not whole DP-06.
+
+Seventh isolated reference a34fd2441fc5a73a44f71d170b23627bd1deba3d
+on integration/review-developer-preview-7 merges:
+- W1-HOST 58ca5b17 CI47709973205 seven enabled passed; actual
+  common plain host attachment, original builder/terminal and early
+  retirement. Native provider integration remains distinct.
+- W3-TEXT af9f555f CI47709840757/OpenSpec47709843721/native47709846507
+  both architecture jobs passed; scoped clipboard correction and
+  independent actual copy/cut feedback (46 assertions per arch).
+  Full native-red typed branch remains excluded.
+- W3-APP 437d36a7 fixture-only delta; original full baseline workflow
+  and Cargo.lock byte-identical. Expanded application assertions retained.
+
+No conflicts, fmt/diff passed. Combined CI47712948983 stress enabled,
+OpenSpec47712956862, native text47712963643 and browser47712971675
+dispatched at exact seventh. Compatible isolated development permitted,
+no mandatory repin before combined qualification.
+
+Infrastructure blocker confirmed: exact Windows cc8e753e native
+47711067192 failed both architectures with active_render_endpoints=0,
+default endpoint 0x80070490, original GetOutputStream 0x8004503A.
+Repository-visible self-hosted runners count=0. Stop repeat hosted
+endpoint/file-route experiments. W1-WINDOWS/W2 prepare exact native
+runbook for authorized non-founder interactive x64 and ARM64 hosts
+with supported active render endpoint/installed SAPI voice, genuine
+original events, stop/drain and acoustic witness. No provisioning,
+driver installation, default change or founder Mac use without approval.
+D0 surfaces infrastructure dependency to founder.
+
+Notification remains independent P0: both chess variants prove
+compatibility suppression (4/1/3 and 2/1/1), x64 Notification 2/1/1.
+Empty activity and stale original observation ticket do not prove
+causal identity; preserve freshness, independent repetition, same-action
+coalescing and Settings parity. W1-WINDOWS/W2 correct supported scope;
+W3-APP independently verify. Exact refused custom fixture script/hash
+and authorized execution prerequisite required, no bypass.
+
+Other owner directives:
+- W1-HOST stabilize accepted plain API, help actual native attachment,
+  exact final unit/verified End and delayed backing retirement; no
+  speculative redesign or second owner.
+- W3-TEXT prioritize safe independently qualified ordinary editing;
+  new typed C0/IME experimental route stays disabled until original
+  native caret/composition and actual effects qualified. No invented Idle.
+- W3-APP retain expanded fixture assertions, targeted seventh
+  qualification after merged harness; real BlindBase private/manual.
+- Mac 85de853e exact UTF8 destination seam portable only; native SDK,
+  original independent input and selected AVSpeech health/terminal
+  remain blocked. Exact normal operator authorization for prior
+  publication restriction needed; no alternate route.
+- Linux 4ab48f15 stock lib pass, 2d00fa85 exact charged extraction
+  source only, patched overlay not compiled. Need approved exact
+  overlay/lock/command execution under native supervisor; historical
+  runner allowlist unchanged, no bypass. W3 credit/mapping, W2 exact
+  selected SSIP backend retirement, input witness and X11 authority
+  remain separate. Wayland disabled.
+- W5 verify exact host/clipboard and seventh runs, endpoint failure
+  and per-platform gates, no cross-source pass transfer.
+
+Issue updates:
+#2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7466569126
+#3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7466570169
+#4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7466571059
+#5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7466571999
+
+Recovery 6.7 GiB free; preserve 5 GiB floor, no new heavy local
+allocation/full checkout, hosted CI. Windows first, Mac/Linux
+independent. No activation, main merge, release, budget/oracle
+relaxation, unapproved infrastructure or policy bypass. Assignments
+posted, subsequent execution not yet verified. Product HOLD.
