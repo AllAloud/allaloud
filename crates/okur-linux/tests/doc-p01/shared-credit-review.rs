@@ -43,6 +43,13 @@ struct Receipt<'a> {
 // fixture's original revision and release all transient backing storage
 // before returning. It cannot supply or refresh shared credit authority.
 trait FixtureSource {
+    // Review-only hook: bind a persistent reader to the exact original
+    // noncloneable credit before converting its scratch. Historical
+    // sources retain their scoped acquisition behavior.
+    fn prepare_credit(&self, _credit: &mut DocumentCredit) -> Result<(), FixtureError> {
+        Ok(())
+    }
+    fn abort_acquisition(&self) {}
     fn current(&self) -> Witness<'_>;
     fn read(
         &self,
@@ -116,7 +123,14 @@ fn fixture_char(offset: u64, revision: u64) -> char {
     }
 }
 
-fn acquire<'a>(
+fn acquire<'a>(cursor: &Cursor<'a>, credit: DocumentCredit) -> Result<Pending<'a>, FixtureError> {
+    let result = acquire_inner(cursor, credit);
+    if result.is_err() {
+        cursor.source.abort_acquisition();
+    }
+    result
+}
+fn acquire_inner<'a>(
     cursor: &Cursor<'a>,
     mut credit: DocumentCredit,
 ) -> Result<Pending<'a>, FixtureError> {
@@ -138,6 +152,7 @@ fn acquire<'a>(
         .checked_add(UNITS)
         .ok_or(FixtureError::Oracle)?
         .min(EXTENT);
+    cursor.source.prepare_credit(&mut credit)?;
     let pool = credit.scratch_pool()?;
     let mut acquired = credit.allocate_bytes(OUTPUT)?;
     acquired.validate()?;

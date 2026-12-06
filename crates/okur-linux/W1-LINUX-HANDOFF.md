@@ -683,3 +683,19 @@ patch/hash and syntax/fmt/OpenSpec29 pass; hosted pending. No claims
 of arbitrary event continuity, full native enforcement or positive
 foreground grant. Prior connection-control accepted isolated native
 job remains green, single-use/initial-queue successor pending.
+
+Exact ec95929c and 22d6d506 all eight applicable CI jobs passed.
+22d6d506 native145971892031 logs: charge131312 B, baseline80166/
+peak163616/delta83450 B vs prior90970 (observed reduction7520 B);
+three two-provider rounds peak169659, shared final0; exact single-use
+and queue/default assertions passed. No exclusive allocator attribution.
+
+New isolated persistent page routing holds at most one exact credit's
+scratch pool, validates original TransferState, detaches after local
+backing drain, preserves original cursor/Busy acceptance and one
+native connection. Acquisition error retires original owner. Three
+sequential pages, independent revision change before next page,
+no further GetText/advance, final drain targeted. Native execution
+pending, no arbitrary pending-call correlation or control-reply
+qualification. Signal review 91b0a196 pending at inspection.
+Source/format/OpenSpec29 pass; no production adoption.

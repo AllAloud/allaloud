@@ -387,3 +387,39 @@ revocation or arbitrary congestion proof. Header type alone does not
 distinguish benign/malformed/foreign signals; an oversized/overflowing
 frame or delivery failure remains terminal. Persistent control replies
 and actual per-page handoff still require shared-interface review.
+
+## Persistent same-transfer page handoff (isolated)
+
+Exact ec95929c and 22d6d506 connection-control reviews both completed
+all eight applicable hosted CI jobs. In 22d6d506 the actual single
+charge131312 B, process-wide baseline80166/peak163616 (delta83450),
+connected145770, retained149748, drained140444, shared final0.
+Prior peak delta90970 B, observed reduction7520 B (~8.3%); not
+controlled attribution of every allocation. Repeated two-provider
+peak169659 vs prior184715; shared final0. Single-use and default
+queue assertions passed in the exact native job.
+
+New isolated persistent adapter uses one original control lease,
+one connection and existing shared Cursor/acceptance path. The
+reader owns a routing cell for at most one exact original page
+pool, not a permanent clone of the first page. Before acquisition
+the existing noncloneable credit is validated against the original
+TransferState. Page pool detached only after actual backing usage
+reaches zero under the routing lock; old native backing never
+transferred to another credit. Checked signal-type storage remains
+in the connection reservation while no page attached; non-signal
+receipt without a pool fails closed. Acquisition failure retires
+the original connection, including failure after preparation.
+No second cursor/transport/queue, no new budget. The fixture
+uses only sequential requests, not a production demultiplexer;
+arbitrary delayed replies require independent pending-call
+correlation and event continuity before production adoption.
+
+Targeted native test uses the same unique client name across three
+accepted Unicode pages, one actual read per page, original Busy
+retry without advancement or reacquisition, scratch drain between
+pages, then independent provider revision change rejecting the
+next page without another GetText or cursor advancement, terminal
+retirement and final shared release. Exact compile/run pending.
+All shared-source changes remain temporary fixture additions;
+no production dependency adoption or positive authority.

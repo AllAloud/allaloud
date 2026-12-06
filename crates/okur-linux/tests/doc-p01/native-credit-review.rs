@@ -127,9 +127,8 @@ impl Scope {
         }
         Ok(result)
     }
-    fn build(
-        pool: DocumentScratchPool,
-        control: ControlOwner,
+    fn build_with_reservation(
+        reservation: Arc<dyn ReceiveStorageReservation>,
         lifetime: Option<Arc<ControlLease>>,
         address: Option<&str>,
     ) -> Result<Self, FixtureError> {
@@ -142,12 +141,7 @@ impl Scope {
             Some(guard) => builder.connection_lifetime_guard(guard),
             None => Ok(builder),
         })
-        .and_then(|builder| {
-            builder.receive_storage_reservation(Arc::new(Reservation {
-                pool: pool.clone(),
-                control,
-            }))
-        })
+        .and_then(|builder| builder.receive_storage_reservation(reservation))
         .and_then(|builder| {
             builder
                 .max_queued(1)
@@ -155,13 +149,26 @@ impl Scope {
                 .build()
         })
         .map_err(|_| FixtureError::Oracle)?;
-        if let Err(error) = pool.validate() {
-            let _ = connection.close();
-            return Err(error.into());
-        }
         Ok(Self {
             conn: Some(connection),
         })
+    }
+    fn build(
+        pool: DocumentScratchPool,
+        control: ControlOwner,
+        lifetime: Option<Arc<ControlLease>>,
+        address: Option<&str>,
+    ) -> Result<Self, FixtureError> {
+        let scope = Self::build_with_reservation(
+            Arc::new(Reservation {
+                pool: pool.clone(),
+                control,
+            }),
+            lifetime,
+            address,
+        )?;
+        pool.validate()?;
+        Ok(scope)
     }
     fn conn(&self) -> Result<&Connection, FixtureError> {
         self.conn.as_ref().ok_or(FixtureError::Oracle)
@@ -1322,6 +1329,310 @@ fn native_shared_control_signal_pressure() -> Result<(), ErrorCode> {
     controller.close().map_err(|_| ErrorCode::Fault)?;
     eprintln!(
         "PASS: actual exact-source raw signal arrived during page scratch pressure on original connection; independent signal backing survives page drain and final release"
+    );
+    Ok(())
+}
+
+// One original connection and one attached credit at a time. The
+// transport reader holds the routing cell, not a permanent page pool.
+// No retry after native failure, no new cursor or second transport.
+struct PersistentReservation {
+    page: std::sync::Mutex<Option<DocumentScratchPool>>,
+    control: Arc<ControlLease>,
+}
+impl std::fmt::Debug for PersistentReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OriginalPersistentReservation")
+    }
+}
+impl ReceiveStorageReservation for PersistentReservation {
+    fn reserve(&self, bytes: usize) -> zbus::Result<Box<dyn std::fmt::Debug + Send + Sync>> {
+        let slot = self.page.try_lock().map_err(|_| zbus::Error::ExcessData)?;
+        let pool = slot.as_ref().ok_or(zbus::Error::ExcessData)?;
+        let charge = bytes
+            .checked_add(frame_metadata_bytes())
+            .ok_or(zbus::Error::ExcessData)?;
+        let lease = pool
+            .try_reserve(charge)
+            .map_err(|_| zbus::Error::ExcessData)?;
+        lease.validate().map_err(|_| zbus::Error::ExcessData)?;
+        Ok(Box::new(Guard {
+            _lease: lease,
+            _control: ControlOwner::Connection {
+                _lease: self.control.clone(),
+            },
+        }))
+    }
+    fn reserve_typed(
+        &self,
+        bytes: usize,
+        kind: zbus::message::Type,
+    ) -> zbus::Result<Box<dyn std::fmt::Debug + Send + Sync>> {
+        if kind == zbus::message::Type::Signal {
+            let charge = bytes
+                .checked_add(frame_metadata_bytes())
+                .ok_or(zbus::Error::ExcessData)?;
+            return Ok(Box::new(
+                self.control
+                    .reserve_signal(charge)
+                    .map_err(|_| zbus::Error::ExcessData)?,
+            ));
+        }
+        self.reserve(bytes)
+    }
+}
+struct PersistentSource {
+    native: NativeSource,
+    routing: Arc<PersistentReservation>,
+    scope: std::cell::RefCell<Option<Scope>>,
+    opened: std::cell::Cell<bool>,
+    failed: std::cell::Cell<bool>,
+}
+impl PersistentSource {
+    fn new(native: NativeSource, control: Arc<ControlLease>) -> Self {
+        Self {
+            native,
+            routing: Arc::new(PersistentReservation {
+                page: std::sync::Mutex::new(None),
+                control,
+            }),
+            scope: std::cell::RefCell::new(None),
+            opened: std::cell::Cell::new(false),
+            failed: std::cell::Cell::new(false),
+        }
+    }
+    fn detach(&self) -> Result<(), FixtureError> {
+        let mut slot = self
+            .routing
+            .page
+            .try_lock()
+            .map_err(|_| Rejection::WouldBlock)?;
+        let pool = slot.as_ref().ok_or(FixtureError::Oracle)?;
+        pool.validate()?;
+        if pool.usage().0 != 0 {
+            return Err(Rejection::WouldBlock.into());
+        }
+        slot.take();
+        Ok(())
+    }
+    fn retire(&self) {
+        self.failed.set(true);
+        if let Some(mut scope) = self.scope.borrow_mut().take() {
+            scope.close();
+        }
+        // Native Data owns its original charge even if still retained.
+        if let Ok(mut slot) = self.routing.page.lock() {
+            slot.take();
+        }
+    }
+    fn connection_name(&self) -> Result<String, FixtureError> {
+        let scope = self.scope.borrow();
+        let conn = scope.as_ref().ok_or(FixtureError::Oracle)?.conn()?;
+        Ok(conn
+            .unique_name()
+            .ok_or(FixtureError::Oracle)?
+            .as_str()
+            .to_owned())
+    }
+}
+impl FixtureSource for PersistentSource {
+    fn abort_acquisition(&self) {
+        self.retire();
+    }
+
+    fn current(&self) -> Witness<'_> {
+        self.native.current()
+    }
+    fn prepare_credit(&self, credit: &mut DocumentCredit) -> Result<(), FixtureError> {
+        if self.failed.get() {
+            return Err(Rejection::Stale.into());
+        }
+        self.routing.control.validate(credit)?;
+        {
+            let mut slot = self
+                .routing
+                .page
+                .try_lock()
+                .map_err(|_| Rejection::WouldBlock)?;
+            if slot.is_some() {
+                return Err(Rejection::WouldBlock.into());
+            }
+            *slot = Some(credit.scratch_pool()?);
+        }
+        if !self.opened.get() {
+            if let Err(e) = self.routing.control.claim_construction(credit) {
+                self.retire();
+                return Err(e.into());
+            }
+            self.opened.set(true);
+            match Scope::build_with_reservation(
+                self.routing.clone(),
+                Some(self.routing.control.clone()),
+                None,
+            ) {
+                Ok(scope) => {
+                    *self.scope.borrow_mut() = Some(scope);
+                }
+                Err(e) => {
+                    self.retire();
+                    return Err(e);
+                }
+            }
+        }
+        if let Err(e) = self.routing.control.validate(credit) {
+            self.retire();
+            return Err(e.into());
+        }
+        Ok(())
+    }
+    fn read(
+        &self,
+        original: Witness<'_>,
+        range: Range<u64>,
+        output: &mut [u8],
+        pool: DocumentScratchPool,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Receipt<'_>, FixtureError> {
+        let result = (|| {
+            if !current() || original != self.current() {
+                return Err(Rejection::Stale.into());
+            }
+            let scope = self.scope.borrow();
+            let conn = scope.as_ref().ok_or(FixtureError::Oracle)?.conn()?;
+            self.native.check_bus(conn)?;
+            if self.native.revision(conn)? != original.revision || !current() {
+                return Err(Rejection::Stale.into());
+            }
+            let start = range.start;
+            let end = range.end;
+            let initialized = {
+                let msg = self.native.range(conn, range)?;
+                let body = msg.body();
+                let text: &str = body.deserialize().map_err(|_| FixtureError::Oracle)?;
+                pool.validate()?;
+                let n = text.len();
+                output
+                    .get_mut(..n)
+                    .ok_or(FixtureError::Oracle)?
+                    .copy_from_slice(text.as_bytes());
+                n
+            };
+            self.native.check_bus(conn)?;
+            let revision = self.native.revision(conn)?;
+            self.native.revision.set(revision);
+            if revision != original.revision || !current() {
+                return Err(Rejection::Stale.into());
+            }
+            wait_until(|| pool.usage().0 == 0).map_err(|_| FixtureError::Oracle)?;
+            self.detach()?;
+            Ok(Receipt {
+                witness: self.current(),
+                start,
+                end,
+                initialized,
+            })
+        })();
+        if result.is_err() {
+            self.retire();
+        }
+        result
+    }
+}
+impl Drop for PersistentSource {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+#[test]
+#[ignore = "private native peer; original cursor, persistent connection and independent page drain"]
+fn native_shared_persistent_page_handoff() -> Result<(), ErrorCode> {
+    let native = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let control = reserve_control(&t).map_err(|_| ErrorCode::Fault)?;
+    let charge = control.bytes();
+    let source = PersistentSource::new(native, control.clone());
+    let cancel = CancellationToken::new();
+    let mut cursor = Cursor::new(&source, &cancel, key);
+    let mut name = None;
+    // The existing single cursor and acceptance path perform each
+    // actual read and exact Busy retry; no cloned page or alternate cursor.
+    for page in 0..3 {
+        let pending = acquire(&cursor, reserve(&t)?).map_err(|_| ErrorCode::Fault)?;
+        let actual = source.connection_name().map_err(|_| ErrorCode::Fault)?;
+        if let Some(ref original) = name {
+            assert_eq!(original, &actual);
+        } else {
+            name = Some(actual);
+        }
+        assert!(
+            source
+                .routing
+                .page
+                .lock()
+                .map_err(|_| ErrorCode::Fault)?
+                .is_none()
+        );
+        let lock = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+        let pending = match accept(&mut t, &mut cursor, pending) {
+            Acceptance::Retry(pending) => pending,
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(cursor.offset, page * UNITS);
+        assert_eq!(source.native.calls.get(), page + 1);
+        drop(lock);
+        let retained = match accept(&mut t, &mut cursor, pending) {
+            Acceptance::Accepted(retained) => retained,
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(cursor.offset, (page + 1) * UNITS);
+        drop(retained);
+        wait_until(|| cache(&sink).ok() == Some(baseline + charge))?;
+    }
+    assert_eq!(source.native.calls.get(), 3);
+    assert_eq!(cursor.utf8, 3 * 2304);
+    // Independent provider revision change between accepted pages. No
+    // replacement registration or further GetText may be issued.
+    let controller = Builder::session()
+        .and_then(|b| b.method_timeout(Duration::from_secs(2)).build())
+        .map_err(|_| ErrorCode::Fault)?;
+    controller
+        .call_method(
+            Some(source.native.owner.as_str()),
+            PATH,
+            Some(CONTROL),
+            "Advance",
+            &(),
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        acquire(&cursor, reserve(&t)?),
+        Err(FixtureError::Shared(Rejection::Stale))
+    ));
+    assert!(source.failed.get());
+    assert!(source.scope.borrow().is_none());
+    assert_eq!(source.native.calls.get(), 3);
+    assert_eq!(cursor.offset, 3 * UNITS);
+    controller.close().map_err(|_| ErrorCode::Fault)?;
+    assert!(t.terminate(DocumentTerminal::Superseded));
+    assert!(
+        source
+            .routing
+            .page
+            .lock()
+            .map_err(|_| ErrorCode::Fault)?
+            .is_none()
+    );
+    drop(cursor);
+    drop(source);
+    drop(control);
+    wait_until(|| cache(&sink).ok() == Some(baseline))?;
+    drop(t);
+    final_drain(&sink)?;
+    eprintln!(
+        "PASS: three native pages on exact original connection/cursor; Busy preserves original acquired page, one native read per page; scratch drains between pages, independent revision change rejects next acquisition without GetText, final control drain"
     );
     Ok(())
 }
