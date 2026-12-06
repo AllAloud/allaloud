@@ -270,3 +270,79 @@ local builds; preserve 5 GiB floor, hosted CI. Assignments posted, not
 claimed as acknowledged or executed after this checkpoint. HOLD product
 release; no main merge, production activation, policy bypass, or new
 publication. Windows first; Mac/Linux independent.
+
+## D0 coordinated delivery checkpoint — fourth integration (2026-12-06)
+
+Binding directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7463606499
+
+Third reference 5979e6d732d5881b7639b7299bd0623e4e9689b9 qualified:
+CI 47685484847 eight enabled jobs passed (soak skipped); OpenSpec
+47685493148 and native text 47685500261 x64/ARM64 passed. W5 exact
+receipt 0ea20a2a accepted as scoped independent evidence. Native text
+suite 24/24, Protected 9/9, Notepad 5/5, original ChromeModes 6/6 each
+architecture; not a complete DP-03, IME or acoustic qualification.
+
+Fourth isolated reference 4a326aa67ef4c3ee65fbed9b04ca7060a760d330
+on integration/review-developer-preview-4 merges c8410b52 W1-HOST
+(CI 47688682800 seven enabled passed), including W2 e7f4755b/30cdc9f6
+exact tag inventory and terminal anchor, W3 469a2510 (CI 47686977052
+passed) sole claim/advisory validation, and W3-TEXT 298845b9 (CI
+47688096477, OpenSpec 47688099581, native 47688096047 both arch passed).
+D0 permits original text-specific receipt tightening and bounded
+observed clipboard feedback for isolated review, not activation.
+Prior 3952a779 ARM64 false clipboard announcement and b6baaaa6
+protected fixture failure preserved. No merge conflicts; pinned fmt
+and diff check passed. Combined CI 47692731057, OpenSpec 47692738864
+and native text 47692748195 dispatched; no mandatory native repin until
+exact combined qualification.
+
+Critical next work:
+- Windows 8b5e37a2 actual executable compiled both architectures;
+  47689297891 native host execution failed both with
+  SynthesisFailed("0x8004503A"), Disconnected and exit 1. W1-WINDOWS
+  and W2 diagnose actual operation and selected route availability
+  against real existing native speech qualification; no inferred HRESULT
+  cause, fake health, silent fallback, or acoustic claim. Native stream
+  evidence and physical audio evidence are distinct. Reconcile exact
+  platform delta after correction; no historical branch merge.
+- W2 5afea688 locally qualified (owner reports 821 core/303 runtime,
+  38 demands with six acquisitions and 32 adjacent reuses). No exact
+  hosted result located. Owned original unit/refetch continuation still
+  required by W1-HOST; do not adopt the borrowed successor prematurely.
+  Preserve original authority, same builder, native terminal and drain.
+- W1-HOST c8410b52 same-loop scoped caller-thread entry and exact
+  withdrawal contracts now reconciled. Integrate owned continuation
+  and actual existing platform executable owners; no second runtime.
+- W3-WEB advisory only before sole reserve; original reserved credit
+  survives Busy, foreign install cannot withdraw original. Assist W2
+  global terminal and W3-APP independently observed DOM action effects.
+- W1-MAC beae9b80 / local 28dbb20e portable helper 29/29 and common
+  caller-thread placement 1/1 reported; Apple SDK/native cfg not
+  compiled. W1-HOST executable fixture invocation and W2 selected
+  AVSpeech health required. Normal authorized CI only; earlier
+  publication block must not be bypassed or retried via alternate route.
+- W1-LINUX a7563abb owner local lifecycle/driver/PCM evidence advanced.
+  W5 inspect exact receipts; general native X11 object/window authority
+  unresolved, no heuristic positive C1 grant. Fourth platform-only
+  attachment, guarded existing allocations, no Wayland activation.
+- W3-APP 4f41ee45 targeted 47686916202 fails both arch chess and
+  Chrome/Edge forms/action. Trace narrows independent repeated
+  notification loss to before Windows event publication, not proven
+  exact filter. W1-WINDOWS/W2 own causal identity; preserve same-action
+  dedup and exact oracles. W3-WEB/native owners investigate DOM link
+  effect. No fixture weakening, actual BlindBase separate.
+- W3-TEXT actual registered typed action and independent composition
+  remain open; W5 independently verify fourth native/portable evidence,
+  previous failures and native executable/expanded app results.
+
+Issue updates:
+#2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7463610928
+#3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7463611982
+#4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7463612941
+#5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7463614075
+
+7.4 GiB free at recovery. No new heavy local allocation, preserve 5 GiB
+floor and existing work. Windows first; Mac/Linux independent. No
+production activation, main merge, release, policy bypass or budget/
+oracle relaxation. Assignments published, not yet independently confirmed
+as acknowledged/executed. Product HOLD.
