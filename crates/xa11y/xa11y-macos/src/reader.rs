@@ -2093,7 +2093,7 @@ impl ReaderSession {
     ) -> std::result::Result<(usize, usize), ReaderTextError> {
         use ReaderTextError::*;
         let guard = || allowed() && self.observation_unrevoked(receipt);
-        if !guard() || !self.revalidate_observation(receipt, &guard) {
+        if !guard() || !self.revalidate_observation(receipt, guard) {
             return Err(Stale);
         }
         let pid = receipt.structure().application_pid;
@@ -2172,7 +2172,7 @@ impl ReaderSession {
         drop(children);
         drop(group);
         drop(root);
-        if !guard() || !self.revalidate_observation(receipt, &guard) {
+        if !guard() || !self.revalidate_observation(receipt, guard) {
             return Err(Stale);
         }
         destination
