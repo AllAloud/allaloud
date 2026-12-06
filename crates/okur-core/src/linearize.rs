@@ -11,12 +11,16 @@
 //! the marker text leaf).
 
 mod bounded_lines;
+mod bounded_words;
 mod closed_block;
 mod streamed_list;
+mod streamed_region;
 mod streamed_table;
 pub use bounded_lines::{PlainLineProgress, PlainParagraphStream};
+pub use bounded_words::WordBoundaryStream;
 pub use closed_block::*;
 pub use streamed_list::*;
+pub use streamed_region::*;
 pub use streamed_table::*;
 
 use crate::aom::{AomNode, Role};
@@ -1020,19 +1024,7 @@ impl<'a> Builder<'a> {
             }
             Class::Container { start, end } => {
                 self.flush();
-                let start_offset = self.emit_boundary(node.id, node.role.clone(), &start);
-                match &node.role {
-                    Role::Landmark { landmark_type } => {
-                        self.buffer.landmarks.push(start_offset);
-                        if landmark_type == "main" && self.buffer.main_region.is_none() {
-                            self.buffer.main_region = Some(start_offset);
-                        }
-                    }
-                    Role::Group if attr(node, "aria_role") == Some("article") => {
-                        self.buffer.articles.push(start_offset);
-                    }
-                    _ => {}
-                }
+                let start_offset = self.emit_container_start(node, &start);
                 let legend = node.name.as_deref().map(squash);
                 let is_group = node.role == Role::Group;
                 if is_group {
@@ -1951,6 +1943,23 @@ impl<'a> Builder<'a> {
         }
     }
 
+    fn emit_container_start(&mut self, node: &AomNode, start: &str) -> usize {
+        let start_offset = self.emit_boundary(node.id, node.role.clone(), start);
+        match &node.role {
+            Role::Landmark { landmark_type } => {
+                self.buffer.landmarks.push(start_offset);
+                if landmark_type == "main" && self.buffer.main_region.is_none() {
+                    self.buffer.main_region = Some(start_offset);
+                }
+            }
+            Role::Group if attr(node, "aria_role") == Some("article") => {
+                self.buffer.articles.push(start_offset);
+            }
+            _ => {}
+        }
+        start_offset
+    }
+
     /// Records a container span (and dialog range) from its start line to the current end.
     fn record_container(&mut self, node: &AomNode, start_offset: usize) {
         let end_offset = self.offset();
@@ -1984,42 +1993,12 @@ impl<'a> Builder<'a> {
 /// punctuation (`,`, `;`, `$`, `%`, `@`, `'`) stays attached to the adjacent word.
 pub fn segment_words(text: &str) -> Vec<(usize, usize)> {
     let mut words = Vec::new();
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut start: Option<usize> = None;
-    for (i, &(offset, c)) in chars.iter().enumerate() {
-        let prev = i.checked_sub(1).and_then(|p| chars.get(p)).map(|&(_, c)| c);
-        let next = chars.get(i + 1).map(|&(_, c)| c);
-        if c.is_whitespace() {
-            if let Some(s) = start.take() {
-                words.push((s, offset));
-            }
-            continue;
-        }
-        let separator = (c == '.' || c == '-')
-            && !(prev.is_some_and(|p| p.is_ascii_digit())
-                && next.is_some_and(|n| n.is_ascii_digit()));
-        // Colons stay with the word before them, and a letter after them begins a word:
-        // "std::" then "io" (213, old-pc, 2026-10-18). A time's colon, between digits, is
-        // inside its word: "10:30" [obs, 407/s22].
-        let before_colon = i.checked_sub(2).and_then(|p| chars.get(p)).map(|&(_, c)| c);
-        let in_time = c.is_ascii_digit() && before_colon.is_some_and(|b| b.is_ascii_digit());
-        let after_colons = prev == Some(':') && c.is_alphanumeric() && !in_time;
-        if separator {
-            if let Some(s) = start.take() {
-                words.push((s, offset));
-            }
-            words.push((offset, offset + c.len_utf8()));
-        } else if after_colons {
-            if let Some(s) = start.replace(offset) {
-                words.push((s, offset));
-            }
-        } else if start.is_none() {
-            start = Some(offset);
-        }
-    }
-    if let Some(s) = start {
-        words.push((s, text.len()));
-    }
+    let mut scanner = WordBoundaryStream::default();
+    // One borrowed Rust string fits its platform usize; the initial
+    // scanner offset is zero, so no arithmetic/boundary error is possible.
+    scanner.scan_complete(text, |start, end| {
+        words.push((start as usize, end as usize));
+    });
     words
 }
 

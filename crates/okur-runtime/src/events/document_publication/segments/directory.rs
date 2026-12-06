@@ -51,6 +51,8 @@ struct Entry {
     list_closed: Option<okur_core::linearize::ClosedListExtent>,
     table_request: Option<okur_core::linearize::TableWindowRequest>,
     table_closed: Option<okur_core::linearize::ClosedTableExtent>,
+    region_request: Option<okur_core::linearize::RegionWindowRequest>,
+    region_closed: Option<okur_core::linearize::ClosedRegionExtent>,
     resident: Option<Arc<PublishedDocumentSegment>>,
 }
 
@@ -91,7 +93,7 @@ impl DocumentTransaction {
         }
         self.state.validate(&self.sink)?;
         self.state
-            .directory_created
+            .publication_created
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Rejection::InvalidChunk)?;
         Ok(DocumentDirectory {
@@ -345,6 +347,8 @@ impl DocumentDirectory {
                     || entry.list_closed != pending.pending.segment.list_closed
                     || entry.table_request != pending.pending.segment.table_request
                     || entry.table_closed != pending.pending.segment.table_closed
+                    || entry.region_request != pending.pending.segment.region_request
+                    || entry.region_closed != pending.pending.segment.region_closed
             })
         {
             return DirectoryInstallation::Rejected(Rejection::Stale);
@@ -397,6 +401,8 @@ impl DocumentDirectory {
                     list_closed: segment.list_closed,
                     table_request: segment.table_request,
                     table_closed: segment.table_closed,
+                    region_request: segment.region_request,
+                    region_closed: segment.region_closed,
                     resident: Some(segment),
                 });
                 None

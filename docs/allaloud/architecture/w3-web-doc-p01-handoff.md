@@ -663,3 +663,417 @@ tests), unchanged core 800 passed / 3 ignored, exact catalog 7/7,
 strict scoped Clippy, fmt/diff and OpenSpec 29/29. Local compilation
 required removing one obsolete 137 MiB test executable in this
 worktree; no other lane artifacts were touched. Hosted CI requested.
+
+## Announced wide landmark and quotation windows — 2026-12-06
+
+The original classifier and container-entry renderer now serve bounded
+landmark and quotation windows through the existing admitted-record
+assembly and directory. Opening and closing occur only at original
+boundaries, with a global closed-region extent. Eviction descriptors
+preserve the original request/extent; refetch reuses the existing
+revision and digest checks. No new native interface or resource ceiling.
+The supported subset requires announced top-level containers with known
+direct child count and bounded closed block children. Open inline runs,
+empty children, suppressed announcements and arbitrary oversized nested
+units remain unsupported. Added 2,000-child full-reference fixtures,
+invalid-boundary checks and a split-page runtime regression with actual
+eviction and refetch. Production cargo check, formatting/diff and OpenSpec
+29/29 passed. Local test compilation previously timed out and disk
+preflight subsequently blocked retry. Test results remain pending.
+
+## Consolidated region, word boundary and reading-binding qualification — 2026-12-06
+
+Exact region commit 0ebb50dd hosted run 47604362734 passed all seven
+standard jobs; optional stress/soak not selected. Both 2,000-child core
+reference comparisons and invalid inline/empty boundary check pass.
+Actual admitted-record split landmark with before/after paragraphs,
+capacity-two eviction, final enclosing span and exact fixture refetch
+passes. Region support remains the explicit bounded announced subset.
+
+The original segment_words now shares WordBoundaryStream: one delayed
+Unicode scalar, two predecessor scalars, original word start and checked
+logical offset; no whole-line character vector. It preserves the former
+whitespace, decimal/hyphen and colon rules exactly. The admitted plain
+field builder emits complete line-relative word ranges through the
+optional next_piece_with_words/take_piece_with_words callback, using
+the same charged staging owner. Busy does not advance the word scanner
+or emit duplicates. The original line-end flag alone resets the scanner.
+Independent previous-algorithm comparison across UTF-8 cuts and a
+1,228,800-byte logical word over 300 pages pass; the latter also uses
+actual admitted records and 127-byte normalized output storage. This
+is bounded staging and word-boundary metadata, NOT full publication
+of an arbitrarily long logical line or its speech/session authority.
+
+At W2's request on issue 3, proposed the isolated DocumentReadingBinding
+seam. DocumentTransaction::bind_reading accepts an original
+DocumentReadingOrigin (root revision, scope, C1 generation and document
+epoch) and the actual registered CommandAdmission. Exact Arc identity
+comparison uses one narrow command_admission.rs method; no command
+route or policy change. The binding is non-cloneable, cache-charged,
+holds the exact transfer instance, and does not own CommandAdmission
+strongly. validate checks the same registered lane and original live
+authority; validate_transaction rejects even equal keys from another
+instance. line uses the existing directory under original transfer
+checks before and after lookup; resident/demand/unknown remain distinct.
+terminal/revoked expose independent original transfer retirement.
+Tests prove cross-runtime identical-key rejection, wrong root/revision/
+generation/epoch, lock contention, unknown lookup, independent cancel/
+epoch wake, replacement isolation and final metadata drain. W2 must
+still establish original command/session authority and repeat validation
+at its final commit/dispatch/cursor fences. The binding does not itself
+provide speech or native authority or atomicity with external effects.
+D0 owns merging this narrow shared command change into the common
+W2/W3 candidate; do not repin native owners or activate live routing.
+
+Consolidated local core 804 passed/3 ignored; final runtime 203 passed/
+2 ignored, including all 35 DOC-P01 tests. Exact core localization 7/7,
+strict scoped core/runtime Clippy and final runtime lint pass; formatting,
+diff, strict OpenSpec 29/29 pass. Server free space ~6 GiB. Removed only
+superseded generated executables in this lane after recording results
+and checking no open use; no unrelated worktree or source touched.
+
+Remaining acceptance gates: arbitrary oversized rich units/nested
+containers and complete huge-line publication, native positive
+authority and bounded allocations, actual native revision-pinned
+refetch/end, complete host demand/recovery integration and contention
+qualification, W2 final reading dispatch/session linkage, native
+cross-platform readiness and release gates. No Complete terminal,
+production activation, budget increase or main merge.
+
+## Sentence windows, connection lifetime and exact CI correction — 2026-12-06
+
+94a31455 hosted run 47605345433 completed: six standard jobs green,
+Windows stopped at the source gate because the new Busy regression
+used a forbidden panic macro. Replaced it with an explicit callback
+counter and equality assertion. Nonvendored source panic/unwrap scan
+is clean; no gate exemptions or baseline changes.
+
+The original cursor sentence rendering now delegates to a borrowed
+visitor over original line text, list marks, link punctuation and
+speech prefixes/suffixes. The editing sentence splitter delegates to
+the same allocation-free range iterator. Bounded windows carry a
+global sentence ordinal in their existing ClosedBlockPosition; original
+refetch checks include that ordinal, and directory/reading-binding
+lookup distinguishes resident sentence, evicted demand and unknown.
+No new cursor or output authority, no copy of the resident buffer.
+Extended the full reference oracle and navigation regression for
+sentence offsets/speech. Transfer validation also checks epoch and
+closed state before the contended live-state lock, so known revocation
+cannot appear as Busy. Added original reading-binding regression.
+The shared pinned VirtualCursor ownership change still requires D0
+review with W2; this proposal only provides exact borrowed unit lookup.
+
+Implements D0 a8506006's isolated connection/control lifetime accounting
+proposal with original C1 SourceOrder identity and generation/epoch.
+EventSink::reserve_native_connection takes NativeConnectionAllowance
+(storage/control capacities including overhead) before connection setup.
+Both partitions are pre-reserved from the SAME existing document cache;
+control cannot be spent by data allocations. The original registered
+source is single-use for this owner, and a failed capacity reservation
+does not consume its claim. Outstanding connection backings are bounded
+by the existing active-provider ceiling, including retired backings.
+NativeConnectionOwner retires its shared NativeConnectionPool;
+try_reserve_storage/control returns an Arc<NativeConnectionLease>.
+Actual transport allocations must attach that lease to their last
+owner; no accounting for an uncharged external allocation is implied.
+Retirement prevents new allocations, wakes independently of payload
+pressure and does not return the reservation until all backing owners
+drain. Pre-reserved control storage supports local retirement; there
+is no post-retirement native-query grant or remote-drain claim.
+No new page-worker capacity, independent ledger, channel or scheduler.
+Added same-ledger global pressure rollback, separate control partition,
+actual bounded backing retention, duplicate-source rejection, page
+credit coexistence, owner ceiling/drain and epoch retirement tests.
+Native integration and requested-layout attribution remain W1-LINUX
+and D0 qualification gates; do not adopt a production dependency or
+change native pins on this proposal alone.
+
+Local fmt, diff, source scan and strict OpenSpec 29/29 pass. New
+code and tests are NOT locally compiled or executed: concurrent host
+use reduced free space below 5 GiB. Preserved prior committed evidence
+and reclaimed only idle, generated target files in this lane via
+cargo clean (reported 1.4GiB removed); free space still below the hard
+floor. Use hosted exact-revision verification. Existing accepted
+259aaee0 native pins unchanged. No complete huge-line publication,
+general nested rich unit claim, Complete terminal, production activation
+or main merge. D0 common integration and actual native/host acceptance
+remain required.
+
+## Provider-wide connection exclusivity correction — 2026-12-06
+
+Exact preceding 41afb461 / 47613331263 completed all seven standard
+hosted jobs, including Windows. W1-LINUX identified a narrower
+ownership requirement: distinct source IDs within one provider
+incarnation must not reserve competing connections. Replaced the
+per-SourceOrder claim with a one-shot atomic flag in the existing
+bounded C1 known-provider registry. This is not an extra registry.
+The claim survives foreground replacement and cannot revive a retired
+provider. Pressure rollback remains before claim consumption; source
+identity and original authority are checked again before return.
+NativeConnectionOwner/Pool::validate_page now verifies exact runtime
+instance, original registered source, generation and document epoch,
+plus the existing page credit's live authority. It does not authorize
+native requests without that original credit or bind multiple
+transfers to one outstanding page operation.
+
+Updated the real capacity/retirement regression to use distinct
+provider incarnations, rather than same-provider aliases. Added
+alias and equal-key foreign-runtime rejection, exact page validation,
+and retained-owner drain checks. Both targeted connection tests passed.
+All 206 runtime tests passed (2 ignored), including 38 DOC-P01
+regressions; fmt/diff/OpenSpec29/29 pass. The initial full local
+rebuild of 41afb461 timed out after 300s; removed only 15 abandoned
+object files (189035264 bytes) in this lane after checking idle use.
+Fresh targeted build succeeded; free space now ~5.7GiB, so no
+additional heavy local lint rebuild. Exact hosted CI requested.
+W2 owns the coordinated shared cursor Borrow<VirtualBuffer> work;
+do not independently duplicate it. Native allocator/transport proof,
+actual production host integration and general oversized-unit
+publication remain open. No production activation or new pin.
+
+## Sealed-window reservation and verified unit end — 2026-12-06
+
+0c4a876f / 47614597656 passed all seven standard hosted jobs.
+For the isolated closed-window candidate, the original 4 MiB retained
+and 4 MiB scratch reservations are acquired before build, as before.
+After sealing a unique immutable segment with eager indexes, exact
+extent, global end and digest, return the unused portion of its retained
+reservation to the SAME cache ledger. Keep twice the checked retained
+capacity estimate, with a 64 KiB floor, capped by the original full
+reservation. This provisional margin is a requested-layout accounting
+experiment, NOT an established allocator bound. Generic build finish
+still holds its full reservation. No actual owner is cloned or dropped
+by the reduction; the surviving segment lease remains charged until
+its last pin is released, including pending or retired revisions.
+The same rule applies to exact refetch; releasing unused reservation
+wakes existing waiters. No increased ceiling or separate budget.
+D0 must review the revised charge before any native pin or production
+adoption; actual allocator attribution and opaque native bounds remain
+open.
+
+The 12,001-node / 1,000-window admitted rich reference fixture now
+retains 128 windows concurrently instead of two, with exact legacy
+lines, speech, words, sentences, paragraphs, spans and structural
+indexes. Maximum retained capacity estimate 32,538 B; maximum
+remaining charge 65,536 B; aggregate charged peak 19,233,736 B
+(includes construction, staging and old pinned window). These are
+ledger measurements, not RSS. All 38 DOC-P01 and 206 runtime tests
+passed (2 existing ignored), strict scoped runtime Clippy, formatting,
+diff and OpenSpec 29/29. Added same full-reference tests at the
+25,009-node and 100,009-node tiers.
+
+New closed_text_unit_to_end requires the original verified end
+receipt, provides exact line/word/paragraph/sentence total bounds,
+and preserves Demand/Unknown within that total even after eviction
+or forgetting. No fresh native authority or output policy. W2's
+borrowed cursor implementation remains independent pending D0 common
+integration; no competing cursor or new scheduler.
+
+Final tier qualification: 12,001 / 25,009 / 100,009 nodes, respectively
+1,000 / 2,084 / 8,334 original admitted windows, all exact reference
+comparisons passed. All retained 128 resident windows, maximum charge
+65,536 B, peak ledger 19,233,736 B. Maximum capacity estimate at 100k
+32,553 B. Source bytes 594,778; normalized bytes 1,169,824 at 100k.
+Elapsed 0.305/0.958/2.811s including independent offline oracle in
+one local optimized test run (not native latency or percentile data).
+The initial 100k fixture's offline oracle expired the original 250ms
+health lease before the last live lookup; fixed fixture ordering to
+complete live checks and drain before offline comparison. No production
+lease extension or health rule change. Final runtime 208 passed,
+2 ignored (40 DOC-P01 cases), scoped strict Clippy, fmt, diff,
+OpenSpec 29/29. Server ~14 GiB available. D0 independently accepted
+restricted Mac native traversal/refetch at 259aaee0; W2 portable
+combined reference qualified separately. Neither is repinned here.
+
+## Oversized plain-field publication and negative native retirement — 2026-12-06
+
+Prior a8c3f47f exact hosted CI47615987636 all seven standard jobs
+green. D0 b46d5ab3 approved 0c4a876f for isolated Linux connection
+binding and authorized a narrow pre-reserved content-free retirement
+notification; retained-window compaction still separately reviewed.
+
+The original linked consumer can now reserve_published_plain_field
+from actual admitted root/child headers and declared fields. Restricted
+shape: unnamed document with exactly one ordinary plain paragraph,
+no formatting/attributes, no other fields/children. It consumes the
+same one-shot publication claim as the rich directory, not a parallel
+publisher of the same transfer. The existing PlainParagraphStream and
+WordBoundaryStream produce immutable, charged PublishedPlainPiece
+owners with exact original page/record and raw byte intervals, logical
+line ordinal and normalized field-local byte intervals. Normalized
+field coordinates intentionally exclude inter-line separators. A
+word can extend across any number of pieces. Reserve actual bounded
+text/vector capacity before copying; no whole logical word allocation.
+Commit Busy preserves the exact pending piece and advances published
+progress only after the common C1/terminal fence. Incomplete publisher
+drop retires the original transfer. The restricted path is not a
+complete VirtualBuffer line, native text-position conversion,
+resident directory/refetch or authorization to speak a fragment.
+
+The 1,228,800-byte Unicode fixture publishes 10,200 immutable pieces,
+one exact logical line/word, 300 data pages plus separate closing
+page. Pressure fills the existing cache to 33,554,432 B; same pending
+piece survives Busy with unchanged charge and no progress. Original
+accepted structural proof is obtained directly from the same linked
+consumer (not a caller-supplied equal-key proof). Distinguish field
+end sequence from actual document closing sequence. Retained pins
+remain charged through cancellation and drain to zero. Shared
+confirm_observed_end validates original source/revision, permission,
+sensitivity, final sequence, actual counts, exhaustion and native
+owner/worker drain under the existing short commit/live fence.
+Worker acquisition claim now serializes with this fence, never
+holding it across allocation or native work. Plain and rich modes
+reuse the same check. Exact plain end receipt rejects incorrect
+field-end-as-document-end, nonexhaustion, protected content, Busy
+commit and post-cancel authority. No Complete terminal.
+
+NativeConnectionPool::reserve_retirement(&original_credit)
+pre-reserves fixed content-free NativeConnectionRetirement metadata
+from the existing control partition after exact page validation.
+signal_loss() closes original connection reservations and commits
+ProviderLost on original TransferState, independent of live-state
+writer contention. It grants no positive authority, no new native
+call, no new budget, no post-retirement allocation, and does not
+close/join native objects under the commit fence or certify their
+drain. Real observer/teardown owner must retain the handle until
+actual drain. Regression fills both original partitions, forces
+actual Busy page acceptance under live writer, signals loss twice,
+rejects original pending page without advancing, verifies independent
+terminal and connection revocation and final retained backing drain.
+Native Linux attachment and actual event-loss qualification are
+still required; do not change approved pin without D0.
+
+Final local runtime 210 passed / 2 ignored, all 42 DOC-P01 tests,
+strict scoped runtime Clippy, fmt/diff/OpenSpec 29/29 pass. No new
+core changes. Free storage ~8.9 GiB. Fresh hosted CI requested.
+Arbitrary nested rich units, huge-line directory/refetch and reading
+dispatch, native allocation/owner authority/host and physical
+qualification remain open. No production activation or main merge.
+
+## Bounded oversized plain-field history and exact fresh recovery — 2026-12-06
+
+Preceding d9f4da66 exact hosted run 47618361506 completed successfully.
+This follow-up retains the original sole-plain-child shape restriction.
+reserve_published_plain_field_with_history opts into fixed capacity
+1..256 entries under the same exclusive publication claim, charged
+builder and existing cache ledger. Capacity zero preserves the
+streaming-only API. No second producer, task, channel or scheduler.
+Full metadata or an outstanding recovery demand blocks forward
+preparation without consuming the next piece. Eviction returns the
+actual old Arc; explicit forgetting loses recovery metadata, yielding
+Unknown rather than invented coverage. Resident lookup is by original
+piece ordinal, concatenated normalized field byte, logical line
+closure or global word ordinal. Word and line lookups locate closing
+metadata, not necessarily all text of that unit. Word range starts
+may precede the resident piece; no fragment may be spoken as a word
+or line on that basis. Original end receipt adds exact outside-total
+bounds, while forgotten in-range history stays Unknown.
+
+For each known piece, capture the existing constant-size paragraph
+normalizer and word scanner state before source consumption, original
+admitted fragment numeric extent and digest, exact consumed offset
+and output capacity. Original fragment digest is computed once per
+fragment; piece text/word-range digest is computed off the commit
+lock. The charged history entry retains the checkpoint on eviction;
+no raw fragment copy or whole-line buffer. All actual resident pins
+remain charged, including evicted owners held externally.
+
+reserve_plain_refetch selects only a known evicted numeric extent,
+reserving the existing actual acquisition worker, slot, cache and
+scratch before giving the owner a bounded destination. No old forward
+token is issued or admitted. Caller independently observes original
+revision/source, permission/sensitivity and exact native numeric
+field range before/after the fresh query and marks the actual reply
+length. Opaque native tokens unsupported. The original raw digest
+must match; replay the same existing normalization/word primitives
+from the original checkpoint and check exact piece interval, boundary
+flags and digest. On Busy keep actual acquired input, not reacquire;
+non-retryable mismatch consumes the input and needs explicit abandon.
+Result remains charged. Installation borrows the pending result and
+checks exact original transfer, outstanding serial, still-evicted
+descriptor and existing C1/commit fence; Busy leaves pending intact.
+Forget/abandon forbids resurrection, duplicate install is stale,
+no forward progress or semantic totals advance during recovery.
+
+The extended actual admitted 1,228,800 B / 10,200-piece fixture uses
+four history entries, keeps initial evicted metadata while forgetting
+intermediate intervals, and restores first/final pieces from fresh
+fixture-owned bytes under actual common acquisition credit. The
+last word crosses all 300 original pages. Reject same-length changed
+bytes, consumed failed reply, duplicate and forgotten late install.
+Exercise pressure and commit Busy with actual original ownership.
+This is a restricted portable recovery candidate, not native
+AX/UIA/AT-SPI refetch qualification or approved production API.
+Still needs W2 bounded logical-unit renderer cooperation: preserve
+whole-unit dictionary/number/punctuation/role semantics, never
+dispatch UTF-8 or transport pieces as independent speech units.
+W2 owns reading progress and actual native invocation; D0 approves
+combined integration. No automatic pin change, new budget, Complete,
+production activation or main merge.
+
+Final local qualification: core 804 passed / 3 ignored, runtime 211
+passed / 2 ignored, including all 43 DOC-P01 tests; strict scoped
+core/runtime Clippy, fmt/diff/OpenSpec 29/29 passed. Second fixture
+publishes 41,943,040 bytes (40 MiB) as one Unicode logical line/word
+over 640 original data pages and separate structural closing page,
+1,920 immutable pieces, same four-entry history, exact first/final
+recovery and pressure/commit/mismatch/forget cases. Targeted elapsed
+1.07s in local optimized test run, includes reference rolling hash;
+not native latency. Both tests intentionally fill the ledger for
+pressure validation, so measured high-water is exactly 33,554,432 B;
+no allocator RSS conclusion. Prior 47618361506 all seven standard
+jobs passed; optional stress/soak skipped. Server ~7.2GiB free.
+Fresh exact hosted CI requested.
+
+## Retained rich refetch result across late Busy — 2026-12-06
+
+Previous d319f780 exact hosted run 47619773996 passed. W1-MAC's
+production adapter review identified that the compatibility consuming
+ClosedRefetchCredit::finish/finish_table loses the original acquired
+result on late Busy. Added ClosedRefetchCredit::stage/stage_table
+returning ClosedRefetchWork, which retains actual original AOM root,
+optional original table column context, independently observed native
+source/range/revision and explicit Permission under the same original
+acquisition and build credit. No payload copy, new worker, transport,
+directory, or extra budget. Existing consuming fixture API delegates
+to the new implementation; its previous consuming Busy behavior
+is deliberately unchanged. Native callers requiring retry use stage.
+
+ClosedRefetchWork::prepare validates authority, bounded shape and
+actual retained capacity (including table context before hashing),
+original digest and exact global extent; invokes the same original
+closed block/list/region/table renderer once; stores the measured
+unique rendered result under original retained/build scratch credit.
+try_finish preserves original raw result on early Busy and rendered
+result on late Busy. No reread or rerender is required. The original
+bounded measurement and sealing logic is shared with ordinary build
+finish; sealing consumes the credit only after final live validation.
+Installation remains an independent original transfer/descriptor/
+serial fence, and its Retry retains the same sealed owner. Stale,
+protected, unsupported or invalid work is discarded, with payload
+released before original reservations; abandon the outstanding
+directory request explicitly. A staged result is not permission
+to speak or perform native calls. The owner must still independently
+validate its native revision witness before finish; this seam cannot
+prove an opaque provider revision or allocator bound. Original
+ClosedRefetchCredit::scratch_pool exposes only the existing scratch
+reservation; attach leases to actual backing owners until real release.
+revoked exposes the existing original transfer wake.
+
+Expanded actual admitted rich-directory regression exercises early
+Busy under live writer with unchanged cache and ingress charge,
+prepared result then late Busy, exact retry and installation Busy,
+explicit native Permission::Denied rejection and cancellation of a
+prepared result (retained charge until actual discard, no publication).
+Existing list/region/table replay and 100k-node/40MiB fixtures pass
+in targeted 43-case DOC-P01 suite. Tall-table regression additionally
+uses retained stage_table with the independently supplied original
+column context, no query or reconstruction on late Busy.
+Production adoption and native proof remain D0/platform-owner gates.
+No new approved pin, main merge, Complete, or activation.
+
+Final local runtime 211 passed / 2 ignored, DOC-P01 43/43,
+scoped strict Clippy, formatting/diff and OpenSpec 29/29 pass.
+Core unchanged from d319f780's 804 passing tests and successful
+hosted run. Server free space approximately 6.6 GiB; no unrelated
+cleanup or changes. Fresh exact hosted verification requested.

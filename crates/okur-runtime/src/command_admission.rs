@@ -591,6 +591,12 @@ impl CommandOrigin {
 }
 
 impl CommandAdmission {
+    /// Exact registered lane identity for the proposed document reading
+    /// binding. Scope equality is not runtime-instance equality.
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Unattached runtime is deliberately passive. Only the host may
     /// install a qualified execution policy; an adapter cannot grant it.
     pub fn new(sink: EventSink, profile: CommandProfile) -> Result<Self, LaneError> {
@@ -1250,6 +1256,13 @@ impl CommandAdmission {
             .sink
             .document_epoch()
             .register_output_cancel_waker(waker);
+    }
+
+    pub(crate) fn output_receipt_belongs(
+        &self,
+        receipt: &crate::events::AdmittedObservation,
+    ) -> bool {
+        receipt.belongs_to(&self.0.sink)
     }
 
     pub(crate) fn output_document_current(&self, expected: u64) -> bool {
@@ -2533,7 +2546,7 @@ fn address_shortcut(event: &KeyEvent) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     trait Checked<T> {
@@ -2558,14 +2571,14 @@ mod tests {
     use okur_core::semantic_contract::*;
     use okur_core::settings::KeyboardSettings;
 
-    struct Fixture {
-        sink: EventSink,
+    pub(crate) struct Fixture {
+        pub(crate) sink: EventSink,
         _receiver: EventReceiver,
         admission: CommandAdmission,
-        owner: InputOwner,
+        owner: Box<InputOwner>,
         reducer: CommandReducer,
-        context: LiveContext,
-        eligibility: Eligibility,
+        pub(crate) context: LiveContext,
+        pub(crate) eligibility: Eligibility,
     }
 
     fn fixture(editable: Fact<bool>) -> Result<Fixture, String> {
@@ -2602,7 +2615,9 @@ mod tests {
             CommandAdmission::new_contract_test(sink.clone(), profile)
         }
         .checked()?;
-        let owner = admission.claim_input_owner().checked()?;
+        // Keep the fixed production inventory in place across test fixture
+        // construction; do not repeatedly move it through returned tuples.
+        let owner = Box::new(admission.claim_input_owner().checked()?);
         let reducer = admission.claim_reducer().checked()?;
         let prep = admission.begin_prepare().checked()?;
         sink.publish_live_contexts(0, &[context]).checked()?;
@@ -2635,7 +2650,7 @@ mod tests {
         })
     }
 
-    fn rearm(f: &mut Fixture) -> Result<(), String> {
+    pub(crate) fn rearm(f: &mut Fixture) -> Result<(), String> {
         let prep = f.admission.begin_prepare().checked()?;
         f.eligibility.native.input_epoch += 1;
         f.eligibility.observed_at = Instant::now();
@@ -3620,7 +3635,8 @@ mod tests {
         Ok(())
     }
 
-    fn reading_fixture() -> Result<(Fixture, crate::speech::output_port::OutputPort), String> {
+    pub(crate) fn reading_fixture(
+    ) -> Result<(Fixture, crate::speech::output_port::OutputPort), String> {
         use crate::speech::output_port::{HealthEvidence, OutputPort, Route};
         let (mut f, _) = native_focus_fixture()?;
         let port = OutputPort::new(
@@ -3651,7 +3667,7 @@ mod tests {
         Ok((f, port))
     }
 
-    fn commit_reading(f: &mut Fixture) -> Result<CommandWork, String> {
+    pub(crate) fn commit_reading(f: &mut Fixture) -> Result<CommandWork, String> {
         let modifier = input(f, Key::Insert, 50, true);
         assert!(matches!(
             f.owner.offer(&modifier),
@@ -4018,7 +4034,7 @@ mod tests {
     fn actual_tts_owner_fixture_uses_bounded_renderer_exact_call_and_cursor_fence(
     ) -> Result<(), String> {
         use crate::speech::output_port::{
-            CallbackDisposition, NativeEvent, NativeTerminal, Priority, Route,
+            CallbackDisposition, NativeProgress, NativeTerminal, Priority, Route,
         };
         use crate::speech::{SilentSynthesizers, TtsManager};
         use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
@@ -4036,6 +4052,7 @@ mod tests {
         struct FixtureEngine {
             calls: Arc<Mutex<Vec<Call>>>,
             fail: bool,
+            stops: Arc<std::sync::atomic::AtomicUsize>,
         }
         impl FixtureEngine {
             fn record(
@@ -4089,6 +4106,8 @@ mod tests {
                 true
             }
             fn stop(&mut self) -> Result<(), TtsError> {
+                self.stops
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Ok(())
             }
             fn pause(&mut self) -> Result<(), TtsError> {
@@ -4122,10 +4141,15 @@ mod tests {
                 Ok(())
             }
         }
+        let stops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let make = |calls: Arc<Mutex<Vec<Call>>>, fail| {
             TtsManager::with_engine(
                 Arc::new(SilentSynthesizers),
-                Box::new(FixtureEngine { calls, fail }),
+                Box::new(FixtureEngine {
+                    calls,
+                    fail,
+                    stops: stops.clone(),
+                }),
                 Synthesizer::Auto,
             )
         };
@@ -4186,8 +4210,57 @@ mod tests {
             );
             assert_eq!(reading.next_line(), next_line);
             assert_eq!(port.accounting().checked()?.charged_bytes, 0);
-            let tag = owner
-                .queue_fenced_page_unit(&port, route, &mut reading, 512)
+            if !fail {
+                // A charged detached ordinary preparation owns no TTS
+                // manager borrow. The SAME owner can prepare and invoke
+                // essential feedback before that job returns.
+                let ordinary = owner
+                    .prepare_fenced_page_unit(&port, route, &mut reading, 512)
+                    .checked()?;
+                let occupied = port.accounting().checked()?;
+                assert_eq!((occupied.rendering, occupied.committed), (1, 0));
+                let urgent = owner
+                    .prepare_fenced_speech(
+                        &port,
+                        route,
+                        &feedback,
+                        Priority::Critical,
+                        "urgent!",
+                        &[],
+                        512,
+                    )
+                    .checked()?;
+                assert_eq!(port.accounting().checked()?.rendering, 2);
+                let urgent = std::thread::scope(|scope| scope.spawn(move || urgent.run()).join())
+                    .map_err(|_| "worker")?
+                    .checked()?;
+                let ready = port.take_dispatch().checked()?.checked()?;
+                assert_eq!(ready.tag(), urgent);
+                let mut native = port.begin_native_call(&ready).checked()?;
+                owner
+                    .invoke_fenced_speech(&port, route, &mut native)
+                    .checked()?;
+                let mut release = native.release(NativeTerminal::Completed);
+                assert_eq!(
+                    release.acknowledge(&port).checked()?,
+                    CallbackDisposition::Current
+                );
+                assert_eq!(
+                    port.accounting().checked()?.charged_bytes,
+                    occupied.charged_bytes
+                );
+                assert_eq!(calls.lock().checked()?.len(), 1);
+                calls.lock().checked()?.clear();
+                drop(ordinary);
+                assert_eq!(reading.next_line(), next_line);
+                assert_eq!(reading.cursor_offset(), *initial);
+                assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+            }
+            let job = owner
+                .prepare_fenced_page_unit(&port, route, &mut reading, 512)
+                .checked()?;
+            let tag = std::thread::scope(|scope| scope.spawn(move || job.run()).join())
+                .map_err(|_| "worker")?
                 .checked()?;
             assert_eq!(reading.cursor_offset(), *initial);
             assert_eq!(
@@ -4261,6 +4334,23 @@ mod tests {
             let mark = native.logical_start_mark(tag.id()).checked()?;
             if fail {
                 assert!(port.control().cancellation_requested(tag));
+                let previous = stops.load(std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(
+                    wrong_owner.cancel_fenced_speech(&port, route, &mut native),
+                    Err(ErrorCode::Stale)
+                );
+                assert_eq!(
+                    owner.cancel_fenced_speech(&port, route, &mut native),
+                    Ok(())
+                );
+                assert_eq!(
+                    owner.cancel_fenced_speech(&port, route, &mut native),
+                    Err(ErrorCode::Stale)
+                );
+                assert_eq!(
+                    stops.load(std::sync::atomic::Ordering::Relaxed),
+                    previous + 1
+                );
                 assert_eq!(
                     port.commit_page_line_progress(&mut reading, tag, mark)
                         .checked()?,
@@ -4278,23 +4368,51 @@ mod tests {
             } else {
                 // The controlled native owner independently supplies
                 // these fixture observations; method return alone did not.
+                let mut started = native.retain_progress(NativeProgress::Started).checked()?;
                 assert_eq!(
-                    port.callback(tag, NativeEvent::Started).checked()?,
+                    started.acknowledge(&port).checked()?,
                     CallbackDisposition::Current
                 );
-                assert_eq!(
-                    port.commit_page_line_progress(&mut reading, tag, mark)
-                        .checked()?,
-                    CallbackDisposition::Current
-                );
+                let mut progress = native
+                    .retain_progress(NativeProgress::Mark(mark))
+                    .checked()?;
+                f.sink
+                    .with_live_write_held(|| {
+                        assert_eq!(
+                            progress.acknowledge_page(&port, &mut reading),
+                            Err(ErrorCode::Busy)
+                        );
+                        assert_eq!(reading.cursor_offset(), *initial);
+                    })
+                    .checked()?;
                 let mut release = native.release(NativeTerminal::Completed);
+                assert_eq!(release.acknowledge(&port), Err(ErrorCode::Busy));
+                assert_eq!(
+                    progress.acknowledge_page(&port, &mut reading).checked()?,
+                    CallbackDisposition::Current
+                );
+
                 assert_eq!(
                     release.acknowledge(&port).checked()?,
                     CallbackDisposition::Current
                 );
                 // A later profile mutation cannot silently reuse the
                 // original route binding or advance a reading unit.
+                let stale_job = owner
+                    .prepare_fenced_speech(
+                        &port,
+                        route,
+                        &feedback,
+                        Priority::Interactive,
+                        "old profile",
+                        &[],
+                        512,
+                    )
+                    .checked()?;
+                assert_eq!(port.accounting().checked()?.rendering, 1);
                 owner.set_rate(4).checked()?;
+                assert_eq!(stale_job.run(), Err(ErrorCode::Stale));
+                assert_eq!(port.accounting().checked()?.charged_bytes, 0);
                 let next = reading.next_line();
                 assert_eq!(
                     owner.queue_fenced_page_unit(&port, route, &mut reading, 512),
@@ -4305,6 +4423,137 @@ mod tests {
             assert_eq!(reading.cursor_offset(), *initial);
             assert_eq!(port.accounting().checked()?.charged_bytes, 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn original_document_fence_retires_reading_without_revoking_independent_feedback(
+    ) -> Result<(), String> {
+        use crate::speech::output_port::{
+            CallbackDisposition, NativeEvent, NativeTerminal, Priority, ReadingDocumentFence,
+        };
+        use std::sync::atomic::{AtomicU8, Ordering};
+        struct Fence(AtomicU8);
+        impl ReadingDocumentFence for Fence {
+            fn current(&self, _: &CommandAdmission) -> Result<bool, ErrorCode> {
+                match self.0.load(Ordering::Acquire) {
+                    0 => Ok(true),
+                    1 => Err(ErrorCode::Busy),
+                    _ => Ok(false),
+                }
+            }
+        }
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let independent = port.command_origin(&command).checked()?;
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        let revocation = session.revocation();
+        let fence = Arc::new(Fence(AtomicU8::new(0)));
+        port.attach_reading_document(&session, fence.clone(), false)
+            .checked()?;
+        assert_eq!(
+            port.attach_reading_document(&session, fence.clone(), false),
+            Err(ErrorCode::Busy)
+        );
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let mut cursor = semantic_reading_cursor();
+        let initial = cursor.offset;
+        let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+        let tag = port.submit_next_page_line(&mut reading).checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        let mark = native.marks().first().checked()?.id;
+        assert_eq!(
+            port.callback(tag, NativeEvent::Started).checked()?,
+            CallbackDisposition::Current
+        );
+        let alert = port
+            .submit(&independent, Priority::Interactive, "independent feedback")
+            .checked()?;
+        let state = port.control().epoch();
+        fence.0.store(1, Ordering::Release);
+        assert_eq!(
+            port.commit_page_line_progress(&mut reading, tag, mark),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(reading.cursor_offset(), initial);
+        // Exact document retirement at final cursor commitment, not
+        // a refreshed epoch or a successful native marker alone.
+        assert_eq!(
+            port.commit_page_line_at_boundary(&mut reading, tag, mark, || {
+                fence.0.store(2, Ordering::Release);
+            })
+            .checked()?,
+            CallbackDisposition::Stale
+        );
+        assert_eq!(reading.cursor_offset(), initial);
+        assert!(port.control().cancellation_requested(tag));
+        assert!(!revocation.cancel());
+        assert_eq!(port.control().epoch(), state);
+        assert_eq!(
+            port.submit_next_page_line(&mut reading),
+            Err(ErrorCode::Stale)
+        );
+        let mut receipt = native.release(NativeTerminal::Cancelled);
+        assert_eq!(
+            receipt.acknowledge(&port).checked()?,
+            CallbackDisposition::StaleRetired
+        );
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        assert_eq!(prepared.tag(), alert);
+        let native = port.begin_native_call(&prepared).checked()?;
+        let mut receipt = native.release(NativeTerminal::Completed);
+        assert_eq!(
+            receipt.acknowledge(&port).checked()?,
+            CallbackDisposition::Current
+        );
+        drop(reading);
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        assert_eq!(Arc::strong_count(&fence), 1);
+        // A late original transfer notification cannot cancel a new
+        // independently committed reading session of the same root.
+        rearm(&mut f)?;
+        let replacement = commit_reading(&mut f)?;
+        let new = replacement.output_origin();
+        let new_session = port.start_reading(&new, root, root.object).checked()?;
+        replacement.finish(TerminalOutcome::Completed).checked()?;
+        assert!(!revocation.cancel());
+        assert!(port.reading_session_current(&new_session).checked()?);
+        port.submit_reading(&new_session, "new original unit", &[])
+            .checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        let mut receipt = native.release(NativeTerminal::Completed);
+        assert_eq!(
+            receipt.acknowledge(&port).checked()?,
+            CallbackDisposition::Current
+        );
+        let new_fence = Arc::new(Fence(AtomicU8::new(0)));
+        assert_eq!(
+            port.attach_reading_document(&new_session, new_fence, false),
+            Err(ErrorCode::Busy)
+        );
+        let tag = port
+            .submit_reading(&new_session, "next original unit", &[])
+            .checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        let handle = new_session.revocation();
+        f.sink
+            .with_live_write_held(|| {
+                assert!(handle.cancel());
+                assert!(port.control().cancellation_requested(tag));
+            })
+            .checked()?;
+        assert!(!port.reading_session_current(&new_session).checked()?);
+        let mut receipt = native.release(NativeTerminal::Cancelled);
+        assert_eq!(
+            receipt.acknowledge(&port).checked()?,
+            CallbackDisposition::StaleRetired
+        );
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
         Ok(())
     }
 
@@ -4992,7 +5241,7 @@ mod tests {
         sink.register_live_source(generation, source).checked()?;
         let profile = CommandProfile::inherited(1, KeyboardSettings::default()).checked()?;
         let admission = CommandAdmission::new_typed_focus(sink.clone(), profile).checked()?;
-        let owner = admission.claim_input_owner().checked()?;
+        let owner = Box::new(admission.claim_input_owner().checked()?);
         let reducer = admission.claim_reducer().checked()?;
         let lease = sink.live_lease(ProviderInstanceId::FIRST).checked()?;
         let mut f = Fixture {

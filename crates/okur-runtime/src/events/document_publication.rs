@@ -3,8 +3,12 @@
 //! ledger; no independent channel. The document cache ledger covers retained
 //! pages, including active workers, across all transfers on the sink.
 mod coverage;
+mod native_connection;
 mod native_traversal;
+pub use native_connection::*;
+mod reading_binding;
 pub use native_traversal::*;
+pub use reading_binding::*;
 mod scratch;
 mod segments;
 pub use coverage::*;
@@ -34,6 +38,7 @@ pub(crate) struct CacheBudget {
     high_water: AtomicUsize,
     transactions: AtomicUsize,
     builds: AtomicUsize,
+    connections: AtomicUsize,
 }
 
 impl CacheBudget {
@@ -74,6 +79,22 @@ struct CacheLease {
     bytes: usize,
 }
 
+impl CacheLease {
+    // Only release unused reservation, never allocate or transfer ownership.
+    fn reduce_to(&mut self, bytes: usize) {
+        if let Some(released) = self.bytes.checked_sub(bytes) {
+            if released != 0 {
+                self.bytes = bytes;
+                self.owner
+                    .document_cache
+                    .bytes
+                    .fetch_sub(released, Ordering::AcqRel);
+                self.owner.document_wake.notify_waiters();
+            }
+        }
+    }
+}
+
 impl Drop for CacheLease {
     fn drop(&mut self) {
         self.owner
@@ -108,7 +129,7 @@ struct TransferState {
     worker_active: AtomicBool,
     native_traversal: AtomicUsize,
     acquisition_serial: AtomicUsize,
-    directory_created: AtomicBool,
+    publication_created: AtomicBool,
     _lease: TransferLease,
     _metadata: CacheLease,
 }
@@ -170,7 +191,10 @@ impl TransferState {
     }
 
     fn validate(&self, sink: &EventSink) -> Result<(), Rejection> {
-        if self.terminal.get().is_some() {
+        if self.terminal.get().is_some()
+            || sink.is_closed()
+            || !sink.document.accepts(Some(self.epoch))
+        {
             return Err(Rejection::Stale);
         }
         let state = sink.live.try_read().map_err(|error| match error {
@@ -277,7 +301,7 @@ impl EventSink {
             worker_active: AtomicBool::new(false),
             native_traversal: AtomicUsize::new(native_traversal::UNCLAIMED),
             acquisition_serial: AtomicUsize::new(0),
-            directory_created: AtomicBool::new(false),
+            publication_created: AtomicBool::new(false),
             _lease: lease,
             _metadata: metadata,
         });
@@ -522,10 +546,23 @@ impl DocumentTransaction {
         let EventSender::Bounded { sender, budget, .. } = &self.sink.sender else {
             return Err(Rejection::Unsupported);
         };
-        self.state
-            .worker_active
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| Rejection::WouldBlock)?;
+        // Serialize the bounded worker claim with the common end/terminal
+        // fence. Never hold this guard across resource reservation or native
+        // construction. An end observation samples actual owner drain.
+        {
+            let _commit = self
+                .state
+                .commit
+                .try_lock()
+                .map_err(|_| Rejection::WouldBlock)?;
+            if self.terminal().is_some() {
+                return Err(Rejection::Stale);
+            }
+            self.state
+                .worker_active
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| Rejection::WouldBlock)?;
+        }
         let worker = WorkerLease(self.state.clone());
         let headroom = (sender.max_capacity() / 8).max(1);
         if sender.capacity() <= headroom {
@@ -568,6 +605,70 @@ impl DocumentTransaction {
             },
             sink: self.sink.clone(),
         })
+    }
+
+    /// Shared negative/owner-end fence for both supported publication
+    /// modes. Evidence is independently observed by the native owner;
+    /// this returns a charged metadata lease, not a Complete transition.
+    fn confirm_observed_end(
+        &self,
+        observation: ClosedProviderEndObservation,
+        final_sequence: Sequence,
+        nodes: u64,
+        raw_bytes: u64,
+        receipt_bytes: usize,
+    ) -> Result<CacheLease, Rejection> {
+        let key = self.state.key;
+        if observation.source != key.source {
+            return Err(Rejection::Stale);
+        }
+        if observation.permission != Permission::Granted
+            || observation.sensitivity != Sensitivity::Ordinary
+        {
+            return Err(Rejection::Protected);
+        }
+        for resolved in [&observation.before, &observation.after] {
+            key.validate(resolved, observation.sensitivity)
+                .map_err(|_| Rejection::Stale)?;
+        }
+        if !self.declared_end()
+            || !observation.root_exhausted
+            || observation.final_sequence != final_sequence
+            || observation.observed_nodes != nodes
+            || observation.observed_utf8_bytes != raw_bytes
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        let lease = CacheBudget::reserve(&self.state._lease.0, receipt_bytes)?;
+        let live = self
+            .sink
+            .live
+            .try_read()
+            .map_err(|_| Rejection::WouldBlock)?;
+        validate_locked(
+            &self.sink,
+            &live,
+            key,
+            self.state.generation,
+            self.state.epoch,
+        )?;
+        let _commit = self
+            .state
+            .commit
+            .try_lock()
+            .map_err(|_| Rejection::WouldBlock)?;
+        if self.terminal().is_some() {
+            return Err(Rejection::Stale);
+        }
+        if self.state.worker_active.load(Ordering::Acquire) {
+            return Err(Rejection::WouldBlock);
+        }
+        match self.state.native_traversal.load(Ordering::Acquire) {
+            native_traversal::OWNED => return Err(Rejection::WouldBlock),
+            native_traversal::DRAINED => return Err(Rejection::InvalidChunk),
+            _ => {}
+        }
+        Ok(lease)
     }
 
     /// Coalesced release wake. Always retry reservation/authority after wake;

@@ -16,6 +16,8 @@ pub struct ClosedWindowDescriptor {
     pub list_closed: Option<okur_core::linearize::ClosedListExtent>,
     pub table_request: Option<okur_core::linearize::TableWindowRequest>,
     pub table_closed: Option<okur_core::linearize::ClosedTableExtent>,
+    pub region_request: Option<okur_core::linearize::RegionWindowRequest>,
+    pub region_closed: Option<okur_core::linearize::ClosedRegionExtent>,
 }
 
 impl Entry {
@@ -29,6 +31,8 @@ impl Entry {
             list_closed: self.list_closed,
             table_request: self.table_request,
             table_closed: self.table_closed,
+            region_request: self.region_request,
+            region_closed: self.region_closed,
         })
     }
 }
@@ -184,6 +188,18 @@ pub enum ClosedTextUnit {
     Line,
     Word,
     Paragraph,
+    Sentence,
+}
+
+impl ClosedTextUnit {
+    pub(super) fn ordinal(self, position: ClosedBlockPosition) -> u64 {
+        match self {
+            Self::Line => position.lines,
+            Self::Word => position.words,
+            Self::Paragraph => position.paragraphs,
+            Self::Sentence => position.sentences,
+        }
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -211,15 +227,10 @@ impl DocumentDirectory {
         if !self.closed_mode {
             return Err(Rejection::Unsupported);
         }
-        let ordinal = |position: ClosedBlockPosition| match unit {
-            ClosedTextUnit::Line => position.lines,
-            ClosedTextUnit::Word => position.words,
-            ClosedTextUnit::Paragraph => position.paragraphs,
-        };
         for entry in &self.entries {
             let descriptor = entry.descriptor().ok_or(Rejection::InvalidChunk)?;
-            let start = ordinal(descriptor.start);
-            if start <= index && index < ordinal(descriptor.end) {
+            let start = unit.ordinal(descriptor.start);
+            if start <= index && index < unit.ordinal(descriptor.end) {
                 let Some(segment) = &entry.resident else {
                     return Ok(ClosedTextLookup::Demand(descriptor));
                 };
@@ -239,6 +250,7 @@ impl DocumentDirectory {
                         .paragraphs
                         .get(local_index)
                         .is_some_and(|paragraph| paragraph.paragraph_index == local_index),
+                    ClosedTextUnit::Sentence => buffer.sentence_unit(local_index).is_some(),
                 };
                 if !exists {
                     return Err(Rejection::InvalidChunk);

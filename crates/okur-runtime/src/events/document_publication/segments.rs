@@ -133,6 +133,19 @@ impl DocumentBuildCredit {
         row: Option<PublishedTableRow>,
     ) -> Result<PendingDocumentSegment, Rejection> {
         self.validate()?;
+        let retained = self.measure_retained(range, &buffer, row.as_ref())?;
+        self.validate()?;
+        Ok(self.seal_measured(range, buffer, row, retained))
+    }
+
+    // Pure bounded capacity check. The caller holds the actual original
+    // build reservations and must perform the original final live fence.
+    fn measure_retained(
+        &self,
+        range: DocumentSegmentRange,
+        buffer: &VirtualBuffer,
+        row: Option<&PublishedTableRow>,
+    ) -> Result<usize, Rejection> {
         if range.logical_start >= range.logical_end
             || !range.first.belongs_to(self.state.key.scope)
             || !buffer.segment_indices_ready()
@@ -162,7 +175,7 @@ impl DocumentBuildCredit {
                 )
             })
             .and_then(|bytes| {
-                bytes.checked_add(match row.as_ref() {
+                bytes.checked_add(match row {
                     Some(row) => row.retained_heap_bytes()?,
                     None => 0,
                 })
@@ -172,14 +185,25 @@ impl DocumentBuildCredit {
         if retained > self.retained.bytes {
             return Err(Rejection::InvalidChunk);
         }
-        self.validate()?;
+        Ok(retained)
+    }
+
+    // Only called with the measured, unique, already-reserved buffer after
+    // the final live validation. Installation has its own independent fence.
+    fn seal_measured(
+        self,
+        range: DocumentSegmentRange,
+        buffer: VirtualBuffer,
+        row: Option<PublishedTableRow>,
+        retained: usize,
+    ) -> PendingDocumentSegment {
         let DocumentBuildCredit {
             state,
             retained: lease,
             _worker: worker,
             ..
         } = self;
-        Ok(PendingDocumentSegment {
+        PendingDocumentSegment {
             state,
             _worker: worker,
             segment: Arc::new(PublishedDocumentSegment {
@@ -195,10 +219,12 @@ impl DocumentBuildCredit {
                 list_closed: None,
                 table_request: None,
                 table_closed: None,
+                region_request: None,
+                region_closed: None,
                 table_row: row,
                 _lease: lease,
             }),
-        })
+        }
     }
 }
 
@@ -217,6 +243,8 @@ pub struct PublishedDocumentSegment {
     list_closed: Option<okur_core::linearize::ClosedListExtent>,
     table_request: Option<okur_core::linearize::TableWindowRequest>,
     table_closed: Option<okur_core::linearize::ClosedTableExtent>,
+    region_request: Option<okur_core::linearize::RegionWindowRequest>,
+    region_closed: Option<okur_core::linearize::ClosedRegionExtent>,
     table_row: Option<PublishedTableRow>,
     _lease: CacheLease,
 }
@@ -224,6 +252,27 @@ impl PublishedDocumentSegment {
     pub fn range(&self) -> DocumentSegmentRange {
         self.range
     }
+    /// Remaining conservative cache reservation, not allocator telemetry.
+    pub fn charged_bytes(&self) -> usize {
+        self._lease.bytes
+    }
+
+    /// Experimental closed-window accounting only. Construction retained
+    /// and scratch reservations are unchanged; only a unique sealed window
+    /// with eager indexes and its exact metadata can release unused charge.
+    /// The twice-capacity estimate and 64 KiB floor are conservative
+    /// provisional requested-layout margins, NOT an allocator/RSS proof.
+    fn compact_closed_charge(&mut self) {
+        if self.closed_extent.is_some()
+            && self.closed_end.is_some()
+            && self.closed_digest.is_some()
+            && self.buffer.segment_indices_ready()
+        {
+            let charge = self.retained.saturating_mul(2).max(64 * 1024);
+            self._lease.reduce_to(charge);
+        }
+    }
+
     pub fn retained_estimate(&self) -> usize {
         self.retained
     }
@@ -243,6 +292,9 @@ impl PublishedDocumentSegment {
     }
     pub fn table_row(&self) -> Option<&PublishedTableRow> {
         self.table_row.as_ref()
+    }
+    pub fn closed_region(&self) -> Option<okur_core::linearize::ClosedRegionExtent> {
+        self.region_closed
     }
     pub fn closed_table(&self) -> Option<okur_core::linearize::ClosedTableExtent> {
         self.table_closed

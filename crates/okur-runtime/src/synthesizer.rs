@@ -63,6 +63,38 @@ pub fn recovery_voice<'a>(
     Err(ErrorCode::ProviderLost)
 }
 
+/// Content-free identity of an exact W2-owned native operation. The
+/// native owner binds its own real synthesizer/utterance/stream handle
+/// to this identity, including speech with no logical start mark.
+/// Copying this value does not grant invocation or callback authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeOperationIdentity {
+    tag: crate::speech::output_port::OutputTag,
+    manager_revision: u64,
+}
+
+impl NativeOperationIdentity {
+    pub(crate) fn new(tag: crate::speech::output_port::OutputTag, manager_revision: u64) -> Self {
+        Self {
+            tag,
+            manager_revision,
+        }
+    }
+    pub fn tag(self) -> crate::speech::output_port::OutputTag {
+        self.tag
+    }
+    pub fn manager_revision(self) -> u64 {
+        self.manager_revision
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativePlaybackControl {
+    Stop,
+    Pause,
+    Resume,
+}
+
 /// Common abstraction for Text-To-Speech synthesizers.
 pub trait TtsEngine: Send + Sync {
     /// The human-readable name of the synthesizer (e.g., "SAPI 5", "No Speech").
@@ -98,6 +130,46 @@ pub trait TtsEngine: Send + Sync {
     ) -> Result<(), TtsError> {
         let _ = mark;
         self.speak_pitched(text, pitch, interrupt)
+    }
+
+    /// Exact W2 native invocation, called only after the final shared
+    /// fence, on the actual native owner thread. An implementation
+    /// claiming tagged support must bind the supplied identity to the
+    /// real operation and invoke here, not enqueue unfenced work for
+    /// later execution. Return is never evidence of playback.
+    ///
+    /// Compatibility default for existing controlled fixtures and
+    /// legacy drivers. This default does NOT qualify native identity,
+    /// thread affinity, callbacks or resource release.
+    fn speak_tagged(
+        &mut self,
+        identity: NativeOperationIdentity,
+        text: &str,
+        start_mark: Option<u64>,
+        pitch: i32,
+    ) -> Result<(), TtsError> {
+        let _ = identity;
+        match start_mark {
+            Some(mark) => self.speak_marked(text, mark, pitch, false),
+            None => self.speak_pitched(text, pitch, false),
+        }
+    }
+
+    /// Exact original control identity after the W2 control fence.
+    /// A native implementation must establish actual handle ownership
+    /// and scoped effect independently. Compatibility default only;
+    /// no native scope or terminal evidence inferred from method return.
+    fn control_tagged(
+        &mut self,
+        identity: NativeOperationIdentity,
+        control: NativePlaybackControl,
+    ) -> Result<(), TtsError> {
+        let _ = identity;
+        match control {
+            NativePlaybackControl::Stop => self.stop(),
+            NativePlaybackControl::Pause => self.pause(),
+            NativePlaybackControl::Resume => self.resume(),
+        }
     }
 
     /// The mark of the latest part the synthesizer has started since the last call, for a
