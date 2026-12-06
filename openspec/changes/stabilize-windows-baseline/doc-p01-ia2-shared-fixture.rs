@@ -2,7 +2,7 @@
 //! Place under okur-windows/src as a cfg(test) module on the review ref.
 //! No production runtime changes or authorization. The real host supplies
 //! its bounded EventSink, but never starts a native keyboard hook or speech
-//! engine: the test source requests exit before hook startup.
+//! engine: the deliberate C1 retirement faults the transitional host before hook startup.
 
 use crate::doc_p01_fixture_adapter::{
     accept_fixture_page, acquire_fixture_page, FixtureAcceptance, FixtureCursor, FixtureError,
@@ -18,10 +18,19 @@ use okur_core::semantic_contract::{
 };
 use okur_runtime::events::document_publication::DocumentTransaction;
 use okur_runtime::events::{LiveContext, ProviderHealth};
-use okur_runtime::host::{Config, ExitReason, ExitSender, Exits, Platform};
+use okur_runtime::host::{Config, Exits, Platform};
 use okur_runtime::ui_host::{UiProcess, UiSpawner};
-use okur_runtime::{EventSink, EventSource, MockKeyboardHook, RuntimeError, SilentSynthesizers};
-use std::{path::Path, sync::Arc, time::Instant};
+use okur_runtime::{
+    EventSink, EventSource, HookCallback, KeyboardHook, RuntimeError, SilentSynthesizers,
+};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Instant,
+};
 use xa11y_windows::ia2::Ia2RangeError;
 
 fn failure(error: impl std::fmt::Debug) -> String {
@@ -321,6 +330,9 @@ fn exercise_shared(sink: &EventSink, case: OwnedField<'_>) -> Result<(), String>
         Some(Ia2RangeError::Stale)
     );
     sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
+    // The pinned transitional C1 interface deliberately faults the host
+    // on terminal retirement. This is an expected safety outcome here.
+    assert!(sink.is_closed());
     assert!(credit.validate().is_err());
     assert!(transaction.terminate(DocumentTerminal::Cancelled));
     drop(credit);
@@ -458,14 +470,21 @@ impl UiSpawner for NoUi {
 }
 
 struct FixtureSource {
-    exit: ExitSender,
+    completed: Arc<AtomicBool>,
     active: bool,
 }
 impl EventSource for FixtureSource {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
         self.active = true;
         with_owned_field(|case| exercise_shared(&sink, case)).map_err(RuntimeError::EventSource)?;
-        self.exit.send(ExitReason::Interrupted);
+        // Set only after the native oracle, C1 terminal checks and exact
+        // cleanup succeeded. A fault at any earlier point is NOT a pass.
+        if !sink.is_closed() {
+            return Err(RuntimeError::EventSource(
+                "fixture retirement did not fault ingress".into(),
+            ));
+        }
+        self.completed.store(true, Ordering::Release);
         Ok(())
     }
     fn stop(&mut self) -> Result<(), RuntimeError> {
@@ -474,6 +493,24 @@ impl EventSource for FixtureSource {
     }
     fn is_active(&self) -> bool {
         self.active
+    }
+}
+
+/// The host must not reach hook startup after the intentional ingress
+/// retirement. No real OS hook is installed, even if the assertion fails.
+struct NeverStartHook(Arc<AtomicBool>);
+impl KeyboardHook for NeverStartHook {
+    fn start(&mut self, _: HookCallback) -> Result<(), RuntimeError> {
+        self.0.store(true, Ordering::Release);
+        Err(RuntimeError::Hook(
+            "isolated fixture reached forbidden hook startup".into(),
+        ))
+    }
+    fn stop(&mut self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn is_active(&self) -> bool {
+        false
     }
 }
 
@@ -486,12 +523,14 @@ async fn chromium_ia2_real_shared_credit_fixture() -> Result<(), String> {
     let mut settings = Settings::default();
     settings.voice.synthesizer = Synthesizer::NoSpeech;
     let exits = Exits::new();
+    let completed = Arc::new(AtomicBool::new(false));
+    let hook_started = Arc::new(AtomicBool::new(false));
     let source = FixtureSource {
-        exit: exits.sender(),
+        completed: completed.clone(),
         active: false,
     };
     let platform = Platform {
-        keyboard_hook: Box::new(MockKeyboardHook::new()),
+        keyboard_hook: Box::new(NeverStartHook(hook_started.clone())),
         event_source: Box::new(source),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
@@ -510,9 +549,23 @@ async fn chromium_ia2_real_shared_credit_fixture() -> Result<(), String> {
         is_fixture: false,
         console: false,
     };
-    let reason = okur_runtime::host::run(platform, config, exits)
-        .await
-        .map_err(failure)?;
-    assert_eq!(reason, ExitReason::Interrupted);
-    Ok(())
+    let result = okur_runtime::host::run(platform, config, exits).await;
+    assert!(
+        completed.load(Ordering::Acquire),
+        "native fixture failed before intentional retirement: {result:?}"
+    );
+    assert!(
+        !hook_started.load(Ordering::Acquire),
+        "hook startup was reached"
+    );
+    match result {
+        Err(RuntimeError::EventSource(message))
+            if message == "Accessibility ingress faulted during startup" =>
+        {
+            Ok(())
+        }
+        other => Err(format!(
+            "expected pinned fail-closed retirement, got {other:?}"
+        )),
+    }
 }
