@@ -119,6 +119,8 @@ pub(super) fn run(
         exit.send(ExitReason::Interrupted);
         return Ok(FixtureCompletion::Interrupted);
     }
+    let revision_control =
+        std::env::var("ALLALOUD_DOC_P01_FIXTURE_MODE").as_deref() == Ok("linked-revision");
     let journal = directory.join("rich-revision");
     let witness = format!("{pid}:linked-rich:1");
     let started = Instant::now();
@@ -552,6 +554,76 @@ pub(super) fn run(
         if !original() {
             return Err(ErrorCode::Stale);
         }
+        if revision_control {
+            // Hold the actual original refetch result and evicted resident
+            // pin while the independent provider retires its witness.
+            // No fresh provider content, no substitute page or rebind.
+            let held = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+            if held == 0 {
+                return Err(ErrorCode::Fault);
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(directory.join("rich-revise"))
+                .map_err(|_| ErrorCode::Fault)?;
+            let transition = Instant::now();
+            while fixture_journal_matches(&journal, witness.as_bytes()) {
+                if transition.elapsed() >= Duration::from_secs(2)
+                    || !active.load(Ordering::Acquire)
+                    || !xa11y_macos::reader_accessibility_trusted()
+                    || secure_input()
+                    || xa11y_macos::reader_frontmost_pid() != Some(pid)
+                {
+                    return Err(ErrorCode::Stale);
+                }
+                reader.wait(Duration::from_millis(5));
+            }
+            let retirement = Instant::now();
+            reader.retire_observation(&receipt);
+            sink.invalidate_live(LiveInvalidation::DocumentRetired);
+            if reader.observation_unrevoked(&receipt)
+                || !sink.is_closed()
+                || sink.live_lease(ProviderInstanceId::FIRST).is_some()
+            {
+                return Err(ErrorCode::Fault);
+            }
+            // Old pin remains charged through retirement; acceptance of
+            // the prepared original refetch is prohibited after revocation.
+            let retained = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+            if retained < old.retained_estimate() || retained == 0 {
+                return Err(ErrorCode::Fault);
+            }
+            match dir.install_closed_refetch(consumer.transaction(), pending) {
+                ClosedRefetchInstallation::Rejected(
+                    DocumentAdmissionError::Stale | DocumentAdmissionError::Protected,
+                ) => {}
+                _ => return Err(ErrorCode::Fault),
+            }
+            if dir.lookup(consumer.transaction(), 2).is_ok() {
+                return Err(ErrorCode::Fault);
+            }
+            let retirement_us = retirement.elapsed().as_micros();
+            let revised = format!("{pid}:linked-rich:2");
+            let pid_text = pid.to_string();
+            while !fixture_journal_matches(&journal, revised.as_bytes())
+                || !fixture_journal_matches(&directory.join("rich-revised"), pid_text.as_bytes())
+            {
+                if transition.elapsed() >= Duration::from_secs(2) {
+                    return Err(ErrorCode::Deadline);
+                }
+                reader.wait(Duration::from_millis(5));
+            }
+            drop((old, end));
+            drop(consumer);
+            drop(storage);
+            drop(assembly);
+            drop(dir);
+            println!(
+                r#"{{"event":"doc_p01_ax_linked_revision","same_length_revision":true,"old_refetch_rejected":true,"original_observation_retired":true,"retained_cache":{retained},"retirement_us":{retirement_us},"published":false}}"#
+            );
+            return Ok::<_, ErrorCode>(source_bytes);
+        }
         if !matches!(
             dir.install_closed_refetch(consumer.transaction(), pending),
             ClosedRefetchInstallation::Installed
@@ -617,7 +689,17 @@ pub(super) fn run(
             return Err(error);
         }
     };
-    if t.terminate(DocumentTerminal::Complete) || !t.terminate(DocumentTerminal::Cancelled) {
+    if revision_control {
+        // Shared invalidation already owns the unique terminal. Do not
+        // manufacture a second cancellation or healthy completion.
+        if t.terminal()
+            .is_none_or(|terminal| terminal == DocumentTerminal::Complete)
+            || t.terminate(DocumentTerminal::Complete)
+            || t.terminate(DocumentTerminal::Cancelled)
+        {
+            return Err(ErrorCode::Fault);
+        }
+    } else if t.terminate(DocumentTerminal::Complete) || !t.terminate(DocumentTerminal::Cancelled) {
         return Err(ErrorCode::Fault);
     }
     drop(t);
@@ -625,6 +707,12 @@ pub(super) fn run(
         || !sink.ingress_bytes().is_some_and(|v| v.0 == 0)
     {
         return Err(ErrorCode::Fault);
+    }
+    if revision_control {
+        println!(
+            r#"{{"event":"doc_p01_ax_linked_revision","status":"PASS","terminal_once":true,"cache_drained":true,"ingress_drained":true,"old_refetch_rejected":true,"live_install":false}}"#
+        );
+        return Ok(FixtureCompletion::ExpectedRevisionRetirement);
     }
     println!(
         r#"{{"event":"doc_p01_ax_linked_rich","status":"PASS","nodes":4,"pages":3,"source_bytes":{bytes},"exact_ack":true,"native_owner_drained":true,"directory_refetch":true,"cache_drained":true,"complete":false,"live_install":false}}"#

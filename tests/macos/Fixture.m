@@ -244,7 +244,8 @@
     // Explicit independently authored rich-document fixture. Use native
     // roles, exact parent links and native string values; no reader-side
     // synthetic AOM or role substitution. The provider journal precedes
-    // all acquisition, and this fixture is immutable for its lifetime.
+    // all acquisition. The optional revision control retires that witness
+    // before changing the native value.
     if ([arguments containsObject:@"--document-linked-rich-fixture"]) {
         if (!self.creditLifecycleDirectory) { [NSApp terminate:nil]; return; }
         NSRect frame = [self.window convertRectToScreen:NSMakeRect(20,20,20,20)];
@@ -268,6 +269,24 @@
         NSString *witness = [NSString stringWithFormat:@"%d:linked-rich:1", NSProcessInfo.processInfo.processIdentifier];
         if (![witness writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) {
             [NSApp terminate:nil]; return;
+        }
+        if ([arguments containsObject:@"--document-linked-rich-revision"]) {
+            NSString *request = [self.creditLifecycleDirectory stringByAppendingPathComponent:@"rich-revise"];
+            NSAccessibilityElement *middle = children[1];
+            NSTimer *revisionTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+                if (![[NSFileManager defaultManager] fileExistsAtPath:request]) return;
+                [timer invalidate];
+                if (!NSApp.isActive || !self.window.isKeyWindow ||
+                    self.window.firstResponder != button) return;
+                if (![@"revoking" writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return;
+                // Same-length and same-tree change, not detectable from
+                // structural count or a guessed successor revision.
+                middle.accessibilityValue = @"B😀e\u0301 אב";
+                NSString *next = [NSString stringWithFormat:@"%d:linked-rich:2", NSProcessInfo.processInfo.processIdentifier];
+                if (![next writeToFile:journal atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return;
+                [self creditLifecycle:@"rich-revised"];
+            }];
+            [[NSRunLoop mainRunLoop] addTimer:revisionTimer forMode:NSRunLoopCommonModes];
         }
         [NSTimer scheduledTimerWithTimeInterval:25.0 repeats:NO block:^(NSTimer *timer) {
             (void)timer; [self creditLifecycle:@"autonomous-exit"]; [NSApp terminate:nil];
