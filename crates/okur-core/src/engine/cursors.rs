@@ -266,6 +266,51 @@ impl ScreenReaderEngine {
         self.active_cursor == ActiveCursor::Okur && self.okur_place.is_some()
     }
 
+    /// Reconcile only the existing text-field fallback review position.
+    /// A caret update alone does not move it. For changed text, an unchanged
+    /// unique line can be rebased; ambiguous or missing lines retire it.
+    /// Screen geometry and document review have their own owners.
+    pub(super) fn reconcile_text_review(&mut self, after: &crate::event::TextContext) {
+        let Some(OkurPlace::Text { line, column }) = self.okur_place else {
+            return;
+        };
+        if self.app_mode == super::AppMode::VirtualBuffer
+            || self.okur_screen_lines().is_some()
+            || self.okur_dialog_rows().is_some()
+        {
+            return;
+        }
+        let Some(before) = self.last_text.as_ref() else {
+            self.okur_place = None;
+            self.route_awaits_screen = false;
+            return;
+        };
+        if before.text == after.text {
+            return;
+        }
+        let old_lines = crate::editing::text_lines(&before.text);
+        let new_lines = crate::editing::text_lines(&after.text);
+        self.okur_place = old_lines.get(line).and_then(|original| {
+            if original.is_empty() || old_lines.iter().filter(|text| *text == original).count() != 1
+            {
+                return None;
+            }
+            let mut matches = new_lines
+                .iter()
+                .enumerate()
+                .filter(|(_, text)| *text == original);
+            let (new_line, _) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            Some(OkurPlace::Text {
+                line: new_line,
+                column,
+            })
+        });
+        self.route_awaits_screen = false;
+    }
+
     /// The lines the Okur cursor reads: the screen model's where it gives them
     /// ([`Self::okur_screen_lines`]), else as [`Self::known_okur_lines`].
     fn okur_lines(&self) -> Vec<String> {
@@ -660,19 +705,20 @@ impl ScreenReaderEngine {
     /// [obs, 690/s7-s9, 752/s9, s10]); from before the line's first, Right says the first ("T"
     /// [obs, 753/s10]).
     fn move_okur_character(&mut self, right: bool) {
-        let Some((line, column, text)) = self.okur_text_place() else {
+        let Some(OkurPlace::Text { line, column }) = self.okur_place else {
             return;
         };
-        let last = text.len().checked_sub(1);
-        let next = match (column, right) {
-            (None, true) => last.map(|_| 0),
-            (None, false) => None,
-            (Some(c), true) => Some(last.map_or(c, |last| (c + 1).min(last))),
-            (Some(c), false) => Some(c.saturating_sub(1)),
+        let lines = self.okur_lines();
+        let Some(text) = lines.get(line) else {
+            return;
         };
-        self.okur_place = Some(OkurPlace::Text { line, column: next });
-        if let Some(c) = next.and_then(|c| text.get(c)) {
-            self.speech.speak_character(&c.to_string(), true);
+        let next = crate::editing::review_grapheme_step(text, column, right);
+        self.okur_place = Some(OkurPlace::Text {
+            line,
+            column: next.map(|(start, _)| start),
+        });
+        if let Some((_, grapheme)) = next {
+            self.speech.speak_character(grapheme, true);
             // The Scan Cursor names the element its character is in, a control's: "o ‹Edit›"
             // in "Focus here" [obs, 1152/s18, s19]; a text's character is itself ("i" [obs,
             // 1002/s13]).
@@ -826,9 +872,17 @@ impl ScreenReaderEngine {
 
     /// The character the Okur cursor is at, said; before the line's first, nothing.
     pub(super) fn okur_character(&mut self) {
-        if let Some((_, Some(c), text)) = self.okur_text_place() {
-            if let Some(c) = text.get(c) {
-                self.speech.speak_character(&c.to_string(), true);
+        if let Some(OkurPlace::Text {
+            line,
+            column: Some(column),
+        }) = self.okur_place
+        {
+            let lines = self.okur_lines();
+            if let Some((_, grapheme)) = lines
+                .get(line)
+                .and_then(|text| crate::editing::grapheme_at_scalar(text, column))
+            {
+                self.speech.speak_character(grapheme, true);
             }
         }
     }

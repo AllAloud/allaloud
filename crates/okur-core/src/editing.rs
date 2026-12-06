@@ -8,6 +8,7 @@
 use crate::event::TextContext;
 use crate::input::{Key, KeyEvent};
 use crate::messages::msg;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A key whose effect on a text field JAWS speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +165,55 @@ pub fn text_lines(text: &str) -> Vec<String> {
 /// entry and speaks as "blank" [obs, 307/s36]), or `None` at the end of the text.
 pub(crate) fn char_at(context: &TextContext) -> Option<char> {
     context.text.chars().nth(context.caret)
+}
+
+/// Locate a whole extended grapheme in original scalar coordinates.
+pub(crate) fn grapheme_at_scalar(text: &str, offset: usize) -> Option<(usize, &str)> {
+    let mut start = 0;
+    for grapheme in text.graphemes(true) {
+        let end = start + grapheme.chars().count();
+        if offset < end {
+            return Some((start, grapheme));
+        }
+        start = end;
+    }
+    None
+}
+
+/// Step over complete extended graphemes, retaining scalar review columns.
+/// This is logical review, not a native visual caret operation.
+pub(crate) fn review_grapheme_step(
+    text: &str,
+    column: Option<usize>,
+    right: bool,
+) -> Option<(usize, &str)> {
+    if column.is_none() && !right {
+        return None;
+    }
+    let mut previous = None;
+    let mut start = 0;
+    for grapheme in text.graphemes(true) {
+        let end = start + grapheme.chars().count();
+        let current = (start, grapheme);
+        match column {
+            None => return Some(current),
+            Some(column) if right && start > column => return Some(current),
+            Some(column) if !right && column < end => return previous.or(Some(current)),
+            _ => {}
+        }
+        previous = Some(current);
+        start = end;
+    }
+    previous
+}
+
+/// Legacy provider offsets are scalars, not UTF-16 or grapheme ordinals.
+pub(crate) fn valid_text_positions(context: &TextContext) -> bool {
+    let length = context.text.chars().count();
+    context.caret <= length
+        && context
+            .selection
+            .is_none_or(|(start, end)| start <= end && end <= length)
 }
 
 /// The caret's line by the field's own line unit, where the platform read it: Word's lines,
@@ -567,6 +617,12 @@ pub(crate) fn selected_text(context: &TextContext) -> String {
 /// What a selection key added to the selection and what it took out of it, from the field
 /// before and after (one end moves). A selection that turned over is all added.
 fn selection_change(before: Option<&TextContext>, after: &TextContext) -> (String, String) {
+    // Selection movement must not be inferred across changed text.
+    if !valid_text_positions(after)
+        || before.is_some_and(|b| !valid_text_positions(b) || b.text != after.text)
+    {
+        return (String::new(), String::new());
+    }
     let range = |c: &TextContext| c.selection.filter(|(start, end)| start < end);
     let part = |c: &TextContext, start: usize, end: usize| -> String {
         chars(&c.text)
@@ -1133,6 +1189,64 @@ mod tests {
             speech(EditKey::DeleteWordBackward, Some(&before), &after, "").as_deref(),
             Some("test")
         );
+    }
+
+    #[test]
+    fn review_clusters_preserve_scalar_coordinates_in_mixed_script() {
+        let text = "A😀e\u{301}אב👩\u{200d}💻";
+        let expected = [
+            (0, "A"),
+            (1, "😀"),
+            (2, "e\u{301}"),
+            (4, "א"),
+            (5, "ב"),
+            (6, "👩\u{200d}💻"),
+        ];
+        let mut column = None;
+        for (start, cluster) in expected {
+            let actual = review_grapheme_step(text, column, true);
+            assert_eq!(actual, Some((start, cluster)));
+            column = actual.map(|(start, _)| start);
+        }
+        assert_eq!(
+            review_grapheme_step(text, column, true),
+            Some((6, "👩\u{200d}💻"))
+        );
+        for (start, cluster) in expected.into_iter().rev().skip(1) {
+            let actual = review_grapheme_step(text, column, false);
+            assert_eq!(actual, Some((start, cluster)));
+            column = actual.map(|(start, _)| start);
+        }
+        assert_eq!(grapheme_at_scalar(text, 3), Some((2, "e\u{301}")));
+        assert_eq!(grapheme_at_scalar(text, 7), Some((6, "👩\u{200d}💻")));
+        assert_eq!(grapheme_at_scalar(text, 9), None);
+        assert_eq!(review_grapheme_step("", None, true), None);
+        assert_eq!(review_grapheme_step(text, None, false), None);
+        assert_eq!(review_grapheme_step("🇮🇱🇺🇸", Some(0), true), Some((2, "🇺🇸")));
+        assert_eq!(grapheme_at_scalar("ن\u{64e}", 1), Some((0, "ن\u{64e}")));
+    }
+
+    #[test]
+    fn selection_feedback_does_not_claim_delta_across_changed_text() {
+        let before = ctx("A😀e\u{301}אב", 1, Some((1, 4)));
+        assert_eq!(
+            selection_change(Some(&before), &ctx("A😀e\u{301}אב", 0, Some((0, 4)))),
+            ("A".to_owned(), String::new())
+        );
+        assert_eq!(
+            selection_change(Some(&before), &ctx("A😀e\u{301}אב", 4, Some((2, 4)))),
+            (String::new(), "😀".to_owned())
+        );
+        for invalid in [
+            ctx("B😀e\u{301}אב", 0, Some((0, 4))),
+            ctx("A😀e\u{301}אב", 0, Some((0, 99))),
+            ctx("A😀e\u{301}אב", 99, Some((0, 4))),
+        ] {
+            assert_eq!(
+                selection_change(Some(&before), &invalid),
+                (String::new(), String::new())
+            );
+        }
     }
 
     #[test]

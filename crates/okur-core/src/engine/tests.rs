@@ -1744,6 +1744,80 @@ fn the_okur_cursor_reads_a_text_fields_lines() {
     assert_eq!(mouse_to(&actions), [0, 13, 33, 33, 33, 37]);
 }
 
+#[test]
+fn independent_text_review_keeps_clusters_and_retires_ambiguous_lines() {
+    use super::cursors::OkurPlace;
+    let (mut engine, speech) = engine_with_speech();
+    engine.app_mode = AppMode::NativeControl;
+    let context = |text: &str, caret| crate::event::TextContext {
+        text: text.to_owned(),
+        caret,
+        selection: None,
+        font: None,
+        word: None,
+        misspelled: Vec::new(),
+        structure: None,
+        line: None,
+    };
+    let mut focus = FocusEvent::new(Role::Edit).with_name("Editor");
+    focus.text = Some(context("first\nAe\u{301}😀אב\nlast", 0));
+    engine.handle_focus_event(&focus);
+    engine.app_mode = AppMode::NativeControl;
+    engine.set_active_cursor(super::cursors::ActiveCursor::Okur);
+    engine.okur_place = Some(OkurPlace::Text {
+        line: 1,
+        column: Some(0),
+    });
+    speech.take();
+    let document_offset = engine.cursor.offset;
+    engine.handle_key_event(&key(Key::RightArrow));
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 1,
+            column: Some(1)
+        })
+    );
+    assert!(speech.take().iter().any(|s| s == "e\u{301}"));
+    engine.handle_key_event(&key(Key::RightArrow));
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 1,
+            column: Some(3)
+        })
+    );
+    assert_eq!(engine.last_text.as_ref().map(|t| t.caret), Some(0));
+    assert_eq!(engine.cursor.offset, document_offset);
+    // Native caret advances independently without moving review.
+    engine.field_text(&context("first\nAe\u{301}😀אב\nlast", 3));
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 1,
+            column: Some(3)
+        })
+    );
+    // A unique preserved line can be found after unrelated insertion.
+    engine.field_text(&context("new\nfirst\nAe\u{301}😀אב\nlast", 2));
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 2,
+            column: Some(3)
+        })
+    );
+    // A duplicate is ambiguous; do not pick a matching string arbitrarily.
+    engine.field_text(&context("Ae\u{301}😀אב\nAe\u{301}😀אב", 0));
+    assert!(engine.okur_place.is_none());
+    assert!(!engine.route_awaits_screen);
+    assert_eq!(engine.cursor.offset, document_offset);
+    // Reject invalid scalar coordinates without replacing the last observation.
+    let before = engine.last_text.clone();
+    engine.field_text(&context("invalid", 99));
+    assert_eq!(engine.last_text, before);
+}
+
 /// The Okur cursor on a page, routed to the virtual cursor, reads the page's lines as its
 /// screen shows them, without their roles; Page Up goes to the page's first line; the virtual
 /// cursor stays where it was [obs, 753].

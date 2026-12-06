@@ -402,8 +402,13 @@ impl ScreenReaderEngine {
         };
         let in_page = self.app_mode == super::AppMode::VirtualBuffer;
         if actions.correlates_text_reads() {
-            self.edit_read_sequence = self.edit_read_sequence.wrapping_add(1);
-            let request = self.edit_read_sequence;
+            let Some(request) = self.edit_read_sequence.checked_add(1) else {
+                // A correlation identity must never be recycled.
+                self.pending_edit = None;
+                self.pending_text_read = None;
+                return;
+            };
+            self.edit_read_sequence = request;
             self.pending_edit = key;
             self.pending_text_read = Some(request);
             if !actions.read_at_caret_tagged(self.last_text.as_ref(), in_page, request) {
@@ -426,6 +431,9 @@ impl ScreenReaderEngine {
             self.clear_protected_text();
             return;
         }
+        if !crate::editing::valid_text_positions(context) {
+            return;
+        }
         let shown = crate::document::as_shown(context);
         let mut context = shown.unwrap_or_else(|| context.clone());
         if context.misspelled.is_empty() {
@@ -433,6 +441,7 @@ impl ScreenReaderEngine {
                 context.misspelled = last.misspelled.clone();
             }
         }
+        self.reconcile_text_review(&context);
         self.last_text = Some(context);
     }
 
@@ -442,6 +451,10 @@ impl ScreenReaderEngine {
     ) -> Option<String> {
         if self.protected_edit() {
             self.clear_protected_text();
+            return None;
+        }
+        if !crate::editing::valid_text_positions(context) {
+            self.pending_edit = None;
             return None;
         }
         // A Virtual Viewer waiting for a console's text takes it.
@@ -499,6 +512,7 @@ impl ScreenReaderEngine {
             return None;
         }
         let context = &context;
+        self.reconcile_text_review(context);
         let before = self.last_text.replace(context.clone());
         // A move by a document's Heading List reads the line it reached, then names the
         // document its focus came back to: "heading level 1 Library Hours | Edit" [obs,
