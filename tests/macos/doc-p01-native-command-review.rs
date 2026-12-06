@@ -83,15 +83,9 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
             return Err("Independent scalar root not acquired".into());
         }
         if privacy() {
-            if let Some(sample) = reader.snapshot_for_pid_guarded(pid, privacy) {
-                if !sample.password && sample.element.role == xa11y_core::Role::Button {
-                    if let Some(anchor) =
-                        reader.verified_anchor(sample.focus_generation, sample.window_generation)
-                    {
-                        if reader.fixture_scalar_root_matches(pid, anchor, privacy) {
-                            break anchor;
-                        }
-                    }
+            if let Ok(structure) = reader.structure_for_pid_guarded(pid, privacy) {
+                if reader.fixture_scalar_root_matches(pid, structure.anchor, privacy) {
+                    break structure.anchor;
                 }
             }
         }

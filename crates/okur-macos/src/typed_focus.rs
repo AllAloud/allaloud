@@ -97,26 +97,20 @@ fn fixture_loop(
             continue;
         };
         let observed_at = broker.now();
-        let Some(sample) = session.snapshot_for_pid_guarded(pid, || allowed(pid)) else {
-            sink.invalidate_live(invalidation());
-            return Err(ErrorCode::Stale);
+        let structure = match session.structure_for_pid_guarded(pid, || allowed(pid)) {
+            Ok(structure) => structure,
+            Err(error) => {
+                sink.invalidate_live(invalidation());
+                eprintln!("Typed AX structural capture denied: {error:?}");
+                return Err(ErrorCode::Stale);
+            }
         };
-        // This is deliberately scoped to the independent synthetic fixture's
-        // ordinary button/checkbox scenario. No generic app sensitivity guess.
-        if sample.password || !allowed(pid) {
-            sink.invalidate_live(invalidation());
-            return Err(ErrorCode::Protected);
-        }
-        if !matches!(
-            sample.element.role,
-            xa11y_core::Role::Button | xa11y_core::Role::CheckBox
-        ) {
-            sink.invalidate_live(LiveInvalidation::UnknownFocus);
-            return Err(ErrorCode::Unsupported);
-        }
-        let anchor = session
-            .verified_anchor(sample.focus_generation, sample.window_generation)
-            .ok_or(ErrorCode::Stale)?;
+        let anchor = structure.anchor;
+        // Positive ordinary role/name acquisition remains scoped to the
+        // explicitly authorized synthetic button/checkbox fixture.
+        let role = session
+            .fixture_scalar_role(pid, anchor.focus_generation, || allowed(pid))
+            .map_err(|_| ErrorCode::Stale)?;
         if !allowed(pid) {
             sink.invalidate_live(invalidation());
             return Err(ErrorCode::Protected);
@@ -165,11 +159,15 @@ fn fixture_loop(
         if sink.publish_live_contexts(ticket, &[context])? != ticket {
             return Err(ErrorCode::Stale);
         }
-        let role = sample.element.role;
         if last_sent != Some((resolved, role)) {
-            let mut focus = FocusEvent::new(okur_model::element::focus_event(&sample.element).role);
-            // Only the fixture role/name observation is in this route.
-            focus.name = sample.element.name.filter(|name| name.len() <= 1024);
+            let mut focus = FocusEvent::new(okur_model::element::role(role, None));
+            // Reacquire bounded name on the original fixture target only.
+            // No legacy snapshot, title/value or arbitrary document read.
+            focus.name = Some(
+                session
+                    .fixture_scalar_name(pid, anchor.focus_generation, || allowed(pid))
+                    .map_err(|_| ErrorCode::Stale)?,
+            );
             let metadata = LiveMetadata {
                 schema: LIVE_VERSION,
                 source,

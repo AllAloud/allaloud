@@ -81,6 +81,15 @@ pub struct ReaderAnchor {
     pub focus_generation: u64,
 }
 
+/// Content-free structural observation. Successful capture is NOT a
+/// positive ordinary-sensitivity, object revision, composition or input
+/// witness. C1 must remain disarmed unless these are established separately.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReaderStructure {
+    pub application_pid: i32,
+    pub anchor: ReaderAnchor,
+}
+
 fn same(a: Option<&AXElement>, b: Option<&AXElement>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => unsafe { safe_cf_equal(a.as_ptr(), b.as_ptr()) },
@@ -603,24 +612,201 @@ impl ReaderSession {
             self.acquire_snapshot(expected_pid, allowed)
         };
         if result.is_none() {
-            // Failed or conflicting samples retire old focus/window leases.
-            self.previous_focus = None;
-            self.previous_window = None;
-            self.previous_pid = 0;
-            self.previous_birth = None;
-            // Do not issue more notification-removal IPC to a provider whose
-            // snapshot just failed. Retire the local source and all leases.
-            // Keep a bounded backoff for the same PID, but allow a new PID
-            // to establish its own observer immediately.
-            if self.observer.is_some() {
-                self.observer_retry_after = Some(Instant::now() + Duration::from_secs(2));
-            }
-            self.observed_focus = None;
-            self.focus_notifications = 0;
-            self.focus_retry_after = None;
-            self.release_observer();
+            self.retire_local_observation();
         }
         result
+    }
+
+    fn retire_local_observation(&mut self) {
+        self.previous_focus = None;
+        self.previous_window = None;
+        self.previous_pid = 0;
+        self.previous_birth = None;
+        // Do not perform remote notification-removal IPC after a failed
+        // acquisition or uncertain provider transition. Retire local
+        // registrations; no old scope is reusable.
+        if self.observer.is_some() {
+            self.observer_retry_after = Some(Instant::now() + Duration::from_secs(2));
+        }
+        self.observed_focus = None;
+        self.focus_notifications = 0;
+        self.focus_retry_after = None;
+        self.release_observer();
+    }
+
+    fn commit_structure(
+        &mut self,
+        pid: i32,
+        birth: Option<u64>,
+        focus: AXElement,
+        window: Option<AXElement>,
+    ) -> Option<ReaderAnchor> {
+        let process_changed = self.previous_pid != pid || self.previous_birth != birth;
+        let process_generation = if process_changed {
+            self.process_generation.checked_add(1)?
+        } else {
+            self.process_generation
+        };
+        let focus_generation =
+            if process_changed || !same(self.previous_focus.as_ref(), Some(&focus)) {
+                self.focus_generation.checked_add(1)?
+            } else {
+                self.focus_generation
+            };
+        let window_generation =
+            if process_changed || !same(self.previous_window.as_ref(), window.as_ref()) {
+                self.window_generation.checked_add(1)?
+            } else {
+                self.window_generation
+            };
+        self.process_generation = process_generation;
+        self.focus_generation = focus_generation;
+        self.window_generation = window_generation;
+        self.previous_focus = Some(focus);
+        self.previous_window = window;
+        self.previous_pid = pid;
+        self.previous_birth = birth;
+        Some(ReaderAnchor {
+            process_generation,
+            window_generation,
+            focus_generation,
+        })
+    }
+
+    /// Generic desktop structural acquisition. No AXTitle, AXDescription,
+    /// AXValue, selection, window title or text reads. The caller supplies
+    /// its actual privacy/secure-input policy. Missing positive lifetime
+    /// or conflicting identity fails closed; ordinary sensitivity remains
+    /// UNKNOWN even on success.
+    pub fn structure_guarded(
+        &mut self,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<ReaderStructure, ReaderTextError> {
+        self.structure_scoped(None, &allowed)
+    }
+
+    /// Explicit synthetic fixture variant. Refuse other provider PIDs
+    /// before acquiring any target metadata.
+    pub fn structure_for_pid_guarded(
+        &mut self,
+        pid: i32,
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<ReaderStructure, ReaderTextError> {
+        self.structure_scoped(Some(pid), &allowed)
+    }
+
+    fn structure_scoped(
+        &mut self,
+        expected_pid: Option<i32>,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<ReaderStructure, ReaderTextError> {
+        use ReaderTextError::*;
+        let result = if !allowed() {
+            Err(Protected)
+        } else if expected_pid.is_some_and(|pid| {
+            !crate::reader_application_matches(pid, &["org.allaloud.validation"])
+        }) {
+            Err(Stale)
+        } else {
+            self.acquire_structure(expected_pid, allowed)
+        };
+        if result.is_err() {
+            self.retire_local_observation();
+        }
+        result
+    }
+
+    fn acquire_structure(
+        &mut self,
+        expected_pid: Option<i32>,
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<ReaderStructure, ReaderTextError> {
+        use ReaderTextError::*;
+        if !reader_accessibility_trusted() {
+            return Err(PermissionDenied);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        let (pid, app) = self.focused_application().ok_or(Unavailable)?;
+        if expected_pid.is_some_and(|expected| expected != pid)
+            || crate::reader_frontmost_pid() != Some(pid)
+        {
+            return Err(Stale);
+        }
+        let birth = launch_identity(pid).ok_or(Stale)?;
+        if self.previous_pid != 0
+            && (self.previous_pid != pid || self.previous_birth != Some(birth))
+        {
+            let reused_pid = self.previous_pid == pid;
+            self.retire_local_observation();
+            if reused_pid {
+                self.observer_retry_after = None;
+                self.observed_pid = 0;
+            }
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        let focus = checked_attribute(&app, "AXFocusedUIElement")?;
+        let window = checked_attribute(&app, "AXFocusedWindow")?;
+        for native in [&app, &focus, &window] {
+            let mut owner = 0;
+            if !unsafe { safe_reader_is_element(native.as_ptr()) }
+                || unsafe { safe_ax_get_pid(native.as_ptr(), &mut owner) } != AX_ERROR_SUCCESS
+                || owner != pid
+            {
+                return Err(Stale);
+            }
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        // Negative-only: recognize explicit secure role/subrole; absent or
+        // unsupported metadata never becomes positive ordinary authority.
+        for name in ["AXRole", "AXSubrole"] {
+            if !allowed() {
+                return Err(Protected);
+            }
+            match checked_attribute(&focus, name) {
+                Ok(value) if fixture_matches_literal(&value, "AXSecureTextField")? => {
+                    return Err(Protected)
+                }
+                Ok(_) | Err(Missing | Unsupported) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        self.observe(pid, &app);
+        self.observe_focus(&focus);
+        let (current_pid, current_app) = self.focused_application().ok_or(Unavailable)?;
+        if current_pid != pid || launch_identity(pid) != Some(birth) {
+            return Err(Stale);
+        }
+        let current_focus = checked_attribute(&current_app, "AXFocusedUIElement")?;
+        let current_window = checked_attribute(&current_app, "AXFocusedWindow")?;
+        if !same(Some(&focus), Some(&current_focus))
+            || !same(Some(&window), Some(&current_window))
+            || crate::reader_frontmost_pid() != Some(pid)
+            || launch_identity(pid) != Some(birth)
+        {
+            return Err(Stale);
+        }
+        if !reader_accessibility_trusted() {
+            return Err(PermissionDenied);
+        }
+        if !allowed() {
+            return Err(Protected);
+        }
+        let anchor = self
+            .commit_structure(pid, Some(birth), focus, Some(window))
+            .ok_or(Stale)?;
+        Ok(ReaderStructure {
+            application_pid: pid,
+            anchor,
+        })
     }
 
     fn acquire_snapshot(
@@ -711,20 +897,7 @@ impl ReaderSession {
         {
             return None;
         }
-        let process_changed = self.previous_pid != pid || self.previous_birth != birth;
-        if process_changed {
-            self.process_generation = self.process_generation.checked_add(1)?;
-        }
-        if process_changed || !same(self.previous_focus.as_ref(), Some(&focus)) {
-            self.focus_generation = self.focus_generation.checked_add(1)?;
-        }
-        if process_changed || !same(self.previous_window.as_ref(), window.as_ref()) {
-            self.window_generation = self.window_generation.checked_add(1)?;
-        }
-        self.previous_focus = Some(focus);
-        self.previous_window = window;
-        self.previous_pid = pid;
-        self.previous_birth = birth;
+        self.commit_structure(pid, birth, focus, window)?;
         Some(ReaderFocus {
             element,
             application_pid: pid,
