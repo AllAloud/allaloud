@@ -612,3 +612,87 @@ fn a_part_not_found_without_the_engine_reads_the_page_again_while_it_is_the_same
     assert!(!engine.page_parts_not_found(&base));
     assert_eq!(page_requests(&actions), ["page changed, now"]);
 }
+
+/// A fragment target can have real DOM click effects. The provider owns those
+/// effects, including any focus/route changes. Keep the original node selected
+/// until the application's actual events arrive; never count queue acceptance
+/// as a native effect or fabricate a fragment jump after a queued action.
+fn same_page_action_fixture(href: &str) -> AomNode {
+    let mut target = AomNode::new(3, Role::Heading { level: 2 }).with_text("Meadow heading");
+    target.attributes.insert("id".into(), "end".into());
+    let mut root = AomNode::new(0, Role::Document)
+        .with_name("Action fixture")
+        .with_children(vec![
+            AomNode::new(1, Role::Heading { level: 1 }).with_text("Orchard heading"),
+            object(
+                focusable(
+                    AomNode::new(
+                        2,
+                        Role::Link {
+                            href: Some(href.into()),
+                        },
+                    )
+                    .with_text("Silver link"),
+                    true,
+                ),
+                -2,
+            ),
+            target,
+        ]);
+    root.attributes
+        .insert("url".into(), "https://example.test/document".into());
+    root
+}
+
+#[test]
+fn same_page_link_enter_requests_original_native_action_once() {
+    for href in ["#end", "https://example.test/document#end"] {
+        let actions = RecordingActions::default();
+        let mut engine = engine_on(&same_page_action_fixture(href), &actions);
+        engine.cursor.move_to_start();
+        assert_eq!(
+            engine.handle_key_event(&key(Key::Alpha('U'), false)),
+            KeyAction::Consume
+        );
+        assert!(engine.cursor.current_line().contains("Silver link"));
+        let offset = engine.cursor.offset;
+        assert!(engine.node_under_cursor().is_some_and(|n| n.id == 2
+            && n.attributes
+                .get("same_page")
+                .is_some_and(|value| value == "true")));
+        assert_eq!(
+            engine.handle_key_event(&key(Key::Enter, false)),
+            KeyAction::Consume
+        );
+        let activated: Vec<_> = actions
+            .requests()
+            .into_iter()
+            .filter(|(action, _)| action == "activate")
+            .collect();
+        assert_eq!(activated, vec![("activate".to_owned(), 2)]);
+        assert_eq!(engine.cursor.offset, offset);
+        assert!(engine.cursor.current_line().contains("Silver link"));
+        assert!(!engine.forms_mode);
+    }
+}
+
+#[test]
+fn same_page_link_enter_preserves_standalone_virtual_fragment_jump() {
+    let page = same_page_action_fixture("#end");
+    let mut engine = ScreenReaderEngine::new(
+        VirtualCursor::new(VirtualBuffer::from_aom(&page)),
+        Box::new(MockSpeechOutput::new()),
+    );
+    engine.cursor.move_to_start();
+    assert_eq!(
+        engine.handle_key_event(&key(Key::Alpha('U'), false)),
+        KeyAction::Consume
+    );
+    assert!(engine.cursor.current_line().contains("Silver link"));
+    assert_eq!(
+        engine.handle_key_event(&key(Key::Enter, false)),
+        KeyAction::Consume
+    );
+    assert!(engine.cursor.current_line().contains("Meadow heading"));
+    assert_eq!(engine.cursor.current_node_id, Some(3));
+}

@@ -644,9 +644,6 @@ impl ScreenReaderEngine {
             }
             Command::Enter => {
                 let node = self.node_under_cursor();
-                let same_page_link = node
-                    .as_ref()
-                    .is_some_and(|n| n.attributes.get("same_page").is_some_and(|v| v == "true"));
                 if let (Some(actions), Some(node)) = (&self.actions, node) {
                     let handled = match node.role {
                         // Forms mode on (JAWS plays a sound) and real focus in the field; the
@@ -660,7 +657,14 @@ impl ScreenReaderEngine {
                             }
                             focused
                         }
-                        Role::Link { .. } => !same_page_link && actions.activate(node),
+                        // A fragment link is still a real application action. Its
+                        // click handler may change the DOM before (or instead of)
+                        // following the fragment. Use the same original native
+                        // default-action route as other links; an accepted request
+                        // is not proof of a completed effect. The local fragment
+                        // jump below remains a virtual-only fallback if no request
+                        // was accepted (including standalone/replay readers).
+                        Role::Link { .. } => actions.activate(node),
                         Role::Button
                         | Role::MenuButton
                         | Role::CheckBox
