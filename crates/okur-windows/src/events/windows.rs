@@ -498,7 +498,14 @@ impl EventSource for WindowsAccessibilityEventListener {
                             // not renewed to match the latest foreground.
                             let original_origin =
                                 receipt.origin.as_ref().map(|origin| origin.validate());
+                            // The exact decision is computed by the same
+                            // historical predicate used by convert(), before
+                            // converter mutation. No new text or causal ID
+                            // is exposed in diagnostics.
+                            let compatibility =
+                                converter.notification_compatibility_decision(&event);
                             tracing::debug!(
+                                ?compatibility,
                                 original_origin = ?original_origin,
                                 ordinal = receipt.ordinal,
                                 kind = receipt.kind,
