@@ -207,7 +207,7 @@ impl NativeObservationLifetime {
         self.0.receipt.store(RETIRED, Ordering::Release);
     }
 
-    fn ticket(&self) -> Result<NativeObservationTicket, ErrorCode> {
+    pub(crate) fn ticket(&self) -> Result<NativeObservationTicket, ErrorCode> {
         let receipt = self.current_receipt();
         if receipt == UNREADY || receipt == RETIRED {
             return Err(ErrorCode::ProviderLost);
@@ -219,18 +219,90 @@ impl NativeObservationLifetime {
     }
 }
 
-struct NativeObservationTicket {
+pub(crate) struct NativeObservationTicket {
     lifetime: NativeObservationLifetime,
     receipt: u64,
 }
 
 impl NativeObservationTicket {
-    fn validate(&self) -> Result<(), ErrorCode> {
+    pub(crate) fn validate(&self) -> Result<(), ErrorCode> {
         match self.lifetime.current_receipt() {
             RETIRED | UNREADY => Err(ErrorCode::ProviderLost),
             current if current == self.receipt => Ok(()),
             _ => Err(ErrorCode::Stale),
         }
+    }
+}
+
+/// Content-free, negative-only original notification window observation.
+/// This is deliberately not a C1 source, causal ID, permission grant, or
+/// proof that the UIA element belongs to a particular semantic object.
+/// The callback may run on a COM event thread; no additional UIA calls
+/// or notification text access occur in these methods.
+pub(crate) struct NativeNotificationOrigin {
+    ticket: NativeObservationTicket,
+    window: isize,
+    thread: u32,
+    process: ProcessStamp,
+}
+
+impl NativeNotificationOrigin {
+    pub(crate) fn capture(
+        ticket: NativeObservationTicket,
+        foreground: HWND,
+        sender_pid: u32,
+    ) -> Result<Self, ErrorCode> {
+        ticket.validate()?;
+        if foreground.is_invalid() || sender_pid == 0 {
+            return Err(ErrorCode::Stale);
+        }
+        let mut actual = 0u32;
+        // SAFETY: read-only metadata query on the original foreground.
+        let thread = unsafe { GetWindowThreadProcessId(foreground, Some(&mut actual)) };
+        if thread == 0 || actual != sender_pid {
+            // Cross-process shell/UWP correlation is not qualified.
+            return Err(ErrorCode::Unsupported);
+        }
+        let process = process_stamp(actual)?;
+        if crate::desktop::session_id() != Some(process.session) {
+            return Err(ErrorCode::PermissionDenied);
+        }
+        let origin = Self {
+            ticket,
+            window: foreground.0 as isize,
+            thread,
+            process,
+        };
+        origin.validate()?;
+        Ok(origin)
+    }
+
+    /// Independently check process incarnation, session, exact window
+    /// and original receipt on the native owner before using evidence.
+    /// Positive equality cannot establish a provider revision or an
+    /// unobserved A-B-A transition; unknown remains ineligible.
+    pub(crate) fn validate(&self) -> Result<(), ErrorCode> {
+        self.ticket.validate()?;
+        let hwnd = HWND(self.window as *mut core::ffi::c_void);
+        let mut pid = 0u32;
+        // SAFETY: content-free native foreground and owning thread queries.
+        let thread = unsafe {
+            if GetForegroundWindow() != hwnd {
+                return Err(ErrorCode::Stale);
+            }
+            GetWindowThreadProcessId(hwnd, Some(&mut pid))
+        };
+        if thread != self.thread || pid != self.process.pid || process_stamp(pid)? != self.process {
+            return Err(ErrorCode::Stale);
+        }
+        if crate::desktop::session_id() != Some(self.process.session) {
+            return Err(ErrorCode::PermissionDenied);
+        }
+        // SAFETY: recheck after the process query. Never restamp a delayed receipt.
+        if unsafe { GetForegroundWindow() } != hwnd {
+            return Err(ErrorCode::Stale);
+        }
+        self.ticket.validate()
     }
 }
 
@@ -502,20 +574,19 @@ mod tests {
     }
 
     #[test]
-    fn observation_ticket_retires_before_faulted_owner_can_pump() -> Result<(), ErrorCode> {
-        let (sink, _receiver) = okur_runtime::EventSink::bounded(4, || {});
+    fn observation_ticket_retires_on_standalone_close_and_stop() -> Result<(), ErrorCode> {
+        let (tx, receiver) = tokio::sync::mpsc::unbounded_channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let registration = NativeObservationLifetime::new(stop.clone(), sink.clone());
+        let registration =
+            NativeObservationLifetime::new(stop.clone(), okur_runtime::EventSink::new(tx));
         assert!(registration.mark_ready());
         let original = registration.ticket()?;
-        // A foreign callback reports a fault without the event-owner loop.
-        std::thread::spawn(move || sink.fault("synthetic callback failure"))
-            .join()
-            .map_err(|_| ErrorCode::Fault)?;
+        drop(receiver);
         assert_eq!(original.validate(), Err(ErrorCode::ProviderLost));
         assert!(!registration.mark_ready());
-        let (sink, _receiver) = okur_runtime::EventSink::bounded(4, || {});
-        let next = NativeObservationLifetime::new(stop.clone(), sink);
+
+        let (tx, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let next = NativeObservationLifetime::new(stop.clone(), okur_runtime::EventSink::new(tx));
         assert!(next.mark_ready());
         let ticket = next.ticket()?;
         stop.store(true, Ordering::Release);
@@ -524,10 +595,127 @@ mod tests {
         Ok(())
     }
 
+    // Exercise the real bounded host sink without making its constructor
+    // public, building another ingress implementation or installing a hook.
+    #[tokio::test(flavor = "current_thread")]
+    async fn observation_ticket_retires_before_faulted_owner_can_pump() -> Result<(), String> {
+        use okur_core::settings::{Settings, Synthesizer};
+        use okur_core::settings_layers::SettingsLayers;
+        use okur_core::{AomNode, Role, VirtualBuffer};
+        use okur_runtime::host::{Config, Exits, Platform};
+        use okur_runtime::ui_host::{UiProcess, UiSpawner};
+        use okur_runtime::{
+            EventSink, EventSource, HookCallback, KeyboardHook, RuntimeError, SilentSynthesizers,
+        };
+
+        struct FaultSource(Arc<AtomicBool>);
+        impl EventSource for FaultSource {
+            fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
+                let registration =
+                    NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink.clone());
+                assert!(registration.mark_ready());
+                let ticket = registration
+                    .ticket()
+                    .map_err(|e| RuntimeError::EventSource(format!("{e:?}")))?;
+                let origin = NativeNotificationOrigin {
+                    ticket: registration
+                        .ticket()
+                        .map_err(|e| RuntimeError::EventSource(format!("{e:?}")))?,
+                    window: 0,
+                    thread: 0,
+                    process: ProcessStamp {
+                        pid: 0,
+                        creation: 0,
+                        session: 0,
+                    },
+                };
+                // A foreign callback faults the actual ingress while this
+                // event owner is still inside start, not pumping messages.
+                std::thread::spawn(move || sink.fault("synthetic callback failure"))
+                    .join()
+                    .map_err(|_| {
+                        RuntimeError::EventSource("fault fixture thread panicked".into())
+                    })?;
+                assert_eq!(ticket.validate(), Err(ErrorCode::ProviderLost));
+                // Retirement is checked BEFORE any native window query.
+                assert_eq!(origin.validate(), Err(ErrorCode::ProviderLost));
+                assert!(!registration.mark_ready());
+                self.0.store(true, Ordering::Release);
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn is_active(&self) -> bool {
+                false
+            }
+        }
+        struct NoHook(Arc<AtomicBool>);
+        impl KeyboardHook for NoHook {
+            fn start(&mut self, _: HookCallback) -> Result<(), RuntimeError> {
+                self.0.store(true, Ordering::Release);
+                Err(RuntimeError::Hook(
+                    "fault fixture reached hook startup".into(),
+                ))
+            }
+            fn stop(&mut self) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn is_active(&self) -> bool {
+                false
+            }
+        }
+        struct NoUi;
+        impl UiSpawner for NoUi {
+            fn spawn(&self, _: &std::path::Path) -> Option<UiProcess> {
+                None
+            }
+        }
+        let complete = Arc::new(AtomicBool::new(false));
+        let hook_started = Arc::new(AtomicBool::new(false));
+        let platform = Platform {
+            keyboard_hook: Box::new(NoHook(hook_started.clone())),
+            event_source: Box::new(FaultSource(complete.clone())),
+            synthesizers: Arc::new(SilentSynthesizers),
+            ui_spawner: Box::new(NoUi),
+            actions: None,
+            clock: None,
+            sounds: None,
+            start_options: None,
+        };
+        let mut settings = Settings::default();
+        settings.voice.synthesizer = Synthesizer::NoSpeech;
+        let config = Config {
+            layers: SettingsLayers::with_global(&settings),
+            settings,
+            settings_folder: None,
+            first_start: false,
+            speech_log: None,
+            buffer: VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)),
+            is_fixture: false,
+            console: false,
+        };
+        let result = okur_runtime::host::run(platform, config, Exits::new()).await;
+        assert!(
+            complete.load(Ordering::Acquire),
+            "fault fixture did not complete: {result:?}"
+        );
+        assert!(!hook_started.load(Ordering::Acquire));
+        match result {
+            Err(RuntimeError::EventSource(message))
+                if message == "Accessibility ingress faulted during startup" =>
+            {
+                Ok(())
+            }
+            other => Err(format!("unexpected fault fixture exit: {other:?}")),
+        }
+    }
+
     #[test]
     fn original_receipt_ticket_cannot_be_renewed_by_matching_samples_or_restart(
     ) -> Result<(), ErrorCode> {
-        let (sink, _receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let (tx, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let sink = okur_runtime::EventSink::new(tx);
         let registration = NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink);
         assert!(matches!(
             registration.ticket(),
@@ -548,7 +736,8 @@ mod tests {
             registration.ticket(),
             Err(ErrorCode::ProviderLost)
         ));
-        let (sink, _replacement_receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let (tx, _replacement_receiver) = tokio::sync::mpsc::unbounded_channel();
+        let sink = okur_runtime::EventSink::new(tx);
         let replacement = NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink);
         assert!(replacement.mark_ready());
         assert_eq!(replacement.ticket()?.validate(), Ok(()));
@@ -559,11 +748,13 @@ mod tests {
     #[test]
     fn receipt_saturation_and_retirement_during_registration_are_terminal() -> Result<(), ErrorCode>
     {
-        let (sink, _receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let (tx, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let sink = okur_runtime::EventSink::new(tx);
         let registration = NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink);
         registration.retire();
         assert!(!registration.mark_ready());
-        let (sink, _saturation_receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let (tx, _saturation_receiver) = tokio::sync::mpsc::unbounded_channel();
+        let sink = okur_runtime::EventSink::new(tx);
         let registration = NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink);
         registration.0.receipt.store(RETIRED - 1, Ordering::Release);
         let original = registration.ticket()?;

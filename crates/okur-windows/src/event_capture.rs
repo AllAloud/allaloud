@@ -4,7 +4,7 @@
 //! (`run_recording`, written to a trace file by `okur-lab trace`), and parity replays the
 //! recordings through the same converter.
 
-use crate::native_context::NativeObservationLifetime;
+use crate::native_context::{NativeNotificationOrigin, NativeObservationLifetime};
 use crate::uia_capture::{
     automation, column_headers_of, focus_chain_from, focus_context_of, focus_subtree_of,
     focused_element, window_subtree, window_text, with_properties,
@@ -79,7 +79,6 @@ impl SeenFocus {
 /// Native notification receipt evidence stays outside the replay schema.
 /// Registration-local ordinals distinguish receipts, not semantic causal
 /// events. They cannot establish C1 source identity or pair a chess move.
-#[derive(Clone, Copy)]
 pub(crate) struct NativeNotificationEvidence {
     pub ordinal: u64,
     pub received_at: u128,
@@ -89,6 +88,9 @@ pub(crate) struct NativeNotificationEvidence {
     pub sender_pid: u32,
     pub original_foreground: isize,
     pub foreground_source: bool,
+    // Original content-free window/process receipt. Absence is not a
+    // positive source correlation, and never authorizes a typed event.
+    pub origin: Option<NativeNotificationOrigin>,
 }
 
 struct NativeNotificationCapture {
@@ -2158,6 +2160,7 @@ struct UiaNotificationHandler {
     queue: Arc<UiaQueue<NativeNotificationCapture>>,
     health: Option<okur_runtime::EventSink>,
     next_receipt: AtomicU64,
+    observation: Option<NativeObservationLifetime>,
 }
 
 fn notification_receipt(next: &AtomicU64) -> Option<u64> {
@@ -2185,6 +2188,12 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
             {
                 return Ok(());
             }
+            // Keep the original negative-only registration ticket before
+            // asking the sender anything; never create a ticket on drain.
+            let ticket = self
+                .observation
+                .as_ref()
+                .and_then(|owner| owner.ticket().ok());
             let received_at = now_ms();
             use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
             // SAFETY: native foreground observation before querying the sender.
@@ -2206,6 +2215,15 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
                 tracing::debug!(units, "UIA notification from a process behind, not taken");
                 return Ok(());
             }
+            let origin = if foreground_source {
+                ticket.and_then(|ticket| {
+                    NativeNotificationOrigin::capture(ticket, original_foreground, pid).ok()
+                })
+            } else {
+                None
+            };
+            // Compatibility route only. This does not establish typed
+            // ordinary sensitivity or replace C1/W2 output admission.
             let text = display.to_string();
             if text.trim().is_empty() {
                 return Ok(());
@@ -2235,6 +2253,7 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
                             sender_pid: pid,
                             original_foreground: original_foreground.0 as isize,
                             foreground_source,
+                            origin,
                         },
                     })
                 },
@@ -3812,6 +3831,7 @@ fn run_hooks(
         queue: queues.notifications.clone(),
         health: health.clone(),
         next_receipt: AtomicU64::new(1),
+        observation: native_observation(),
     }
     .into();
     let uia5 = uia.as_ref().filter(|_| can_register()).and_then(|uia| {
@@ -4086,6 +4106,7 @@ mod live_queue_tests {
                     sender_pid: 1,
                     original_foreground: 1,
                     foreground_source: true,
+                    origin: None,
                 },
             })
         };

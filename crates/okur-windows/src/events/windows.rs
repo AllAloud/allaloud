@@ -489,7 +489,13 @@ impl EventSource for WindowsAccessibilityEventListener {
                             // Receipt provenance is not a C1 grant or cross-provider
                             // causal proof. Keep compatibility conversion until the
                             // scoped notification/output route is qualified.
+                            // Original scope evidence is checked again on
+                            // the capture owner. A changed native receipt is
+                            // not renewed to match the latest foreground.
+                            let original_origin =
+                                receipt.origin.as_ref().map(|origin| origin.validate());
                             tracing::debug!(
+                                original_origin = ?original_origin,
                                 ordinal = receipt.ordinal,
                                 kind = receipt.kind,
                                 processing = receipt.processing,
