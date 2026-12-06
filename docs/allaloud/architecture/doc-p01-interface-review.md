@@ -1020,3 +1020,51 @@ must qualify original logical unit semantics without fragment speech
 or fabricated boundaries, explicit unsupported if necessary.
 No wholesale integration merge or activation. Root6.2GiB; avoid
 heavy local builds/new checkout and coordinate generated storage.
+
+## Linux common native connection qualification and negative retirement pin
+
+D0 independently inspected native job145986644880 at bcc5aecb:
+four explicit native tests pass, persistent two-page exact Busy
+retry, alias/foreign credit refusal, pressure before builder,
+actual Data/Connection independent retention/drain, failed builder
+nonreuse and control refusal while live writer held independently
+cancels original transfer. Charge131416 B, final shared release.
+Tracked common core/runtime/manifests/lock exact approved0c4a876f.
+Accept restricted native common connection integration milestone.
+No equivalent standalone reruns or complete allocator claim.
+
+APPROVE exact d9f4da66e438377cec9c2ea7a9b4e3bfc5a77e97 for
+isolated Linux negative-retirement integration; exact hosted
+47618361506 all seven standard jobs green. Reviewed
+NativeConnectionRetirement: pre-reserved control child, original
+TransferState Arc, signal_loss closes original partitions and
+terminates ProviderLost independently of live lock and later
+capacity pressure. Real regression fills both partitions, holds
+writer, retains Busy page, unique terminal, stale retry, final
+clone drain. Existing short commit mutex is still used; not
+lock-free or keyboard callback safe. No post-retirement resource
+grant; negative scope is exact transfer, not entire provider or
+all C1 command/output authority. Native adapter must separately
+retire original provider observation, close/join and prove drain;
+tracing/Notify allocation costs and teardown remain accounting
+gates. Prepared Linux patch not compiled on new pin at review.
+No mandatory other native repin, production dependency adoption,
+new budget or positive authority. Intervening oversized piece and
+sealed-charge changes remain experimental.
+
+Reviewed c11b28b4 passive same-connection recv_position fence:
+worker advances only after processing actual message; scalar and
+fixed 12-byte state reply wait through position and recheck epoch/
+stop. Original launcher alias rechecked after GetAddress. Accept
+direction; native delivery loss/ordering not fully proven with
+unmodified transport. Condvar timeout not an immediate independent
+wake guarantee (epoch/stop changes and wake races need testing);
+no keyboard callback wait. Fixed decode checks signature/extent/
+endianness, does not account opaque receive-frame allocations.
+Agent local20 tests and targeted launcher/scalar pass not rerun.
+Exact passive candidate ae135f62 descends d7292328 and preserves
+its tracked core/runtime/manifests/lock, NOT the 0c4a876f common
+connection tree; separate fixture tracks. Hosted47622088854 queued
+at review. No production general foreground authority inferred.
+Keep inotify warning and GTK provider defect outstanding.
+Root7.9GiB verified, no heavy local build/new checkout or activation.
