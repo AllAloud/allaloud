@@ -1401,6 +1401,11 @@ unsafe fn on_page_change_guarded(
     // A page change is evidence against the original structural sample,
     // even if the compatibility announcement is subsequently coalesced.
     observe_transition();
+    // Destroy and IA2 role changes invalidate original observations, but
+    // do not invent a compatibility page-change or read the dying object.
+    if win_event == 0x8001 || (win_event == 0x0123 && native_observation().is_some()) {
+        return;
+    }
     use windows::Win32::UI::WindowsAndMessaging::{
         GetAncestor, GetClassNameW, GetForegroundWindow, IsWindowVisible, GA_ROOT,
     };
@@ -3693,7 +3698,15 @@ fn run_hooks(
             },
             // EVENT_OBJECT_SHOW to EVENT_OBJECT_REORDER: a page's changes, and a dialog's,
             // whose controls read are used again until it changes.
-            SetWinEventHook(0x8002, 0x8004, None, Some(on_page_change), 0, 0, flags),
+            SetWinEventHook(
+                if live { 0x8001 } else { 0x8002 },
+                0x8004,
+                None,
+                Some(on_page_change),
+                0,
+                0,
+                flags,
+            ),
             // EVENT_CONSOLE_UPDATE_REGION to EVENT_CONSOLE_UPDATE_SCROLL: a classic
             // console's output, for Screen Echo.
             SetWinEventHook(0x4002, 0x4004, None, Some(on_console_update), 0, 0, flags),
@@ -3713,6 +3726,13 @@ fn run_hooks(
                     0,
                     flags,
                 )
+            } else {
+                HWINEVENTHOOK::default()
+            },
+            // Narrow content-free IA2 role change receipt. In diagnostic
+            // mode the existing all-IA2 trace registration already covers it.
+            if live && !record_page_changes {
+                SetWinEventHook(0x0123, 0x0123, None, Some(on_page_change), 0, 0, flags)
             } else {
                 HWINEVENTHOOK::default()
             },
@@ -3867,8 +3887,10 @@ fn run_hooks(
             if required
                 && focus
                 && uia_focus_added
+                && hooks.get(2).is_some_and(|hook| !hook.is_invalid())
                 && hooks.get(3).is_some_and(|hook| !hook.is_invalid())
                 && hooks.get(5).is_some_and(|hook| !hook.is_invalid())
+                && (record_page_changes || hooks.get(6).is_some_and(|hook| !hook.is_invalid()))
             {
                 let _ = lifetime.mark_ready();
             } else {

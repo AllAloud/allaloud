@@ -9,7 +9,7 @@ use okur_core::semantic_contract::{ErrorCode, Fact, Sensitivity};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
@@ -133,22 +133,59 @@ fn foreground_stamp() -> Result<ForegroundStamp, ErrorCode> {
 /// a current ticket means only that this particular observer has not seen
 /// a contradictory receipt. Missed/delayed OS callbacks are still possible.
 #[derive(Clone)]
-pub struct NativeObservationLifetime(Arc<AtomicU64>);
+pub struct NativeObservationLifetime(Arc<ObservationRegistration>);
+
+struct ObservationRegistration {
+    receipt: AtomicU64,
+    stop: Arc<AtomicBool>,
+    health: okur_runtime::EventSink,
+}
 
 const UNREADY: u64 = 0;
 const RETIRED: u64 = u64::MAX;
 
 impl NativeObservationLifetime {
-    pub(crate) fn new() -> Self {
-        Self(Arc::new(AtomicU64::new(UNREADY)))
+    pub(crate) fn new(stop: Arc<AtomicBool>, health: okur_runtime::EventSink) -> Self {
+        Self(Arc::new(ObservationRegistration {
+            receipt: AtomicU64::new(UNREADY),
+            stop,
+            health,
+        }))
+    }
+
+    // The callback's fault signal and the listener's stop flag already own
+    // retirement. Observe them independently of its potentially stalled
+    // message pump, including failures in other registered UIA queues.
+    fn open(&self) -> bool {
+        !self.0.stop.load(Ordering::Acquire) && !self.0.health.is_closed()
+    }
+
+    fn current_receipt(&self) -> u64 {
+        if !self.open() {
+            self.retire();
+            return RETIRED;
+        }
+        let value = self.0.receipt.load(Ordering::Acquire);
+        if !self.open() {
+            self.retire();
+            RETIRED
+        } else {
+            value
+        }
     }
 
     /// Only the native registration owner may mark the receipt path ready.
     /// A late startup completion cannot reopen a stopped registration.
     pub(crate) fn mark_ready(&self) -> bool {
+        if !self.open() {
+            self.retire();
+            return false;
+        }
         self.0
+            .receipt
             .compare_exchange(UNREADY, 1, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+            && self.current_receipt() != RETIRED
     }
 
     /// Observe a native transition before filtering/coalescing content.
@@ -156,6 +193,7 @@ impl NativeObservationLifetime {
     pub(crate) fn transition(&self) {
         let _ = self
             .0
+            .receipt
             .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 if value == UNREADY || value == RETIRED {
                     None
@@ -166,11 +204,11 @@ impl NativeObservationLifetime {
     }
 
     pub(crate) fn retire(&self) {
-        self.0.store(RETIRED, Ordering::Release);
+        self.0.receipt.store(RETIRED, Ordering::Release);
     }
 
     fn ticket(&self) -> Result<NativeObservationTicket, ErrorCode> {
-        let receipt = self.0.load(Ordering::Acquire);
+        let receipt = self.current_receipt();
         if receipt == UNREADY || receipt == RETIRED {
             return Err(ErrorCode::ProviderLost);
         }
@@ -188,7 +226,7 @@ struct NativeObservationTicket {
 
 impl NativeObservationTicket {
     fn validate(&self) -> Result<(), ErrorCode> {
-        match self.lifetime.0.load(Ordering::Acquire) {
+        match self.lifetime.current_receipt() {
             RETIRED | UNREADY => Err(ErrorCode::ProviderLost),
             current if current == self.receipt => Ok(()),
             _ => Err(ErrorCode::Stale),
@@ -464,9 +502,33 @@ mod tests {
     }
 
     #[test]
+    fn observation_ticket_retires_before_faulted_owner_can_pump() -> Result<(), ErrorCode> {
+        let (sink, _receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let stop = Arc::new(AtomicBool::new(false));
+        let registration = NativeObservationLifetime::new(stop.clone(), sink.clone());
+        assert!(registration.mark_ready());
+        let original = registration.ticket()?;
+        // A foreign callback reports a fault without the event-owner loop.
+        std::thread::spawn(move || sink.fault("synthetic callback failure"))
+            .join()
+            .map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(original.validate(), Err(ErrorCode::ProviderLost));
+        assert!(!registration.mark_ready());
+        let (sink, _receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let next = NativeObservationLifetime::new(stop.clone(), sink);
+        assert!(next.mark_ready());
+        let ticket = next.ticket()?;
+        stop.store(true, Ordering::Release);
+        assert_eq!(ticket.validate(), Err(ErrorCode::ProviderLost));
+        assert!(!next.mark_ready());
+        Ok(())
+    }
+
+    #[test]
     fn original_receipt_ticket_cannot_be_renewed_by_matching_samples_or_restart(
     ) -> Result<(), ErrorCode> {
-        let registration = NativeObservationLifetime::new();
+        let (sink, _receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let registration = NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink);
         assert!(matches!(
             registration.ticket(),
             Err(ErrorCode::ProviderLost)
@@ -486,7 +548,8 @@ mod tests {
             registration.ticket(),
             Err(ErrorCode::ProviderLost)
         ));
-        let replacement = NativeObservationLifetime::new();
+        let (sink, _replacement_receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let replacement = NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink);
         assert!(replacement.mark_ready());
         assert_eq!(replacement.ticket()?.validate(), Ok(()));
         assert_eq!(original.validate(), Err(ErrorCode::ProviderLost));
@@ -496,10 +559,13 @@ mod tests {
     #[test]
     fn receipt_saturation_and_retirement_during_registration_are_terminal() -> Result<(), ErrorCode>
     {
-        let registration = NativeObservationLifetime::new();
+        let (sink, _receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let registration = NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink);
         registration.retire();
         assert!(!registration.mark_ready());
-        let registration = NativeObservationLifetime(Arc::new(AtomicU64::new(RETIRED - 1)));
+        let (sink, _saturation_receiver) = okur_runtime::EventSink::bounded(4, || {});
+        let registration = NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink);
+        registration.0.receipt.store(RETIRED - 1, Ordering::Release);
         let original = registration.ticket()?;
         registration.transition();
         assert_eq!(original.validate(), Err(ErrorCode::ProviderLost));

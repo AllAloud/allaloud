@@ -449,7 +449,8 @@ impl EventSource for WindowsAccessibilityEventListener {
                 "Windows page owner already registered".into(),
             ));
         }
-        let observation = crate::native_context::NativeObservationLifetime::new();
+        let observation =
+            crate::native_context::NativeObservationLifetime::new(stop.clone(), sender.clone());
         self.observation = Some(observation.clone());
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
