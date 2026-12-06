@@ -584,6 +584,9 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     let mut last_probe = FirefoxFieldProbe::default();
     let mut original_root = None;
     let (window, field) = loop {
+        if Instant::now() >= deadline {
+            return Err(format!("Firefox field readiness timed out: owned_window={} root_seen={} expected_utf16={extent} probe={last_probe:?} last_failure={last_failure:?}", owner.is_some(), original_root.is_some()));
+        }
         if owner.is_none() {
             owner = firefox_owner(
                 browser.process.as_ref().ok_or("fixture launch missing")?,
@@ -603,14 +606,35 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
                 };
                 match FixtureIa2Node::open_document_in_client(window, current) {
                     Ok(document) => {
-                        // A native document may exist before its children
-                        // have been exposed. Pin the first verified root;
-                        // retries may observe readiness, not replace it.
+                        // Setup can expose an unrelated transient document
+                        // before Firefox publishes the requested private page.
+                        // Establish identity only from its independently known
+                        // exact native title. After establishment, loss or
+                        // replacement is terminal, never a new setup attempt.
                         let identity = document.native_id();
                         if original_root.is_some_and(|previous| previous != identity) {
                             return Err(
                                 "original Firefox document replaced during readiness".into()
                             );
+                        }
+                        let exact_title = match document.fixture_exact_name(units.len(), current) {
+                            Ok(name) => name.iter().copied().eq(units.iter().copied()),
+                            Err(
+                                Ia2RangeError::InvalidBoundary
+                                | Ia2RangeError::Unsupported
+                                | Ia2RangeError::NativeFailure,
+                            ) if original_root.is_none() => false,
+                            Err(error) => {
+                                return Err(format!("Firefox original document title: {error:?}"))
+                            }
+                        };
+                        if !exact_title {
+                            if original_root.is_some() {
+                                return Err("original Firefox document title changed".into());
+                            }
+                            last_failure = Some(Ia2RangeError::Unsupported);
+                            std::thread::sleep(Duration::from_millis(100));
+                            continue;
                         }
                         original_root = Some(identity);
                         last_probe = FirefoxFieldProbe::default();
@@ -633,9 +657,6 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
                     Err(error) => return Err(format!("Firefox root: {error:?}")),
                 }
             }
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("Firefox field readiness timed out: owned_window={} root_seen={} expected_utf16={extent} probe={last_probe:?} last_failure={last_failure:?}", owner.is_some(), original_root.is_some()));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
