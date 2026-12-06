@@ -666,3 +666,34 @@ case is not a correction for arbitrary document content. AllAloud
 must remain responsive and revoke stale work even when third-party
 provider rendering is slow. Actual GTK/Pango upstream correction
 and independent resource retirement remain outstanding.
+
+## Original registry incarnation and alias loss
+
+The raw passive subscription binds the registry's unique D-Bus owner
+before registration; each RegisterEvent request targets that exact
+unique name and its receipt sender is verified. After installing
+matches and registering, the daemon's GetNameOwner must still report
+the original registry. No replacement registration or fallback.
+An exact daemon-origin unique-name loss for the registry, loss/change
+of its well-known registration alias even if the old client survives,
+or an uncertain raw notification terminates the passive subscription.
+The existing independent transport-loss callback disarms and retires
+the passive owner. Other application owner losses remain conservative
+boundary invalidations. The borrowed raw callback stays content-free.
+
+Local locked Linux package 20/20 unit tests passed. Disposable native
+supervisor check-bus-loss.sh <binary> registry terminates only the
+runner-owned actual registry and verifies original unique name absent
+while original daemon ID survives; passive owner retires and drains.
+registry-alias mode uses an opt-in fixture-only registry interface
+on the existing private launcher shim, releases only its own alias,
+and verifies the original unique name is still present while the
+registry alias is absent; passive owner retires and drains. Both new
+cases observed retirement in 50ms including supervisor delay; whole
+bus loss 25ms. These are individual fixture measurements, not hard
+latency bounds. Existing passive and raw pending-call tests rerun.
+This is a narrow existing-provider review change, not positive
+registration or fully bounded native receive. There remains no
+qualified event-continuity proof through an arbitrary stalled receiver,
+same-owner scalar registration, general object/window identity or
+composition/security proof. No production adoption or shared change.

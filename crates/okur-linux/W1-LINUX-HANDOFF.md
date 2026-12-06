@@ -497,3 +497,17 @@ still pending). Layout review 76d61829 / 47601699367 running, exact
 shared source/manifests/lock unchanged. Final inotify recheck errno24,
 128 instances limit, 116 orphan buses with one visible inotify FD and
 12 without; not safe to terminate unrelated sessions. No host changes.
+
+## Original registry incarnation revocation
+
+Added exact original unique registry binding and receipt sender checks,
+post-registration daemon owner confirmation, terminal raw notification
+on loss/change of the registry alias (even if original unique owner
+survives), exact registry disappearance and uncertain events. No
+replacement/fallback. Real registry exit with original daemon surviving
+and independent synthetic registry alias release with old owner alive
+both passed locally, 50ms incl supervisor; original whole-bus loss 25ms.
+20/20 unit tests, existing passive raw pending/pressure tests, format
+and OpenSpec pass. Initial callback lifetime compile error corrected
+using higher-ranked borrowed callback. Still no positive C1 grant,
+fully accounted receive or general object/window identity.

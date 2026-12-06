@@ -42,7 +42,7 @@ fn failure(message: &str) -> Error {
 fn daemon_reply(msg: &zbus::Message) -> bool {
     msg.header().sender().is_some_and(|s| s.as_str() == DAEMON)
 }
-fn raw_signal<'a>(msg: &'a zbus::Message, bus_id: &'a str, notify: &LifetimeObserver) {
+fn raw_signal(msg: &zbus::Message, bus_id: &str, mut notify: impl for<'a> FnMut(RawLifetime<'a>)) {
     let header = msg.header();
     if msg.message_type() != MessageType::Signal {
         return;
@@ -93,6 +93,11 @@ fn raw_signal<'a>(msg: &'a zbus::Message, bus_id: &'a str, notify: &LifetimeObse
                     bus_id,
                     sender: name,
                 })
+            }
+            // Even a still-connected old registry loses authority when
+            // the well-known registration service changes owner.
+            Ok((name, old, new)) if name == REGISTRY && !old.is_empty() && old != new => {
+                notify(RawLifetime::Uncertain { bus_id });
             }
             Ok(_) => {}
             Err(_) => notify(RawLifetime::Uncertain { bus_id }),
@@ -168,6 +173,31 @@ pub(super) fn subscribe_lifetime(notify: LifetimeObserver) -> Result<Subscriptio
     let id = id.to_owned();
     drop(body);
     drop(reply);
+    // Registration belongs to one registry incarnation. A surviving bus
+    // cannot make a replaced registry equivalent to the original one.
+    let registry_reply = conn
+        .call_method(
+            Some(DAEMON),
+            DAEMON_PATH,
+            Some(DAEMON),
+            "GetNameOwner",
+            &(REGISTRY,),
+        )
+        .map_err(|_| failure("Accessibility registry owner unavailable"))?;
+    if !daemon_reply(&registry_reply) {
+        return Err(failure("Invalid registry owner sender"));
+    }
+    let registry_body = registry_reply.body();
+    let registry: &str = registry_body
+        .deserialize()
+        .map_err(|_| failure("Invalid registry owner"))?;
+    if !registry.starts_with(':') || registry.len() > ID_LIMIT {
+        return Err(failure("Invalid registry owner size"));
+    }
+    let registry = registry.to_owned();
+    drop(registry_body);
+    drop(registry_reply);
+    let worker_registry = registry.clone();
     let (tx, rx) = std::sync::mpsc::channel::<Event>();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
@@ -182,7 +212,19 @@ pub(super) fn subscribe_lifetime(notify: LifetimeObserver) -> Result<Subscriptio
                     break;
                 }
                 match msg {
-                    Ok(msg) => raw_signal(&msg, &id, &notify),
+                    Ok(msg) => {
+                        let mut terminal = false;
+                        // The callback stays content-free. Registry loss is
+                        // terminal for this subscription, not just an app hint.
+                        raw_signal(&msg, &id, |event| {
+                            if matches!(event, RawLifetime::ProviderLost { sender, .. } if sender == worker_registry)
+                                || matches!(event, RawLifetime::Uncertain { .. }) {
+                                terminal = true;
+                            }
+                            notify(event);
+                        });
+                        if terminal { break; }
+                    }
                     Err(_) => break,
                 }
             }
@@ -217,7 +259,48 @@ pub(super) fn subscribe_lifetime(notify: LifetimeObserver) -> Result<Subscriptio
             .build();
         dbus.add_match_rule(rule)
             .map_err(|_| failure("Cannot observe provider loss"))?;
-        register_events(&conn, "")
+        // Match registration is complete before sending registry requests;
+        // every reply must come from the original registry unique name.
+        for event in REGISTERED_EVENTS {
+            let receipt = conn
+                .call_method(
+                    Some(registry.as_str()),
+                    REGISTRY_PATH,
+                    Some(REGISTRY),
+                    "RegisterEvent",
+                    &(*event, Vec::<&str>::new(), ""),
+                )
+                .map_err(|_| failure("Cannot register original accessibility events"))?;
+            if !receipt
+                .header()
+                .sender()
+                .is_some_and(|s| s.as_str() == registry)
+            {
+                return Err(failure("Accessibility registration sender changed"));
+            }
+        }
+        // Covers loss between resolving the original name and installing
+        // the NameOwnerChanged match. Never silently register a replacement.
+        let current = conn
+            .call_method(
+                Some(DAEMON),
+                DAEMON_PATH,
+                Some(DAEMON),
+                "GetNameOwner",
+                &(REGISTRY,),
+            )
+            .map_err(|_| failure("Original accessibility registry disappeared"))?;
+        if !daemon_reply(&current) {
+            return Err(failure("Invalid registry confirmation sender"));
+        }
+        let body = current.body();
+        let owner: &str = body
+            .deserialize()
+            .map_err(|_| failure("Invalid registry confirmation"))?;
+        if owner != registry {
+            return Err(failure("Accessibility registry incarnation changed"));
+        }
+        Ok(())
     })();
     let cancel = CancelHandle::new(move || {
         stop.store(true, Ordering::Release);
