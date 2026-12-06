@@ -14,6 +14,12 @@ use okur_runtime::events::document_publication::{
 use std::time::Instant;
 use xa11y_macos::{ReaderAnchor, ReaderSession, ReaderTextError};
 
+// Known fixed buffers: range UTF-16, bounded metadata UTF-16, and
+// the independent revision journal's 64-byte buffer plus EOF probe.
+// Conservative sum, not a claim about total stack or opaque AX/CF memory.
+pub const FIXTURE_KNOWN_SCRATCH_BYTES: usize =
+    4096 * std::mem::size_of::<u16>() + 128 * std::mem::size_of::<u16>() + 65;
+
 pub struct FixtureRange<'a> {
     pub reader: &'a ReaderSession,
     pub pid: i32,
@@ -185,13 +191,13 @@ pub fn acquire_fixture_range<'a>(
     let allowance =
         DocumentPageAllowance::new(0, 16 * 1024).map_err(|_| Rejection::InvalidChunk)?;
     let credit = transaction
-        .reserve_page_with_scratch(allowance, 8192)
+        .reserve_page_with_scratch(allowance, FIXTURE_KNOWN_SCRATCH_BYTES)
         .map_err(|error| annotate("reserve", error))?;
     let request = credit.request();
     if request.key != header.key
         || request.sequence != header.sequence
         || request.continuation != header.requested
-        || request.scratch_bytes < 8192
+        || request.scratch_bytes < FIXTURE_KNOWN_SCRATCH_BYTES
     {
         return Err(annotate("request", Rejection::Stale));
     }

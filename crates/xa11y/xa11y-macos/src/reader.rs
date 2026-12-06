@@ -151,6 +151,12 @@ impl ReaderNoticeFence<'_> {
         self.title_notification_registered
     }
 
+    /// Distinguish an actual delivered callback from other loss of authority.
+    /// A counter overflow revokes the fence but is not a positive receipt.
+    pub fn notification_delivered_since_capture(&self) -> bool {
+        notice_serial().is_some_and(|now| now != self.serial)
+    }
+
     pub fn is_unrevoked_for(&self, reader: &ReaderSession, anchor: ReaderAnchor) -> bool {
         std::ptr::eq(self.reader, reader)
             && self.anchor == anchor

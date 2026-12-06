@@ -230,13 +230,13 @@ fn native_scalar_command(revoke: bool) -> Result<(), String> {
             }
             reader.wait(Duration::from_millis(5));
         }
-        while fence.is_unrevoked_for(&reader, anchor)
+        while !fence.notification_delivered_since_capture()
             && changed.elapsed() < Duration::from_millis(700)
             && allowed(pid)
         {
             reader.wait(Duration::from_millis(5));
         }
-        let observed = !fence.is_unrevoked_for(&reader, anchor);
+        let observed = fence.notification_delivered_since_capture();
         let registered = fence.title_notification_registered();
         let notice_status = if observed {
             "OBSERVED"
