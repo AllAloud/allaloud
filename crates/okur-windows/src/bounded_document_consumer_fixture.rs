@@ -1,6 +1,6 @@
 use okur_core::semantic_contract::{
-    DocumentBegin, DocumentGeneration, DocumentSnapshot, DocumentTerminal, DocumentTransferKey,
-    Fact, FocusGeneration, ObjectGeneration, ObjectRef, ObjectScope, ObjectToken, Permission,
+    DocumentBegin, DocumentGeneration, DocumentSnapshot, DocumentTransferKey, Fact,
+    FocusGeneration, ObjectGeneration, ObjectRef, ObjectScope, ObjectToken, Permission,
     ProcessIncarnation, ProviderInstanceId, RequestId, Revision, RevisionRef, RootIncarnation,
     Scope, ScopeState, Sensitivity, SessionId, SourceId, SourceRef, SourceSequence,
     WindowIncarnation,
