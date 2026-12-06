@@ -82,6 +82,12 @@ pub trait SharedReadingOwner: Send {
     /// This is invoked outside the engine/lifecycle locks. On Busy retain
     /// the exact original operation and do not repeat a native invocation.
     fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode>;
+    /// Independent native-owner drain observation, never a stop request.
+    /// Some identifies the original retired reading only; unrelated
+    /// focus/notification output must not delay its retirement. None is
+    /// the entire owner during shutdown. Retain native acquisition credits
+    /// and backing until actual release. Busy is not evidence of drain.
+    fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode>;
 }
 
 struct ReadingRoute {
@@ -161,8 +167,23 @@ impl ReadingRoute {
                 sink.fault("shared reading owner service failed");
             }
         }
-        if self.current.as_ref().is_some_and(HostReading::drained) {
-            self.current = None;
+        if let Some(reading) = self.current.as_mut() {
+            if reading.retired() {
+                match reading.reconcile_withdrawn_output() {
+                    Ok(_) | Err(ErrorCode::Busy) => {}
+                    Err(_) => sink.fault("exact retired reading inventory query failed"),
+                }
+            }
+            // The native owner must preserve its exact original acquisition
+            // or backing until independently drained. The host tag/request
+            // fields alone do not prove that native resources are gone.
+            if reading.drained() {
+                match self.owner.native_drained(Some(reading)) {
+                    Ok(true) => self.current = None,
+                    Ok(false) | Err(ErrorCode::Busy) => {}
+                    Err(_) => sink.fault("original native reading drain failed"),
+                }
+            }
         }
     }
 
@@ -704,7 +725,8 @@ impl FocusRouteDriver {
                         && counts.native_backing_bytes == 0
                 })
             });
-            if route.current.is_none() && output_drained {
+            let native_drained = route.owner.native_drained(None).unwrap_or(false);
+            if route.current.is_none() && output_drained && native_drained {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
