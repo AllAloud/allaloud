@@ -2076,3 +2076,105 @@ observations, NOT physical first-audible, OS acquisition, acoustic stop
 or native teardown timings. Native platform capacity and physical
 qualification, global cursor mapping, original language-span evidence
 and marked capital runs remain open. No production activation.
+
+## Third common preview reference: original tag and semantic completion
+
+D0 binding coordination issue6 comment7462536431 authorizes compatible
+isolated 5979e6d732d5881b7639b7299bd0623e4e9689b9. It includes exact
+W2 b27019d6, W3 b3f44ca4/f5136253, W1-HOST fa491321 and W3-TEXT
+d0eee05f. Combined CI47685484847 eight enabled jobs PASS (soak
+skipped), OpenSpec47685493148 PASS and focused native text
+47685500261 PASS; not native product output qualification. Existing
+W2 worktree merged the approved isolated reference, no common/main
+branch edits. Prior 88d6ac58 was also incorporated in this worktree;
+24737fd9 completes the staged W3 closure/full-cache correction:
+recover exact missing line closure before opening; use the existing
+W3 separate metadata/resident limits. Explicitly evict original
+resident content (not metadata/demand) while retaining exact pending
+piece, then retry installation. Abandoned acquired/unvalidated
+reply retires only original W2 reading; unused withdrawal is harmless.
+Actual four resident slots/64 metadata test, 38 interior recovery
+demands, five audible fragments, exact original text/progress.
+
+e7f4755bc2079555643b0dfc0948dc4fd29990a8 implements the requested
+OutputPort::original_tag_pending. Exact port incarnation/session/full
+tag. Busy never means absent; existing reap_pending only, no forced
+native retirement or inferred backing drain. Test prepared withdrawal,
+unrelated queued/critical/active inventory, foreign port, contention,
+late callback, interrupted backing retained until genuine terminal.
+W1-HOST 97c039d1 incorporates the seam (3e4af793) and owns exact
+retired-session reconciliation and actual owner drain. See issue6
+comments7462724324 and7462753638.
+
+30cdc9f6a5daacdfc98f0bc1d2b44ec71ae79d97 maps genuine current
+Completed+original mark at the existing terminal boundary using W3
+pinned_cursor_anchor, including original already-retained pin after
+directory eviction. Ordinary resident start-mark cursor mutation
+unchanged; optional terminal observation uses that same cursor and
+does not mutate it a second time. Fragmented resident maps and moves
+only on final genuine completion. Unsupported mapping remains absent;
+Busy retains terminal; retired/misrouted receipt cannot mint anchor.
+BoundDocumentReading::completed_window_anchor requires exact last
+completed tag and still-current original session/transfer. No caller
+offset or revived authority. PlainUnitReader::global_unit mapped only
+inside actual final original terminal via binding.plain_global_unit;
+no mapping from input or start-mark consumption. Existing original
+fixture now verifies mapped node/global UTF8/line, eviction, intermediate
+and final marks, real writer contention and retirement. Local core821
+and runtime302 pass, both 1MiB stack regressions pass. W1-HOST owns
+exposure through its existing reducer; no independent cursor.
+
+faf7f24bdd309d5f723075579556194fd289f87a extends exact plain-field
+reading to sequential closed lines under the same original session,
+route, manager revision, stage allowance and monotonic mark. Only
+genuine final terminal unlocks next line. Repeated/skipped line or
+changed profile refuses; original closure recovery remains exact.
+Stage-fit plain line assembles within existing reservation and renders
+the whole source once through inherited grammar, rather than splitting
+it or unnecessarily rewinding. Resident ordinary start-mark behavior
+unchanged; nonresident plain global extent is still terminal-only.
+BoundDocumentReading::completed_plain_unit observes last exact tagged
+completion after unit owner drains; at_verified_plain_end requires
+independent original W3 provider-end receipt and exact next-line total.
+Actual two-line 191-byte fixture: first seven fragments, second one
+utterance, legacy text and global coordinates including original
+newline, monotonic marks, no false end or skipped line.
+
+841ec324936fdf5b65f29384e3fb4109da0e589f adopts W3 f5136253 optional
+exact adjacent frozen fragment replay in existing FencedPlainRefetch:
+reserve_refetch_reusing_fragment opts in; reuses_original_fragment
+distinguishes retargeted original charged reply from real acquisition.
+Reused reply rejects native_destination/new length and finishes with
+same frozen observation. W3 sole exact descriptor/serial/extent/digest
+checks remain authoritative; Busy retains same raw/pending owner.
+Incompatible original source/adjacency drops raw before a permitted
+fresh exact demand; no extra worker. Raw released at resident/input
+boundary, raw fragment end, rewind, Unknown, retirement and before
+publication/awaiting output. No new cache, query queue or native owner.
+Four-slot actual fixture: 38 interior demands with 38 original queries
+without reuse; same 38 demands, 6 original queries +32 exact reuses
+with optimization (84.2% fewer interior controlled queries; initial
+closure recovery separate). Five identical audible fragments, exact
+legacy result and terminal coordinates. Actual writer Busy at reserve,
+prepare/seal/install, full-cache install and publication preserved.
+Retirement during reused reply refuses late install and drains output.
+First logical publication ~0.889ms baseline / 0.771ms reuse in one
+controlled run, total ~1.388/1.430ms; not proof of native latency or
+CPU speedup. Final both original W2 output and W3 cache drain checked.
+Core821/runtime303 PASS, strict core/runtime Clippy, fmt, reference
+separation, OpenSpec, 1MiB stack regression. Exact hosted successor
+qualification separate. No additional field, memory, disk or queue
+allowance. No full corpus checkout or main merge.
+
+Remaining actual host/provider work: W1-HOST existing registered owner
+composition and reducer exposure, exclusive original builder/reader
+lifetime across service polls; no unsafe self-reference or new cursor.
+W1-MAC local b01e102d reports concrete main-thread/non-Send versus
+worker SharedReadingOwner placement issue, no actual native execution
+or previously blocked publication retry. W1-WINDOWS actual host route,
+LAB-P02 and backing capacity/release remain owner acceptance gates.
+Physical first-audible, scoped interruption and actual native teardown
+not established by portable tests. Marked multi-run capitals,
+automatic language span evidence and general pathological >stage runs
+remain explicit limitations, not preview prerequisites inferred here.
+Release HOLD, no production activation or product gate claim.

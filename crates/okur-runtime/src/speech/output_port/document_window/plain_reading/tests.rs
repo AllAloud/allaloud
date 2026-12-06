@@ -294,7 +294,7 @@ fn run_case(case: Case) -> Result<(), String> {
         }
     };
     drop(page);
-    let coverage = builder.published_coverage(&linked).map_err(error)?;
+    let published = builder.published_coverage(&linked).map_err(error)?;
     let end = builder
         .confirm_published_provider_end(
             &linked,
@@ -304,7 +304,7 @@ fn run_case(case: Case) -> Result<(), String> {
                 after: f.context.resolved,
                 permission: Permission::Granted,
                 sensitivity: Sensitivity::Ordinary,
-                final_sequence: coverage.final_sequence(),
+                final_sequence: published.final_sequence(),
                 observed_nodes: 2,
                 observed_utf8_bytes: text.len() as u64,
                 root_exhausted: true,
@@ -885,6 +885,12 @@ fn run_case(case: Case) -> Result<(), String> {
             .at_verified_plain_end(&port, &session, tx, &end)
             .map_err(error)?);
     }
+    drop(bound);
+    drop(linked);
+    drop((end, builder, coverage, transaction));
     assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
+    let (current, high) = f.sink.document_cache_usage().ok_or("document cache")?;
+    assert_eq!(current, 0);
+    assert!(high <= DOCUMENT_CACHE_BYTES);
     Ok(())
 }

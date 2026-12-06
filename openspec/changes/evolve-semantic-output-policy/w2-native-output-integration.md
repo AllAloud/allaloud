@@ -516,3 +516,42 @@ and dictionary help, Apple VoiceOver pronunciation and speech settings)
 establishes expected punctuation, dictionary, capital and reading-unit
 controls, not an empirical native parity result. No preview activation
 or common/main merge is authorized by these portable qualifications.
+
+## Third common original-tag and terminal-anchor handoff
+
+Use D0 isolated common 5979e6d7 and reviewed W2 successors, not older
+native branches wholesale. e7f4755b OutputPort::original_tag_pending
+observes only exact tag inventory; Busy retains, no global counts or
+forced native retirement. W1-HOST reconciles withdrawn original tag
+only after exact retired session. Native backing must still genuinely
+drain and original terminal must be acknowledged.
+
+30cdc9f6 terminal mapping uses the existing W3 pinned original
+coordinate at the genuine Completed+mark boundary. Ordinary resident
+start mark moves the existing cursor, terminal observes it; fragmented
+resident final completion moves it and maps it at the same fence.
+completed_window_anchor returns exact latest tagged observation under
+still-current original authority. No arbitrary offset, fresh query or
+native action authority. Plain completed_global_unit maps W3 exact
+original extent only at final terminal.
+
+faf7f24b sequential plain producer retains original profile, monotonic
+mark and exact next-line checkpoint. Stage-fit lines render whole in
+one utterance. completed_plain_unit after the per-unit borrow drops
+returns last exact tagged mapped extent. at_verified_plain_end
+requires independent original W3 end receipt plus sequential progress.
+No input-derived cursor movement. Original builder/reader ownership
+must be composed by W1-HOST in its existing host/reducer; do not make a
+self-referential object, second cursor, scheduler or output manager.
+
+841ec324 optional reserve_refetch_reusing_fragment uses existing W3
+retained raw owner; reuses_original_fragment means no native call,
+no new destination or length acknowledgement; finish/install same
+frozen original reply. Exact W3 descriptor/serial/digest validation,
+retained Busy and cache eviction, no parallel worker; drops raw before
+native speech, rewind, incompatible source or retirement. The actual
+native owner must independently maintain original provider permission/
+revision and stop, not infer them from portable fixture or reuse.
+Physical AVSpeech/SAPI/OneCore/other backing drainage, native latency,
+and Mac main-thread scoped owner placement remain platform gates.
+No activation or product acceptance.
