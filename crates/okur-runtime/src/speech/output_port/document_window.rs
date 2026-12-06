@@ -860,10 +860,10 @@ fn install_progress_cursor(
 }
 
 impl ReleasedNativeDispatch {
-    /// A completed fragment belongs to exactly one original logical
-    /// unit. Commit its source checkpoint only after real terminal
-    /// release, and move the existing cursor only at the final piece.
-    /// Busy retains this exact receipt, without repeat speech.
+    /// Route the original terminal of any bound window unit. Normal
+    /// units retain their start-mark cursor semantics. For a fragmented
+    /// whole unit only the final completed fragment commits its cursor.
+    /// Busy retains the exact receipt without repeat speech.
     pub fn acknowledge_window_completion(
         &mut self,
         port: &OutputPort,
@@ -871,6 +871,26 @@ impl ReleasedNativeDispatch {
         session: &ReadingSession,
         transaction: &DocumentTransaction,
         cursor: &mut DocumentWindowCursor,
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        self.acknowledge_window_completion_at_boundary(
+            port,
+            reader,
+            session,
+            transaction,
+            cursor,
+            || {},
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn acknowledge_window_completion_at_boundary(
+        &mut self,
+        port: &OutputPort,
+        reader: &mut BoundDocumentReading,
+        session: &ReadingSession,
+        transaction: &DocumentTransaction,
+        cursor: &mut DocumentWindowCursor,
+        before_commit: impl FnOnce(),
     ) -> Result<CallbackDisposition, ErrorCode> {
         if self.acknowledged
             || !self.owner.ptr_eq(&Arc::downgrade(&port.0))
@@ -886,16 +906,23 @@ impl ReleasedNativeDispatch {
             return Err(ErrorCode::Stale);
         }
         let pending = reader.pending.as_ref().ok_or(ErrorCode::Stale)?;
-        if pending.tag != self.tag || pending.fragment.is_none() || pending.completed {
+        if pending.tag != self.tag || pending.completed {
             return Err(ErrorCode::Stale);
+        }
+        if pending.fragment.is_none() {
+            return self.acknowledge(port);
         }
         if !reader.cursor_current(cursor) || !pending.before.matches(cursor) {
             reader.revocation.cancel();
         }
         let mut old_cursor = None;
         let mut old_whole = None;
-        let disposition =
-            port.callback_with_completion(self.tag, self.terminal.event(), false, |entry| {
+        let disposition = port.callback_with_completion(
+            self.tag,
+            self.terminal.event(),
+            false,
+            before_commit,
+            |entry| {
                 let pending = reader.pending.as_mut().ok_or(ErrorCode::Stale)?;
                 let fragment = pending.fragment.ok_or(ErrorCode::Stale)?;
                 let whole = reader.whole.as_mut().ok_or(ErrorCode::Stale)?;
@@ -928,7 +955,8 @@ impl ReleasedNativeDispatch {
                 }
                 pending.completed = true;
                 Ok(())
-            })?;
+            },
+        )?;
         // Actual pin destruction is outside the output ledger.
         drop(old_cursor);
         drop(old_whole);

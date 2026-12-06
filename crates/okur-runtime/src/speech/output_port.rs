@@ -3876,7 +3876,7 @@ impl OutputPort {
         event: NativeEvent,
         retained: bool,
     ) -> Result<CallbackDisposition, ErrorCode> {
-        self.callback_with_completion(tag, event, retained, |_| Err(ErrorCode::Unsupported))
+        self.callback_with_completion(tag, event, retained, || {}, |_| Err(ErrorCode::Unsupported))
     }
 
     // Fragment completion and the original semantic cursor mutate
@@ -3887,6 +3887,7 @@ impl OutputPort {
         tag: OutputTag,
         event: NativeEvent,
         retained: bool,
+        before_completion: impl FnOnce(),
         complete: impl FnOnce(&Entry) -> Result<(), ErrorCode>,
     ) -> Result<CallbackDisposition, ErrorCode> {
         let mut ledger = self.ledger()?;
@@ -3970,6 +3971,7 @@ impl OutputPort {
                     .page_line
                     .is_some_and(|line| entry.last_mark == Some(line.mark))
             {
+                before_completion();
                 current = self.presentation_current(&ledger, &entry.origin, entry.priority)?
                     && self.0.native_owner.load(Ordering::Acquire) == tag.id;
                 if current {

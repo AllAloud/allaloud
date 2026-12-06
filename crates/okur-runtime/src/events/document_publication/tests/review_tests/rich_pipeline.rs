@@ -2697,6 +2697,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         Invocation,
         Progress,
         Fragment,
+        FinalFragment,
     }
     for (unit, cancel, inside, oversized) in [
         (SayAllUnit::Line, CancelAt::Never, false, false),
@@ -2708,6 +2709,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         (SayAllUnit::Sentence, CancelAt::Never, true, false),
         (SayAllUnit::Paragraph, CancelAt::Never, false, true),
         (SayAllUnit::Paragraph, CancelAt::Fragment, false, true),
+        (SayAllUnit::Paragraph, CancelAt::FinalFragment, false, true),
     ] {
         let (mut f, port) = reading_fixture()?;
         let map = |e: ErrorCode| format!("semantic: {e:?}");
@@ -3215,6 +3217,27 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                         })
                         .map_err(map)?;
                     assert_eq!((cursor.offset, cursor.current_node_id), before);
+                    if cancel == CancelAt::FinalFragment && rendered == expected {
+                        let cancellation = consumer.transaction().cancellation();
+                        assert_eq!(
+                            terminal
+                                .acknowledge_window_completion_at_boundary(
+                                    &port,
+                                    &mut reader,
+                                    &session,
+                                    consumer.transaction(),
+                                    &mut cursor,
+                                    || {
+                                        assert!(cancellation.cancel());
+                                    },
+                                )
+                                .map_err(map)?,
+                            CallbackDisposition::StaleRetired
+                        );
+                        assert_eq!((cursor.offset, cursor.current_node_id), before);
+                        assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+                        break;
+                    }
                     assert_eq!(
                         terminal
                             .acknowledge_window_completion(
@@ -3258,7 +3281,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                     }
                 }
                 assert!(fragments > 1);
-                if cancel == CancelAt::Fragment {
+                if matches!(cancel, CancelAt::Fragment | CancelAt::FinalFragment) {
                     break;
                 }
                 assert_eq!(rendered, expected);
@@ -3477,7 +3500,15 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                 (expected_offset, expected_node)
             );
             assert_eq!(
-                terminal.acknowledge(&port).map_err(map)?,
+                terminal
+                    .acknowledge_window_completion(
+                        &port,
+                        &mut reader,
+                        &session,
+                        consumer.transaction(),
+                        &mut cursor,
+                    )
+                    .map_err(map)?,
                 CallbackDisposition::Current
             );
         }
