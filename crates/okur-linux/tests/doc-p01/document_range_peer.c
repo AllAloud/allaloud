@@ -268,7 +268,7 @@ int main(void) {
                 &vtable, NULL, NULL, &error)) goto fail;
     GVariant *reply = g_dbus_connection_call_sync(bus, "org.freedesktop.DBus",
         "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
-        g_variant_new("(su)", BUS, 4u), G_VARIANT_TYPE("(u)"),
+        g_variant_new("(su)", g_getenv("ALLALOUD_FIXTURE_SECOND_PEER") ? BUS ".Second" : BUS, 4u), G_VARIANT_TYPE("(u)"),
         G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
     if (!reply) goto fail;
     guint result;

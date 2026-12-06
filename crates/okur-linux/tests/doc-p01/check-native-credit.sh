@@ -18,6 +18,9 @@ fi
 if test "${ALLALOUD_HEAP_OBSERVATION_ONLY:-0}" = 1; then
     cases=(native_shared_heap_observation)
 fi
+if test "${ALLALOUD_CONTROL_REVIEW:-0}" = 1; then
+    cases=(native_shared_connection_control_lifetime native_shared_connection_control_failure native_shared_connection_control_multiple native_shared_connection_control_default)
+fi
 for case in "${cases[@]}"; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"
     env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
@@ -29,9 +32,11 @@ env=os.environ.copy()
 journal=Path(env["XDG_RUNTIME_DIR"])/"action-journal"
 env["ALLALOUD_FIXTURE_ACTION_JOURNAL"]=str(journal)
 env.pop("ALLALOUD_FIXTURE_RECEIPT_ONLY",None)
+env.pop("ALLALOUD_FIXTURE_SECOND_PEER",None)
 if sys.argv[3]=="native_shared_typed_activate_receipt_only":
     env["ALLALOUD_FIXTURE_RECEIPT_ONLY"]="1"
 peer=subprocess.Popen([sys.argv[1]], stdout=subprocess.PIPE, text=True, env=env)
+second=None
 def daemon(method,*args):
     out=subprocess.check_output(["gdbus","call","--session","--timeout","2",
         "--dest","org.freedesktop.DBus","--object-path","/org/freedesktop/DBus",
@@ -44,6 +49,22 @@ try:
     assert peer.stdout.readline().strip()=="ready"
     env["ALLALOUD_FIXTURE_OWNER"]=daemon("GetNameOwner","org.allaloud.DocumentFixture")
     env["ALLALOUD_FIXTURE_BUS_ID"]=daemon("GetId")
+    if sys.argv[3]=="native_shared_connection_control_multiple":
+        second_env=env.copy()
+        second_env["ALLALOUD_FIXTURE_SECOND_PEER"]="1"
+        second=subprocess.Popen([sys.argv[1]],stdout=subprocess.PIPE,text=True,env=second_env)
+        assert select.select([second.stdout],[],[],3)[0]
+        assert second.stdout.readline().strip()=="ready"
+        env["ALLALOUD_FIXTURE_SECOND_OWNER"]=daemon("GetNameOwner","org.allaloud.DocumentFixture.Second")
+        assert env["ALLALOUD_FIXTURE_SECOND_OWNER"]!=env["ALLALOUD_FIXTURE_OWNER"]
+        # D-Bus daemon-issued process identity of the two independent fixtures.
+        def pid_of(name):
+            out=subprocess.check_output(["gdbus","call","--session","--timeout","2","--dest",
+                "org.freedesktop.DBus","--object-path","/org/freedesktop/DBus","--method",
+                "org.freedesktop.DBus.GetConnectionUnixProcessID",name],text=True)
+            return int(out.strip().removeprefix("(uint32 ").removesuffix(",)"))
+        assert pid_of(env["ALLALOUD_FIXTURE_OWNER"])==peer.pid
+        assert pid_of(env["ALLALOUD_FIXTURE_SECOND_OWNER"])==second.pid
     name="events::document_publication::tests::linux_fixture_review::native::"+sys.argv[3]
     if sys.argv[3].startswith("native_shared_typed_"):
         name="command_admission::tests::linux_native_command_review::"+sys.argv[3]
@@ -67,6 +88,11 @@ try:
         assert daemon("NameHasOwner",env["ALLALOUD_FIXTURE_OWNER"]) is False
         print("Independent supervisor: original provider exited and native owner is absent.")
 finally:
+    if second is not None:
+        if second.poll() is None:
+            second.terminate()
+            second.wait(timeout=3)
+        second.stdout.close()
     if peer.poll() is None:
         peer.terminate()
         peer.wait(timeout=3)
