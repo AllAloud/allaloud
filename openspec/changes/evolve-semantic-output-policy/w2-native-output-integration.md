@@ -213,3 +213,20 @@ release/silence. All three W1 owners must independently qualify scoped
 stop, callbacks and selected device health. Continue LAB-P02 original
 receipt vs positive same-action pair (issue #2). Coordinate actual
 W3 window transfer binding via issue #3. No production activation.
+
+## Follow-up: actual W3 transfer fence proposal
+
+W2 8c1962ce adds exact ReadingRevocation and runtime-private original
+document fence. W3 94a31455 has the required actual charged
+DocumentReadingBinding. Common source patch w3-reading-binding-common.patch
+is submitted for D0 review; apply only after common W2/W3 reconciliation
+and compile/test exact source. Attach before first reading commitment.
+Use original root/scope/generation/document epoch, not current snapshot.
+Drive bound.revoked() within the existing supervisor's exact session
+lifetime. Preserve Busy; old terminal only cancels its own reading.
+Resident is a borrowed original pin, Demand requests original refetch,
+Unknown is not end. Native callbacks still need actual exact identity.
+Current VirtualCursor owns its buffer; D0/W3 must reconcile zero-copy
+pinned cursor ownership with the existing reducer before enabling
+live W3 progression. No invented cursor, clone or output permission.
+No active interception or production activation.
