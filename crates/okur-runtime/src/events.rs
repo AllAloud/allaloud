@@ -2786,6 +2786,49 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn combined_document_retirement_wakes_both_owners() -> Result<(), ErrorCode> {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::{Wake, Waker};
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let epoch = DocumentEpoch::default();
+        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        for expected_retirement in [true, false] {
+            let before = epoch.current();
+            epoch.register_output_cancel_waker(&waker);
+            let first = epoch.0.revoked.notified();
+            let second = epoch.0.revoked.notified();
+            let previous_wakes = counter.0.load(Ordering::Relaxed);
+            if expected_retirement {
+                assert_eq!(epoch.retire_if_current(before), Ok(before + 1));
+            } else {
+                assert_eq!(epoch.try_advance(), Some(before + 1));
+            }
+            assert_eq!(epoch.current(), before + 1);
+            assert_eq!(counter.0.load(Ordering::Relaxed), previous_wakes + 1);
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                tokio::join!(first, second);
+            })
+            .await
+            .map_err(|_| ErrorCode::Deadline)?;
+            epoch.register_output_cancel_waker(&waker);
+            let mut stale_notification = std::pin::pin!(epoch.0.revoked.notified());
+            let mut cx = std::task::Context::from_waker(Waker::noop());
+            assert_eq!(epoch.retire_if_current(before), Err(ErrorCode::Stale));
+            assert_eq!(epoch.current(), before + 1);
+            assert_eq!(counter.0.load(Ordering::Relaxed), previous_wakes + 1);
+            assert!(std::future::Future::poll(stale_notification.as_mut(), &mut cx).is_pending());
+        }
+        Ok(())
+    }
+
     #[test]
     fn document_epoch_exhaustion_never_wraps() {
         let epoch = DocumentEpoch(Arc::new(DocumentEpochState {
