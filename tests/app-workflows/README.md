@@ -1,0 +1,13 @@
+# Preview application task inputs
+
+This directory contains independent synthetic inputs, not real-app captures or a replacement runtime. Matrix status is intentionally NOT_RUN; record execution separately against the exact reader revision, OS/architecture, application version/provider, profile, fixture hash, and evidence level. The Windows lab's existing fixture journal and speech-history capture remain authoritative for their respective observations.
+
+Copy alpha/beta into a new disposable directory. Import games.pgn only into a disposable BlindBase database on an authorized device; do not use a private library. Run the terminal producer with a new journal path in that directory; the journal identifies distinct emitted lines but is not an accessibility-provider event or proof of audible speech. Open web.html locally, no accounts or network. Generate macro-free ODF office inputs with python3 office-fixtures.py <new-disposable-directory>. Native import and live Office runs remain unqualified; no Microsoft-native format claim. Do not interpret generic fixtures as Office or BlindBase passes.
+
+For each run record separate app effects, provider events, speech history, synthesis/acoustic evidence (if available), input ownership, and stop/recovery. PASS requires every expected effect. FAIL requires a ready environment and observed mismatch; BLOCKED identifies an unavailable app/provider/session or missing prerequisite; NOT_RUN is unexecuted; DEFERRED requires explicit scope decision. Never count a blocked case as success. No private captures in public CI. Report separate same-action duplicates versus independent equal-text emissions, including explicit reread, without inferring causality from text equality.
+
+Terminal scenarios align with ORCA-T008/T009/T010: separate input echo and output, preserve independent review anchor, bounded progress/redraw, final prompt, no stale cross-tab output. W2 owns output causality, W3-TEXT review semantics. Actual BlindBase comparison requires owner-approved build/settings, same game with readers separately, native provider evidence and founder/manual session. No changes to its source.
+
+Run portable input checks with `python3 -B -m unittest discover -s tests/windows -p test_application_workflows.py`; this checks fixture integrity only. Native workflow executions remain separately gated.
+
+Terminal producer modes: --mode burst, review, redraw. Use a fresh journal per run. Review mode emits a long logical line; redraw mode uses fixed terminal alternate-screen and progress sequences. Run only in a disposable terminal; no shell evaluation. No claim that a journal records provider events.

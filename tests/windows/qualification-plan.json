@@ -211,7 +211,9 @@
     "graceful-stop",
     "application-startup",
     "application-title",
-    "notepad-line"
+    "notepad-line",
+    "notepad-save-effect",
+    "notepad-save-dialog-cancel"
   ],
   "Explorer": [
     "reader-startup",
@@ -219,7 +221,8 @@
     "application-startup",
     "explorer-initial-focus",
     "application-title",
-    "explorer-selection"
+    "explorer-selection",
+    "explorer-rename-effect"
   ],
   "LargeDocument": [
     "reader-startup",
@@ -298,7 +301,10 @@
     "forms-edit-navigation",
     "dynamic-live-region",
     "forms-input-delivered",
-    "browse-mode-restored"
+    "browse-mode-restored",
+    "web-task-link-effect",
+    "web-task-checkbox-effect",
+    "web-task-submit-effect"
   ],
   "EdgeModes": [
     "reader-startup",
@@ -306,7 +312,10 @@
     "forms-edit-navigation",
     "dynamic-live-region",
     "forms-input-delivered",
-    "browse-mode-restored"
+    "browse-mode-restored",
+    "web-task-link-effect",
+    "web-task-checkbox-effect",
+    "web-task-submit-effect"
   ],
   "ChromeAddress": [
     "reader-startup",
@@ -354,6 +363,9 @@
     "chess-move-delivered",
     "chess-notification-sources",
     "chess-move-announcement",
+    "chess-rewind-effect",
+    "chess-repeat-delivered",
+    "chess-repeat-announced",
     "chess-pane-navigation"
   ],
   "ChessHidden": [
@@ -365,6 +377,9 @@
     "chess-move-delivered",
     "chess-notification-sources",
     "chess-move-announcement",
+    "chess-rewind-effect",
+    "chess-repeat-delivered",
+    "chess-repeat-announced",
     "chess-pane-navigation"
   ],
   "Emergency": [
@@ -380,6 +395,7 @@
     "console-fixture-ready",
     "console-input-delivered",
     "console-independent-output",
+    "console-burst-effect",
     "console-provenance"
   ],
   "Parity": [

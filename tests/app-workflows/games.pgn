@@ -1,0 +1,19 @@
+[Event "AllAloud Alpha"]
+[Site "Synthetic"]
+[Date "????.??.??"]
+[Round "1"]
+[White "Alpha"]
+[Black "Fixture"]
+[Result "*"]
+
+1. e4 d5 2. exd5 Qxd5 *
+
+[Event "AllAloud Beta"]
+[Site "Synthetic"]
+[Date "????.??.??"]
+[Round "2"]
+[White "Beta"]
+[Black "Fixture"]
+[Result "*"]
+
+1. d4 Nf6 2. c4 *
