@@ -1243,3 +1243,51 @@ untouched. Root5.8GiB at D0 check, near5GiB floor; no heavy builds
 or additional worktrees. Original long-line provider failure,
 general authority, real table/host native refetch, genuine native
 release/acoustic and physical gates remain. No main merge/activation.
+
+## Third portable baseline and repeatable closed-unit input
+
+Exact corrected86d57c5e CI47651334389 all nine jobs green including
+extended ingress soak and command stress; OpenSpec47651336855 green.
+D0 promoted via d6c20810056d2b2555ec2e15845319a13c6dd4d0;
+crates/manifests/lock/CI/agents/tests exact qualified tree.
+Portable engineering baseline only, no native production activation.
+
+W2 6e55e1b60d6cf131de20f8e94de415a35fe12f11 CI47653313683
+all eight enabled jobs green. Reviewed b4cda9e1 fixed phrase-left
+barrier and 3660f4cd detached preflight/audible selection.
+Accept restricted phrase dictionary and silent-source milestone.
+Original matcher/renderer retained, conservative interior ASCII
+phrase boundaries, no edge whitespace/nonASCII phrase claims.
+Full preflight checks every candidate before first output; silent
+source attached to genuine completion checkpoints, wholly silent
+Partial, no empty invocation/fabricated terminal. No normalized
+text equivalence -> acoustic equivalence inference. Agent local
+809 core/286 runtime not independently rerun. Broader grammar,
+indivisible long runs and nonresident reading remain open.
+
+W3 b13f9cf278d2ad45b32cede6caabec3c1d60532f CI47651894914
+seven standard jobs green. Reviewed PlainUnitReader rewind,
+consume and original closure pin; one rewind only at exhausted
+first pass/no pending pin, exact transfer/lane, live+commit fence,
+Busy unchanged; input consumption not output progress. Accept
+isolated repeatable traversal interface, Word/Line only, Demand/
+Unknown remain explicit; forgotten interior needs separately
+qualified original native replay anchors, not invented ranges.
+Retained plain refetch freezes observation/reply length, preserves
+raw/rendered credit; nested mixed container changes require exact
+combined/native review, no arbitrary nesting claim.
+
+D0 merged both exact successors in
+integration/review-w2-w3-repeatable-input, preserved both sets of
+independent rich-pipeline tests (one append conflict, restored both
+function endings). W2 speech/pronounce and W3 coverage/refetch/
+linearize exact source checks pass; fmt/diff/OpenSpec29/reconciliation
+pass. Published42c7ca92d80e4fafd4a0938a43e5e936ac3dc35d.
+APPROVE for isolated W2/W3 nonresident input/grammar development
+pending combined CI; stress requested, OpenSpec dispatched.
+No mandatory platform repin or production adoption. Existing Mac
+attachment/qualification-only contention and same-ledger backing
+proposal authorization76629e43 unchanged. W2 owns native backing
+reservation implementation; D0 reviews exact allowance, W1-MAC
+selected main-thread integration. Root7.3GiB, no heavy build/new
+worktree, blocked publication retry, main merge or activation.
