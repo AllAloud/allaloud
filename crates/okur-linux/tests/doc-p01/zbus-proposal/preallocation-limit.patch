@@ -1,0 +1,154 @@
+diff -r -U0 a/src/blocking/connection/builder.rs b/src/blocking/connection/builder.rs
+--- a/src/blocking/connection/builder.rs
++++ b/src/blocking/connection/builder.rs
+@@ -234,0 +235,6 @@
++    /// Opt-in bounded standard Unix bus receive frame; see the async builder.
++    #[cfg(unix)]
++    pub fn max_receive_frame_bytes(self, max: usize) -> Result<Self> {
++        self.0.max_receive_frame_bytes(max).map(Self)
++    }
++
+diff -r -U0 a/src/connection/builder.rs b/src/connection/builder.rs
+--- a/src/connection/builder.rs
++++ b/src/connection/builder.rs
+@@ -89,0 +90,2 @@
++    #[cfg(unix)]
++    receive_frame_limit: Option<usize>,
+@@ -386,0 +389,13 @@
++    /// Restrict the standard Unix bus receive frame (header and body).
++    /// A rejected frame retires the reader. This is not a queue byte
++    /// budget or an allocation guarantee for decoded values. UNIX descriptor
++    /// passing, custom sockets, peer-to-peer and non-Unix targets are excluded.
++    #[cfg(unix)]
++    pub fn max_receive_frame_bytes(mut self, max: usize) -> Result<Self> {
++        if !(4096..=crate::message::header::MAX_MESSAGE_SIZE).contains(&max) {
++            return Err(Error::ExcessData);
++        }
++        self.receive_frame_limit = Some(max);
++        Ok(self)
++    }
++
+@@ -651,0 +667,2 @@
++            #[cfg(unix)]
++            receive_frame_limit: None,
+@@ -670,0 +688,9 @@
++        #[cfg(unix)]
++        if self.receive_frame_limit.is_some()
++            && (!is_bus_conn
++                || !matches!(self.target.as_ref(),
++                Some(Target::Address(address))
++                    if matches!(address.transport(), address::Transport::Unix(_))))
++        {
++            return Err(Error::Unsupported);
++        }
+@@ -672,0 +699,8 @@
++        #[cfg(unix)]
++        if let Some(limit) = self.receive_frame_limit {
++            let (read, write) = stream.take();
++            stream = Split::new(
++                Box::new(super::socket::BoundedUnixRead { inner: read, limit }),
++                write,
++            );
++        }
+diff -r -U0 a/src/connection/handshake/common.rs b/src/connection/handshake/common.rs
+--- a/src/connection/handshake/common.rs
++++ b/src/connection/handshake/common.rs
+@@ -150 +150,10 @@
+-            let mut buf = vec![0; 1024];
++            let limit = self.socket.read().receive_frame_limit();
++            let size = match limit {
++                Some(limit) => limit
++                    .checked_sub(self.recv_buffer.len())
++                    .filter(|remaining| *remaining != 0)
++                    .ok_or(Error::ExcessData)?
++                    .min(1024),
++                None => 1024,
++            };
++            let mut buf = vec![0; size];
+@@ -168,0 +178,8 @@
++            }
++            if let Some(limit) = limit {
++                self.recv_buffer
++                    .try_reserve_exact(read)
++                    .map_err(|_| Error::ExcessData)?;
++                if self.recv_buffer.capacity() > limit {
++                    return Err(Error::ExcessData);
++                }
+diff -r -U0 a/src/connection/socket/mod.rs b/src/connection/socket/mod.rs
+--- a/src/connection/socket/mod.rs
++++ b/src/connection/socket/mod.rs
+@@ -74,0 +75,7 @@
++    /// Optional receive ceiling for the standard byte-stream reader, inclusive
++    /// of header, alignment padding, and body. Custom message-oriented readers
++    /// are not selected by the bounded Unix-bus builder.
++    fn receive_frame_limit(&self) -> Option<usize> {
++        None
++    }
++
+@@ -143 +150,3 @@
+-        let header_len = MIN_MESSAGE_SIZE + fields_len as usize;
++        let header_len = MIN_MESSAGE_SIZE
++            .checked_add(fields_len as usize)
++            .ok_or(crate::Error::ExcessData)?;
+@@ -146,2 +155,8 @@
+-        let total_len = header_len + body_padding + body_len;
+-        if total_len > MAX_MESSAGE_SIZE {
++        let total_len = header_len
++            .checked_add(body_padding)
++            .and_then(|n| n.checked_add(body_len))
++            .ok_or(crate::Error::ExcessData)?;
++        let limit = self.receive_frame_limit().unwrap_or(MAX_MESSAGE_SIZE);
++        if total_len > limit.min(MAX_MESSAGE_SIZE) {
++            // The unread suffix cannot be interpreted as another frame.
++            // SocketReader propagates the error and retires this connection.
+@@ -149,0 +165,8 @@
++        if self.receive_frame_limit().is_some() {
++            bytes
++                .try_reserve_exact(total_len.saturating_sub(bytes.len()))
++                .map_err(|_| crate::Error::ExcessData)?;
++            if bytes.capacity() > limit {
++                return Err(crate::Error::ExcessData);
++            }
++        }
+@@ -342,0 +366,4 @@
++    fn receive_frame_limit(&self) -> Option<usize> {
++        (**self).receive_frame_limit()
++    }
++
+@@ -372,0 +400,36 @@
++    }
++}
++
++/// Restricted reader for the standard Unix bus socket. Uses the existing
++/// framing implementation and forwards raw I/O, not message parsing.
++#[cfg(unix)]
++#[derive(Debug)]
++pub(crate) struct BoundedUnixRead {
++    pub(crate) inner: Box<dyn ReadHalf>,
++    pub(crate) limit: usize,
++}
++
++#[cfg(unix)]
++#[async_trait::async_trait]
++impl ReadHalf for BoundedUnixRead {
++    fn receive_frame_limit(&self) -> Option<usize> {
++        Some(self.limit)
++    }
++
++    async fn recvmsg(&mut self, buf: &mut [u8]) -> RecvmsgResult {
++        let (read, fds) = self.inner.recvmsg(buf).await?;
++        if !fds.is_empty() {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                "unexpected descriptors on bounded Unix bus",
++            ));
++        }
++        Ok((read, fds))
++    }
++
++    async fn peer_credentials(&mut self) -> io::Result<ConnectionCredentials> {
++        self.inner.peer_credentials().await
++    }
++
++    fn auth_mechanism(&self) -> AuthMechanism {
++        self.inner.auth_mechanism()

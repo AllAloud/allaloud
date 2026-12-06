@@ -221,3 +221,19 @@ path allocates the full incoming message before content-level checks,
 with a 128 MiB protocol ceiling, not the DOC-P01 page bound. D0 must
 review the bounded receive/owner seam before native production document
 acquisition; see tests/doc-p01/README.md. No shared implementation change.
+
+## D0-approved bounded native receive investigation
+
+Read binding be6d9c9c and W3 fixture interface 0321f2cc. Published an
+isolated, opt-in zbus 5.19.0 per-frame preallocation proposal under
+`tests/doc-p01/zbus-proposal/`; exact source hashes and executable patch
+runner included. Actual private-bus Rust test passes normal frame
+(2373 B / 2309 B body at 4096 B cap), original sender, rejected oversized
+reply and signal, failed subsequent call, explicit close confirmed via
+bus identity loss, new explicit fixture connection. No workspace
+dependency replacement or production use. Aggregate backing allocation
+ownership remains a blocker: zvariant Data clones/slices can outlive
+Message, and existing error broadcast can wait on held consumers. Proposed
+shared-credit-backed aggregate receive accounting and terminal review
+requirements in README; D0 review required before adoption. Original
+C1 provider/revision and production acquisition still gated.
