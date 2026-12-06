@@ -103,3 +103,19 @@ release and stop request separately from acoustic result. Preserve prior
 replay baselines and reference data. D0 combines overlapping files and
 publishes the one common revision. No active interception or production
 qualification authorized.
+
+## Follow-up: exact progress and uncertain voice effect
+
+W2 descendant 8d004da5 adds a bound-line continuity gate. Deliver the
+exact committed mark before the terminal event. If a native provider
+cannot establish that progress, do not fabricate a mark from completion:
+the bound reading session retires, preserving the last committed cursor.
+An abandoned preparation or cancelled line similarly cannot be skipped.
+A Current terminal acknowledgement is not a continuation permit.
+The independent session must remain current for each new unit.
+
+Exact voice selection invalidates cached applied identity on uncertain
+effect, without changing the saved requested voice. Do not retry or
+automatically switch to another backend after an unknown-effect call.
+A fake-backend test verifies the call count and saved preference;
+platform/device and acoustic acceptance are still required.

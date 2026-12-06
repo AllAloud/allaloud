@@ -911,3 +911,51 @@ Native coordination: see w2-native-output-integration.md in this
 change for the three W1 owners. D0 reviews this descendant and
 serializes the common integration. No common merge, active interception,
 production qualification, native acoustic claim or budget increase.
+
+### Bound-line continuity and exact voice-effect regression — 2026-12-06
+
+Code 8d004da55b421f2e8bf03c5f74fd063130360bf2; previous handoff
+8fe916af. D0 combined candidate remains 3a2cfd11, inspected read-only
+and not merged. W2-owned speech code plus isolated W1 command fixtures.
+
+- An acknowledged terminal outcome does not establish logical reading
+  progress. For a bound page line, completion without its exact committed
+  mark, any non-completed terminal, or abandoned/stale preparation retires
+  that exact active reading session. Subsequent queued units cannot skip
+  the gap. The last committed virtual cursor position is preserved;
+  no synthetic mark, automatic replay, or new reading authorization.
+  Other notifications retain their original authority. Independent real
+  backend failure still uses the established route/epoch policy.
+  Pending invalidated bound entries reap through the existing bounded
+  ledger; no extra queue or budget. The new content-free
+  reading_discontinuities counter records exact session retirement,
+  separately from native completion/cancellation counts. Current on a
+  terminal callback means the terminal was recognized, not permission
+  to continue. Recheck the retained session at each new submission.
+- Explicit voice recovery invalidates cached applied settings and voice
+  catalog before a potentially effective native set_voice call. An
+  uncertain error leaves applied voice unknown rather than claiming
+  the previous selection remains installed. Preserve the actual saved
+  preference, perform exactly one permitted native selection call, and
+  do not speak a warning outside the origin-fenced path, enumerate again,
+  or instantiate an alternate engine. Fresh route health remains
+  necessary. Legacy settings/renderer path unchanged.
+- Three regression functions: missing progress/cancelled line preserves
+  independent feedback, abandoned preparation cannot skip to a later
+  line, and fake existing TTS backend verifies exact once selection,
+  missing saved ID, explicit fallback, uncertain effect, no retry,
+  no extra enumeration or direct speech, persistent preference intact.
+  These are isolated fixtures, not actual native or audible evidence.
+
+Verification: full runtime library 219 passed, 0 failed, two existing
+optional soaks ignored (2.26s); strict Clippy all targets/features,
+format, OpenSpec 29/29, reference separation and diff checks passed.
+Local target 819 MiB, root free 6.3 GiB. D0 combined CI 47593919299
+has all standard jobs and command stress green; ingress soak still
+running at inspection. Previous W2 OpenSpec 47595573161 green; CI
+47595570946 still pending at inspection. These do not qualify this
+new descendant. No independent merge, activation, budget increase,
+full local workspace build or change to another lane. Real W3
+revision-pinned continuation, native owner integration, independent
+Braille/cue delivery and physical device/acoustic qualification
+remain open. Prior modality patch was not applied; no claim of support.
