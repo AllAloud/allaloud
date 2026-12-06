@@ -1623,7 +1623,8 @@ impl CommandOutputOrigin {
         self.origin.reading_generation
     }
     pub(crate) fn is_say_all(&self) -> bool {
-        self.origin.command == &Command::SayAll
+        self.origin.command.output_policy_intent()
+            == Some(okur_core::command::migration::OutputPolicyIntent::StartContinuousRead)
     }
     pub(crate) fn document_epoch(&self) -> u64 {
         self.origin.snapshot.eligibility.document_epoch

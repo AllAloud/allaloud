@@ -1,6 +1,7 @@
 //! Compile-checked W2 adapter pattern, not native/acoustic qualification.
 //! Each native owner supplies real selected route health and independent
 //! cancellation. No native API may execute inside a shared ledger lock.
+use okur_core::announcement::Announcement;
 use okur_core::semantic_contract::{ErrorCode, ObjectRef, RevisionRef, SessionId};
 use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
 use okur_runtime::speech::output_port::{
@@ -71,6 +72,16 @@ pub fn present_command(
 ) -> Result<OutputTag, ErrorCode> {
     let origin = port.command_origin(original)?;
     port.submit(&origin, Priority::Interactive, rendered)
+}
+
+/// Existing typed announcement after semantic verbosity filtering.
+/// No intermediate rendered String outside the output reservation.
+pub fn present_announcement(
+    port: &OutputPort,
+    original: &OutputOrigin,
+    announcement: &Announcement,
+) -> Result<OutputTag, ErrorCode> {
+    port.submit_announcement(original, Priority::Interactive, announcement)
 }
 
 /// The existing semantic owner validates the revision-scoped anchor and
