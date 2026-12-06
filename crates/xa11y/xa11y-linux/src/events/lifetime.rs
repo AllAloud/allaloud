@@ -233,6 +233,43 @@ impl PassiveObservationOwner {
         self.require_current(epoch)?;
         Ok(value)
     }
+    fn state(&self, epoch: u64, sender: &str, path: &str) -> Result<u64> {
+        self.require_current(epoch)?;
+        let reply = self
+            .conn
+            .call_method(
+                Some(sender),
+                path,
+                Some("org.a11y.atspi.Accessible"),
+                "GetState",
+                &(),
+            )
+            .map_err(|_| failure("Native state acquisition failed"))?;
+        if !reply
+            .header()
+            .sender()
+            .is_some_and(|s| s.as_str() == sender)
+        {
+            return Err(failure("Native state sender changed"));
+        }
+        let body = reply.body();
+        // Exactly the two u32 state words (4-byte array extent + 8 bytes).
+        // Decode only after the existing transport has received this shape.
+        if body.len() != 12
+            || body.signature() != <Vec<u32> as zbus::zvariant::Type>::SIGNATURE
+            || !body.data().fds().is_empty()
+        {
+            return Err(failure("Invalid native state shape"));
+        }
+        let words: Vec<u32> = body
+            .deserialize()
+            .map_err(|_| failure("Invalid native state"))?;
+        let [low, high] = words.as_slice() else {
+            return Err(failure("Invalid native state extent"));
+        };
+        self.require_current(epoch)?;
+        Ok(u64::from(*low) | (u64::from(*high) << 32))
+    }
     /// Only one synchronous scalar observation at a time; never call on
     /// the raw event callback or physical input thread. No content reads.
     pub fn observe<'a>(
@@ -271,35 +308,8 @@ impl PassiveObservationOwner {
         }
         const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
         let role = self.scalar(epoch, sender, path, ACCESSIBLE, "GetRole", None)?;
-        self.require_current(epoch)?;
-        let reply = self
-            .conn
-            .call_method(Some(sender), path, Some(ACCESSIBLE), "GetState", &())
-            .map_err(|_| failure("Native state acquisition failed"))?;
-        if !reply
-            .header()
-            .sender()
-            .is_some_and(|s| s.as_str() == sender)
-        {
-            return Err(failure("Native state sender changed"));
-        }
-        let body = reply.body();
-        // Exactly the two u32 state words (4-byte array extent + 8 bytes).
-        // Decode only after the existing transport has received this shape.
-        if body.len() != 12
-            || body.signature() != <Vec<u32> as zbus::zvariant::Type>::SIGNATURE
-            || !body.data().fds().is_empty()
-        {
-            return Err(failure("Invalid native state shape"));
-        }
-        let words: Vec<u32> = body
-            .deserialize()
-            .map_err(|_| failure("Invalid native state"))?;
-        let [low, high] = words.as_slice() else {
-            return Err(failure("Invalid native state extent"));
-        };
-        let state = u64::from(*low) | (u64::from(*high) << 32);
-        // Independently recheck daemon-issued credentials and role on the
+        let state = self.state(epoch, sender, path)?;
+        // Independently recheck daemon-issued credentials, role and state on the
         // original unique sender before returning the sampled observation.
         if self.scalar(
             epoch,
@@ -318,6 +328,7 @@ impl PassiveObservationOwner {
                 Some(sender),
             )? != uid
             || self.scalar(epoch, sender, path, ACCESSIBLE, "GetRole", None)? != role
+            || self.state(epoch, sender, path)? != state
         {
             return Err(failure("Native observation changed"));
         }
