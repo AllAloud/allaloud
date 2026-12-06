@@ -818,6 +818,12 @@ fn retirement_drains_open_unit_without_releasing_held_page() -> Result<(), Error
     Ok(())
 }
 
+impl NativeTraversalCommit for () {
+    fn commit_accepted(&mut self, _header: &DocumentPageHeader) -> Result<(), Rejection> {
+        Ok(())
+    }
+}
+
 #[test]
 fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result<(), ErrorCode> {
     let (sink, _rx, context, generation) = fixture()?;
@@ -845,7 +851,7 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
             DocumentTraversalAllowance::new(16 * 1024, 32).map_err(|_| ErrorCode::Fault)?,
         )
         .map_err(|_| ErrorCode::Fault)?;
-    let traversal = traversal
+    let mut traversal = traversal
         .bind(&credit, |_| Ok(()))
         .map_err(|_| ErrorCode::Fault)?;
     let request = credit.request();
@@ -897,6 +903,12 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         StructuredAdmission::Accepted(page) => page,
         _ => return Err(ErrorCode::Fault),
     };
+    // Accepted receipt acknowledges local retirement without acquiring
+    // another page, including the final page of this original traversal.
+    let traversal_receipt = page.traversal_receipt().ok_or(ErrorCode::Fault)?;
+    traversal
+        .acknowledge_accepted(traversal_receipt)
+        .map_err(|_| ErrorCode::Fault)?;
     let proof = consumer.accepted_coverage().map_err(|_| ErrorCode::Fault)?;
     assert_eq!(
         assembly.prepare(consumer.transaction(), &mut directory, &page),
@@ -931,6 +943,56 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         Ok(ClosedPageProgress::UnitReady)
     );
     assert!(!assembly.needs_same_page());
+    // A queued refetch demand must not be overwritten by the next forward
+    // staged unit. Service it first without reacquiring the admitted page.
+    let old = directory.evict(a.anchor.range).ok_or(ErrorCode::Fault)?;
+    let first_request = directory
+        .request_closed_refetch(consumer.transaction(), a)
+        .map_err(|_| ErrorCode::Fault)?;
+    let original_request = directory.next_request();
+    assert_eq!(
+        assembly.prepare_staged(consumer.transaction(), &mut directory),
+        Err(Rejection::WouldBlock)
+    );
+    assert_eq!(directory.next_request(), original_request);
+    let first_credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            first_request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut first_root = root_header();
+    first_root
+        .children
+        .push(reference.children.first().ok_or(ErrorCode::Fault)?.clone());
+    let pending = first_credit
+        .finish(
+            ClosedRefetchObservation {
+                source: key.source,
+                before: context.resolved,
+                after: context.resolved,
+                range: a.anchor.range,
+                sensitivity: Sensitivity::Ordinary,
+            },
+            first_root,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        directory.install_closed_refetch(consumer.transaction(), pending),
+        ClosedRefetchInstallation::Installed
+    ));
+    let restored = match directory
+        .lookup(consumer.transaction(), 0)
+        .map_err(|_| ErrorCode::Fault)?
+    {
+        DocumentWindowLookup::Resident(pin) => pin,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(old.buffer().text, restored.buffer().text);
+    drop((old, restored));
+
     assembly
         .prepare_staged(consumer.transaction(), &mut directory)
         .map_err(|_| ErrorCode::Fault)?;
@@ -1028,6 +1090,100 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .children
         .push(reference.children.get(1).ok_or(ErrorCode::Fault)?.clone());
     let full = VirtualBuffer::from_aom_owned(reference);
+    // Every global text ordinal maps to the existing reference, not a
+    // transport boundary. Check both windows, including Unicode fields.
+    for (unit, count) in [
+        (ClosedTextUnit::Line, full.lines.len()),
+        (ClosedTextUnit::Word, full.words.len()),
+        (ClosedTextUnit::Paragraph, full.paragraphs.len()),
+    ] {
+        for index in 0..count {
+            let (segment, local_index) =
+                match directory.closed_text_unit(consumer.transaction(), unit, index as u64) {
+                    Ok(ClosedTextLookup::Resident {
+                        segment,
+                        local_index,
+                    }) => (segment, local_index),
+                    _ => return Err(ErrorCode::Fault),
+                };
+            let base = segment.closed_position().ok_or(ErrorCode::Fault)?;
+            let buffer = segment.buffer();
+            let (local, global) = match unit {
+                ClosedTextUnit::Line => {
+                    let l = buffer.lines.get(local_index).ok_or(ErrorCode::Fault)?;
+                    let g = full.lines.get(index).ok_or(ErrorCode::Fault)?;
+                    assert_eq!(l.speech, g.speech);
+                    ((l.start_offset, &l.text), (g.start_offset, &g.text))
+                }
+                ClosedTextUnit::Word => {
+                    let l = buffer.words.get(local_index).ok_or(ErrorCode::Fault)?;
+                    let g = full.words.get(index).ok_or(ErrorCode::Fault)?;
+                    ((l.start_offset, &l.text), (g.start_offset, &g.text))
+                }
+                ClosedTextUnit::Paragraph => {
+                    let l = buffer.paragraphs.get(local_index).ok_or(ErrorCode::Fault)?;
+                    let g = full.paragraphs.get(index).ok_or(ErrorCode::Fault)?;
+                    assert_eq!(l.speech, g.speech);
+                    ((l.start_offset, &l.text), (g.start_offset, &g.text))
+                }
+            };
+            assert_eq!(local.0 as u64 + base.utf8, global.0 as u64);
+            assert_eq!(local.1, global.1);
+        }
+        assert!(matches!(
+            directory.closed_text_unit(consumer.transaction(), unit, count as u64),
+            Ok(ClosedTextLookup::Unknown { .. })
+        ));
+    }
+    assert!(matches!(
+        directory.previous_closed_structure(
+            consumer.transaction(),
+            a.anchor.range,
+            0,
+            ClosedStructure::Heading(None)
+        ),
+        Ok(None)
+    ));
+    let heading = full.headings.last().ok_or(ErrorCode::Fault)?.0 as u64;
+    assert!(
+        matches!(directory.previous_closed_structure(consumer.transaction(), b.anchor.range, 0, ClosedStructure::Heading(None)),
+        Ok(Some(ClosedStructureLookup::Found { global_offset, .. })) if global_offset == heading)
+    );
+    let first_pin = directory.evict(a.anchor.range).ok_or(ErrorCode::Fault)?;
+    assert!(
+        matches!(directory.previous_closed_structure(consumer.transaction(), b.anchor.range, 0, ClosedStructure::Heading(None)),
+        Ok(Some(ClosedStructureLookup::Demand(known))) if known == a)
+    );
+    assert!(
+        matches!(directory.closed_text_unit(consumer.transaction(), ClosedTextUnit::Word, a.start.words),
+        Ok(ClosedTextLookup::Demand(known)) if known == a)
+    );
+    // Use a real fresh refetch to restore the first window again.
+    let req = directory
+        .request_closed_refetch(consumer.transaction(), a)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(consumer.transaction(), req, page_allowance()?, 64 * 1024)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut first_id = 1;
+    let first_root = root_header().with_children(vec![block(&mut first_id, 0)]);
+    let pending = credit
+        .finish(
+            ClosedRefetchObservation {
+                source: key.source,
+                before: context.resolved,
+                after: context.resolved,
+                range: a.anchor.range,
+                sensitivity: Sensitivity::Ordinary,
+            },
+            first_root,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        directory.install_closed_refetch(consumer.transaction(), pending),
+        ClosedRefetchInstallation::Installed
+    ));
+    drop(first_pin);
     let table_offset = full
         .table_offsets
         .first()
@@ -1221,6 +1377,15 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .finish(observation(), refetch_root)
         .map_err(|_| ErrorCode::Fault)?;
     assert!(directory.forget(b.anchor.range));
+    assert!(matches!(
+        directory.closed_text_unit(
+            consumer.transaction(),
+            ClosedTextUnit::Paragraph,
+            b.start.paragraphs
+        ),
+        Ok(ClosedTextLookup::Unknown { .. })
+    ));
+
     assert!(
         matches!(directory.closed_coverage_status(consumer.transaction(), &end), Ok(ClosedCoverageStatus::Unknown { occurrence }) if occurrence == b.anchor.range.logical_start)
     );
@@ -1284,6 +1449,19 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
 
     assert!(matches!(
         directory.closed_line(consumer.transaction(), a.start.lines),
+        Err(Rejection::Stale)
+    ));
+    assert!(matches!(
+        directory.previous_closed_structure(
+            consumer.transaction(),
+            a.anchor.range,
+            0,
+            ClosedStructure::Heading(None)
+        ),
+        Err(Rejection::Stale)
+    ));
+    assert!(matches!(
+        directory.closed_text_unit(consumer.transaction(), ClosedTextUnit::Word, 0),
         Err(Rejection::Stale)
     ));
     drop(consumer);

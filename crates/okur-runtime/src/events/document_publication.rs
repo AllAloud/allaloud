@@ -107,6 +107,7 @@ struct TransferState {
     revoked: tokio::sync::Notify,
     worker_active: AtomicBool,
     native_traversal: AtomicUsize,
+    acquisition_serial: AtomicUsize,
     directory_created: AtomicBool,
     _lease: TransferLease,
     _metadata: CacheLease,
@@ -275,6 +276,7 @@ impl EventSink {
             revoked: tokio::sync::Notify::new(),
             worker_active: AtomicBool::new(false),
             native_traversal: AtomicUsize::new(native_traversal::UNCLAIMED),
+            acquisition_serial: AtomicUsize::new(0),
             directory_created: AtomicBool::new(false),
             _lease: lease,
             _metadata: metadata,
@@ -321,6 +323,7 @@ pub struct DocumentCredit {
     _scratch: scratch::ScratchOwner,
     worker: Arc<WorkerLease>,
     request: DocumentAcquisitionRequest,
+    serial: usize,
     sink: EventSink,
 }
 
@@ -394,6 +397,15 @@ pub struct AcquiredDocumentBytes {
     credit: DocumentCredit,
 }
 impl AcquiredDocumentBytes {
+    /// Borrow the original credit and its actual reserved destination
+    /// together. Native adapters can validate and decode directly into
+    /// bounded storage without cloning a credit or making another copy.
+    /// Revalidate after the native call before marking initialized length.
+    pub fn native_destination(&mut self) -> Result<(&DocumentCredit, &mut [u8]), Rejection> {
+        self.validate()?;
+        Ok((&self.credit, &mut self.bytes))
+    }
+
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
     }
@@ -427,9 +439,15 @@ impl AcquiredDocumentBytes {
 /// Not a published VirtualBuffer or completeness proof.
 pub struct RetainedDocumentBytes {
     bytes: Vec<u8>,
+    traversal_receipt: Option<AcceptedTraversalPage>,
     _cache: CacheLease,
 }
 impl RetainedDocumentBytes {
+    /// Borrow the actual admitted receipt when this transfer opted into
+    /// the native traversal owner. Rejected/retry pages cannot mint one.
+    pub fn traversal_receipt(&self) -> Option<&AcceptedTraversalPage> {
+        self.traversal_receipt.as_ref()
+    }
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -475,7 +493,10 @@ impl DocumentTransaction {
         // A transfer that opted into a traversal owner may not restart
         // forward acquisition after that owner's actual drain. Refetch uses
         // the distinct fresh-query path and does not revive this owner.
-        if self.state.native_traversal.load(Ordering::Acquire) == native_traversal::DRAINED {
+        if matches!(
+            self.state.native_traversal.load(Ordering::Acquire),
+            native_traversal::DRAINED | native_traversal::DRAINED_COMPLETE
+        ) {
             return Err(Rejection::Stale);
         }
         let (sequence, continuation) = self.order.next_page().ok_or(Rejection::Stale)?;
@@ -523,12 +544,21 @@ impl DocumentTransaction {
         let cache = CacheBudget::reserve(budget, allowance.bytes())?;
         let scratch = CacheBudget::reserve(budget, scratch_bytes)?;
         self.state.validate(&self.sink)?;
+        let serial = self
+            .state
+            .acquisition_serial
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                old.checked_add(1)
+            })
+            .map_err(|_| Rejection::Stale)?
+            + 1;
         Ok(DocumentCredit {
             _slot: slot,
             _ingress: ingress,
             cache,
             _scratch: scratch::ScratchOwner::new(scratch),
             worker: Arc::new(worker),
+            serial,
             request: DocumentAcquisitionRequest {
                 key: self.state.key,
                 sequence,
@@ -596,10 +626,14 @@ impl DocumentTransaction {
         if let Err(reason) = self.order.accepted(page) {
             return PageAcceptance::Rejected(reason);
         }
+        let traversal_receipt = (self.state.native_traversal.load(Ordering::Acquire)
+            == native_traversal::OWNED)
+            .then(|| AcceptedTraversalPage::new(self.state.clone(), *page, acquired.credit.serial));
         let AcquiredDocumentBytes { bytes, credit } = acquired;
         let DocumentCredit { cache, .. } = credit;
         PageAcceptance::Accepted(RetainedDocumentBytes {
             bytes,
+            traversal_receipt,
             _cache: cache,
         })
     }

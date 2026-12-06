@@ -6,6 +6,21 @@ struct DropProbe {
     minimum_charge: usize,
     dropped: Rc<Cell<bool>>,
     pages: usize,
+    acknowledgements: usize,
+}
+
+impl NativeTraversalCommit for DropProbe {
+    fn commit_accepted(&mut self, _header: &DocumentPageHeader) -> Result<(), Rejection> {
+        assert!(self
+            .sink
+            .document_cache_usage()
+            .is_some_and(|(bytes, _)| bytes >= self.minimum_charge));
+        if self.acknowledgements >= self.pages {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.acknowledgements += 1;
+        Ok(())
+    }
 }
 
 impl Drop for DropProbe {
@@ -65,6 +80,7 @@ fn traversal_survives_page_retry_and_admission_without_extra_worker() -> Result<
                 minimum_charge: charged,
                 dropped: dropped.clone(),
                 pages: 0,
+                acknowledgements: 0,
             })
         })
         .map_err(|_| ErrorCode::Fault)?;
@@ -103,6 +119,21 @@ fn traversal_survives_page_retry_and_admission_without_extra_worker() -> Result<
         PageAcceptance::Accepted(retained) => retained,
         _ => return Err(ErrorCode::Fault),
     };
+    let receipt = retained.traversal_receipt().ok_or(ErrorCode::Fault)?;
+    assert_eq!(receipt.header(), header);
+    let next_credit = reserve(&t)?;
+    assert_eq!(owner.native_mut(&next_credit).err(), Some(Rejection::Stale));
+    let locked = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(
+        owner.acknowledge_accepted(receipt),
+        Err(Rejection::WouldBlock)
+    );
+    drop(locked);
+    owner
+        .acknowledge_accepted(receipt)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(owner.acknowledge_accepted(receipt), Err(Rejection::Stale));
+    drop(next_credit);
     drop(retained);
     assert_eq!(
         sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
@@ -110,12 +141,19 @@ fn traversal_survives_page_retry_and_admission_without_extra_worker() -> Result<
     );
     assert!(!dropped.get());
     let credit = reserve(&t)?;
-    let native = owner.native_mut(&credit).map_err(|_| ErrorCode::Fault)?;
-    assert_eq!(native.pages, 1);
-    native.pages += 1;
     let request = credit.request();
     assert_eq!(request.continuation, header.next);
-    let acquired = credit.allocate_bytes(0).map_err(|_| ErrorCode::Fault)?;
+    let mut acquired = credit.allocate_bytes(2).map_err(|_| ErrorCode::Fault)?;
+    {
+        let (credit, destination) = acquired
+            .native_destination()
+            .map_err(|_| ErrorCode::Fault)?;
+        let native = owner.native_mut(credit).map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(native.pages, 1);
+        native.pages += 1;
+        destination.copy_from_slice(b"cd");
+    }
+    acquired.set_reply_len(2).map_err(|_| ErrorCode::Fault)?;
     let final_page = DocumentPageHeader {
         key,
         sequence: request.sequence,
@@ -126,6 +164,12 @@ fn traversal_survives_page_retry_and_admission_without_extra_worker() -> Result<
         PageAcceptance::Accepted(retained) => retained,
         _ => return Err(ErrorCode::Fault),
     };
+    let receipt = retained.traversal_receipt().ok_or(ErrorCode::Fault)?;
+    assert_eq!(receipt.header(), final_page);
+    owner
+        .acknowledge_accepted(receipt)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(owner.acknowledge_accepted(receipt), Err(Rejection::Stale));
     drop(retained);
     assert!(t.declared_end());
     assert!(!t.terminate(DocumentTerminal::Complete));
@@ -164,6 +208,7 @@ async fn traversal_cancel_wakes_before_native_drain_and_blocks_owner_replacement
                 minimum_charge: charged,
                 dropped: dropped.clone(),
                 pages: 0,
+                acknowledgements: 0,
             })
         })
         .map_err(|_| ErrorCode::Fault)?;
@@ -232,6 +277,7 @@ fn traversal_constructor_cancellation_drains_native_before_cache_and_cannot_resu
             minimum_charge: charged,
             dropped: dropped.clone(),
             pages: 0,
+            acknowledgements: 0,
         })
     });
     assert!(matches!(result, Err(Rejection::Stale)));
@@ -257,6 +303,56 @@ fn traversal_constructor_cancellation_drains_native_before_cache_and_cannot_resu
         Some(Rejection::Stale)
     );
     drop(replacement);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[test]
+fn traversal_ack_rejects_reacquired_same_sequence_and_cancelled_receipt() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let allowance = DocumentTraversalAllowance::new(16 * 1024, 16).map_err(|_| ErrorCode::Fault)?;
+    let permit = t
+        .reserve_native_traversal(allowance)
+        .map_err(|_| ErrorCode::Fault)?;
+    let charged = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let credit = reserve(&t)?;
+    let dropped = Rc::new(Cell::new(false));
+    let mut owner = permit
+        .bind(&credit, |_| {
+            Ok(DropProbe {
+                sink: sink.clone(),
+                minimum_charge: charged,
+                dropped: dropped.clone(),
+                pages: 1,
+                acknowledgements: 0,
+            })
+        })
+        .map_err(|_| ErrorCode::Fault)?;
+    let original = credit.request();
+    drop(credit);
+    let replacement = reserve(&t)?;
+    assert_eq!(replacement.request(), original);
+    assert_eq!(owner.native_mut(&replacement).err(), Some(Rejection::Stale));
+    let acquired = replacement
+        .allocate_bytes(0)
+        .map_err(|_| ErrorCode::Fault)?;
+    let header = DocumentPageHeader {
+        key,
+        sequence: original.sequence,
+        requested: original.continuation,
+        next: None,
+    };
+    let retained = match t.accept_bytes(&header, 0, acquired) {
+        PageAcceptance::Accepted(retained) => retained,
+        _ => return Err(ErrorCode::Fault),
+    };
+    let receipt = retained.traversal_receipt().ok_or(ErrorCode::Fault)?;
+    assert_eq!(owner.acknowledge_accepted(receipt), Err(Rejection::Stale));
+    assert!(t.cancellation().cancel());
+    assert_eq!(owner.acknowledge_accepted(receipt), Err(Rejection::Stale));
+    drop((retained, owner, t));
+    assert!(dropped.get());
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }

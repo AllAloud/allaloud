@@ -103,8 +103,10 @@ impl ClosedDocumentAssembly {
         if transaction.terminal().is_some() {
             return Err(Rejection::Stale);
         }
-        if transaction.state.native_traversal.load(Ordering::Acquire) == native_traversal::OWNED {
-            return Err(Rejection::WouldBlock);
+        match transaction.state.native_traversal.load(Ordering::Acquire) {
+            native_traversal::OWNED => return Err(Rejection::WouldBlock),
+            native_traversal::DRAINED => return Err(Rejection::InvalidChunk),
+            _ => {}
         }
         Ok(ClosedEndReceipt {
             state: transaction.state.clone(),
