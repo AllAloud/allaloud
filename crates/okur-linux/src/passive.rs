@@ -38,19 +38,13 @@ fn authority_boundary(kind: &EventKind) -> bool {
             | EventKind::WindowDeactivated
             | EventKind::WindowClosed
             | EventKind::WindowOpened
-            | EventKind::StateChanged {
-                flag: StateFlag::Focused,
-                ..
-            }
-            | EventKind::StateChanged {
-                flag: StateFlag::Editable
-                    | StateFlag::Enabled
-                    | StateFlag::Visible
-                    | StateFlag::Focusable
-                    | StateFlag::Modal
-                    | StateFlag::Minimized,
-                ..
-            }
+            // Every normalized state transition can invalidate facts or
+            // eligibility. Passive observation has no authoritative scope
+            // filter yet; conservatively revoke rather than infer that a
+            // checked, expanded, selected or busy change is unrelated.
+            | EventKind::StateChanged { .. }
+            | EventKind::MenuOpened
+            | EventKind::MenuClosed
             // A same-root content mutation can invalidate an outstanding
             // observation just as a foreground transition can. This local
             // witness is not a native document revision or a C1 ticket.
@@ -401,6 +395,75 @@ mod tests {
         assert_eq!(admission.accounting().committed, 0);
         Ok(())
     }
+    #[test]
+    fn native_state_and_menu_changes_revoke_previous_focus_hint() -> Result<(), &'static str> {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = EventSink::new(tx);
+        let profile =
+            CommandProfile::inherited(1, KeyboardSettings::default()).map_err(|_| "profile")?;
+        let admission = CommandAdmission::new(sink, profile).map_err(|_| "admission")?;
+        let sequence = AtomicU64::new(0);
+        let mailbox = FocusMailbox::default();
+        for kind in [
+            EventKind::StateChanged {
+                flag: StateFlag::Busy,
+                value: true,
+            },
+            EventKind::StateChanged {
+                flag: StateFlag::Busy,
+                value: false,
+            },
+            EventKind::StateChanged {
+                flag: StateFlag::Checked,
+                value: true,
+            },
+            EventKind::StateChanged {
+                flag: StateFlag::Expanded,
+                value: false,
+            },
+            EventKind::StateChanged {
+                flag: StateFlag::Selected,
+                value: true,
+            },
+            EventKind::StateChanged {
+                flag: StateFlag::Required,
+                value: true,
+            },
+            EventKind::MenuOpened,
+            EventKind::MenuClosed,
+        ] {
+            assert!(!capture(
+                &admission,
+                &sequence,
+                &mailbox,
+                &EventKind::FocusChanged,
+                ":1.8",
+                "/fixture/original"
+            ));
+            let previous = sequence.load(Ordering::Acquire);
+            assert!(!capture(
+                &admission,
+                &sequence,
+                &mailbox,
+                &kind,
+                ":1.8",
+                "/fixture/original"
+            ));
+            assert_eq!(sequence.load(Ordering::Acquire), previous + 1);
+            let old = mailbox
+                .lock()
+                .map_err(|_| "mailbox")?
+                .take()
+                .ok_or("missing hint")?;
+            assert_eq!(old.sequence, previous);
+            // No new focus hint, and the worker's sequence check will reject
+            // the old one even when the native state call returned success.
+            assert_ne!(old.sequence, sequence.load(Ordering::Acquire));
+        }
+        assert_eq!(admission.accounting().committed, 0);
+        Ok(())
+    }
+
     #[test]
     fn heartbeat_deadline_is_bounded() {
         assert!(heartbeat_fresh(Duration::from_millis(349), 100));

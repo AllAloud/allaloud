@@ -368,3 +368,21 @@ actual fifth native cancellation test. New pool tests await hosted
 compile/run, no new pass claim. Tracked shared source trees unchanged
 at new review ref. Full native allocation accounting and production
 adoption/authority remain gated; GTK/inotify open.
+
+## Passive normalized authority boundaries
+
+All normalized state transitions and menu transitions now revoke old
+passive focus observations before acquisition. This conservatively includes
+busy, checked, expanded, selected and required changes, rather than
+assuming a non-focus change is unrelated to eligibility or facts. No
+native snapshot or positive C1 grant. The independent normalized event
+mapping still omits some raw provider lifetime/role/defunct transitions;
+this change does not qualify that boundary or production foreground
+registration. Scope-aware filtering and independent native registration
+remain required before active operation. Targeted Linux tests 20/20 pass;
+three opt-in native lifecycle/prefilter/bus-loss checks pass. OpenSpec
+strict and formatting pass. Historical exact edee8621 / 47596085515 all
+eight applicable jobs pass; actual native log 145913685673 verifies five
+native document, typed focus and both activation tests, including the
+independent one-call/effect supervisor assertions. 62065fc8 pool review
+75666f82 still separate; no new pool qualification inferred.
