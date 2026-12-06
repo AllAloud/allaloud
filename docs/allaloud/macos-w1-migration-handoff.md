@@ -242,3 +242,36 @@ and cancellation binding before converging live AX. Unsupported arbitrary
 AX revision-pinned refetch must stay explicit. No shared interface
 edits or separate transport. Wide/deep structural fixtures, full native
 memory/accounting and request servicing still open.
+
+## Checkpoint 6 — verified revision limitation and structural acquisition
+
+ARM64 native CI 47587391961 at ba0e34be99bdf358c0490965285b3cde7acf0ecc
+passed. Inspected diagnostic artifact 15961720545; all 13 synthetic rows
+PASS. Three full-size 4096-unit fragments passed, policy denial after
+native return rejected the result, and independent fixture mutation
+journal confirmed changed content under unchanged extent and focus.
+This demonstrates the native revision ambiguity, not a qualified
+revision mechanism. Extent 1039 us, first child request 1580 us, slowest
+sampled text fragment 3422 us, max returned Rust string capacity 8192
+bytes. Capacity is not total memory/opaque provider allocation.
+Package artifact 15961785311. Physical acceptance remains NOT RUN.
+
+a36c4b5329ffd1852e779918dbc65caa2655801e adds an independent AppKit
+structure fixture with wide child groups of 10000, 25000 and 100001
+elements and a 160-edge deep path. Owner-local probe uses child count
+and bounded slices (max 64 handles), verifies indexed identity and
+parent relation for three 64-element samples per group, and follows one
+child at a time through the deep path. Structural fixture identifiers
+are capped before copying; only content-free counts/timing are reported.
+No recursive tree or full logical copy in the reader. The provider
+constructs synthetic elements; AX opaque allocation/serialization is
+not proven bounded. Wide coverage is sampled, not full traversal;
+the new structural capability and full text-field traversal require
+native execution. Explicit unsupported is not a pass. Root exposure,
+provider scalability and deep accessibility support remain unverified.
+Strict OpenSpec 29/29, classifier 10/10, formatting, shell syntax and
+whitespace passed. No build on aiserver or physical Mac.
+
+Await D0-pinned actual credit/terminal interface. No competing queue,
+budget change or active interception. Typed request dispatch and
+production original revision proof remain open.
