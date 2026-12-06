@@ -365,3 +365,25 @@ delegate inherited methods but do NOT qualify actual native scope
 or callback/terminal evidence. Existing NativeDispatch, retained
 progress/terminal receipts, selected health and budget unchanged.
 No new production route or activation.
+
+## Conservative whole-unit continuation
+
+78fe0849 and successor: existing BoundDocumentReading preparation
+selects a certified partition only for a complete admitted resident
+line/paragraph larger than the stage allowance, supported ASCII
+lexical subset with no active custom dictionary or ByJaws.
+Same original pin/settings/session through every fragment. Retained
+native start mark acknowledges fragment start, not cursor advance.
+Route actual ReleasedNativeDispatch::acknowledge_window_completion
+to original bound reader/session/transaction/cursor for every bound
+window terminal. Ordinary units retain existing start-mark semantics.
+Fragmented unit checkpoint advances only on genuine Completed +
+actual release, final cursor moves only at last completion fence.
+Busy retains receipt. Do not acknowledge raw Completed for fragmented
+units, infer progress from submission, reacquire on eviction, or
+repeat partial speech. Exact original retirement cancels remaining
+unit; no cursor advance even at final terminal race. Existing
+memory/entry bounds unchanged. This is a restricted resident
+qualification, not general oversized source/native acoustic proof.
+W3 complete-unit coverage/refetch and D0 joint review required before
+nonresident rich/oversized adoption. No transport-piece speech.

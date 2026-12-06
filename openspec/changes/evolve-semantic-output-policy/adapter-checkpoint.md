@@ -1727,3 +1727,72 @@ no splitting/rerendering independent transport fragments or new
 unbounded storage. Joint review and D0-approved source still needed.
 Disk ~6GiB, existing cached scoped tests only, no extra checkout or
 large local build. No independent repin, main merge or activation.
+
+## Bounded whole logical unit: conservative resident continuation
+
+4f4e7668 exact CI47621636970 all eight enabled jobs PASS; no
+independent native pin change. D0 53c14fa8 authorizes coordinated
+oversized unit rendering with W3, original unit and actual completion
+fence, no independent new renderer or budget.
+
+78fe0849b1c14264412ebe3dc41881fa735c953f implements an initial
+conservative WholeUnitPlan for one complete immutable original source.
+Preflight admits ASCII letters/digits/spaces and inherited nonspoken
+role markers only; active custom dictionary, ByJaws number mode,
+arbitrary punctuation/Unicode and indivisible over-budget tokens
+reject explicitly. Only actual ASCII lexical separators are cut.
+Built-in respelling, mixed-case, numeric and normalization stages
+use the existing spoken_bounded renderer. Eight-byte per source-byte
+conservative stage allowance; no full-unit copy or unbounded list.
+The caller keeps exact source/settings pinned. Joining normalized
+nonempty rendered pieces with spaces equals the whole legacy text
+for the qualified subset. Core regression >16KiB source across
+4 punctuation x 4 supported number modes x 2 mixed-case profiles,
+all exact. This is synthesized-text equivalence, NOT proof of
+identical native prosody/acoustic pauses or general streaming grammar.
+
+Actual W3-bound complete resident Line/Paragraph source larger than
+the requested stage allowance selects this plan. One original W3
+Arc pin, fixed checkpoint, same session/route/manager/stage allowance,
+one charged fragment preparation and native operation at a time.
+No transport-piece speech or speculative independent unit. Even if
+directory evicts original segment, retain original charged pin through
+completion; no new demand/reacquisition. No producer advance at
+publication; actual start mark only records fragment progress, not
+cursor mutation. Raw terminal cannot acknowledge current completed
+fragment with valid start mark; use ReleasedNativeDispatch::
+acknowledge_window_completion with exact original reader/session/
+transaction/cursor. Source checkpoint commits only at actual terminal
+release; final fragment moves the existing cursor at the final
+original authority fence and advances the producer. Stale, cancelled,
+unknown or missing start progress cannot continue. Wrong routing
+does not consume terminal; Busy retains it. Final successor unifies
+this entry point for ordinary bound units without changing their
+existing start-mark cursor semantics; deterministic retirement
+immediately before final fragmented cursor commitment tested.
+No extra scheduler or change to original 64-slot/256KiB budget.
+
+Actual >16KiB W3 rich paragraph fixture refused by existing
+CLOSED_BLOCK_MAX_FIELD=1024 at ingestion (CLOSED_BLOCK_MAX_STRINGS=4096).
+Do not weaken admission. Corrected actual resident fixture uses a
+roughly 900-byte paragraph exceeding the 512-byte renderer allowance,
+starts within that logical paragraph, exact legacy oracle selects
+original unit. Tests normalized rendered concatenation, distinct
+fragment marks, intermediate cursor unchanged, actual final cursor,
+original resident Arc identity after directory eviction, no renewed
+source, exact stage-setting rejection, terminal Busy and no raw
+completion bypass. Both mid-unit cancellation and deterministic
+retirement at final completion leave cursor unchanged; replacement
+isolation and resource drain retained. Test-only legacy whole-source
+copies are not production allocations. Initial fixture assumptions
+(first preliminary unit was shorter) corrected. Actual W3 nonresident
+oversized plain closure/recovery, arbitrary rich/sentence coverage,
+complex user dictionary, punctuation, Unicode/grapheme continuity,
+large indivisible tokens, actual native acoustic and live host adoption
+remain open. W3/D0 original-unit source seam requested.
+
+Full local core 807 PASS / 0 failed / 3 ignored; runtime 278 PASS /
+0 failed / 3 ignored, exact combined regression at 1MiB stack PASS.
+Strict core/runtime all-target/all-feature Clippy, fmt/diff passed.
+Existing scoped build cache only, ~881MiB, disk ~6.7GiB at inspection.
+No production activation, common/main merge, new checkout or budget.
