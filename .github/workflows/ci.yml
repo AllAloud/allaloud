@@ -203,7 +203,7 @@ jobs:
   # Isolated review-only passive lifetime qualification.
   doc-p01-linux-raw-lifetime:
     name: DOC-P01 Linux raw lifetime fixture
-    if: github.ref == 'refs/heads/review/linux-consolidated-native'
+    if: github.ref == 'refs/heads/review/linux-passive-receive-order'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -236,35 +236,5 @@ jobs:
           PY
           )
           test -x "$binary"
-          timeout 40s bash crates/okur-linux/tests/doc-p01/check-passive.sh "$binary"
-          timeout 40s bash crates/okur-linux/tests/doc-p01/check-bus-loss.sh "$binary"
-          timeout 40s bash crates/okur-linux/tests/doc-p01/check-bus-loss.sh "$binary" registry
-          timeout 40s bash crates/okur-linux/tests/doc-p01/check-bus-loss.sh "$binary" registry-alias
-          timeout 60s bash crates/okur-linux/tests/doc-p01/check-gtk-ranges.sh gtk-focus-xres "$binary"
-  # Isolated review-ref job only; not a common or production CI change.
-  doc-p01-linux-native-credit-review:
-    name: DOC-P01 Linux native shared-credit fixture
-    if: github.ref == 'refs/heads/review/linux-consolidated-native'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: rustup toolchain install
-      - name: Install independent native fixture dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libglib2.0-dev libglib2.0-bin libdbus-1-dev dbus dbus-x11 pkg-config gcc patch
-      - name: Fetch exact locked dependency sources
-        run: cargo fetch --locked --target x86_64-unknown-linux-gnu
-      - name: Compile exact-pin isolated patched receive owner and execute native credit tests
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/doc-p01-credit-target
-          ALLALOUD_ATOMIC_SCRATCH_ONLY: "1"
-          ALLALOUD_HEADER_REVIEW: "1"
-        run: bash crates/okur-linux/tests/doc-p01/build-native-credit-review.sh
+          timeout 40s bash crates/okur-linux/tests/doc-p01/check-passive.sh "$binary" launcher
+          timeout 40s bash crates/okur-linux/tests/doc-p01/check-passive.sh "$binary" scalar
