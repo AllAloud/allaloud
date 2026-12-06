@@ -283,3 +283,21 @@ actual shared scratch/transport-owner lifetime coupling. The previous
 actual D-Bus range, frame, backing-store, cancellation and retirement
 fixtures remain separate evidence and must not be conflated with this
 shared test. Existing GTK and inotify failures remain open.
+
+## D0-authorized combined native credit fixture
+
+Read binding 66e60f1d. Windows exact 472adcbb failure was confirmed to be
+the neutral crate platform-cfg ratchet; removed only that condition on
+isolated review successor bb5e8ad1, not the ratchet. Added provider
+incarnation/shared terminal controlled-source checks. Linux portable and
+native workspace checks passed at successor, other hosted jobs pending.
+Local exact source-only build timed out during compilation; no further
+heavy local build. See DOC-P01 README for actual combined native fixture
+and reproducible exact-pin temporary build runner. Original shared
+scratch remains held across scoped patched receive owners; four opt-in
+native tests cover full Unicode/retry, native revision, retained storage
+across cancel/pressure, provider disappearance. Lower-layer transport
+and independent peer retirement tests passed; combined fixture pending
+compilation/execution on hosted review ref. No production API/manifest,
+transport adoption or budget change. Actual metadata/allocator bound,
+C1 registration, GTK timeout and inotify still open.

@@ -14,6 +14,12 @@
 static guint revision = 1;
 static guint pending = 0;
 static guint mode = 0;
+static GMainLoop *fixture_loop = NULL;
+static gboolean retire_fixture(gpointer data) {
+    (void)data;
+    g_main_loop_quit(fixture_loop);
+    return G_SOURCE_REMOVE;
+}
 
 typedef struct {
     GDBusMethodInvocation *invocation;
@@ -44,6 +50,7 @@ static const char xml[] =
     "<property name='Revision' type='u' access='read'/>"
     "<property name='Pending' type='u' access='read'/>"
     "<method name='Advance'/>"
+    "<method name='Retire'/>"
     "<method name='SetMode'><arg type='u' direction='in'/></method>"
     "</interface></node>";
 
@@ -54,6 +61,11 @@ static void method(GDBusConnection *connection, const gchar *sender,
     (void)sender; (void)path; (void)interface; (void)data;
     gint start, end;
     if (!strcmp(interface, CONTROL)) {
+        if (!strcmp(name, "Retire")) {
+            g_dbus_method_invocation_return_value(invocation, NULL);
+            g_timeout_add(25, retire_fixture, NULL);
+            return;
+        }
         if (!strcmp(name, "Advance")) {
             ++revision;
             g_dbus_method_invocation_return_value(invocation, NULL);
@@ -150,8 +162,8 @@ int main(void) {
     g_variant_unref(reply);
     if (result != 1) return 3;
     puts("ready"); fflush(stdout);
-    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
-    g_main_loop_run(loop);
+    fixture_loop = g_main_loop_new(NULL, FALSE);
+    g_main_loop_run(fixture_loop);
     return 0;
 fail:
     if (error) g_printerr("fixture setup failed: %s\n", error->message);

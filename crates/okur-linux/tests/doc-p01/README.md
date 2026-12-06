@@ -226,3 +226,49 @@ queue item count alone qualifies. Do not introduce another document queue,
 custom D-Bus parser or unsupported bypass. Keep new live document content
 acquisition disabled until a real bound is established. The isolated GIO
 fixture is evidence only; it is not a substitute production transport.
+
+## Actual shared-credit native fixture candidate
+
+D0 decision 66e60f1db4fcab3d647d8528e598e56856bc698a permits this isolated
+combination. `build-native-credit-review.sh` uses exact 0321f2cc source,
+source-verified existing zbus/zvariant patches, and test-only includes
+and dependency overrides in temporary source storage. No production
+manifest, shared interface, dependency lockfile or workspace change.
+`check-native-credit.sh` supplies each test with a separately supervised
+private D-Bus daemon/peer and actual daemon-issued bus and unique sender
+identity. The peer now has a fixture-only self-retirement method; its
+independent disappearance and prior transport regressions passed.
+
+The shared credit remains owned by AcquiredDocumentBytes throughout the
+scoped acquisition. The transport receives a partition of its immutable
+scratch allowance (16 KiB in this fixture; 8 KiB held aside for control
+and non-frame costs, NOT a measured bound for those costs). Serialized
+storage charges follow native Data backing owners. Scope close/drop
+waits for those charges to reach zero before the parent can be accepted
+or dropped; the independent fixture supervisor imposes a total deadline.
+No new production budget. No claim this scopes arbitrary opaque native
+allocations or remote provider work. The native revision property belongs
+to the synthetic fixture, not a real AT-SPI revision API. Each range uses
+a fresh scoped fixture connection, not an automatic production retry.
+
+Four new opt-in end-to-end tests: full native 600000-scalar Unicode
+coverage and forced shared acceptance retry; same-object native revision
+change before return; retained real Data slice across shared cancellation
+and serialized reservation pressure; original native provider retirement
+while a retained reply remains charged. Exact test source and runner
+are implemented; combined compilation and execution are NOT yet verified.
+Cached lower-layer dependency tests and independent peer retirement passed.
+Full metadata/handshake/decoded/ancillary/allocator peak accounting,
+independent remote drain, and authoritative C1 production registration
+remain open. The bounded transport candidate is not activated in runtime.
+
+Earlier review 472adcbb failed the Windows structure gate because a
+neutral test crate had a platform-specific cfg. Exact log confirmed
+neutral_platform_cfg 1 vs required 0. Removed the unnecessary condition
+on review-only successor bb5e8ad1 and added original-provider incarnation
+and terminal tests. Exact Linux portable and workspace checks passed at
+bb5e8ad1; remaining hosted checks pending at this checkpoint. An isolated
+source-only local test build timed out after 180 s; no test pass inferred.
+No further heavy local build under D0's current server policy. The
+combined qualification is intended for a dedicated hosted review-only
+job using this runner; common CI is unchanged.
