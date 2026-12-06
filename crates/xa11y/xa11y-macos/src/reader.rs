@@ -1036,6 +1036,37 @@ impl ReaderSession {
         Ok(focus)
     }
 
+    /// Positive root identification for the independently journaled
+    /// synthetic scalar fixture ONLY. Stable AX focus/name is not a
+    /// general revision witness. The caller must verify the separate
+    /// original provider journal before and after this observation.
+    pub fn fixture_scalar_root_matches(
+        &self,
+        pid: i32,
+        anchor: ReaderAnchor,
+        allowed: impl Fn() -> bool,
+    ) -> bool {
+        if !allowed()
+            || self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                != Some(anchor)
+        {
+            return false;
+        }
+        let Ok(focus) = self.fixture_scalar_target(pid, anchor.focus_generation, &allowed) else {
+            return false;
+        };
+        if !allowed() || fixture_ordinary_role(&focus) != Ok(Role::Button) {
+            return false;
+        }
+        let identifier = checked_attribute(&focus, "AXIdentifier")
+            .and_then(|value| fixture_matches_literal(&value, "allaloud.fixture.scalar-button"));
+        identifier == Ok(true)
+            && allowed()
+            && self.verified_anchor(anchor.focus_generation, anchor.window_generation)
+                == Some(anchor)
+            && allowed()
+    }
+
     /// Fresh scalar acquisition on the original synthetic fixture focus.
     /// This does not read the general snapshot, AXValue, or the document.
     /// The caller owns the shared request reservation and deadline.

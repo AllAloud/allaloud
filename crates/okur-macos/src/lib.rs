@@ -11,6 +11,8 @@ pub mod lab;
 #[cfg(any(target_os = "macos", test))]
 mod model;
 #[cfg(target_os = "macos")]
+mod scalar_service;
+#[cfg(target_os = "macos")]
 pub mod speech;
 #[cfg(any(target_os = "macos", test))]
 mod speech_queue;
