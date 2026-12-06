@@ -200,3 +200,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Extended actual shared admission offers
         run: cargo test --locked -p okur-runtime --lib extended_command_admission_soak -- --ignored --nocapture
+  # Isolated review-ref job only; not a common or production CI change.
+  doc-p01-linux-native-credit-review:
+    name: DOC-P01 Linux native shared-credit fixture
+    if: github.ref == 'refs/heads/review/doc-p01-linux-heap-observation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Install independent native fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libglib2.0-dev libglib2.0-bin libdbus-1-dev dbus dbus-x11 pkg-config gcc patch
+      - name: Fetch exact locked dependency sources
+        run: cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - name: Compile exact-pin isolated patched receive owner and execute native credit tests
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/doc-p01-credit-target
+          ALLALOUD_ATOMIC_SCRATCH_ONLY: "1"
+          ALLALOUD_HEAP_OBSERVATION_ONLY: "1"
+        run: bash crates/okur-linux/tests/doc-p01/build-native-credit-review.sh
