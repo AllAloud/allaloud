@@ -25,6 +25,8 @@ pub mod instance;
 pub mod key_input;
 pub mod lowered_process;
 pub mod mouse_point;
+#[cfg(test)]
+mod native_command_fixture;
 pub mod native_context;
 pub mod notification_listener;
 pub mod ocr;

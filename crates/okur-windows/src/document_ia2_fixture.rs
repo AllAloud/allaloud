@@ -224,6 +224,94 @@ fn find_field(
     Ok(None)
 }
 
+pub(super) const BUTTON_NAME: &str = "Synthetic native button";
+
+pub(super) struct OwnedButton<'a> {
+    pub button: &'a FixtureIa2Node,
+    pub current: &'a dyn Fn() -> bool,
+}
+
+fn find_button(
+    node: FixtureIa2Node,
+    depth: usize,
+    remaining: &mut usize,
+    current: &impl Fn() -> bool,
+) -> Result<Option<FixtureIa2Node>, Ia2RangeError> {
+    if depth > 8 || *remaining == 0 {
+        return Err(Ia2RangeError::InvalidBudget);
+    }
+    *remaining -= 1;
+    if node.role(current)? == 0x2b {
+        let units = BUTTON_NAME.encode_utf16().count();
+        let name = node.fixture_button_name(units, current)?;
+        if name.iter().copied().eq(BUTTON_NAME.encode_utf16()) {
+            return Ok(Some(node));
+        }
+        return Err(Ia2RangeError::Stale);
+    }
+    let count = node.child_count(current)?;
+    for index in 0..count {
+        let child = node.child_at(index, current)?;
+        if let Some(button) = find_button(child, depth + 1, remaining, current)? {
+            return Ok(Some(button));
+        }
+    }
+    Ok(None)
+}
+
+/// Real native provider, private HTML and browser profile only. This
+/// fixture supplies a known button, not evidence of arbitrary user focus.
+/// No OS keys or actions are sent by this helper.
+pub(super) fn with_owned_button(
+    exercise: impl FnOnce(OwnedButton<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let _fixture = FIXTURE_BROWSER_LOCK
+        .lock()
+        .map_err(|_| "previous owned fixture failed")?;
+    let body = format!("<button autofocus>{BUTTON_NAME}</button>");
+    let (mut browser, pid, title) = launch_owned_browser(&body)?;
+    let apartment = crate::com::Mta::enter().map_err(|e| format!("COM: {e}"))?;
+    let journal = Cell::new(1u64);
+    let original = journal.get();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (render, button) = loop {
+        if browser
+            .process
+            .as_mut()
+            .ok_or("fixture process missing")?
+            .try_wait()
+            .map_err(|e| format!("fixture process: {e}"))?
+            .is_some()
+        {
+            return Err("owned Chromium exited before button readiness".into());
+        }
+        if let Some(render) = exact_render(pid, &title) {
+            let current = || exact_render(pid, &title) == Some(render) && journal.get() == original;
+            if let Ok(root) = FixtureIa2Node::open_render(render, current) {
+                let mut remaining = 64;
+                match find_button(root, 0, &mut remaining, &current) {
+                    Ok(Some(button)) => break (render, button),
+                    Ok(None) | Err(Ia2RangeError::Stale | Ia2RangeError::Unsupported) => {}
+                    Err(error) => return Err(format!("fixture button: {error:?}")),
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("owned native button readiness timeout".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let current = || exact_render(pid, &title) == Some(render) && journal.get() == original;
+    let result = exercise(OwnedButton {
+        button: &button,
+        current: &current,
+    });
+    drop(button);
+    drop(apartment);
+    let cleanup = browser.close();
+    result.and(cleanup)
+}
+
 pub(super) struct OwnedField<'a> {
     pub field: &'a FixtureIa2Node,
     pub expected: &'a str,

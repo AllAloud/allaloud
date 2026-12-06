@@ -1298,6 +1298,34 @@ mod com {
                 Ok(role)
             }
 
+            /// Exact owned synthetic button name. This is deliberately
+            /// fixture-only: a provider-allocated BSTR is not a bounded
+            /// production name-acquisition primitive. No truncation or
+            /// fallback to a different element. Recheck role independently.
+            pub fn fixture_button_name(
+                &self,
+                expected_units: usize,
+                current: impl Fn() -> bool,
+            ) -> Result<BSTR, Ia2RangeError> {
+                if expected_units == 0 || expected_units > 64 {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                if self.role(&current)? != 0x2b {
+                    return Err(Ia2RangeError::Unsupported);
+                }
+                self.validate(&current)?;
+                // SAFETY: read-only name query on the original owned fixture.
+                let name = unsafe { self.acc.get_accName(&self_child()) }?;
+                fixture_current(&current)?;
+                if name.len() != expected_units
+                    || char::decode_utf16(name.iter().copied()).any(|scalar| scalar.is_err())
+                {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                self.validate(&current)?;
+                Ok(name)
+            }
+
             pub fn child_count(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
                 self.validate(&current)?;
                 // SAFETY: read-only call on this exact object.
