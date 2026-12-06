@@ -1640,7 +1640,10 @@ fn read_only_browser_document_focus(
     chain: &[UiaNode],
     object: Option<&TraceObject>,
 ) -> bool {
-    if class != CHROME_PAGE_WINDOW {
+    // Chromium can name the top-level HWND for the very same focused
+    // document (especially on ARM64). Do not require the render HWND when
+    // the actual focused UIA leaf independently identifies a Document.
+    if !matches!(class, CHROME_PAGE_WINDOW | "Chrome_WidgetWin_1") {
         return false;
     }
     let Some(leaf) = chain.last() else {
@@ -1662,11 +1665,13 @@ fn read_only_browser_document_focus(
                 .split(';')
                 .any(|property| property.trim() == "readonly=true")
         })
-        || object.is_some_and(|object| {
-            // MSAA document role, not a surrounding window or another object.
-            object.role == Some(0x0f)
-                && object.states & xa11y_windows::ia2::msaa_states::STATE_SYSTEM_READONLY != 0
-        })
+        || (class == CHROME_PAGE_WINDOW
+            && object.is_some_and(|object| {
+                // A top-level WinEvent's MSAA object may be unrelated to the
+                // focused document. Use this fallback only on its render HWND.
+                object.role == Some(0x0f)
+                    && object.states & xa11y_windows::ia2::msaa_states::STATE_SYSTEM_READONLY != 0
+            }))
 }
 
 /// UIA's focus-changed event id.
@@ -3254,6 +3259,23 @@ fn record_at(
             && read_only_browser_document_focus(&class, &focus, object.as_ref());
         if defer_document_text {
             tracing::debug!("read-only browser document focus: field text acquisition skipped");
+        } else if state.live
+            && focused
+            && matches!(class.as_str(), CHROME_PAGE_WINDOW | "Chrome_WidgetWin_1")
+        {
+            if let Some(leaf) = focus
+                .last()
+                .filter(|node| node.control_type == okur_windows_model::event_trace::UIA_DOCUMENT)
+            {
+                // Classify the denied optimization without logging document
+                // text, value, title, or an unbounded ARIA property string.
+                tracing::debug!(
+                    readonly = ?leaf.value_is_read_only,
+                    explicit_document_role = leaf.aria_role.as_deref() == Some("document"),
+                    native_password = leaf.is_password,
+                    "browser document focus retained field text acquisition"
+                );
+            }
         }
         let text_started = std::time::Instant::now();
         let text_context = if (focused || changes_focus_context || caret_moved)
@@ -4228,6 +4250,11 @@ mod live_browser_focus_tests {
             std::slice::from_ref(&node),
             None
         ));
+        assert!(read_only_browser_document_focus(
+            "Chrome_WidgetWin_1",
+            std::slice::from_ref(&node),
+            None
+        ));
         assert!(!read_only_browser_document_focus(
             "NativeApp",
             std::slice::from_ref(&node),
@@ -4237,6 +4264,11 @@ mod live_browser_focus_tests {
         node.aria_properties = Some("readonly=true".to_owned());
         assert!(!read_only_browser_document_focus(
             CHROME_PAGE_WINDOW,
+            std::slice::from_ref(&node),
+            None
+        ));
+        assert!(!read_only_browser_document_focus(
+            "Chrome_WidgetWin_1",
             std::slice::from_ref(&node),
             None
         ));
