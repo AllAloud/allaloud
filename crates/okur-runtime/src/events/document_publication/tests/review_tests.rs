@@ -1365,7 +1365,22 @@ fn qualify_published_plain_history(
             sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
             before
         );
-        // Retry does not call native_destination again.
+        // The native reply is frozen even before rendering. Preserve both
+        // its original charge and the measured rendered piece on late Busy.
+        assert!(matches!(credit.native_destination(), Err(Rejection::Stale)));
+        credit.prepare(&observation).map_err(|_| ErrorCode::Fault)?;
+        let prepared_charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        let guard = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+        assert!(matches!(
+            credit.finish(&observation),
+            Err(Rejection::WouldBlock)
+        ));
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            prepared_charge
+        );
+        assert!(matches!(credit.native_destination(), Err(Rejection::Stale)));
+        drop(guard);
         let pending = credit.finish(&observation).map_err(|_| ErrorCode::Fault)?;
         drop(credit);
         let guard = consumer
@@ -1398,6 +1413,96 @@ fn qualify_published_plain_history(
         assert_eq!(restored.text(), original.text());
         assert_eq!(restored.words(), original.words());
         assert_eq!(builder_ref.published_progress(), Some(coverage.progress()));
+    }
+    // Closing metadata proves the whole unit, not just the final slice.
+    // Unknown intervening history must not advance or fabricate input.
+    for unit in [PlainLogicalUnit::Word(0), PlainLogicalUnit::Line(0)] {
+        let mut reader = match builder_ref
+            .open_logical_unit(consumer.transaction(), unit)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            PlainUnitOpen::Ready(reader) => reader,
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(reader.extent().start, 0);
+        assert_eq!(reader.extent().end, total);
+        let evicted = builder_ref
+            .evict_published_piece(0)
+            .ok_or(ErrorCode::Fault)?;
+        assert!(
+            matches!(reader.input(consumer.transaction(),builder_ref),Ok(PlainUnitInput::Demand(desc)) if desc==evicted.descriptor())
+        );
+        let mut credit = builder_ref
+            .reserve_plain_refetch(
+                consumer.transaction(),
+                evicted.descriptor(),
+                page_allowance()?,
+                64 * 1024,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+        let extent = credit.request().fragment();
+        credit
+            .native_destination()
+            .map_err(|_| ErrorCode::Fault)?
+            .1
+            .copy_from_slice(text.as_bytes());
+        credit
+            .set_reply_len(text.len())
+            .map_err(|_| ErrorCode::Fault)?;
+        let pending = credit
+            .finish(&PlainRefetchObservation {
+                source: key.source,
+                before: context.resolved,
+                after: context.resolved,
+                permission: Permission::Granted,
+                sensitivity: Sensitivity::Ordinary,
+                extent,
+            })
+            .map_err(|_| ErrorCode::Fault)?;
+        drop(credit);
+        builder_ref
+            .install_plain_refetch(consumer.transaction(), &pending)
+            .map_err(|_| ErrorCode::Fault)?;
+        let stop = match reader
+            .input(consumer.transaction(), builder_ref)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            PlainUnitInput::Slice {
+                text,
+                start: 0,
+                end,
+            } => {
+                assert_eq!(text, first.text());
+                end
+            }
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(reader.next_offset(), 0);
+        assert_eq!(
+            reader.consume(consumer.transaction(), 0, stop + 1),
+            Err(Rejection::Stale)
+        );
+        let guard = consumer
+            .transaction()
+            .state
+            .commit
+            .lock()
+            .map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(
+            reader.consume(consumer.transaction(), 0, stop),
+            Err(Rejection::WouldBlock)
+        );
+        drop(guard);
+        assert!(
+            matches!(reader.input(consumer.transaction(),builder_ref),Ok(PlainUnitInput::Slice {start:0,end,..}) if end==stop)
+        );
+        reader
+            .consume(consumer.transaction(), 0, stop)
+            .map_err(|_| ErrorCode::Fault)?;
+        assert!(
+            matches!(reader.input(consumer.transaction(),builder_ref),Ok(PlainUnitInput::Unknown{offset}) if offset==stop)
+        );
+        assert_eq!(reader.next_offset(), stop);
     }
     // An abandoned/forgotten request cannot reconstruct known coverage.
     assert!(builder_ref.evict_published_piece(0).is_some());
@@ -1531,5 +1636,258 @@ fn qualify_published_plain_history(
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     assert!(high <= DOCUMENT_CACHE_BYTES);
     eprintln!("published oversized field: {ordinal} immutable pieces, {normalized_end} bytes, {high} B peak charged");
+    Ok(())
+}
+
+#[test]
+fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundary(
+) -> Result<(), ErrorCode> {
+    use crate::command_admission::CommandAdmission;
+    use crate::command_profile::CommandProfile;
+    use okur_core::settings::KeyboardSettings;
+    let (sink, _rx, context, generation) = fixture()?;
+    let profile = CommandProfile::new(1, 1, KeyboardSettings::default(), Vec::new())
+        .map_err(|_| ErrorCode::Fault)?;
+    let lane = CommandAdmission::new(sink.clone(), profile).map_err(|_| ErrorCode::Fault)?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let binding = t
+        .bind_reading(
+            &lane,
+            DocumentReadingOrigin {
+                root: key.root,
+                scope: key.scope,
+                generation,
+                document_epoch: sink.document_epoch().current(),
+            },
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut storage = t
+        .reserve_coverage_storage(4)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    let child = ObjectRef {
+        token: root.token.checked_next().ok_or(ErrorCode::Fault)?,
+        ..root
+    };
+    let text = "alpha abcdefgh😀ijkl - 3.5%";
+    let credit = consumer
+        .reserve_page(page_allowance()?, 64 * 1024)
+        .map_err(|_| ErrorCode::Fault)?;
+    let request = credit.request();
+    let mut acquired = credit
+        .allocate_bytes(text.len())
+        .map_err(|_| ErrorCode::Fault)?;
+    acquired.bytes_mut().copy_from_slice(text.as_bytes());
+    let mut page = acquired.allocate_records(5).map_err(|_| ErrorCode::Fault)?;
+    for (object, parent, occurrence, children, fields) in [
+        (root, None, 0, 1, absent_fields()),
+        (
+            child,
+            Some(root),
+            1,
+            0,
+            DocumentFieldDeclarations {
+                text: DocumentFieldPresence::Present,
+                ..absent_fields()
+            },
+        ),
+    ] {
+        page.push(DocumentPageRecord::Enter(DocumentNodeEnter {
+            position: DocumentNodePosition {
+                object,
+                parent,
+                ordinal: 0,
+            },
+            occurrence,
+            parent_occurrence: parent.map(|_| 0),
+            known_children: Some(children),
+            fields,
+        }))
+        .map_err(|_| ErrorCode::Fault)?;
+    }
+    page.reserve_aom_headers(2).map_err(|_| ErrorCode::Fault)?;
+    for (object, occurrence, node) in [
+        (root, 0, AomNode::new(0, Role::Document)),
+        (child, 1, AomNode::new(1, Role::Paragraph)),
+    ] {
+        page.push_aom_header(DocumentAomHeader {
+            occurrence,
+            object,
+            node,
+        })
+        .map_err(|_| ErrorCode::Fault)?;
+    }
+    page.push(DocumentPageRecord::Fragment {
+        object: child,
+        occurrence: 1,
+        field: DocumentTextField::Text,
+        utf8_start: 0,
+        coordinate: FragmentCoordinate::Numeric {
+            unit: OffsetUnit::Utf16,
+            start: 0,
+            end: document_fragment_units(text, OffsetUnit::Utf16)?,
+        },
+        page_start: 0,
+        page_end: text.len(),
+        last: true,
+        native_continuity_attested: false,
+    })
+    .map_err(|_| ErrorCode::Fault)?;
+    page.push(DocumentPageRecord::Leave {
+        object: child,
+        occurrence: 1,
+    })
+    .map_err(|_| ErrorCode::Fault)?;
+    page.push(DocumentPageRecord::Leave {
+        object: root,
+        occurrence: 0,
+    })
+    .map_err(|_| ErrorCode::Fault)?;
+    let header = DocumentPageHeader {
+        key,
+        sequence: request.sequence,
+        requested: request.continuation,
+        next: None,
+    };
+    assert!(matches!(
+        consumer.stage(header, page),
+        StructuredStage::Ready
+    ));
+    let page = match consumer.accept_pending() {
+        StructuredAdmission::Accepted(page) => page,
+        _ => return Err(ErrorCode::Fault),
+    };
+    let mut builder = consumer
+        .reserve_published_plain_field_with_history(&page, 1, 7, 32)
+        .map_err(|_| ErrorCode::Fault)?;
+    loop {
+        let pin = builder
+            .publish_next_piece(&page, 2)
+            .map_err(|_| ErrorCode::Fault)?;
+        if pin.descriptor().field_done {
+            break;
+        }
+    }
+    drop(page);
+    let reference = VirtualBuffer::from_aom_owned(
+        AomNode::new(0, Role::Document)
+            .with_children(vec![AomNode::new(1, Role::Paragraph).with_text(text)]),
+    );
+    assert_eq!(reference.lines.len(), 1);
+    let units = std::iter::once((PlainLogicalUnit::Line(0), text)).chain(
+        reference
+            .words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| (PlainLogicalUnit::Word(i as u64), w.text.as_str())),
+    );
+    for (unit, expected) in units {
+        let mut reader = match binding
+            .open_plain_unit(&lane, consumer.transaction(), &builder, unit)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            PlainUnitOpen::Ready(reader) => reader,
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(
+            binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
+            Err(Rejection::InvalidChunk)
+        );
+        for pass in 0..2 {
+            let mut actual = String::new();
+            loop {
+                let (start, end) = match binding
+                    .plain_input(&lane, consumer.transaction(), &builder, &mut reader)
+                    .map_err(|_| ErrorCode::Fault)?
+                {
+                    PlainUnitInput::Slice { text, start, end } => {
+                        actual.push_str(text);
+                        (start, end)
+                    }
+                    PlainUnitInput::Exhausted => break,
+                    _ => return Err(ErrorCode::Fault),
+                };
+                binding
+                    .consume_plain_input(&lane, consumer.transaction(), &mut reader, start, end)
+                    .map_err(|_| ErrorCode::Fault)?;
+            }
+            assert_eq!(actual, expected);
+            assert_eq!(reader.next_offset(), reader.extent().end);
+            if pass == 0 {
+                let guard = consumer
+                    .transaction()
+                    .state
+                    .commit
+                    .lock()
+                    .map_err(|_| ErrorCode::Fault)?;
+                assert_eq!(
+                    binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
+                    Err(Rejection::WouldBlock)
+                );
+                assert_eq!(reader.next_offset(), reader.extent().end);
+                drop(guard);
+                binding
+                    .rewind_plain_unit(&lane, consumer.transaction(), &mut reader)
+                    .map_err(|_| ErrorCode::Fault)?;
+                assert_eq!(reader.next_offset(), reader.extent().start);
+            } else {
+                assert_eq!(
+                    binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
+                    Err(Rejection::InvalidChunk)
+                );
+            }
+        }
+    }
+    let mut reader = match binding
+        .open_plain_unit(
+            &lane,
+            consumer.transaction(),
+            &builder,
+            PlainLogicalUnit::Line(0),
+        )
+        .map_err(|_| ErrorCode::Fault)?
+    {
+        PlainUnitOpen::Ready(reader) => reader,
+        _ => return Err(ErrorCode::Fault),
+    };
+    let end = match reader
+        .input(consumer.transaction(), &builder)
+        .map_err(|_| ErrorCode::Fault)?
+    {
+        PlainUnitInput::Slice { start: 0, end, .. } => end,
+        _ => return Err(ErrorCode::Fault),
+    };
+    let removed = builder.evict_published_piece(0).ok_or(ErrorCode::Fault)?;
+    assert!(builder.forget_published_piece(0));
+    drop(removed);
+    assert!(
+        matches!(reader.input(consumer.transaction(),&builder),Ok(PlainUnitInput::Slice{start:0,end:again,..}) if again==end)
+    );
+    let charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    assert!(consumer.transaction().cancellation().cancel());
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charge
+    );
+    assert_eq!(
+        reader.consume(consumer.transaction(), 0, end),
+        Err(Rejection::Stale)
+    );
+    assert_eq!(reader.next_offset(), 0);
+    assert_eq!(
+        binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
+        Err(Rejection::Stale)
+    );
+
+    assert!(matches!(
+        reader.input(consumer.transaction(), &builder),
+        Err(Rejection::Stale)
+    ));
+    drop((consumer, builder, binding));
+    drop((storage, t));
+    assert!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 > 0);
+    drop(reader);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }

@@ -18,6 +18,10 @@ pub struct ClosedWindowDescriptor {
     pub table_closed: Option<okur_core::linearize::ClosedTableExtent>,
     pub region_request: Option<okur_core::linearize::RegionWindowRequest>,
     pub region_closed: Option<okur_core::linearize::ClosedRegionExtent>,
+    pub region_path_request: Option<okur_core::linearize::RegionPathRequest>,
+    pub region_path_closed: Option<
+        [Option<okur_core::linearize::ClosedRegionExtent>; okur_core::linearize::REGION_PATH_MAX],
+    >,
 }
 
 impl Entry {
@@ -33,6 +37,8 @@ impl Entry {
             table_closed: self.table_closed,
             region_request: self.region_request,
             region_closed: self.region_closed,
+            region_path_request: self.region_path_request,
+            region_path_closed: self.region_path_closed,
         })
     }
 }

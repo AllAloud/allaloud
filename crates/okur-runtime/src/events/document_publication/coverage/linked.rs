@@ -35,6 +35,7 @@ pub struct StructuredDocumentPage {
     header_bytes: usize,
     wide_list: Option<WideListObservation>,
     wide_table: Option<WideTableObservation>,
+    streamed_region: Option<StreamedRegionObservation>,
 }
 /// Native owner-supplied original AOM metadata, separate from logical text
 /// fragments and parent/child records. No substitute role or synthetic id.
@@ -51,6 +52,13 @@ struct WideListObservation {
     occurrence: u64,
     object: ObjectRef,
     items: u64,
+}
+
+#[derive(Clone, Copy)]
+struct StreamedRegionObservation {
+    occurrence: u64,
+    object: ObjectRef,
+    children: u64,
 }
 
 struct WideTableObservation {
@@ -100,6 +108,7 @@ impl AcquiredDocumentBytes {
             header_bytes: 0,
             wide_list: None,
             wide_table: None,
+            streamed_region: None,
         })
     }
 }
@@ -191,14 +200,29 @@ impl StructuredDocumentPage {
         object: ObjectRef,
         items: u64,
     ) -> Result<(), Rejection> {
+        if items < okur_core::linearize::CLOSED_BLOCK_MAX_NODES as u64 {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.attest_streamed_list_items(occurrence, object, items)
+    }
+
+    /// Explicit native-owner choice for a nonempty direct-item extent
+    /// whose total subtree may exceed a closed window even if narrow.
+    pub fn attest_streamed_list_items(
+        &mut self,
+        occurrence: u64,
+        object: ObjectRef,
+        items: u64,
+    ) -> Result<(), Rejection> {
         self.acquired.validate()?;
         if self.wide_list.is_some()
             || self.wide_table.is_some()
-            || items < okur_core::linearize::CLOSED_BLOCK_MAX_NODES as u64
+            || self.streamed_region.is_some()
+            || items == 0
             || !self.records.iter().any(|record| {
                 matches!(record,
                 DocumentPageRecord::Enter(enter) if enter.occurrence == occurrence
-                    && enter.position.object == object && enter.parent_occurrence == Some(0)
+                    && enter.position.object == object && enter.parent_occurrence.is_some()
                     && enter.known_children == Some(items))
             })
             || !self.headers.iter().any(|header| {
@@ -227,15 +251,30 @@ impl StructuredDocumentPage {
         rows: u64,
         context: okur_core::linearize::TableColumnContext,
     ) -> Result<(), Rejection> {
+        if rows < okur_core::linearize::CLOSED_BLOCK_MAX_NODES as u64 {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.attest_streamed_table(occurrence, object, rows, context)
+    }
+
+    /// Same independent row/header evidence, regardless of direct width.
+    pub fn attest_streamed_table(
+        &mut self,
+        occurrence: u64,
+        object: ObjectRef,
+        rows: u64,
+        context: okur_core::linearize::TableColumnContext,
+    ) -> Result<(), Rejection> {
         self.acquired.validate()?;
         if self.wide_table.is_some()
             || self.wide_list.is_some()
-            || rows < okur_core::linearize::CLOSED_BLOCK_MAX_NODES as u64
+            || self.streamed_region.is_some()
+            || rows == 0
             || context.headers().is_empty()
             || !self.records.iter().any(|record| {
                 matches!(record,
                 DocumentPageRecord::Enter(enter) if enter.occurrence == occurrence
-                && enter.position.object == object && enter.parent_occurrence == Some(0)
+                && enter.position.object == object && enter.parent_occurrence.is_some()
                 && enter.known_children == Some(rows))
             })
             || !self.headers.iter().any(|header| {
@@ -275,6 +314,45 @@ impl StructuredDocumentPage {
         Ok(())
     }
 
+    /// The original owner independently observed a nonempty announced
+    /// region with direct block children suitable for independent
+    /// closure. This is not inferred from a small direct child count.
+    /// At most one streamed-container observation per original page.
+    pub fn attest_streamed_region(
+        &mut self,
+        occurrence: u64,
+        object: ObjectRef,
+        children: u64,
+    ) -> Result<(), Rejection> {
+        self.acquired.validate()?;
+        if self.streamed_region.is_some()
+            || self.wide_list.is_some()
+            || self.wide_table.is_some()
+            || children == 0
+            || !self.records.iter().any(|record| {
+                matches!(record,DocumentPageRecord::Enter(enter)
+                if enter.occurrence==occurrence && enter.position.object==object
+                && enter.parent_occurrence.is_some() && enter.known_children==Some(children))
+            })
+            || !self.headers.iter().any(|header| {
+                header.occurrence == occurrence
+                    && header.object == object
+                    && matches!(
+                        header.node.role,
+                        okur_core::Role::Landmark { .. } | okur_core::Role::BlockQuote
+                    )
+            })
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.streamed_region = Some(StreamedRegionObservation {
+            occurrence,
+            object,
+            children,
+        });
+        Ok(())
+    }
+
     pub fn push(&mut self, record: DocumentPageRecord) -> Result<(), Rejection> {
         if self.records.len() == self.records.capacity() {
             return Err(Rejection::InvalidChunk);
@@ -306,6 +384,7 @@ pub struct AdmittedDocumentPage {
     headers: Vec<DocumentAomHeader>,
     wide_list: Option<WideListObservation>,
     wide_table: Option<WideTableObservation>,
+    streamed_region: Option<StreamedRegionObservation>,
     retained: RetainedDocumentBytes,
     header: DocumentPageHeader,
     state: Arc<TransferState>,
@@ -342,6 +421,16 @@ impl AdmittedDocumentPage {
             .as_ref()
             .filter(|entry| entry.occurrence == occurrence && entry.object == object)
             .map(|entry| (entry.rows, &entry.context))
+    }
+
+    pub(crate) fn attested_streamed_region(
+        &self,
+        occurrence: u64,
+        object: ObjectRef,
+    ) -> Option<u64> {
+        self.streamed_region
+            .filter(|entry| entry.occurrence == occurrence && entry.object == object)
+            .map(|entry| entry.children)
     }
 
     pub fn records(&self) -> &[DocumentPageRecord] {
@@ -578,6 +667,7 @@ impl LinkedDocumentConsumer<'_> {
             header_bytes,
             wide_list,
             wide_table,
+            streamed_region,
         } = page;
         match self.transaction.accept_bytes(&header, nodes, acquired) {
             PageAcceptance::Accepted(retained) => {
@@ -587,6 +677,7 @@ impl LinkedDocumentConsumer<'_> {
                     headers,
                     wide_list,
                     wide_table,
+                    streamed_region,
                     retained,
                     header,
                     state: self.transaction.state.clone(),
@@ -603,6 +694,7 @@ impl LinkedDocumentConsumer<'_> {
                         header_bytes,
                         wide_list,
                         wide_table,
+                        streamed_region,
                     },
                 ));
                 StructuredAdmission::Retry
