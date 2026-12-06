@@ -991,6 +991,8 @@ type OriginalRootOpener<'a> =
 /// must reserve its native ownership storage before invoking open_original.
 pub(super) struct OwnedStructureOrigin<'a> {
     pub current: &'a dyn Fn() -> bool,
+    #[cfg(feature = "native-preview-qualification")]
+    pub foreground: &'a dyn Fn() -> bool,
     pub cancel: &'a CancellationToken,
     // The expected title is synthetic oracle data, not a native claim.
     pub expected_title: &'a str,
@@ -1116,8 +1118,18 @@ pub(super) fn with_owned_document_writer(
         }
         Ok(root)
     };
+    #[cfg(feature = "native-preview-qualification")]
+    let foreground = || {
+        current()
+            && exact_top(pid, &title).is_some_and(|top| {
+                // SAFETY: read-only check of the exact owned browser window.
+                (unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }) == top
+            })
+    };
     let result = exercise(OwnedStructureOrigin {
         current: &current,
+        #[cfg(feature = "native-preview-qualification")]
+        foreground: &foreground,
         cancel: &cancel,
         expected_title: &expected_title,
         open: &open,

@@ -95,6 +95,9 @@ enum Commands {
         #[arg(short, long, default_value = "auto")]
         engine: String,
     },
+    #[cfg(all(windows, feature = "native-preview-qualification"))]
+    /// Qualify the explicit shared reading owner on a private native document.
+    QualifyNativeReading,
     #[cfg(windows)]
     /// Portable beta: prefer a qualified installed natural voice.
     BetaStart {
@@ -152,6 +155,16 @@ pub async fn main() -> i32 {
     crate::system::init();
 
     match cli.command {
+        #[cfg(all(windows, feature = "native-preview-qualification"))]
+        Some(Commands::QualifyNativeReading) => {
+            match okur_windows::qualify_native_reading().await {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("Native reading qualification: {error}");
+                    1
+                }
+            }
+        }
         Some(Commands::Run {
             engine,
             voice,

@@ -45,7 +45,7 @@ impl HostDocumentParts<'_> {
 }
 
 impl WindowsDocumentHandoff {
-    pub(super) fn new(
+    pub(crate) fn new(
         directory: DocumentDirectory,
         end: ClosedEndReceipt,
         original: NativeObservationTicket,
@@ -187,6 +187,15 @@ impl WindowsDocumentHandoff {
         let pending = self.suspended.take().ok_or(Rejection::Stale)?;
         WindowsRetainedRefetch::resume(transaction, &mut self.directory, &self.original, pending)?
             .withdraw()
+    }
+
+    #[cfg(feature = "native-preview-qualification")]
+    pub(crate) fn withdraw_host_reading(
+        &mut self,
+        transaction: &DocumentTransaction,
+        reading: &mut okur_runtime::host::committed_reading::HostReading,
+    ) {
+        reading.withdraw(transaction, &mut self.directory);
     }
 
     /// Explicit retirement never needs authority from a replacement.

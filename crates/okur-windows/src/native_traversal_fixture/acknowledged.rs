@@ -16,6 +16,11 @@ use okur_runtime::events::document_publication::{
 };
 use std::time::Instant;
 
+#[cfg(feature = "native-preview-qualification")]
+mod host_preview;
+#[cfg(feature = "native-preview-qualification")]
+pub use host_preview::qualify_native_reading;
+
 const RICH_PARAGRAPHS: [&str; 3] = [
     "Alpha e\u{301} document",
     "Beta native 😀 text",
@@ -485,6 +490,7 @@ fn reacquire_first_window(
     case: &OwnedStructureOrigin<'_>,
     credit: &ClosedRefetchCredit,
     original: Progress,
+    rich_count: usize,
     current: &dyn Fn() -> bool,
 ) -> Result<okur_core::AomNode, String> {
     use okur_core::{AomNode, Role};
@@ -496,7 +502,7 @@ fn reacquire_first_window(
         || Some(root.native_id()) != original.first_native_ids.first().copied().flatten()
         || root.role(live).map_err(failure)? != 0x0f
         || root.semantic_role(live).map_err(failure)? != 0x0f
-        || root.child_count(live).map_err(failure)? != LARGE_PARAGRAPHS as i32
+        || root.child_count(live).map_err(failure)? != i32::try_from(rich_count).map_err(failure)?
     {
         return Err("original first-window root mismatch".into());
     }
@@ -523,7 +529,7 @@ fn reacquire_first_window(
     }
     let children = paragraph.child_count(live).map_err(failure)?;
     let mut expected = [0u8; LARGE_FIELD_BYTES];
-    let expected = expected_rich(0, LARGE_PARAGRAPHS, &mut expected)?;
+    let expected = expected_rich(0, rich_count, &mut expected)?;
     let extent = i32::try_from(expected.encode_utf16().count()).map_err(failure)?;
     let decode = |node: &FixtureIa2Node| -> Result<String, String> {
         if node.text_extent(live).map_err(failure)? != extent {
@@ -573,15 +579,38 @@ fn reacquire_first_window(
         .with_children(vec![block]))
 }
 
+#[cfg_attr(not(feature = "native-preview-qualification"), allow(dead_code))]
+struct HostPublication {
+    transaction: DocumentTransaction,
+    handoff: crate::bounded_document_consumer::WindowsDocumentHandoff,
+    observation: crate::native_context::NativeObservationLifetime,
+    context: LiveContext,
+    key: DocumentTransferKey,
+    generation: u64,
+    epoch: u64,
+    progress: Progress,
+    baseline_cache: usize,
+    baseline_ingress: usize,
+}
+
+type PublishHost<'a> =
+    dyn for<'b> FnMut(&OwnedStructureOrigin<'b>, HostPublication) -> Result<(), String> + 'a;
+
 fn acknowledged_walk(
     sink: &EventSink,
     case: OwnedStructureOrigin<'_>,
     cancel_staged: bool,
     rich_count: usize,
+    host: Option<&mut PublishHost<'_>>,
 ) -> Result<(), String> {
     let rich = rich_count != 0;
     let large = rich_count == LARGE_PARAGRAPHS;
-    let (context, key) = fixture_context();
+    let (mut context, key) = fixture_context();
+    if host.is_some() {
+        // Only this owned immutable, noneditable private page. No
+        // general browser permission or composition assertion.
+        context.editable = Fact::Known(false);
+    }
     let generation = sink.publish_live_contexts(0, &[context]).map_err(failure)?;
     sink.register_live_source(generation, key.source)
         .map_err(failure)?;
@@ -996,6 +1025,51 @@ fn acknowledged_walk(
         let receipt = assembly
             .confirm_provider_end(&transaction, structural, native_end)
             .map_err(failure)?;
+        if let Some(publish) = host {
+            if large || !rich || cancel_staged || installed_windows != rich_count {
+                return Err("unsupported host fixture extent".into());
+            }
+            let first = directory
+                .closed_descriptor(&transaction, 0)
+                .map_err(failure)?
+                .ok_or("original host first descriptor missing")?;
+            // Force the existing host to issue a real demand on its
+            // initial attachment, not use a prebuilt alternate cursor.
+            drop(
+                directory
+                    .evict(first.anchor.range)
+                    .ok_or("host first eviction absent")?,
+            );
+            assert!(
+                matches!(directory.closed_coverage_status(&transaction, &receipt),
+                Ok(ClosedCoverageStatus::Demand(d)) if d == first)
+            );
+            drop((assembly, coverage, cancel));
+            let cancellation = transaction.cancellation();
+            let handoff = crate::bounded_document_consumer::WindowsDocumentHandoff::new(
+                directory,
+                receipt,
+                original_ticket,
+                cancellation,
+            );
+            // Transfer the original native/publication identity exactly
+            // once. The original browser owner remains on this MTA.
+            return publish(
+                &case,
+                HostPublication {
+                    transaction,
+                    handoff,
+                    observation,
+                    context,
+                    key,
+                    generation,
+                    epoch,
+                    progress: end,
+                    baseline_cache,
+                    baseline_ingress,
+                },
+            );
+        }
         if large {
             assert_eq!(installed_windows, rich_count);
             assert!(receipt.coverage().source_utf8_bytes() > 4 * 1024 * 1024);
@@ -1040,12 +1114,11 @@ fn acknowledged_walk(
                 let charged = cache().map_err(|_| DocumentAdmissionError::InvalidChunk)?;
                 // Actually reopen and read the exact original provider.
                 // All native handles drain within the original credit.
-                let root = reacquire_first_window(&case, credit, end, &original_local).map_err(
-                    |error| {
+                let root = reacquire_first_window(&case, credit, end, rich_count, &original_local)
+                    .map_err(|error| {
                         eprintln!("owned Chromium refetch: {error}");
                         DocumentAdmissionError::Stale
-                    },
-                )?;
+                    })?;
                 credit.validate()?;
                 assert_eq!(
                     cache().map_err(|_| DocumentAdmissionError::InvalidChunk)?,
@@ -1253,12 +1326,12 @@ impl EventSource for AcknowledgedSource {
                     write!(file, "<p>{text}</p>")?;
                 }
                 Ok(())
-            }, |case| acknowledged_walk(&sink, case, false, LARGE_PARAGRAPHS))
+            }, |case| acknowledged_walk(&sink, case, false, LARGE_PARAGRAPHS, None))
         } else if self.rich_count != 0 {
             let body = "<p>Alpha e&#x301; document</p><p>Beta native &#x1f600; text</p><p>Gamma final paragraph</p>";
-            crate::document_ia2_fixture::with_owned_document_origin(body, |case| acknowledged_walk(&sink, case, false, RICH_PARAGRAPHS.len()))
+            crate::document_ia2_fixture::with_owned_document_origin(body, |case| acknowledged_walk(&sink, case, false, RICH_PARAGRAPHS.len(), None))
         } else {
-            with_owned_structure_origin(|case| acknowledged_walk(&sink, case, self.cancel_staged, 0))
+            with_owned_structure_origin(|case| acknowledged_walk(&sink, case, self.cancel_staged, 0, None))
         }.map_err(RuntimeError::EventSource)?;
         self.complete.store(true, Ordering::Release);
         Ok(())

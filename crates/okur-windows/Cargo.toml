@@ -5,6 +5,10 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+# Explicit disposable hosted/native qualification; never default.
+native-preview-qualification = ["okur-runtime/native-refetch-qualification"]
+
 [dependencies]
 okur-core = { workspace = true }
 okur-runtime = { workspace = true }

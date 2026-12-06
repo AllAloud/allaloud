@@ -142,4 +142,4 @@ impl KeyboardHook for NeverStartHook {
     }
 }
 
-mod acknowledged;
+pub(crate) mod acknowledged;

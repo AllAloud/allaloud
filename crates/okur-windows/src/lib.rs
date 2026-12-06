@@ -11,7 +11,8 @@ mod bounded_document_consumer_fixture;
 pub mod clock;
 pub mod com;
 pub mod desktop;
-#[cfg(test)]
+#[cfg(any(test, feature = "native-preview-qualification"))]
+#[cfg_attr(not(test), allow(dead_code))] // opt-in fixture helpers, not production
 mod document_ia2_fixture;
 pub mod document_probe;
 pub mod document_text_probe;
@@ -31,8 +32,11 @@ pub mod mouse_point;
 #[cfg(test)]
 mod native_command_fixture;
 pub mod native_context;
-#[cfg(test)]
+#[cfg(any(test, feature = "native-preview-qualification"))]
+#[cfg_attr(not(test), allow(dead_code))] // retains the exact existing test-only oracles
 mod native_traversal_fixture;
+#[cfg(feature = "native-preview-qualification")]
+pub use native_traversal_fixture::acknowledged::qualify_native_reading;
 pub mod notification_listener;
 pub mod ocr;
 pub mod process;
