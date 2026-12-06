@@ -1242,7 +1242,8 @@ impl ReleasedNativeDispatch {
         // Busy leaves the exact original tag/event intact. Never repeat
         // a native effect or release a replacement operation.
         let disposition = port.callback(self.tag, self.terminal.event())?;
-        self.acknowledged = true;
+        // InvalidOrder is not an acknowledgement of resource retirement.
+        self.acknowledged = disposition != CallbackDisposition::InvalidOrder;
         Ok(disposition)
     }
 }
@@ -3875,9 +3876,13 @@ impl OutputPort {
         if !retained && self.0.progress_owner.load(Ordering::Acquire) == tag.id {
             return Err(ErrorCode::Busy);
         }
-        if !event.terminal()
-            && entry.native_pitch.is_some()
+        // The native-ready handover is not itself an invocation.
+        // Before the exact manager has committed its native call, only
+        // cancellation of the unused dispatch may retire this inventory.
+        // No positive completion or backend failure can be inferred.
+        if entry.native_pitch.is_some()
             && self.0.native_manager_owner.load(Ordering::Acquire) == 0
+            && event != NativeEvent::Cancelled
         {
             return Ok(CallbackDisposition::InvalidOrder);
         }
@@ -6244,7 +6249,10 @@ mod tests {
                 .map_err(|e| e.to_string())?
                 .ok_or("interactive dispatch")?;
             assert_eq!(ready.tag(), feedback);
-            let native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+            let mut native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+            native
+                .invoke_prepared(port, origin.route, 1, |_, _, _| Ok(()))
+                .map_err(|e| e.to_string())?;
             drop(native);
             assert_eq!(
                 port.callback(feedback, NativeEvent::Completed),
@@ -6418,6 +6426,86 @@ mod tests {
             port.accounting().map_err(|e| e.to_string())?.charged_bytes,
             0
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_ready_handover_does_not_certify_terminal_effect() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let port = &f.port;
+        let map = |e: ErrorCode| e.to_string();
+        let preparation = NativePreparation {
+            profile: NativePronunciation {
+                route: origin.route,
+                manager_revision: 1,
+                pitch: 0,
+                level: okur_core::settings::Punctuation::All,
+                processing: okur_core::settings::TextProcessing::default(),
+            },
+            dictionary: &[],
+            stage_limit: 128,
+        };
+        let tag = port
+            .submit_pronounced(
+                &origin,
+                Priority::Interactive,
+                "unused payload",
+                &[],
+                preparation,
+            )
+            .map_err(map)?;
+        let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+        let native = port.begin_native_call(&ready).map_err(map)?;
+        assert_eq!(
+            port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        let retained = port.accounting().map_err(map)?;
+        assert!(retained.charged_bytes > 0);
+        // Actual owner returns the unused payload without native work.
+        // Premature terminal reports cannot drain or revoke the route.
+        drop(native);
+        let state = f.admission.output_state();
+        for event in [
+            NativeEvent::Completed,
+            NativeEvent::Failed,
+            NativeEvent::Unknown,
+        ] {
+            assert_eq!(
+                port.callback(tag, event),
+                Ok(CallbackDisposition::InvalidOrder)
+            );
+            assert_eq!(port.accounting().map_err(map)?, retained);
+            assert_eq!(f.admission.output_state(), state);
+        }
+        assert_eq!(
+            port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+        let tag = port
+            .submit_pronounced(
+                &origin,
+                Priority::Interactive,
+                "invoked payload",
+                &[],
+                preparation,
+            )
+            .map_err(map)?;
+        let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
+        let mut native = port.begin_native_call(&ready).map_err(map)?;
+        native
+            .invoke_prepared(port, origin.route, 1, |_, _, _| Ok(()))
+            .map_err(map)?;
+        let mut receipt = native.release(NativeTerminal::Completed);
+        assert_eq!(receipt.tag(), tag);
+        assert_eq!(receipt.acknowledge(port), Ok(CallbackDisposition::Current));
+        assert_eq!(port.accounting().map_err(map)?.completed, 1);
+        assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
         Ok(())
     }
 
@@ -6786,7 +6874,10 @@ mod tests {
             .map_err(|e| e.to_string())?
             .ok_or("dispatch")?;
         assert_eq!(ready.tag(), tag);
-        let native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+        let mut native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+        native
+            .invoke_prepared(port, origin.route, 1, |_, _, _| Ok(()))
+            .map_err(|e| e.to_string())?;
         drop(native);
         assert_eq!(
             port.callback(tag, NativeEvent::Completed),
