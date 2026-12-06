@@ -1532,8 +1532,11 @@ mod com {
         /// and accept each record through its real shared consumer before
         /// committing this native continuation. No claim of stable native
         /// revision or production permission follows from a completed walk.
-        pub struct FixtureIa2Walker<'a> {
-            storage: &'a mut [Option<FixtureIa2Frame>],
+        pub struct FixtureIa2Walker<'a, S = &'a mut [Option<FixtureIa2Frame>]>
+        where
+            S: AsRef<[Option<FixtureIa2Frame>]> + AsMut<[Option<FixtureIa2Frame>]>,
+        {
+            storage: S,
             current: &'a dyn Fn() -> bool,
             depth: usize,
             next_occurrence: u64,
@@ -1547,12 +1550,44 @@ mod com {
                 storage: &'a mut [Option<FixtureIa2Frame>],
                 current: &'a dyn Fn() -> bool,
             ) -> Result<Self, Ia2RangeError> {
-                if storage.is_empty() || storage.iter().any(Option::is_some) {
+                Self::start_storage(root, storage, current, &|| true)
+            }
+        }
+
+        impl<'a, const N: usize> FixtureIa2Walker<'a, [Option<FixtureIa2Frame>; N]> {
+            /// Fixed, inline frame storage for the original transfer's
+            /// thread-local DocumentNativeTraversal<T>. No self-referential
+            /// borrows or extra allocations. The caller must reserve all
+            /// native ownership storage and page scratch before opening root.
+            pub fn start_owned(
+                root: FixtureIa2Node,
+                current: &'a dyn Fn() -> bool,
+                page_current: &dyn Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                Self::start_storage(root, std::array::from_fn(|_| None), current, page_current)
+            }
+        }
+
+        impl<'a, S> FixtureIa2Walker<'a, S>
+        where
+            S: AsRef<[Option<FixtureIa2Frame>]> + AsMut<[Option<FixtureIa2Frame>]>,
+        {
+            fn start_storage(
+                root: FixtureIa2Node,
+                mut storage: S,
+                current: &'a dyn Fn() -> bool,
+                page_current: &dyn Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                if storage.as_ref().is_empty() || storage.as_ref().iter().any(Option::is_some) {
                     return Err(Ia2RangeError::InvalidBudget);
                 }
-                let root = FixtureIa2Frame::acquire(root, None, 0, 1, 0, current)?;
+                let root =
+                    FixtureIa2Frame::acquire(root, None, 0, 1, 0, &|| current() && page_current())?;
                 let pending = Some(FixtureIa2Record::Enter(root.enter));
-                *storage.first_mut().ok_or(Ia2RangeError::InvalidBudget)? = Some(root);
+                *storage
+                    .as_mut()
+                    .first_mut()
+                    .ok_or(Ia2RangeError::InvalidBudget)? = Some(root);
                 Ok(Self {
                     storage,
                     current,
@@ -1566,7 +1601,19 @@ mod com {
             /// Return a pending record unchanged on Retry; do not reacquire
             /// a child merely because the consumer has not accepted it.
             pub fn prepare(&mut self) -> Result<Option<FixtureIa2Record>, Ia2RangeError> {
-                fixture_current(&self.current)?;
+                self.prepare_with_current(&|| true)
+            }
+
+            /// Every native call in the retained traversal checks both
+            /// the original fixture and this page's actual credit. Never
+            /// retain a borrowed credit across page acceptance or retry.
+            pub fn prepare_with_current(
+                &mut self,
+                page_current: &dyn Fn() -> bool,
+            ) -> Result<Option<FixtureIa2Record>, Ia2RangeError> {
+                let original = self.current;
+                let current = || original() && page_current();
+                fixture_current(&current)?;
                 if self.finished {
                     return Ok(None);
                 }
@@ -1576,6 +1623,7 @@ mod com {
                 let index = self.depth.checked_sub(1).ok_or(Ia2RangeError::Stale)?;
                 let frame = self
                     .storage
+                    .as_ref()
                     .get(index)
                     .and_then(Option::as_ref)
                     .ok_or(Ia2RangeError::Stale)?;
@@ -1587,13 +1635,14 @@ mod com {
                         .depth
                         .checked_add(1)
                         .ok_or(Ia2RangeError::InvalidBudget)?;
-                    if depth > self.storage.len() {
+                    if depth > self.storage.as_ref().len() {
                         // Exhausted scratch is not verified end-of-tree.
                         return Err(Ia2RangeError::InvalidBudget);
                     }
-                    let child = frame.node.child_at(frame.next_child, self.current)?;
+                    let child = frame.node.child_at(frame.next_child, &current)?;
                     if self
                         .storage
+                        .as_ref()
                         .iter()
                         .take(self.depth)
                         .flatten()
@@ -1607,11 +1656,12 @@ mod com {
                         frame.next_child,
                         depth,
                         self.next_occurrence,
-                        self.current,
+                        &current,
                     )?;
                     let record = FixtureIa2Record::Enter(child.enter);
                     let slot = self
                         .storage
+                        .as_mut()
                         .get_mut(self.depth)
                         .ok_or(Ia2RangeError::InvalidBudget)?;
                     if slot.is_some() {
@@ -1623,7 +1673,7 @@ mod com {
                 } else {
                     // Verify extent at native end, rather than assume a
                     // previous count establishes complete coverage.
-                    if frame.node.child_count(self.current)? != frame.enter.child_count {
+                    if frame.node.child_count(&current)? != frame.enter.child_count {
                         return Err(Ia2RangeError::Stale);
                     }
                     FixtureIa2Record::Leave {
@@ -1644,6 +1694,7 @@ mod com {
                     return None;
                 }
                 self.storage
+                    .as_ref()
                     .get(self.depth.checked_sub(1)?)
                     .and_then(Option::as_ref)
                     .map(|frame| &frame.node)
@@ -1668,6 +1719,7 @@ mod com {
                             .ok_or(Ia2RangeError::InvalidBoundary)?;
                         let (parents, tail) = self
                             .storage
+                            .as_mut()
                             .split_at_mut_checked(index)
                             .ok_or(Ia2RangeError::Stale)?;
                         let child = tail
@@ -1700,7 +1752,11 @@ mod com {
                         occurrence,
                         depth,
                     } => {
-                        let slot = self.storage.get_mut(index).ok_or(Ia2RangeError::Stale)?;
+                        let slot = self
+                            .storage
+                            .as_mut()
+                            .get_mut(index)
+                            .ok_or(Ia2RangeError::Stale)?;
                         let frame = slot.as_ref().ok_or(Ia2RangeError::Stale)?;
                         if !frame.entered
                             || frame.next_child != frame.enter.child_count
@@ -1734,13 +1790,16 @@ mod com {
             }
         }
 
-        impl Drop for FixtureIa2Walker<'_> {
+        impl<S> Drop for FixtureIa2Walker<'_, S>
+        where
+            S: AsRef<[Option<FixtureIa2Frame>]> + AsMut<[Option<FixtureIa2Frame>]>,
+        {
             fn drop(&mut self) {
                 // Release every retained COM reference even after a
                 // rejected/cancelled pending acquisition.
                 // Retire deepest pending descendants before ancestors.
                 // Caller still owns the transfer storage reservation.
-                for slot in self.storage.iter_mut().rev() {
+                for slot in self.storage.as_mut().iter_mut().rev() {
                     *slot = None;
                 }
                 self.depth = 0;
