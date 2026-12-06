@@ -967,6 +967,14 @@ fn selection_postcondition(observation: &ObservedSelection<'_>) -> Option<()> {
     (direction_valid && (prior != actual || prior_caret != caret)).then_some(())
 }
 
+/// Independently observed exact removal of the original selected range.
+/// This is a necessary cut-feedback postcondition, not native authority.
+pub(crate) fn selected_removal_observed(before: &TextContext, after: &TextContext) -> bool {
+    before
+        .selection
+        .is_some_and(|(start, end)| deleted_selection(before, after, start, end).is_some())
+}
+
 /// Verify removal using legacy scalar snapshots, not a native action receipt.
 fn deleted_selection(
     before: &TextContext,
