@@ -88,6 +88,24 @@ impl AttachedReading {
         }
     }
 
+    /// Retired original only. Never infer absence from unrelated output
+    /// inventory, Busy, a cancel request, or native callback delivery.
+    /// W2 alone may reap a withdrawn pre-invocation entry; native-owned
+    /// backing remains charged until its own exact release.
+    pub fn reconcile_withdrawn_output(&mut self, port: &OutputPort) -> Result<bool, ErrorCode> {
+        if !self.retired {
+            return Err(ErrorCode::Unsupported);
+        }
+        let Some(tag) = self.pending_tag else {
+            return Ok(true);
+        };
+        if port.original_tag_pending(tag)? {
+            return Ok(false);
+        }
+        self.pending_tag = None;
+        Ok(true)
+    }
+
     /// Advance the original semantic owner by at most one bounded step.
     /// The existing W3 owner handles the returned acquisition credit;
     /// the existing W2 scheduler alone selects native dispatches.
@@ -643,6 +661,18 @@ impl HostReading {
             .validate_native_demand(&self.port, transaction, directory, request)
     }
 
+    /// Logical withdrawal is only possible after this original session
+    /// retires. An actual native terminal must still use its receipt path.
+    pub fn reconcile_withdrawn_output(&mut self) -> Result<bool, ErrorCode> {
+        if !self.retired {
+            return Err(ErrorCode::Unsupported);
+        }
+        match self.attached.as_mut() {
+            Some(attached) => attached.reconcile_withdrawn_output(&self.port),
+            None => Ok(true),
+        }
+    }
+
     pub fn pending_tag(&self) -> Option<OutputTag> {
         self.attached
             .as_ref()
@@ -731,6 +761,13 @@ impl HostReading {
         if let Some(attached) = self.attached.as_ref() {
             if !self.port.reading_session_current(&attached.session)? {
                 self.retire();
+            } else if let Some(tag) = attached.pending_tag() {
+                // A native owner may withdraw a prepared operation before
+                // invocation. Exact absence is a discontinuity, never
+                // completion or permission to skip to the next unit.
+                if !self.port.original_tag_pending(tag)? {
+                    self.retire();
+                }
             }
         }
         Ok(())
@@ -740,6 +777,8 @@ impl HostReading {
         self.retired
     }
 
+    /// Host-side inventory only. The native owner must additionally
+    /// attest actual retirement of its exact original acquisition/backing.
     pub fn drained(&self) -> bool {
         self.retired
             && self.attachment.is_none()

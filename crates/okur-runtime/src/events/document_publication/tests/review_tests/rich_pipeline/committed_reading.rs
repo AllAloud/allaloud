@@ -16,7 +16,7 @@ use crate::host::committed_reading::{
 use crate::host::{FocusRouteDriver, SharedReadingOwner};
 use crate::speech::output_port::{
     CallbackDisposition, NativeDispatch, NativeProgress, NativeProgressReceipt, NativeTerminal,
-    OutputPort, ReleasedNativeDispatch, Route,
+    OutputPort, PreparedDispatch, ReleasedNativeDispatch, Route,
 };
 use crate::speech::{SilentSynthesizers, TtsManager};
 use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
@@ -29,9 +29,15 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
     let map = |e: ErrorCode| format!("semantic: {e:?}");
     let reject = |e: Rejection| format!("document: {e:?}");
     for mode in [
-        "install", "withdraw", "revision", "resident", "refuse", "host",
+        "install",
+        "withdraw",
+        "revision",
+        "resident",
+        "refuse",
+        "host",
+        "host-prepared",
     ] {
-        let (mut f, port, typed) = if mode == "host" {
+        let (mut f, port, typed) = if matches!(mode, "host" | "host-prepared") {
             let (f, focus, connection, native) = typed_reading_fixture()?;
             let port = connection.port().ok_or("attached W2 port")?;
             (f, port, Some((focus, connection, native)))
@@ -130,7 +136,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             .closed_descriptor(tx, descriptor.anchor.range.logical_end)
             .map_err(reject)?
             .ok_or("other window")?;
-        let original = if matches!(mode, "resident" | "host") {
+        let original = if matches!(mode, "resident" | "host" | "host-prepared") {
             match directory.lookup(tx, 0).map_err(reject)? {
                 DocumentWindowLookup::Resident(pin) => pin,
                 _ => return Err("original resident".into()),
@@ -168,6 +174,9 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             let calls = Arc::new(Mutex::new(None));
             let invoked = Arc::new(AtomicUsize::new(0));
             let stopped = Arc::new(AtomicUsize::new(0));
+            let selected = Arc::new(AtomicUsize::new(0));
+            let drained = Arc::new(AtomicUsize::new(0));
+            let prepared_only = mode == "host-prepared";
             let owner = ControlledHostOwner {
                 binding,
                 transaction,
@@ -176,6 +185,10 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 calls,
                 invoked: invoked.clone(),
                 stopped: stopped.clone(),
+                selected: selected.clone(),
+                drained: drained.clone(),
+                prepared_only,
+                prepared: None,
                 native: None,
                 progress: None,
                 terminal: None,
@@ -210,24 +223,39 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
                     records.push(r)
                 });
-                if invoked.load(Ordering::Relaxed) == 2 {
+                if (prepared_only && selected.load(Ordering::Relaxed) == 1)
+                    || (!prepared_only && invoked.load(Ordering::Relaxed) == 2)
+                {
                     break;
                 }
             }
-            assert_eq!(invoked.load(Ordering::Relaxed), 2);
+            let expected_invocations = if prepared_only { 0 } else { 2 };
+            let expected_completed = if prepared_only { 0 } else { 1 };
+            assert_eq!(
+                selected.load(Ordering::Relaxed),
+                if prepared_only { 1 } else { 2 }
+            );
+            assert_eq!(invoked.load(Ordering::Relaxed), expected_invocations);
             assert_eq!(records.len(), 1);
             assert!(records
                 .iter()
                 .any(|r| r.id == id && r.outcome == TerminalOutcome::Completed));
-            assert_eq!(port.accounting().map_err(map)?.completed, 1);
-            // The second controlled native operation is still owned by
-            // the same manager when independent emergency stop wins.
+            assert_eq!(
+                port.accounting().map_err(map)?.completed,
+                expected_completed
+            );
+            // Stop either the exact prepared tag before any native call,
+            // or the second active controlled operation. No new dispatch.
             admission.emergency_stop();
             for _ in 0..8 {
                 driver.service(&mut f.reducer, &f.sink, &engine, None, |r| records.push(r));
             }
-            assert_eq!(stopped.load(Ordering::Relaxed), 1);
-            assert_eq!(invoked.load(Ordering::Relaxed), 2);
+            assert_eq!(
+                stopped.load(Ordering::Relaxed),
+                if prepared_only { 0 } else { 1 }
+            );
+            assert_eq!(invoked.load(Ordering::Relaxed), expected_invocations);
+            assert_eq!(drained.load(Ordering::Relaxed), 1);
             assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
             assert_eq!(records.len(), 1);
             assert!(admission.accounting().balanced());
@@ -733,6 +761,10 @@ struct ControlledHostOwner {
     calls: Calls,
     invoked: Arc<AtomicUsize>,
     stopped: Arc<AtomicUsize>,
+    selected: Arc<AtomicUsize>,
+    drained: Arc<AtomicUsize>,
+    prepared_only: bool,
+    prepared: Option<PreparedDispatch>,
     native: Option<NativeDispatch>,
     progress: Option<NativeProgressReceipt>,
     terminal: Option<ReleasedNativeDispatch>,
@@ -744,6 +776,16 @@ impl SharedReadingOwner for ControlledHostOwner {
     }
     fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode> {
         Ok(Some(self.binding.clone()))
+    }
+    fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
+        let empty = self.prepared.is_none()
+            && self.native.is_none()
+            && self.progress.is_none()
+            && self.terminal.is_none();
+        if empty && reading.is_some() {
+            self.drained.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(empty)
     }
     fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode> {
         let Some(reading) = reading else {
@@ -786,7 +828,11 @@ impl SharedReadingOwner for ControlledHostOwner {
             return Ok(());
         }
         if reading.retired() {
+            drop(self.prepared.take());
             reading.withdraw(&self.transaction, &mut self.directory);
+            return Ok(());
+        }
+        if self.prepared.is_some() {
             return Ok(());
         }
         match reading.service(
@@ -801,6 +847,11 @@ impl SharedReadingOwner for ControlledHostOwner {
                 let ready = port.take_dispatch()?.ok_or(ErrorCode::Fault)?;
                 if ready.tag() != tag {
                     return Err(ErrorCode::Fault);
+                }
+                self.selected.fetch_add(1, Ordering::Relaxed);
+                if self.prepared_only {
+                    self.prepared = Some(ready);
+                    return Ok(());
                 }
                 let mut native = port.begin_native_call(&ready)?;
                 self.manager
