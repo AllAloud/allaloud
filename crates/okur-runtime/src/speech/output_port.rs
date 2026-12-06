@@ -457,6 +457,70 @@ pub enum HealthEvidence {
     Unknown,
 }
 
+/// Optional modality discovery is intentionally not delivery authority.
+/// The existing speech-only admission must not treat either observation
+/// as a qualified alternative output. No native ownership or queue here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuxiliaryModality {
+    Cue,
+    Tactile,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuxiliaryStatus {
+    Disabled,
+    Unknown,
+    Unavailable,
+    PresentUnqualified,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuxiliaryEvidence {
+    Unknown,
+    Unavailable,
+    PresentUnqualified,
+}
+
+/// One exact selected-modality discovery ticket. Speech route changes,
+/// mute and optional modality changes are independently versioned.
+#[derive(Clone, Copy)]
+pub struct AuxiliaryProbe {
+    port: u64,
+    modality: AuxiliaryModality,
+    selection: u64,
+    probe: u64,
+    issued_at: Instant,
+}
+
+#[derive(Default)]
+struct AuxiliarySelection {
+    route: Option<Route>,
+    revision: u64,
+    next_probe: u64,
+    last_reported: u64,
+    observed_at: Option<Instant>,
+    evidence: Option<AuxiliaryEvidence>,
+}
+
+impl AuxiliarySelection {
+    fn status(&self, now: Instant) -> AuxiliaryStatus {
+        if self.route.is_none() {
+            return AuxiliaryStatus::Disabled;
+        }
+        if !self.observed_at.is_some_and(|at| {
+            now.checked_duration_since(at)
+                .is_some_and(|age| age < OUTPUT_HEALTH_LEASE)
+        }) {
+            return AuxiliaryStatus::Unknown;
+        }
+        match self.evidence {
+            Some(AuxiliaryEvidence::PresentUnqualified) => AuxiliaryStatus::PresentUnqualified,
+            Some(AuxiliaryEvidence::Unavailable) => AuxiliaryStatus::Unavailable,
+            _ => AuxiliaryStatus::Unknown,
+        }
+    }
+}
+
 /// The existing user's speech policy, separate from backend availability.
 /// On-demand does not infer command authority from text or priority.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1020,9 +1084,18 @@ struct Ledger {
     health: Option<Health>,
     counts: Accounting,
     history: History,
+    cue: AuxiliarySelection,
+    tactile: AuxiliarySelection,
 }
 
 impl Ledger {
+    fn auxiliary(&mut self, modality: AuxiliaryModality) -> &mut AuxiliarySelection {
+        match modality {
+            AuxiliaryModality::Cue => &mut self.cue,
+            AuxiliaryModality::Tactile => &mut self.tactile,
+        }
+    }
+
     fn retire(&mut self, index: usize, event: NativeEvent) {
         let entry = self.entries.remove(index);
         self.charged -= entry.charge;
@@ -1268,6 +1341,8 @@ impl OutputPort {
                 health: None,
                 counts: Accounting::default(),
                 history: History::new(),
+                cue: AuxiliarySelection::default(),
+                tactile: AuxiliarySelection::default(),
             }),
             prepared_owner: AtomicU64::new(0),
             native_owner: AtomicU64::new(0),
@@ -1315,6 +1390,103 @@ impl OutputPort {
             state: self.0.admission.output_state(),
             route: ledger.route,
         })
+    }
+
+    /// Settings owner selects or disables an optional modality. This
+    /// invalidates only that modality's discovery evidence, not speech
+    /// or the other optional modality. No native effect occurs here.
+    pub fn select_auxiliary(
+        &self,
+        modality: AuxiliaryModality,
+        route: Option<Route>,
+    ) -> Result<(), ErrorCode> {
+        if route.is_some_and(|route| route.backend_revision == 0 || route.settings_revision == 0) {
+            return Err(ErrorCode::InvalidVersion);
+        }
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        let mut ledger = self.ledger()?;
+        let selected = ledger.auxiliary(modality);
+        if selected.route != route {
+            let revision = selected.revision.checked_add(1).ok_or(ErrorCode::Fault)?;
+            *selected = AuxiliarySelection {
+                route,
+                revision,
+                ..AuxiliarySelection::default()
+            };
+        }
+        Ok(())
+    }
+
+    pub fn auxiliary_probe(
+        &self,
+        modality: AuxiliaryModality,
+    ) -> Result<AuxiliaryProbe, ErrorCode> {
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        let mut ledger = self.ledger()?;
+        let selected = ledger.auxiliary(modality);
+        if selected.route.is_none() {
+            return Err(ErrorCode::Unsupported);
+        }
+        let probe = selected.next_probe.checked_add(1).ok_or(ErrorCode::Fault)?;
+        selected.next_probe = probe;
+        Ok(AuxiliaryProbe {
+            port: self.0.incarnation,
+            modality,
+            selection: selected.revision,
+            probe,
+            issued_at: Instant::now(),
+        })
+    }
+
+    /// Record discovery evidence only, never a playback or tactile
+    /// receipt. Old, duplicate and out-of-order probes cannot revive a
+    /// disabled/reselected modality. None of these states arm W1.
+    pub fn report_auxiliary(
+        &self,
+        ticket: AuxiliaryProbe,
+        evidence: AuxiliaryEvidence,
+        observed_at: Instant,
+    ) -> Result<AuxiliaryStatus, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        let now = Instant::now();
+        if !self.0.admission.output_session_alive()
+            || ticket.port != self.0.incarnation
+            || observed_at < ticket.issued_at
+            || !now
+                .checked_duration_since(observed_at)
+                .is_some_and(|age| age < OUTPUT_HEALTH_LEASE)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let selected = ledger.auxiliary(ticket.modality);
+        if selected.route.is_none()
+            || ticket.selection != selected.revision
+            || ticket.probe <= selected.last_reported
+            || selected.observed_at.is_some_and(|at| observed_at < at)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        selected.last_reported = ticket.probe;
+        selected.observed_at = Some(observed_at);
+        selected.evidence = Some(evidence);
+        Ok(selected.status(now))
+    }
+
+    /// Expiry is checked on every read; discovery never becomes durable
+    /// readiness. This bounded status is not an authorization for output.
+    pub fn auxiliary_status(
+        &self,
+        modality: AuxiliaryModality,
+    ) -> Result<AuxiliaryStatus, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(ledger.auxiliary(modality).status(Instant::now()))
     }
 
     /// Trusted settings owner applies the existing speech mode. Mode
@@ -2908,6 +3080,93 @@ mod tests {
     use crate::EventSink;
     use okur_core::semantic_contract::*;
     use okur_core::settings::KeyboardSettings;
+
+    #[test]
+    fn optional_modality_discovery_is_independent_and_never_arms_speech() -> Result<(), String> {
+        use okur_core::settings::{LessSpeech, SpeechMode};
+        use AuxiliaryModality::{Cue, Tactile};
+        let f = Fixture::new()?;
+        let port = &f.port;
+        let map = |e: ErrorCode| e.to_string();
+        let route = Route {
+            backend_revision: 1,
+            settings_revision: 1,
+        };
+        let initial = f.admission.output_state();
+        assert_eq!(
+            port.auxiliary_status(Cue).map_err(map)?,
+            AuxiliaryStatus::Disabled
+        );
+        port.select_auxiliary(Cue, Some(route)).map_err(map)?;
+        port.select_auxiliary(Tactile, Some(route)).map_err(map)?;
+        let cue = port.auxiliary_probe(Cue).map_err(map)?;
+        let tactile = port.auxiliary_probe(Tactile).map_err(map)?;
+        let older = port.auxiliary_probe(Cue).map_err(map)?;
+        let newer = port.auxiliary_probe(Cue).map_err(map)?;
+        assert_eq!(
+            port.report_auxiliary(newer, AuxiliaryEvidence::Unavailable, Instant::now())
+                .map_err(map)?,
+            AuxiliaryStatus::Unavailable
+        );
+        assert_eq!(
+            port.report_auxiliary(older, AuxiliaryEvidence::PresentUnqualified, Instant::now()),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(f.admission.output_state(), initial);
+        assert_eq!(
+            port.report_auxiliary(
+                tactile,
+                AuxiliaryEvidence::PresentUnqualified,
+                Instant::now()
+            )
+            .map_err(map)?,
+            AuxiliaryStatus::PresentUnqualified
+        );
+        let muted = port
+            .set_speech_mode(SpeechMode::Less, LessSpeech::Muted)
+            .map_err(map)?;
+        assert_eq!(
+            muted.availability,
+            OutputAvailability::MutedWithoutAlternative
+        );
+        assert_eq!(
+            port.auxiliary_status(Tactile).map_err(map)?,
+            AuxiliaryStatus::PresentUnqualified
+        );
+        port.select_auxiliary(Cue, None).map_err(map)?;
+        assert_eq!(
+            port.report_auxiliary(cue, AuxiliaryEvidence::PresentUnqualified, Instant::now()),
+            Err(ErrorCode::Stale)
+        );
+        port.select_auxiliary(Cue, Some(route)).map_err(map)?;
+        assert_eq!(
+            port.report_auxiliary(newer, AuxiliaryEvidence::PresentUnqualified, Instant::now()),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            port.auxiliary_status(Cue).map_err(map)?,
+            AuxiliaryStatus::Unknown
+        );
+        assert_eq!(f.admission.output_state(), muted);
+        assert_eq!(
+            port.auxiliary_status(Tactile).map_err(map)?,
+            AuxiliaryStatus::PresentUnqualified
+        );
+        // Deterministic lease expiry without sleeping.
+        {
+            let mut ledger = port.ledger().map_err(map)?;
+            let at = Instant::now()
+                .checked_sub(OUTPUT_HEALTH_LEASE)
+                .ok_or("clock")?;
+            ledger.tactile.observed_at = Some(at);
+        }
+        assert_eq!(
+            port.auxiliary_status(Tactile).map_err(map)?,
+            AuxiliaryStatus::Unknown
+        );
+        assert_eq!(f.admission.output_state(), muted);
+        Ok(())
+    }
 
     struct Fixture {
         sink: EventSink,

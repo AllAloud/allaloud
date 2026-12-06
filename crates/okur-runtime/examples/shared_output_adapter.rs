@@ -5,9 +5,10 @@ use okur_core::announcement::Announcement;
 use okur_core::semantic_contract::{ErrorCode, ObjectRef, RevisionRef, SessionId};
 use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
 use okur_runtime::speech::output_port::{
-    CallbackDisposition, FencedPageReading, HealthEvidence, HistoryText, NativeDispatch,
-    NativeEvent, NativeTerminal, OutputControl, OutputOrigin, OutputPort, OutputTag, Priority,
-    ReadingSession, ReleasedNativeDispatch, Route, SpeechMark,
+    AuxiliaryEvidence, AuxiliaryModality, AuxiliaryStatus, CallbackDisposition, FencedPageReading,
+    HealthEvidence, HistoryText, NativeDispatch, NativeEvent, NativeTerminal, OutputControl,
+    OutputOrigin, OutputPort, OutputTag, Priority, ReadingSession, ReleasedNativeDispatch, Route,
+    SpeechMark,
 };
 use std::task::Waker;
 use std::time::Instant;
@@ -298,6 +299,55 @@ pub fn bind_reading_unit<'a>(
 /// handle lifecycle; route_ready is not permission to repeat a call.
 pub fn replacement_ready(port: &OutputPort, route: Route) -> Result<bool, ErrorCode> {
     port.route_ready(route)
+}
+
+/// Selected native owner uses its existing TTS manager. The stage limit
+/// is a checked allowance from the same output ledger, not new storage.
+pub fn queue_native_reading(
+    manager: &okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    route: Route,
+    reading: &mut FencedPageReading<'_>,
+    stage_limit: usize,
+) -> Result<OutputTag, ErrorCode> {
+    manager.queue_fenced_page_unit(port, route, reading, stage_limit)
+}
+
+pub fn invoke_native(
+    manager: &mut okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    route: Route,
+    payload: &mut NativeDispatch,
+) -> Result<(), ErrorCode> {
+    manager.invoke_fenced_speech(port, route, payload)
+}
+
+/// The platform first establishes the exact native operation identity;
+/// this mapping alone is not proof of playback or terminal release.
+pub fn native_start(
+    port: &OutputPort,
+    reading: &mut FencedPageReading<'_>,
+    payload: &NativeDispatch,
+    native_id: u64,
+) -> Result<CallbackDisposition, ErrorCode> {
+    let mark = payload
+        .logical_start_mark(native_id)
+        .ok_or(ErrorCode::Stale)?;
+    port.commit_page_line_progress(reading, payload.tag(), mark)
+}
+
+/// This is independent discovery only. The current SoundOutput boolean
+/// launch API cannot establish a tagged lifecycle or qualified delivery.
+pub fn auxiliary_discovery(
+    port: &OutputPort,
+    modality: AuxiliaryModality,
+    route: Route,
+    probe: impl FnOnce() -> AuxiliaryEvidence,
+) -> Result<AuxiliaryStatus, ErrorCode> {
+    port.select_auxiliary(modality, Some(route))?;
+    let ticket = port.auxiliary_probe(modality)?;
+    let evidence = probe();
+    port.report_auxiliary(ticket, evidence, Instant::now())
 }
 
 fn main() {}
