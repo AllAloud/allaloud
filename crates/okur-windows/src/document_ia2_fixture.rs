@@ -14,6 +14,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use xa11y_windows::ia2::{FixtureIa2Node, Ia2RangeError};
 
+// Serialize only opt-in synthetic browser fixtures in this process;
+// never a runtime, provider or keyboard-path lock.
+static FIXTURE_BROWSER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct WindowQuery<'a> {
     pid: u32,
     title: &'a [u16],
@@ -235,6 +239,9 @@ pub(super) struct OwnedField<'a> {
 pub(super) fn with_owned_field(
     exercise: impl FnOnce(OwnedField<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
+    let _fixture = FIXTURE_BROWSER_LOCK
+        .lock()
+        .map_err(|_| "previous owned fixture failed")?;
     let expected: String = (0..2049)
         .flat_map(|i| [char::from(b'a' + (i % 23) as u8), 'é', '😀', 'e', '\u{301}'])
         .collect();
@@ -397,6 +404,9 @@ fn native_chromium_ia2_complete_structural_walk() -> Result<(), String> {
     use xa11y_windows::ia2::{
         FixtureIa2Enter, FixtureIa2Frame, FixtureIa2Record, FixtureIa2Walker,
     };
+    let _fixture = FIXTURE_BROWSER_LOCK
+        .lock()
+        .map_err(|_| "previous owned fixture failed")?;
     const FIELDS: usize = 257;
     const STACK: usize = 16;
     let mut body = String::new();
