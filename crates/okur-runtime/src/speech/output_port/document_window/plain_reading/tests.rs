@@ -317,6 +317,12 @@ fn run_case(case: Case) -> Result<(), String> {
         .map_err(error)?;
     let tx = linked.transaction();
     let mut bound = port.bind_document_reading(&session, tx).map_err(error)?;
+    let mut builder = Some(builder);
+    macro_rules! ctx {
+        () => {
+            PlainReadingContext::new(&mut bound, &session, &port, tx)
+        };
+    }
     work.finish(crate::command_admission::TerminalOutcome::Completed)
         .map_err(error)?;
     let captured = Arc::new(Mutex::new(Captured::default()));
@@ -336,39 +342,50 @@ fn run_case(case: Case) -> Result<(), String> {
     };
     if bounded {
         assert!(residents.len() == resident_limit);
-        assert!(builder.evict_published_piece(closure.ordinal).is_some());
+        assert!(builder
+            .as_mut()
+            .ok_or("builder not returned")?
+            .evict_published_piece(closure.ordinal)
+            .is_some());
         assert_eq!(residents.pop_back(), Some(closure.ordinal));
         assert!(
-            matches!(bound.open_plain_line(&port, &session, tx, &builder, 0, &manager, route, 96).map_err(error)?,
+            matches!(bound.open_plain_line(&port, &session, tx, builder.as_ref().ok_or("builder not returned")?, 0, &manager, route, 96).map_err(error)?,
             PlainReadingOpen::Demand(desc) if desc == closure)
         );
         // Withdraw an unused request without cancelling the original.
-        let unused = bound
-            .reserve_plain_line_refetch(
-                &port,
-                &session,
-                tx,
+        let mut unused = BoundDocumentReading::reserve_plain_line_refetch(
+            &mut ctx!(),
+            &mut builder,
+            0,
+            closure,
+            allowance,
+            64 * 1024,
+        )
+        .map_err(error)?;
+        assert!(builder.is_none());
+        assert!(matches!(
+            BoundDocumentReading::reserve_plain_line_refetch(
+                &mut ctx!(),
                 &mut builder,
                 0,
                 closure,
                 allowance,
-                64 * 1024,
-            )
-            .map_err(error)?;
+                64 * 1024
+            ),
+            Err(ErrorCode::Busy)
+        ));
+        unused.withdraw(&mut ctx!(), &mut builder).map_err(error)?;
         drop(unused);
         assert_eq!(port.reading_session_current(&session), Ok(true));
-        let mut recovery = bound
-            .reserve_plain_line_refetch(
-                &port,
-                &session,
-                tx,
-                &mut builder,
-                0,
-                closure,
-                allowance,
-                64 * 1024,
-            )
-            .map_err(error)?;
+        let mut recovery = BoundDocumentReading::reserve_plain_line_refetch(
+            &mut ctx!(),
+            &mut builder,
+            0,
+            closure,
+            allowance,
+            64 * 1024,
+        )
+        .map_err(error)?;
         let observation = PlainRefetchObservation {
             source: key.source,
             before: f.context.resolved,
@@ -378,14 +395,16 @@ fn run_case(case: Case) -> Result<(), String> {
             extent: recovery.request().fragment(),
         };
         recovery
-            .native_destination()
+            .native_destination(&ctx!())
             .map_err(error)?
             .1
             .copy_from_slice(text.as_bytes());
-        recovery.set_reply_len(text.len()).map_err(error)?;
-        recovery.prepare(&observation).map_err(error)?;
-        recovery.finish().map_err(error)?;
-        recovery.install().map_err(error)?;
+        recovery.set_reply_len(&ctx!(), text.len()).map_err(error)?;
+        recovery.prepare(&ctx!(), &observation).map_err(error)?;
+        recovery.finish(&ctx!()).map_err(error)?;
+        recovery
+            .install(&mut ctx!(), &mut builder, None)
+            .map_err(error)?;
         drop(recovery);
         residents.push_back(closure.ordinal);
         assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
@@ -394,14 +413,36 @@ fn run_case(case: Case) -> Result<(), String> {
         .at_verified_plain_end(&port, &session, tx, &end)
         .map_err(error)?);
     let mut reading = match bound
-        .open_plain_line(&port, &session, tx, &builder, 0, &manager, route, 96)
+        .open_plain_line(
+            &port,
+            &session,
+            tx,
+            builder.as_ref().ok_or("builder not returned")?,
+            0,
+            &manager,
+            route,
+            96,
+        )
         .map_err(error)?
     {
         PlainReadingOpen::Ready(reading) => reading,
         _ => return Err("no closed line".into()),
     };
     let extent = reading.extent();
-    assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
+    assert!(matches!(
+        bound.open_plain_line(
+            &port,
+            &session,
+            tx,
+            builder.as_ref().ok_or("builder not returned")?,
+            0,
+            &manager,
+            route,
+            96
+        ),
+        Err(ErrorCode::Busy)
+    ));
+    assert_eq!(reading.completed_global_unit(&ctx!()), Ok(None));
     assert_eq!(extent.end - extent.start, first_line.text.len() as u64);
     let expected = okur_core::pronounce::spoken_in(
         &first_line.speech,
@@ -426,28 +467,40 @@ fn run_case(case: Case) -> Result<(), String> {
     let mut last_mark = 0;
     let mut last_tag = None;
     if !bounded {
-        assert!(builder.evict_published_piece(0).is_some());
+        assert!(builder
+            .as_mut()
+            .ok_or("builder not returned")?
+            .evict_published_piece(0)
+            .is_some());
     }
     if case == Case::Forgotten {
-        assert!(builder.forget_published_piece(0));
+        assert!(builder
+            .as_mut()
+            .ok_or("builder not returned")?
+            .forget_published_piece(0));
     }
     for _ in 0..512 {
         if !bounded && reading.phase == Phase::Rendering && !rewind_eviction {
             // The original first pass has completed and rewound. The
             // second pass must recover an original, not a new unit.
-            assert!(builder.evict_published_piece(1).is_some());
+            assert!(builder
+                .as_mut()
+                .ok_or("builder not returned")?
+                .evict_published_piece(1)
+                .is_some());
             rewind_eviction = true;
         }
         let prior = reading.completed_through();
         if prior != extent.end {
-            assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
+            assert_eq!(reading.completed_global_unit(&ctx!()), Ok(None));
         }
         if reading.prepared.is_some() {
             let before = port.accounting().map_err(error)?;
+            let original = builder.as_ref().ok_or("builder not returned")?;
             f.sink
                 .with_live_write_held(|| {
                     assert_eq!(
-                        reading.advance(&port, tx, &builder, &manager),
+                        reading.advance(&mut ctx!(), original, &manager),
                         Err(ErrorCode::Busy)
                     );
                 })
@@ -458,7 +511,11 @@ fn run_case(case: Case) -> Result<(), String> {
         }
         let step_started = Instant::now();
         let step = reading
-            .advance(&port, tx, &builder, &manager)
+            .advance(
+                &mut ctx!(),
+                builder.as_ref().ok_or("builder not returned")?,
+                &manager,
+            )
             .map_err(error)?;
         largest_step = largest_step.max(step_started.elapsed());
         match step {
@@ -470,7 +527,13 @@ fn run_case(case: Case) -> Result<(), String> {
                     ..descriptor
                 };
                 assert!(matches!(
-                    reading.reserve_refetch(&port, tx, &mut builder, foreign, allowance, 64 * 1024),
+                    reading.reserve_refetch(
+                        &mut ctx!(),
+                        &mut builder,
+                        foreign,
+                        allowance,
+                        64 * 1024
+                    ),
                     Err(ErrorCode::Stale)
                 ));
                 let before = port.accounting().map_err(error)?;
@@ -482,8 +545,7 @@ fn run_case(case: Case) -> Result<(), String> {
                         .with_live_write_held(|| {
                             assert!(matches!(
                                 reading.reserve_refetch_reusing_fragment(
-                                    &port,
-                                    tx,
+                                    &mut ctx!(),
                                     &mut builder,
                                     descriptor,
                                     allowance,
@@ -496,8 +558,7 @@ fn run_case(case: Case) -> Result<(), String> {
                     assert_eq!(f.sink.document_cache_usage(), cache_before);
                     reading
                         .reserve_refetch_reusing_fragment(
-                            &port,
-                            tx,
+                            &mut ctx!(),
                             &mut builder,
                             descriptor,
                             allowance,
@@ -506,9 +567,20 @@ fn run_case(case: Case) -> Result<(), String> {
                         .map_err(error)?
                 } else {
                     reading
-                        .reserve_refetch(&port, tx, &mut builder, descriptor, allowance, 64 * 1024)
+                        .reserve_refetch(
+                            &mut ctx!(),
+                            &mut builder,
+                            descriptor,
+                            allowance,
+                            64 * 1024,
+                        )
                         .map_err(error)?
                 };
+                assert!(builder.is_none());
+                assert_eq!(
+                    recovery.install(&mut ctx!(), &mut builder, None),
+                    Err(ErrorCode::Stale)
+                );
                 let observation = PlainRefetchObservation {
                     source: key.source,
                     before: f.context.resolved,
@@ -522,45 +594,58 @@ fn run_case(case: Case) -> Result<(), String> {
                 if replayed {
                     reused += 1;
                     assert!(matches!(
-                        recovery.native_destination(),
+                        recovery.native_destination(&ctx!()),
                         Err(ErrorCode::Stale)
                     ));
-                    assert_eq!(recovery.set_reply_len(text.len()), Err(ErrorCode::Stale));
+                    assert_eq!(
+                        recovery.set_reply_len(&ctx!(), text.len()),
+                        Err(ErrorCode::Stale)
+                    );
                     // The original frozen observation is retained; no
                     // new provider sample or native acquisition.
                 } else {
                     acquisitions += 1;
                     {
-                        let (_, reply) = recovery.native_destination().map_err(error)?;
+                        let (_, reply) = recovery.native_destination(&ctx!()).map_err(error)?;
                         reply.copy_from_slice(text.as_bytes());
                     }
                     assert!(matches!(
-                        recovery.native_destination(),
+                        recovery.native_destination(&ctx!()),
                         Err(ErrorCode::Stale)
                     ));
                     f.sink
                         .with_live_write_held(|| {
-                            assert_eq!(recovery.set_reply_len(text.len()), Err(ErrorCode::Busy));
+                            assert_eq!(
+                                recovery.set_reply_len(&ctx!(), text.len()),
+                                Err(ErrorCode::Busy)
+                            );
                         })
                         .map_err(error)?;
                     assert_eq!(
-                        recovery.set_reply_len(text.len() + 1),
+                        recovery.set_reply_len(&ctx!(), text.len() + 1),
                         Err(ErrorCode::Stale)
                     );
-                    recovery.set_reply_len(text.len()).map_err(error)?;
-                    recovery.prepare(&observation).map_err(error)?;
+                    recovery.set_reply_len(&ctx!(), text.len()).map_err(error)?;
+                    recovery.prepare(&ctx!(), &observation).map_err(error)?;
                 }
                 f.sink
                     .with_live_write_held(|| {
-                        assert_eq!(recovery.finish(), Err(ErrorCode::Busy));
+                        assert_eq!(recovery.finish(&ctx!()), Err(ErrorCode::Busy));
                     })
                     .map_err(error)?;
-                recovery.finish().map_err(error)?;
+                recovery.finish(&ctx!()).map_err(error)?;
                 if case == Case::AbandonAcquisition {
+                    recovery
+                        .withdraw(&mut ctx!(), &mut builder)
+                        .map_err(error)?;
                     drop(recovery);
                     assert_eq!(port.reading_session_current(&session), Ok(false));
                     assert_eq!(
-                        reading.advance(&port, tx, &builder, &manager),
+                        reading.advance(
+                            &mut ctx!(),
+                            builder.as_ref().ok_or("builder not returned")?,
+                            &manager
+                        ),
                         Err(ErrorCode::Stale)
                     );
                     assert_eq!(reading.completed_through(), extent.start);
@@ -569,10 +654,20 @@ fn run_case(case: Case) -> Result<(), String> {
                 }
                 if case == Case::RetireRefetch || (case == Case::RetireReused && replayed) {
                     assert!(session.revocation().cancel());
-                    assert_eq!(recovery.install(), Err(ErrorCode::Stale));
+                    assert_eq!(
+                        recovery.install(&mut ctx!(), &mut builder, Some(&mut reading)),
+                        Err(ErrorCode::Stale)
+                    );
+                    recovery
+                        .withdraw(&mut ctx!(), &mut builder)
+                        .map_err(error)?;
                     drop(recovery);
                     assert_eq!(
-                        reading.advance(&port, tx, &builder, &manager),
+                        reading.advance(
+                            &mut ctx!(),
+                            builder.as_ref().ok_or("builder not returned")?,
+                            &manager
+                        ),
                         Err(ErrorCode::Stale)
                     );
                     assert_eq!(reading.completed_through(), extent.start);
@@ -582,22 +677,30 @@ fn run_case(case: Case) -> Result<(), String> {
                 }
                 f.sink
                     .with_live_write_held(|| {
-                        assert_eq!(recovery.install(), Err(ErrorCode::Busy));
+                        assert_eq!(
+                            recovery.install(&mut ctx!(), &mut builder, Some(&mut reading)),
+                            Err(ErrorCode::Busy)
+                        );
                     })
                     .map_err(error)?;
                 if bounded {
                     // The resident directory is actually full, not an
                     // injected error. The original pending piece survives.
-                    assert_eq!(recovery.install(), Err(ErrorCode::Busy));
                     assert_eq!(
-                        recovery.evict_resident_piece(descriptor.ordinal),
+                        recovery.install(&mut ctx!(), &mut builder, Some(&mut reading)),
+                        Err(ErrorCode::Busy)
+                    );
+                    assert_eq!(
+                        recovery.evict_resident_piece(&ctx!(), descriptor.ordinal),
                         Err(ErrorCode::Stale)
                     );
                     let old = residents.pop_front().ok_or("resident capacity")?;
-                    assert!(recovery.evict_resident_piece(old).map_err(error)?);
+                    assert!(recovery.evict_resident_piece(&ctx!(), old).map_err(error)?);
                     residents.push_back(descriptor.ordinal);
                 }
-                recovery.install().map_err(error)?;
+                recovery
+                    .install(&mut ctx!(), &mut builder, Some(&mut reading))
+                    .map_err(error)?;
                 drop(recovery);
                 assert_eq!(port.accounting().map_err(error)?, before);
                 assert_eq!(reading.completed_through(), prior);
@@ -652,7 +755,7 @@ fn run_case(case: Case) -> Result<(), String> {
                     .map_err(error)?;
                 assert_eq!(mark.acknowledge(&port), Ok(CallbackDisposition::Current));
                 assert_eq!(reading.completed_through(), prior);
-                assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
+                assert_eq!(reading.completed_global_unit(&ctx!()), Ok(None));
                 if case == Case::RetireTerminal {
                     assert!(session.revocation().cancel());
                     manager
@@ -662,7 +765,7 @@ fn run_case(case: Case) -> Result<(), String> {
                     drop(retained);
                     assert!(weak.upgrade().is_some());
                     assert_eq!(
-                        receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                        receipt.acknowledge_plain_completion(&mut ctx!(), &mut reading),
                         Err(ErrorCode::Busy)
                     );
                     assert_eq!(port.accounting().map_err(error)?.native_backing_bytes, 512);
@@ -670,12 +773,12 @@ fn run_case(case: Case) -> Result<(), String> {
                     assert!(weak.upgrade().is_none());
                     backing.release_after_drain(identity).map_err(error)?;
                     assert_eq!(
-                        receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                        receipt.acknowledge_plain_completion(&mut ctx!(), &mut reading),
                         Ok(CallbackDisposition::StaleRetired)
                     );
                     assert_eq!(reading.completed_through(), prior);
                     assert_eq!(
-                        reading.completed_global_unit(&port, tx),
+                        reading.completed_global_unit(&ctx!()),
                         Err(ErrorCode::Stale)
                     );
                     assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
@@ -686,7 +789,7 @@ fn run_case(case: Case) -> Result<(), String> {
                 drop(retained);
                 assert!(weak.upgrade().is_some());
                 assert_eq!(
-                    receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                    receipt.acknowledge_plain_completion(&mut ctx!(), &mut reading),
                     Err(ErrorCode::Busy)
                 );
                 assert_eq!(port.accounting().map_err(error)?.native_backing_bytes, 512);
@@ -698,14 +801,14 @@ fn run_case(case: Case) -> Result<(), String> {
                 f.sink
                     .with_live_write_held(|| {
                         assert_eq!(
-                            receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                            receipt.acknowledge_plain_completion(&mut ctx!(), &mut reading),
                             Err(ErrorCode::Busy)
                         );
                     })
                     .map_err(error)?;
                 assert_eq!(reading.completed_through(), prior);
                 assert_eq!(
-                    receipt.acknowledge_plain_completion(&port, &mut reading, tx),
+                    receipt.acknowledge_plain_completion(&mut ctx!(), &mut reading),
                     Ok(CallbackDisposition::Current)
                 );
                 assert!(reading.completed_through() > prior);
@@ -716,7 +819,7 @@ fn run_case(case: Case) -> Result<(), String> {
                 assert_eq!(done, extent);
                 assert_eq!(reading.completed_through(), extent.end);
                 let global = reading
-                    .completed_global_unit(&port, tx)
+                    .completed_global_unit(&ctx!())
                     .map_err(error)?
                     .ok_or("exact completed global unit")?;
                 assert_eq!(global.key, key);
@@ -788,12 +891,30 @@ fn run_case(case: Case) -> Result<(), String> {
             .map_err(error)?);
         for invalid in [0, 2] {
             assert!(matches!(
-                bound.open_plain_line(&port, &session, tx, &builder, invalid, &manager, route, 96),
+                bound.open_plain_line(
+                    &port,
+                    &session,
+                    tx,
+                    builder.as_ref().ok_or("builder not returned")?,
+                    invalid,
+                    &manager,
+                    route,
+                    96
+                ),
                 Err(ErrorCode::Stale)
             ));
         }
         assert!(matches!(
-            bound.open_plain_line(&port, &session, tx, &builder, 1, &manager, route, 128),
+            bound.open_plain_line(
+                &port,
+                &session,
+                tx,
+                builder.as_ref().ok_or("builder not returned")?,
+                1,
+                &manager,
+                route,
+                128
+            ),
             Err(ErrorCode::Stale)
         ));
         let original = reference.lines.get(1).ok_or("second original line")?;
@@ -804,7 +925,16 @@ fn run_case(case: Case) -> Result<(), String> {
             &dictionary,
         );
         let mut next = match bound
-            .open_plain_line(&port, &session, tx, &builder, 1, &manager, route, 96)
+            .open_plain_line(
+                &port,
+                &session,
+                tx,
+                builder.as_ref().ok_or("builder not returned")?,
+                1,
+                &manager,
+                route,
+                96,
+            )
             .map_err(error)?
         {
             PlainReadingOpen::Ready(reading) => reading,
@@ -814,9 +944,16 @@ fn run_case(case: Case) -> Result<(), String> {
         let mut final_tag = None;
         let mut completed = false;
         for _ in 0..128 {
-            match next.advance(&port, tx, &builder, &manager).map_err(error)? {
+            match next
+                .advance(
+                    &mut ctx!(),
+                    builder.as_ref().ok_or("builder not returned")?,
+                    &manager,
+                )
+                .map_err(error)?
+            {
                 PlainReadingStep::Working => {
-                    assert_eq!(next.completed_global_unit(&port, tx), Ok(None))
+                    assert_eq!(next.completed_global_unit(&ctx!()), Ok(None))
                 }
                 PlainReadingStep::Published(tag) => {
                     assert!(final_tag.is_none(), "stage-fit line must be one utterance");
@@ -843,17 +980,17 @@ fn run_case(case: Case) -> Result<(), String> {
                         .retain_progress(NativeProgress::Mark(id))
                         .map_err(error)?;
                     assert_eq!(mark.acknowledge(&port), Ok(CallbackDisposition::Current));
-                    assert_eq!(next.completed_global_unit(&port, tx), Ok(None));
+                    assert_eq!(next.completed_global_unit(&ctx!()), Ok(None));
                     let mut terminal = native.release(NativeTerminal::Completed);
                     assert_eq!(
-                        terminal.acknowledge_plain_completion(&port, &mut next, tx),
+                        terminal.acknowledge_plain_completion(&mut ctx!(), &mut next),
                         Ok(CallbackDisposition::Current)
                     );
                     final_tag = Some(tag);
                 }
                 PlainReadingStep::Completed(_) => {
                     let unit = next
-                        .completed_global_unit(&port, tx)
+                        .completed_global_unit(&ctx!())
                         .map_err(error)?
                         .ok_or("global unit")?;
                     assert_eq!(

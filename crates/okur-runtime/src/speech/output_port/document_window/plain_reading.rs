@@ -14,8 +14,8 @@ use okur_core::pronounce::WholeUnitBarrier;
 use okur_core::semantic_contract::DocumentPageAllowance;
 
 #[allow(clippy::large_enum_variant)]
-pub enum PlainReadingOpen<'a> {
-    Ready(BoundPlainUnitReading<'a>),
+pub enum PlainReadingOpen {
+    Ready(BoundPlainUnitReading),
     Demand(PlainPieceDescriptor),
     Unknown,
 }
@@ -69,9 +69,70 @@ struct RetainedPlainFragment {
     observation: PlainRefetchObservation,
 }
 
-pub struct BoundPlainUnitReading<'a> {
+/// Short-lived access to the existing host-owned reading/session. Constructing
+/// this context grants no authority; every operation checks the original
+/// binding, session, port and transaction again.
+pub struct PlainReadingContext<'a> {
     owner: &'a mut BoundDocumentReading,
     session: &'a ReadingSession,
+    port: &'a OutputPort,
+    transaction: &'a DocumentTransaction,
+}
+
+impl<'a> PlainReadingContext<'a> {
+    pub fn new(
+        owner: &'a mut BoundDocumentReading,
+        session: &'a ReadingSession,
+        port: &'a OutputPort,
+        transaction: &'a DocumentTransaction,
+    ) -> Self {
+        Self {
+            owner,
+            session,
+            port,
+            transaction,
+        }
+    }
+
+    fn check(&self) -> Result<(), ErrorCode> {
+        self.owner.check(self.port, self.session, self.transaction)
+    }
+}
+
+// Exact weak identity, not a new binding, reading authority or cache pin.
+struct PlainAuthority {
+    binding: Weak<DocumentReadingBinding>,
+    revocation: ReadingRevocation,
+}
+
+impl PlainAuthority {
+    fn new(owner: &BoundDocumentReading, session: &ReadingSession) -> Self {
+        Self {
+            binding: Arc::downgrade(&owner.binding),
+            revocation: session.revocation(),
+        }
+    }
+
+    // Structural match is deliberately independent of current authority:
+    // cancelled native terminals and recovery withdrawal still need to drain.
+    fn matches(&self, ctx: &PlainReadingContext<'_>) -> bool {
+        let port = Arc::downgrade(&ctx.port.0);
+        self.binding.ptr_eq(&Arc::downgrade(&ctx.owner.binding))
+            && self.revocation.owner.ptr_eq(&port)
+            && ctx.owner.revocation.owner.ptr_eq(&port)
+            && ctx.session.origin.owner.ptr_eq(&port)
+            && self.revocation.id == ctx.owner.revocation.id
+            && self.revocation.id == ctx.session.id
+            && ctx.owner.binding.same_transfer(ctx.transaction)
+    }
+}
+
+/// Owned continuation of the one original input reader. No host borrow,
+/// new cursor, queue or task is retained across service polls.
+#[must_use = "retain the original unit until completion or retirement"]
+pub struct BoundPlainUnitReading {
+    authority: PlainAuthority,
+    unit_mark: u64,
     reader: PlainUnitReader,
     route: Route,
     manager_revision: u64,
@@ -95,18 +156,27 @@ pub struct BoundPlainUnitReading<'a> {
 }
 
 // One fixed original sequential producer checkpoint, not another
-// semantic cursor or output queue. The exclusive per-unit borrow is
-// released only after final terminal or original session retirement.
+// semantic cursor or output queue. The exact active unit token prevents
+// a second reader until final terminal or original session retirement.
 pub(super) struct PlainContinuation {
     next_line: u64,
     route: Route,
     manager_revision: u64,
     stage_limit: usize,
     last_completed: Option<(OutputTag, PlainGlobalUnit)>,
+    active_unit: Option<u64>,
 }
 
 impl BoundDocumentReading {
     fn check_plain_line(&self, line: u64) -> Result<(), ErrorCode> {
+        if self.plain_refetch.is_some()
+            || self
+                .plain_continuation
+                .as_ref()
+                .is_some_and(|plain| plain.active_unit.is_some())
+        {
+            return Err(ErrorCode::Busy);
+        }
         if self.next_line.is_some()
             || self.pending.is_some()
             || self.whole.is_some()
@@ -130,17 +200,17 @@ impl BoundDocumentReading {
     /// resident cursor. Ordinary resident start-mark semantics are
     /// unchanged. Stage-fit plain lines render whole in one utterance.
     #[allow(clippy::too_many_arguments)]
-    pub fn open_plain_line<'a>(
-        &'a mut self,
+    pub fn open_plain_line(
+        &mut self,
         port: &OutputPort,
-        session: &'a ReadingSession,
+        session: &ReadingSession,
         transaction: &DocumentTransaction,
         builder: &DocumentPlainFieldBuilder,
         line: u64,
         manager: &TtsManager,
         route: Route,
         stage_limit: usize,
-    ) -> Result<PlainReadingOpen<'a>, ErrorCode> {
+    ) -> Result<PlainReadingOpen, ErrorCode> {
         self.check(port, session, transaction)?;
         self.check_plain_line(line)?;
         let prep = manager.fenced_preparation(route, true, stage_limit)?;
@@ -186,12 +256,17 @@ impl BoundDocumentReading {
                 manager_revision: prep.profile.manager_revision,
                 stage_limit,
                 last_completed: None,
+                active_unit: None,
             });
         }
         let next_mark = self.next_mark;
+        self.plain_continuation
+            .as_mut()
+            .ok_or(ErrorCode::Fault)?
+            .active_unit = Some(next_mark);
         Ok(PlainReadingOpen::Ready(BoundPlainUnitReading {
-            owner: self,
-            session,
+            authority: PlainAuthority::new(self, session),
+            unit_mark: next_mark,
             reader,
             route,
             manager_revision: prep.profile.manager_revision,
@@ -249,7 +324,9 @@ impl BoundDocumentReading {
         end.validate(transaction).map_err(rejection)?;
         let lines = end.coverage().progress().lines;
         let finished = self.plain_continuation.as_ref().is_some_and(|plain| {
-            plain.next_line == lines
+            plain.active_unit.is_none()
+                && self.plain_refetch.is_none()
+                && plain.next_line == lines
                 && plain
                     .last_completed
                     .is_some_and(|(_, unit)| unit.line.checked_add(1) == Some(lines))
@@ -269,7 +346,7 @@ enum InputStep {
     Exhausted,
 }
 
-impl BoundPlainUnitReading<'_> {
+impl BoundPlainUnitReading {
     pub fn extent(&self) -> PlainUnitExtent {
         self.reader.extent()
     }
@@ -283,16 +360,31 @@ impl BoundPlainUnitReading<'_> {
     /// completion. Never infer coordinates from transport progress.
     pub fn completed_global_unit(
         &self,
-        port: &OutputPort,
-        transaction: &DocumentTransaction,
+        ctx: &PlainReadingContext<'_>,
     ) -> Result<Option<PlainGlobalUnit>, ErrorCode> {
-        self.owner.check(port, self.session, transaction)?;
+        if !self.authority.matches(ctx) {
+            return Err(ErrorCode::Stale);
+        }
+        ctx.check()?;
         Ok(self.completed_global)
+    }
+
+    fn matches_active(&self, ctx: &PlainReadingContext<'_>) -> bool {
+        self.authority.matches(ctx)
+            && ctx
+                .owner
+                .plain_continuation
+                .as_ref()
+                .is_some_and(|plain| plain.active_unit == Some(self.unit_mark))
+    }
+
+    pub fn pending_tag(&self) -> Option<OutputTag> {
+        self.pending.map(|pending| pending.tag)
     }
 
     fn fail(&mut self) {
         self.phase = Phase::Failed;
-        self.owner.revocation.cancel();
+        self.authority.revocation.cancel();
         drop(self.retained_fragment.take());
         drop(std::mem::take(&mut self.source));
         drop(self.selected.take());
@@ -302,19 +394,22 @@ impl BoundPlainUnitReading<'_> {
 
     fn check_profile(
         &self,
-        port: &OutputPort,
-        transaction: &DocumentTransaction,
+        ctx: &PlainReadingContext<'_>,
         manager: &TtsManager,
     ) -> Result<(), ErrorCode> {
-        self.owner.check(port, self.session, transaction)?;
+        ctx.check()?;
         let prep = manager.fenced_preparation(self.route, true, self.stage_limit)?;
         if prep.profile.manager_revision != self.manager_revision {
             return Err(ErrorCode::Stale);
         }
-        self.reader.validate(transaction).map_err(rejection)
+        self.reader.validate(ctx.transaction).map_err(rejection)
     }
 
-    fn reserve_worker(&mut self, port: &OutputPort, manager: &TtsManager) -> Result<(), ErrorCode> {
+    fn reserve_worker(
+        &mut self,
+        ctx: &PlainReadingContext<'_>,
+        manager: &TtsManager,
+    ) -> Result<(), ErrorCode> {
         if self.worker.is_some() {
             return Ok(());
         }
@@ -323,8 +418,8 @@ impl BoundPlainUnitReading<'_> {
             id: self.next_mark,
             byte_offset: 0,
         }];
-        let worker = port.reserve_detached_bytes(
-            &self.session.origin,
+        let worker = ctx.port.reserve_detached_bytes(
+            &ctx.session.origin,
             Priority::Reading,
             self.stage_limit,
             &marks,
@@ -354,14 +449,18 @@ impl BoundPlainUnitReading<'_> {
     // when they lie in different transport pieces.
     fn fill(
         &mut self,
-        port: &OutputPort,
-        transaction: &DocumentTransaction,
+        ctx: &PlainReadingContext<'_>,
         builder: &DocumentPlainFieldBuilder,
     ) -> Result<InputStep, ErrorCode> {
-        let (start, end) = match self
+        let (start, end) = match ctx
             .owner
             .binding
-            .plain_input(&port.0.admission, transaction, builder, &mut self.reader)
+            .plain_input(
+                &ctx.port.0.admission,
+                ctx.transaction,
+                builder,
+                &mut self.reader,
+            )
             .map_err(rejection)?
         {
             PlainUnitInput::Demand(desc) => return Ok(InputStep::Demand(desc)),
@@ -427,9 +526,15 @@ impl BoundPlainUnitReading<'_> {
         if self.scan != end {
             return Err(ErrorCode::InvalidBoundary);
         }
-        self.owner
+        ctx.owner
             .binding
-            .consume_plain_input(&port.0.admission, transaction, &mut self.reader, start, end)
+            .consume_plain_input(
+                &ctx.port.0.admission,
+                ctx.transaction,
+                &mut self.reader,
+                start,
+                end,
+            )
             .map_err(rejection)?;
         Ok(InputStep::Working)
     }
@@ -489,7 +594,10 @@ impl BoundPlainUnitReading<'_> {
         Ok(())
     }
 
-    fn publish_retained(&mut self, port: &OutputPort) -> Result<PlainReadingStep, ErrorCode> {
+    fn publish_retained(
+        &mut self,
+        ctx: &mut PlainReadingContext<'_>,
+    ) -> Result<PlainReadingStep, ErrorCode> {
         let prepared = self.prepared.as_mut().ok_or(ErrorCode::Fault)?;
         let binding = prepared.binding;
         let next = self.next_mark.checked_add(1).ok_or(ErrorCode::Fault)?;
@@ -497,10 +605,10 @@ impl BoundPlainUnitReading<'_> {
             id: binding.mark,
             byte_offset: 0,
         }];
-        let ledger = port.ledger()?;
-        let tag = port.finish_payload_retained(
+        let ledger = ctx.port.ledger()?;
+        let tag = ctx.port.finish_payload_retained(
             ledger,
-            &self.session.origin,
+            &ctx.session.origin,
             Priority::Reading,
             prepared.stage_limit,
             &marks,
@@ -511,7 +619,7 @@ impl BoundPlainUnitReading<'_> {
             || {},
         )?;
         self.prepared = None;
-        if let Some(plain) = self.owner.plain_continuation.as_mut() {
+        if let Some(plain) = ctx.owner.plain_continuation.as_mut() {
             plain.last_completed = None;
         }
         self.pending = Some(PendingPlainFragment { binding, tag });
@@ -526,12 +634,20 @@ impl BoundPlainUnitReading<'_> {
     /// input. No native operation happens here.
     pub fn advance(
         &mut self,
-        port: &OutputPort,
-        transaction: &DocumentTransaction,
+        ctx: &mut PlainReadingContext<'_>,
         builder: &DocumentPlainFieldBuilder,
         manager: &TtsManager,
     ) -> Result<PlainReadingStep, ErrorCode> {
-        let result = self.advance_inner(port, transaction, builder, manager);
+        // Wrong routing never revokes the genuine owner.
+        if !self.authority.matches(ctx)
+            || (self.phase != Phase::Complete && !self.matches_active(ctx))
+        {
+            return Err(ErrorCode::Stale);
+        }
+        if ctx.owner.plain_refetch.is_some() {
+            return Err(ErrorCode::Busy);
+        }
+        let result = self.advance_inner(ctx, builder, manager);
         if result
             .as_ref()
             .is_err_and(|error| *error != ErrorCode::Busy)
@@ -543,12 +659,11 @@ impl BoundPlainUnitReading<'_> {
 
     fn advance_inner(
         &mut self,
-        port: &OutputPort,
-        transaction: &DocumentTransaction,
+        ctx: &mut PlainReadingContext<'_>,
         builder: &DocumentPlainFieldBuilder,
         manager: &TtsManager,
     ) -> Result<PlainReadingStep, ErrorCode> {
-        self.check_profile(port, transaction, manager)?;
+        self.check_profile(ctx, manager)?;
         if self.phase == Phase::Complete {
             return Ok(PlainReadingStep::Completed(self.extent()));
         }
@@ -559,20 +674,20 @@ impl BoundPlainUnitReading<'_> {
             return Ok(PlainReadingStep::AwaitingTerminal);
         }
         if self.prepared.is_some() {
-            return self.publish_retained(port);
+            return self.publish_retained(ctx);
         }
-        self.reserve_worker(port, manager)?;
+        self.reserve_worker(ctx, manager)?;
         if self.phase == Phase::Rewind {
             drop(self.retained_fragment.take());
-            self.owner
+            ctx.owner
                 .binding
-                .rewind_plain_unit(&port.0.admission, transaction, &mut self.reader)
+                .rewind_plain_unit(&ctx.port.0.admission, ctx.transaction, &mut self.reader)
                 .map_err(rejection)?;
             self.scan = self.extent().start;
             self.phase = Phase::Rendering;
             return Ok(PlainReadingStep::Working);
         }
-        match self.fill(port, transaction, builder)? {
+        match self.fill(ctx, builder)? {
             InputStep::Working => Ok(PlainReadingStep::Working),
             InputStep::Demand(desc) => Ok(PlainReadingStep::Demand(desc)),
             InputStep::Unknown(offset) => {
@@ -581,7 +696,7 @@ impl BoundPlainUnitReading<'_> {
             }
             InputStep::Candidate => {
                 // Input consumption is not a new authorization.
-                self.owner.check(port, self.session, transaction)?;
+                ctx.check()?;
                 let rendered = self.render_candidate()?;
                 if self.phase == Phase::Preflight {
                     if rendered.is_some() {
@@ -629,17 +744,16 @@ impl BoundPlainUnitReading<'_> {
     }
 }
 
-/// Exclusive attachment of the existing W3 recovery owners to the
-/// exact active W2 reader. No independent cache, query queue or
-/// document authority. A native owner must validate its own provider
-/// observation and keep actual acquisition within the borrowed reply.
-#[must_use = "retain the original acquisition until installation or explicit retirement"]
-pub struct FencedPlainRefetch<'a, 'session> {
-    owner: &'a mut BoundDocumentReading,
-    session: &'session ReadingSession,
-    port: &'a OutputPort,
-    transaction: &'a DocumentTransaction,
-    builder: &'a mut DocumentPlainFieldBuilder,
+/// Owned exact refetch. The original W3 builder is transferred out of the
+/// host's slot only after successful reservation; no duplicate builder or
+/// new cache is created. Install/withdraw returns it to that empty slot.
+/// A lost recovery owner cancels only the original reading and abandons
+/// its exact W3 demand before releasing the original builder.
+#[must_use = "retain the original acquisition until installation or explicit withdrawal"]
+pub struct FencedPlainRefetch {
+    authority: PlainAuthority,
+    unit_mark: Option<u64>,
+    builder: Option<DocumentPlainFieldBuilder>,
     request: PlainRefetchRequest,
     credit: Option<PlainRefetchCredit>,
     pending: Option<PendingPlainRefetch>,
@@ -647,117 +761,93 @@ pub struct FencedPlainRefetch<'a, 'session> {
     acquisition_started: bool,
     reported_len: Option<usize>,
     installed: bool,
-    validated: bool,
-    reuse_slot: Option<&'a mut Option<RetainedPlainFragment>>,
+    retain_raw: bool,
     reused: bool,
 }
 
 impl BoundDocumentReading {
-    /// Recover the original missing logical line closure before opening
-    /// a unit. This is the same single-use recovery owner used for
-    /// interior input, not a new source query or output authority.
-    #[allow(clippy::too_many_arguments)]
-    pub fn reserve_plain_line_refetch<'a, 'session>(
-        &'a mut self,
-        port: &'a OutputPort,
-        session: &'session ReadingSession,
-        transaction: &'a DocumentTransaction,
-        builder: &'a mut DocumentPlainFieldBuilder,
+    /// Recover the exact missing original closure before opening a unit.
+    /// Busy/error leaves the caller's original builder slot intact.
+    pub fn reserve_plain_line_refetch(
+        ctx: &mut PlainReadingContext<'_>,
+        builder: &mut Option<DocumentPlainFieldBuilder>,
         line: u64,
         descriptor: PlainPieceDescriptor,
         allowance: DocumentPageAllowance,
         scratch_bytes: usize,
-    ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
-        self.check(port, session, transaction)?;
-        self.check_plain_line(line)?;
-        if !matches!(self.binding.open_plain_unit(&port.0.admission, transaction,
-            builder, PlainLogicalUnit::Line(line)).map_err(rejection)?,
+    ) -> Result<FencedPlainRefetch, ErrorCode> {
+        ctx.check()?;
+        ctx.owner.check_plain_line(line)?;
+        let original = builder.as_ref().ok_or(ErrorCode::Busy)?;
+        if !matches!(ctx.owner.binding.open_plain_unit(&ctx.port.0.admission, ctx.transaction,
+            original, PlainLogicalUnit::Line(line)).map_err(rejection)?,
             PlainUnitOpen::Demand(expected) if expected == descriptor)
         {
             return Err(ErrorCode::Stale);
         }
         FencedPlainRefetch::reserve(
-            self,
-            session,
-            port,
-            transaction,
+            ctx,
             builder,
             descriptor,
             allowance,
             scratch_bytes,
             None,
+            None,
         )
     }
 }
 
-impl<'session> BoundPlainUnitReading<'session> {
-    /// Reserve recovery only for the exact original missing input,
-    /// never for Unknown, arbitrary descriptor or a renewed origin.
-    pub fn reserve_refetch<'a>(
-        &'a mut self,
-        port: &'a OutputPort,
-        transaction: &'a DocumentTransaction,
-        builder: &'a mut DocumentPlainFieldBuilder,
+impl BoundPlainUnitReading {
+    /// Reserve only the exact original missing input, never Unknown or
+    /// a renewed origin. The existing builder is moved, not cloned.
+    pub fn reserve_refetch(
+        &mut self,
+        ctx: &mut PlainReadingContext<'_>,
+        builder: &mut Option<DocumentPlainFieldBuilder>,
         descriptor: PlainPieceDescriptor,
         allowance: DocumentPageAllowance,
         scratch_bytes: usize,
-    ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
-        self.reserve_refetch_impl(
-            port,
-            transaction,
-            builder,
-            descriptor,
-            allowance,
-            scratch_bytes,
-            false,
-        )
+    ) -> Result<FencedPlainRefetch, ErrorCode> {
+        self.reserve_refetch_impl(ctx, builder, descriptor, allowance, scratch_bytes, false)
     }
 
-    /// Opt in to W3's adjacent exact-source replay optimization. A
-    /// reused request never permits native_destination or a new reply.
-    /// Finish/install it using the original frozen observation; Busy
-    /// preserves the same W3 owner. At a traversal/output boundary or
-    /// a different source record the original charge is released.
-    pub fn reserve_refetch_reusing_fragment<'a>(
-        &'a mut self,
-        port: &'a OutputPort,
-        transaction: &'a DocumentTransaction,
-        builder: &'a mut DocumentPlainFieldBuilder,
+    /// Opt in to the existing W3 adjacent exact-source replay optimization.
+    pub fn reserve_refetch_reusing_fragment(
+        &mut self,
+        ctx: &mut PlainReadingContext<'_>,
+        builder: &mut Option<DocumentPlainFieldBuilder>,
         descriptor: PlainPieceDescriptor,
         allowance: DocumentPageAllowance,
         scratch_bytes: usize,
-    ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
-        self.reserve_refetch_impl(
-            port,
-            transaction,
-            builder,
-            descriptor,
-            allowance,
-            scratch_bytes,
-            true,
-        )
+    ) -> Result<FencedPlainRefetch, ErrorCode> {
+        self.reserve_refetch_impl(ctx, builder, descriptor, allowance, scratch_bytes, true)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn reserve_refetch_impl<'a>(
-        &'a mut self,
-        port: &'a OutputPort,
-        transaction: &'a DocumentTransaction,
-        builder: &'a mut DocumentPlainFieldBuilder,
+    fn reserve_refetch_impl(
+        &mut self,
+        ctx: &mut PlainReadingContext<'_>,
+        builder: &mut Option<DocumentPlainFieldBuilder>,
         descriptor: PlainPieceDescriptor,
         allowance: DocumentPageAllowance,
         scratch_bytes: usize,
         reuse: bool,
-    ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
-        self.owner.check(port, self.session, transaction)?;
+    ) -> Result<FencedPlainRefetch, ErrorCode> {
+        if !self.matches_active(ctx) {
+            return Err(ErrorCode::Stale);
+        }
+        ctx.check()?;
+        if ctx.owner.plain_refetch.is_some() {
+            return Err(ErrorCode::Busy);
+        }
         if !matches!(self.phase, Phase::Preflight | Phase::Rendering)
             || self.pending.is_some()
             || self.prepared.is_some()
         {
             return Err(ErrorCode::Unsupported);
         }
-        if !matches!(self.owner.binding.plain_input(
-            &port.0.admission, transaction, builder, &mut self.reader,
+        let original = builder.as_ref().ok_or(ErrorCode::Busy)?;
+        if !matches!(ctx.owner.binding.plain_input(
+            &ctx.port.0.admission, ctx.transaction, original, &mut self.reader,
         ).map_err(rejection)?, PlainUnitInput::Demand(expected) if expected == descriptor)
         {
             return Err(ErrorCode::Stale);
@@ -769,37 +859,36 @@ impl<'session> BoundPlainUnitReading<'session> {
             None
         };
         FencedPlainRefetch::reserve(
-            self.owner,
-            self.session,
-            port,
-            transaction,
+            ctx,
             builder,
             descriptor,
             allowance,
             scratch_bytes,
+            Some(self.unit_mark),
             reuse_slot,
         )
     }
 }
 
-impl<'a, 'session> FencedPlainRefetch<'a, 'session> {
-    #[allow(clippy::too_many_arguments)]
+impl FencedPlainRefetch {
     fn reserve(
-        owner: &'a mut BoundDocumentReading,
-        session: &'session ReadingSession,
-        port: &'a OutputPort,
-        transaction: &'a DocumentTransaction,
-        builder: &'a mut DocumentPlainFieldBuilder,
+        ctx: &mut PlainReadingContext<'_>,
+        builder: &mut Option<DocumentPlainFieldBuilder>,
         descriptor: PlainPieceDescriptor,
         allowance: DocumentPageAllowance,
         scratch_bytes: usize,
-        mut reuse_slot: Option<&'a mut Option<RetainedPlainFragment>>,
+        unit_mark: Option<u64>,
+        mut reuse_slot: Option<&mut Option<RetainedPlainFragment>>,
     ) -> Result<Self, ErrorCode> {
-        owner.check(port, session, transaction)?;
+        ctx.check()?;
+        if ctx.owner.plain_refetch.is_some() {
+            return Err(ErrorCode::Busy);
+        }
+        let original = builder.as_mut().ok_or(ErrorCode::Busy)?;
         let mut reused = None;
         if let Some(slot) = reuse_slot.as_deref_mut() {
             if let Some(raw) = slot.as_mut() {
-                match builder.reuse_plain_fragment(transaction, &mut raw.credit, descriptor) {
+                match original.reuse_plain_fragment(ctx.transaction, &mut raw.credit, descriptor) {
                     Ok(()) => reused = slot.take(),
                     Err(Rejection::Unsupported) => drop(slot.take()),
                     Err(error) => return Err(rejection(error)),
@@ -809,20 +898,19 @@ impl<'a, 'session> FencedPlainRefetch<'a, 'session> {
         let (credit, observation) = match reused {
             Some(raw) => (raw.credit, Some(raw.observation)),
             None => (
-                builder
-                    .reserve_plain_refetch(transaction, descriptor, allowance, scratch_bytes)
+                original
+                    .reserve_plain_refetch(ctx.transaction, descriptor, allowance, scratch_bytes)
                     .map_err(rejection)?,
                 None,
             ),
         };
         let request = credit.request();
         let reused = observation.is_some();
+        ctx.owner.plain_refetch = Some(request);
         Ok(Self {
-            owner,
-            session,
-            port,
-            transaction,
-            builder,
+            authority: PlainAuthority::new(ctx.owner, ctx.session),
+            unit_mark,
+            builder: builder.take(),
             request,
             credit: Some(credit),
             pending: None,
@@ -830,33 +918,46 @@ impl<'a, 'session> FencedPlainRefetch<'a, 'session> {
             acquisition_started: reused,
             reported_len: reused.then_some(request.fragment().utf8_bytes),
             installed: false,
-            validated: false,
-            reuse_slot,
+            retain_raw: reuse_slot.is_some(),
             reused,
         })
     }
-}
 
-impl FencedPlainRefetch<'_, '_> {
     pub fn request(&self) -> PlainRefetchRequest {
         self.request
     }
 
-    /// True only when the original W3 reply was retargeted to the
-    /// exact adjacent descriptor. No native query or new reply length
-    /// is permitted. Call finish/install on this same owner.
+    /// True only for the exact adjacent original retained reply.
     pub fn reuses_original_fragment(&self) -> bool {
         self.reused
     }
 
-    fn check(&self) -> Result<(), ErrorCode> {
-        self.owner.check(self.port, self.session, self.transaction)
+    fn matches(&self, ctx: &PlainReadingContext<'_>) -> bool {
+        self.authority.matches(ctx)
+            && self.builder.is_some()
+            && ctx.owner.plain_refetch == Some(self.request)
+            && ctx
+                .owner
+                .plain_continuation
+                .as_ref()
+                .and_then(|plain| plain.active_unit)
+                == self.unit_mark
     }
 
-    /// Advisory original authority check immediately before the
-    /// actual native provider call; no output ledger held across it.
-    /// The native owner independently supplies before/after evidence.
-    pub fn native_destination(&mut self) -> Result<(&DocumentCredit, &mut [u8]), ErrorCode> {
+    fn check(&self, ctx: &PlainReadingContext<'_>) -> Result<(), ErrorCode> {
+        if !self.matches(ctx) {
+            return Err(ErrorCode::Stale);
+        }
+        ctx.check()
+    }
+
+    /// Advisory original authority check immediately before actual native
+    /// acquisition; no ledger held across it. The native owner supplies
+    /// independent before/after observations.
+    pub fn native_destination(
+        &mut self,
+        ctx: &PlainReadingContext<'_>,
+    ) -> Result<(&DocumentCredit, &mut [u8]), ErrorCode> {
         if self.acquisition_started
             || self.reported_len.is_some()
             || self.pending.is_some()
@@ -864,7 +965,7 @@ impl FencedPlainRefetch<'_, '_> {
         {
             return Err(ErrorCode::Stale);
         }
-        self.check()?;
+        self.check(ctx)?;
         let destination = self
             .credit
             .as_mut()
@@ -875,10 +976,14 @@ impl FencedPlainRefetch<'_, '_> {
         Ok(destination)
     }
 
-    /// Even contention in the reading fence must not reopen a
-    /// destination after the original native owner reports its reply.
-    pub fn set_reply_len(&mut self, initialized: usize) -> Result<(), ErrorCode> {
-        if self.reused
+    /// Busy must not reopen a destination after the owner reports length.
+    pub fn set_reply_len(
+        &mut self,
+        ctx: &PlainReadingContext<'_>,
+        initialized: usize,
+    ) -> Result<(), ErrorCode> {
+        if !self.matches(ctx)
+            || self.reused
             || !self.acquisition_started
             || self
                 .reported_len
@@ -887,7 +992,7 @@ impl FencedPlainRefetch<'_, '_> {
             return Err(ErrorCode::Stale);
         }
         self.reported_len = Some(initialized);
-        self.check()?;
+        self.check(ctx)?;
         self.credit
             .as_mut()
             .ok_or(ErrorCode::Stale)?
@@ -895,18 +1000,23 @@ impl FencedPlainRefetch<'_, '_> {
             .map_err(rejection)
     }
 
-    pub fn prepare(&mut self, observation: &PlainRefetchObservation) -> Result<(), ErrorCode> {
-        if self.reported_len.is_none() || self.pending.is_some() || self.installed {
-            return Err(ErrorCode::Stale);
-        }
-        if self
-            .observation
-            .is_some_and(|original| original != *observation)
+    pub fn prepare(
+        &mut self,
+        ctx: &PlainReadingContext<'_>,
+        observation: &PlainRefetchObservation,
+    ) -> Result<(), ErrorCode> {
+        if !self.matches(ctx)
+            || self.reported_len.is_none()
+            || self.pending.is_some()
+            || self.installed
+            || self
+                .observation
+                .is_some_and(|original| original != *observation)
         {
             return Err(ErrorCode::Stale);
         }
         self.observation = Some(*observation);
-        self.check()?;
+        self.check(ctx)?;
         self.credit
             .as_mut()
             .ok_or(ErrorCode::Stale)?
@@ -914,10 +1024,9 @@ impl FencedPlainRefetch<'_, '_> {
             .map_err(rejection)
     }
 
-    /// Seal the existing retained W3 reply. Busy preserves the same
-    /// credit or immutable prepared piece; no acquisition retry.
-    pub fn finish(&mut self) -> Result<(), ErrorCode> {
-        self.check()?;
+    /// Seal the same retained reply; Busy preserves it across polls.
+    pub fn finish(&mut self, ctx: &PlainReadingContext<'_>) -> Result<(), ErrorCode> {
+        self.check(ctx)?;
         if self.pending.is_some() {
             return Ok(());
         }
@@ -929,78 +1038,129 @@ impl FencedPlainRefetch<'_, '_> {
             .as_ref()
             .ok_or(ErrorCode::InvalidBoundary)?;
         let credit = self.credit.as_mut().ok_or(ErrorCode::Stale)?;
-        let pending = if self.reuse_slot.is_some() && !self.request.descriptor().fragment_done {
+        let pending = if self.retain_raw && !self.request.descriptor().fragment_done {
             credit.finish_retaining_fragment(observation)
         } else {
             credit.finish(observation)
         }
         .map_err(rejection)?;
         self.pending = Some(pending);
-        if self.reuse_slot.is_none() || self.request.descriptor().fragment_done {
+        if !self.retain_raw || self.request.descriptor().fragment_done {
             drop(self.credit.take());
         }
         Ok(())
     }
 
-    /// The original cache owner chooses a resident piece to evict
-    /// when installation is blocked by its unchanged resident limit.
-    /// Retained closure/input pins remain charged by W3 independently.
-    /// No forgetting metadata, eviction of the demand, or new query.
-    pub fn evict_resident_piece(&mut self, ordinal: u64) -> Result<bool, ErrorCode> {
-        self.check()?;
+    /// Evict only an existing resident piece, never metadata or demand.
+    pub fn evict_resident_piece(
+        &mut self,
+        ctx: &PlainReadingContext<'_>,
+        ordinal: u64,
+    ) -> Result<bool, ErrorCode> {
+        self.check(ctx)?;
         if self.installed || ordinal == self.request.descriptor().ordinal {
             return Err(ErrorCode::Stale);
         }
-        Ok(self.builder.evict_published_piece(ordinal).is_some())
+        Ok(self
+            .builder
+            .as_mut()
+            .ok_or(ErrorCode::Stale)?
+            .evict_published_piece(ordinal)
+            .is_some())
     }
 
-    /// Only the original W3 request can install the recovered piece.
-    /// Post-install contention retains the installed state for retry,
-    /// never reinstalls or converts cache admission to reading progress.
-    pub fn install(&mut self) -> Result<(), ErrorCode> {
-        self.check()?;
+    /// Install once, then rejoin the original builder and (if retained)
+    /// exact raw fragment. Busy, including after installation, leaves
+    /// ownership here. Wrong routing or occupied slot never transfers it.
+    pub fn install(
+        &mut self,
+        ctx: &mut PlainReadingContext<'_>,
+        builder: &mut Option<DocumentPlainFieldBuilder>,
+        reading: Option<&mut BoundPlainUnitReading>,
+    ) -> Result<(), ErrorCode> {
+        self.check(ctx)?;
+        if builder.is_some()
+            || match (&reading, self.unit_mark) {
+                (None, None) => false,
+                (Some(unit), Some(mark)) => {
+                    unit.unit_mark != mark
+                        || !unit.matches_active(ctx)
+                        || unit.retained_fragment.is_some()
+                }
+                _ => true,
+            }
+        {
+            return Err(ErrorCode::Stale);
+        }
         if !self.installed {
             let pending = self.pending.as_ref().ok_or(ErrorCode::InvalidBoundary)?;
             self.builder
-                .install_plain_refetch(self.transaction, pending)
+                .as_mut()
+                .ok_or(ErrorCode::Stale)?
+                .install_plain_refetch(ctx.transaction, pending)
                 .map_err(rejection)?;
             self.installed = true;
             drop(self.pending.take());
         }
-        self.check()?;
-        if !self.validated {
-            if let (Some(slot), Some(credit)) = (self.reuse_slot.as_deref_mut(), self.credit.take())
-            {
-                let observation = self.observation.ok_or(ErrorCode::Fault)?;
-                *slot = Some(RetainedPlainFragment {
-                    credit,
-                    observation,
-                });
-            }
-            self.validated = true;
+        self.check(ctx)?;
+        if let (Some(unit), Some(credit)) = (reading, self.credit.take()) {
+            let observation = self.observation.ok_or(ErrorCode::Fault)?;
+            unit.retained_fragment = Some(RetainedPlainFragment {
+                credit,
+                observation,
+            });
         }
+        *builder = self.builder.take();
+        ctx.owner.plain_refetch = None;
+        Ok(())
+    }
+
+    /// Return the same original builder even after cancellation. An
+    /// unused withdrawal preserves reading; acquired or unvalidated
+    /// work cancels only the original session. Never grants new input.
+    pub fn withdraw(
+        &mut self,
+        ctx: &mut PlainReadingContext<'_>,
+        builder: &mut Option<DocumentPlainFieldBuilder>,
+    ) -> Result<(), ErrorCode> {
+        if !self.matches(ctx) || builder.is_some() {
+            return Err(ErrorCode::Stale);
+        }
+        if !self.installed {
+            self.builder
+                .as_mut()
+                .ok_or(ErrorCode::Stale)?
+                .abandon_plain_refetch(self.request);
+        }
+        if self.acquisition_started {
+            self.authority.revocation.cancel();
+        }
+        drop(self.pending.take());
+        drop(self.credit.take());
+        *builder = self.builder.take();
+        ctx.owner.plain_refetch = None;
         Ok(())
     }
 }
 
-impl Drop for FencedPlainRefetch<'_, '_> {
+impl Drop for FencedPlainRefetch {
     fn drop(&mut self) {
-        if !self.installed {
-            self.builder.abandon_plain_refetch(self.request);
+        if let Some(builder) = self.builder.as_mut() {
+            self.authority.revocation.cancel();
+            if !self.installed {
+                builder.abandon_plain_refetch(self.request);
+            }
         }
-        // Withdrawing an unused request is harmless. Abandoning an
-        // acquired reply, or an unvalidated installation, retires only
-        // the original reading instead of silently reopening acquisition.
-        if self.acquisition_started && !self.validated {
-            self.owner.revocation.cancel();
-        }
+        drop(self.pending.take());
+        drop(self.credit.take());
+        drop(self.builder.take());
     }
 }
 
-impl Drop for BoundPlainUnitReading<'_> {
+impl Drop for BoundPlainUnitReading {
     fn drop(&mut self) {
         if self.phase != Phase::Complete {
-            self.owner.revocation.cancel();
+            self.authority.revocation.cancel();
         }
     }
 }
@@ -1012,19 +1172,12 @@ impl ReleasedNativeDispatch {
     /// receipt, and the same native/backing drain gates apply.
     pub fn acknowledge_plain_completion(
         &mut self,
-        port: &OutputPort,
-        reading: &mut BoundPlainUnitReading<'_>,
-        transaction: &DocumentTransaction,
+        ctx: &mut PlainReadingContext<'_>,
+        reading: &mut BoundPlainUnitReading,
     ) -> Result<CallbackDisposition, ErrorCode> {
         if self.acknowledged
-            || !self.owner.ptr_eq(&Arc::downgrade(&port.0))
-            || !reading
-                .owner
-                .revocation
-                .owner
-                .ptr_eq(&Arc::downgrade(&port.0))
-            || reading.owner.revocation.id != reading.session.id
-            || !reading.owner.binding.same_transfer(transaction)
+            || !self.owner.ptr_eq(&Arc::downgrade(&ctx.port.0))
+            || !reading.matches_active(ctx)
         {
             return Err(ErrorCode::Stale);
         }
@@ -1033,7 +1186,7 @@ impl ReleasedNativeDispatch {
             return Err(ErrorCode::Stale);
         }
         let mut committed = false;
-        let disposition = port.callback_with_completion(
+        let disposition = ctx.port.callback_with_completion(
             self.tag,
             self.terminal.event(),
             false,
@@ -1048,12 +1201,12 @@ impl ReleasedNativeDispatch {
                     return Err(ErrorCode::Stale);
                 }
                 if pending.binding.to == reading.extent().end {
-                    let global = reading
+                    let global = ctx
                         .owner
                         .binding
-                        .plain_global_unit(&port.0.admission, transaction, &reading.reader)
+                        .plain_global_unit(&ctx.port.0.admission, ctx.transaction, &reading.reader)
                         .map_err(rejection)?;
-                    let plain = reading
+                    let plain = ctx
                         .owner
                         .plain_continuation
                         .as_mut()
@@ -1066,7 +1219,8 @@ impl ReleasedNativeDispatch {
                         .checked_add(1)
                         .ok_or(ErrorCode::InvalidBoundary)?;
                     plain.last_completed = Some((self.tag, global));
-                    reading.owner.next_mark = reading.next_mark;
+                    plain.active_unit = None;
+                    ctx.owner.next_mark = reading.next_mark;
                     reading.completed_global = Some(global);
                     reading.phase = Phase::Complete;
                 }
