@@ -27,26 +27,76 @@ pub struct FixtureRange<'a> {
 
 /// Retain the exact header and acquired payload on WouldBlock. No reread
 /// or advancement of the native continuation until shared acceptance.
-pub struct PreparedAxPage {
+pub struct PreparedAxPage<'a> {
     header: DocumentPageHeader,
     acquired: AcquiredDocumentBytes,
+    native: FixtureRange<'a>,
+    initialized: usize,
+    units: usize,
 }
 
-impl PreparedAxPage {
-    pub fn accept(self, transaction: &mut DocumentTransaction) -> AxPageAcceptance {
-        let Self { header, acquired } = self;
+impl<'a> PreparedAxPage<'a> {
+    pub fn accept(mut self, transaction: &mut DocumentTransaction) -> AxPageAcceptance<'a> {
+        // Recheck the actual original owner and revision at every retry.
+        // Shared credit alone is not native revision authority.
+        if !self.native.current() {
+            return AxPageAcceptance::Rejected(Rejection::Stale);
+        }
+        let validation = self
+            .acquired
+            .validate()
+            .and_then(|()| self.acquired.set_reply_len(self.initialized))
+            .and_then(|()| {
+                if self.acquired.text()?.encode_utf16().count() == self.units {
+                    Ok(())
+                } else {
+                    Err(Rejection::InvalidChunk)
+                }
+            });
+        match validation {
+            Err(Rejection::WouldBlock) => return AxPageAcceptance::Retry(self),
+            Err(error) => return AxPageAcceptance::Rejected(error),
+            Ok(()) => {}
+        }
+        if !self.native.current() {
+            return AxPageAcceptance::Rejected(Rejection::Stale);
+        }
+        let Self {
+            header,
+            acquired,
+            native,
+            initialized,
+            units,
+        } = self;
         match transaction.accept_bytes(&header, 0, acquired) {
             PageAcceptance::Accepted(bytes) => AxPageAcceptance::Accepted(bytes),
-            PageAcceptance::Retry(acquired) => AxPageAcceptance::Retry(Self { header, acquired }),
+            PageAcceptance::Retry(acquired) => AxPageAcceptance::Retry(Self {
+                header,
+                acquired,
+                native,
+                initialized,
+                units,
+            }),
             PageAcceptance::Rejected(error) => AxPageAcceptance::Rejected(error),
         }
     }
 }
 
+impl FixtureRange<'_> {
+    fn current(&self) -> bool {
+        (self.original_authority)()
+            && self
+                .reader
+                .verified_anchor(self.anchor.focus_generation, self.anchor.window_generation)
+                == Some(self.anchor)
+            && (self.original_authority)()
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
-pub enum AxPageAcceptance {
+pub enum AxPageAcceptance<'a> {
     Accepted(okur_runtime::events::document_publication::RetainedDocumentBytes),
-    Retry(PreparedAxPage),
+    Retry(PreparedAxPage<'a>),
     Rejected(Rejection),
 }
 
@@ -54,11 +104,11 @@ pub enum AxPageAcceptance {
 /// A native failure or split surrogate rejects the page; the consumer must
 /// explicitly reslice without changing the original transfer or offset.
 /// No complete/terminal success or publication is asserted here.
-pub fn acquire_fixture_range(
+pub fn acquire_fixture_range<'a>(
     transaction: &DocumentTransaction,
     header: DocumentPageHeader,
-    native: FixtureRange<'_>,
-) -> Result<PreparedAxPage, Rejection> {
+    native: FixtureRange<'a>,
+) -> Result<PreparedAxPage<'a>, Rejection> {
     let length = native
         .range_utf16
         .end
@@ -100,7 +150,7 @@ pub fn acquire_fixture_range(
             native.pid,
             native.anchor.focus_generation,
             native.extent_utf16,
-            native.range_utf16,
+            native.range_utf16.clone(),
             (
                 scratch.get_mut(..length).ok_or(Rejection::InvalidChunk)?,
                 acquired.bytes_mut(),
@@ -113,19 +163,21 @@ pub fn acquire_fixture_range(
             ReaderTextError::Unsupported => Rejection::Unsupported,
             _ => Rejection::InvalidChunk,
         })?;
-    acquired.validate()?;
-    if !(native.original_authority)()
-        || native.reader.verified_anchor(
-            native.anchor.focus_generation,
-            native.anchor.window_generation,
-        ) != Some(native.anchor)
-    {
+    // If the post-return C1 fence is contended, retain the acquired
+    // allocation and original coordinates. Acceptance retries finalize
+    // the initialized length without reacquiring the native range.
+    if !native.current() {
         return Err(Rejection::Stale);
     }
-    acquired.set_reply_len(actual)?;
-    // Independent exact range extent; not a general revision/coverage proof.
-    if acquired.text()?.encode_utf16().count() != length {
-        return Err(Rejection::InvalidChunk);
+    match acquired.validate() {
+        Ok(()) | Err(Rejection::WouldBlock) => {}
+        Err(error) => return Err(error),
     }
-    Ok(PreparedAxPage { header, acquired })
+    Ok(PreparedAxPage {
+        header,
+        acquired,
+        native,
+        initialized: actual,
+        units: length,
+    })
 }
