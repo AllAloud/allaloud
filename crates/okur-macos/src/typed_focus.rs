@@ -86,29 +86,34 @@ fn original_typed_request_matches(
     source: SourceRef,
     ticket: u64,
 ) -> bool {
-    let resolved = context.resolved;
-    let (Some(object), Some(revision)) = (resolved.object, resolved.revision) else {
-        return false;
-    };
     pending.typed_query
         && pending.operation == NativeOperation::Query
         && pending.command == &okur_core::command::Command::SayCurrentFocus
         && pending.original_generation == ticket
-        && context.permission == Permission::Granted
+        && original_scalar_meta_matches(&pending.request, context, source)
+}
+
+fn original_scalar_meta_matches(
+    request: &RequestMeta,
+    context: LiveContext,
+    source: SourceRef,
+) -> bool {
+    let resolved = context.resolved;
+    let (Some(object), Some(revision)) = (resolved.object, resolved.revision) else {
+        return false;
+    };
+    context.permission == Permission::Granted
         && context.sensitivity == Sensitivity::Ordinary
         && context.health == ProviderHealth::Healthy
         && source.session == resolved.scope.session
         && source.provider == resolved.scope.provider
         && revision.object == object
-        && pending.request.scope == resolved.scope
-        && pending.request.target == RequestTarget::Object(object)
-        && pending.request.required_match == ScopeMatch::ObjectRevision
-        && pending.request.revision == Some(revision)
-        && pending.request.text_revision.is_none()
-        && matches!(
-            pending.request.capability,
-            Capability::Role | Capability::Name
-        )
+        && request.scope == resolved.scope
+        && request.target == RequestTarget::Object(object)
+        && request.required_match == ScopeMatch::ObjectRevision
+        && request.revision == Some(revision)
+        && request.text_revision.is_none()
+        && matches!(request.capability, Capability::Role | Capability::Name)
 }
 
 impl FixtureScalarService<'_> {
@@ -247,10 +252,32 @@ impl FixtureScalarService<'_> {
             _ => Err(xa11y_macos::ReaderTextError::Unsupported),
         };
         let mut after = self.context;
-        if !self.current() {
+        let current = self.current();
+        if !current {
             after.health = ProviderHealth::Unknown;
             after.sensitivity = Sensitivity::Unknown;
             self.sink.invalidate_live(invalidation());
+        }
+        let rejection = if !current || permit.request().cancellation.is_cancelled() {
+            Some(ErrorCode::Stale)
+        } else if !broker.now().before(permit.request().deadline) {
+            Some(ErrorCode::Deadline)
+        } else {
+            None
+        };
+        if let Some(code) = rejection {
+            // Discard any acquired fact before returning from the native
+            // owner. The broker separately enforces the original terminal.
+            drop(acquired);
+            return (
+                after,
+                Usage {
+                    items: 0,
+                    bytes: 0,
+                    depth: 0,
+                },
+                QueryResult::Error { code },
+            );
         }
         let (usage, result) = match acquired {
             Ok(facts) => {
@@ -652,5 +679,107 @@ impl EventSource for TypedFixtureEvents {
 impl Drop for TypedFixtureEvents {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod original_request_tests {
+    use super::*;
+    use okur_core::semantic_contract::*;
+
+    #[test]
+    fn typed_scalar_requires_exact_original_object_revision_and_ordinary_authority(
+    ) -> Result<(), ErrorCode> {
+        let scope = Scope {
+            session: SessionId::FIRST,
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            focus: Some(FocusGeneration::FIRST),
+            root: None,
+            document: None,
+        };
+        let object = ObjectRef {
+            scope: ObjectScope {
+                session: scope.session,
+                provider: ProviderInstanceId::FIRST,
+                process: ProcessIncarnation::FIRST,
+                window: WindowIncarnation::FIRST,
+                root: None,
+                generation: ObjectGeneration::FIRST,
+            },
+            token: ObjectToken::FIRST,
+        };
+        let revision = RevisionRef {
+            object,
+            revision: Revision::FIRST,
+        };
+        let context = LiveContext {
+            resolved: ScopeState {
+                scope,
+                object: Some(object),
+                revision: Some(revision),
+                text_revision: None,
+            },
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable: Fact::Unknown,
+            health: ProviderHealth::Healthy,
+        };
+        let source = SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        };
+        let request = RequestMeta {
+            id: RequestId::FIRST,
+            scope,
+            target: RequestTarget::Object(object),
+            required_match: ScopeMatch::ObjectRevision,
+            revision: Some(revision),
+            text_revision: None,
+            deadline: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: 1,
+            },
+            budget: Budget {
+                max_items: 1,
+                max_bytes: 4096,
+                max_depth: 1,
+            },
+            cancellation: CancellationToken::new(),
+            capability: Capability::Role,
+        };
+        assert!(original_scalar_meta_matches(&request, context, source));
+        let mut changed = request.clone();
+        changed.capability = Capability::Name;
+        assert!(original_scalar_meta_matches(&changed, context, source));
+        changed.revision = Some(RevisionRef {
+            object,
+            revision: revision.revision.checked_next().ok_or(ErrorCode::Fault)?,
+        });
+        assert!(!original_scalar_meta_matches(&changed, context, source));
+        changed = request.clone();
+        changed.target = RequestTarget::Window;
+        assert!(!original_scalar_meta_matches(&changed, context, source));
+        changed = request.clone();
+        changed.capability = Capability::Text;
+        assert!(!original_scalar_meta_matches(&changed, context, source));
+        let mut retired = context;
+        retired.sensitivity = Sensitivity::Unknown;
+        assert!(!original_scalar_meta_matches(&request, retired, source));
+        retired = context;
+        retired.resolved.revision = None;
+        assert!(!original_scalar_meta_matches(&request, retired, source));
+        let foreign = SourceRef {
+            provider: Some(
+                ProviderInstanceId::FIRST
+                    .checked_next()
+                    .ok_or(ErrorCode::Fault)?,
+            ),
+            ..source
+        };
+        assert!(!original_scalar_meta_matches(&request, context, foreign));
+        Ok(())
     }
 }
