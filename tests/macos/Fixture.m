@@ -76,6 +76,24 @@
         text.string = document;
         [self.window makeFirstResponder:text];
         [text setSelectedRange:NSMakeRange(0,0)];
+        // Isolated shared-credit fixture only. Immutable synthetic text,
+        // a native root identifier and independently authored revision witness.
+        // This does not establish arbitrary AX revision semantics.
+        NSUInteger creditIndex = [arguments indexOfObject:@"--document-credit-fixture-directory"];
+        if (creditIndex != NSNotFound && creditIndex + 1 < arguments.count) {
+            if ([arguments containsObject:@"--document-mutation-directory"]) {
+                [NSApp terminate:nil]; return;
+            }
+            text.editable = NO;
+            text.accessibilityIdentifier = @"allaloud.doc.credit.root";
+            NSString *journal = [arguments[creditIndex + 1] stringByAppendingPathComponent:@"revision"];
+            NSString *witness = [NSString stringWithFormat:@"%d:immutable-credit-root:1",
+                NSProcessInfo.processInfo.processIdentifier];
+            if (![witness writeToFile:journal atomically:YES
+                encoding:NSUTF8StringEncoding error:NULL]) {
+                [NSApp terminate:nil]; return;
+            }
+        }
         // Independent same-length mutation only after the original sample.
         // The journal is a test oracle, not a native production revision.
         NSUInteger mutationIndex = [arguments indexOfObject:@"--document-mutation-directory"];
