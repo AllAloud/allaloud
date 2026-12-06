@@ -1,0 +1,888 @@
+{
+  "second_common": {
+    "run": 47678222935,
+    "sha": "f5276bf28ad80840affb066307a08740cc39c0a4",
+    "conclusion": "success",
+    "metadata_sha256": "2dc801226a83cce008a4c6bfd58939958e385085969bda3372ad718775d98081",
+    "jobs": [
+      {
+        "id": 146172900881,
+        "name": "RustSec advisories",
+        "conclusion": "success"
+      },
+      {
+        "id": 146172901047,
+        "name": "ubuntu-24.04 (experimental native workspace)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146172901061,
+        "name": "macos-latest (platform-neutral crates)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146172901072,
+        "name": "ubuntu-24.04 (platform-neutral crates)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146172901102,
+        "name": "Format and reference data",
+        "conclusion": "success"
+      },
+      {
+        "id": 146172901155,
+        "name": "Shared command admission stress",
+        "conclusion": "success"
+      },
+      {
+        "id": 146172901162,
+        "name": "macos-latest (experimental native workspace)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146172901257,
+        "name": "Windows (gate, clippy, tests)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146172902411,
+        "name": "Controlled synthetic ingress soak",
+        "conclusion": "skipped"
+      }
+    ],
+    "native_product_matrix": "NOT RUN"
+  },
+  "second_common_openspec": {
+    "run": 47678231448,
+    "sha": "f5276bf28ad80840affb066307a08740cc39c0a4",
+    "conclusion": "success",
+    "metadata_sha256": "540f7f0e844899088433ad9a24558c9764855ccbbe2ab45d029c38d48e97b5e6",
+    "jobs": [
+      {
+        "id": 146172926892,
+        "name": "validate",
+        "conclusion": "success"
+      }
+    ]
+  },
+  "windows_ci": {
+    "run": 47678266382,
+    "sha": "eae5297760733a5444ea2d711b590ece11575531",
+    "conclusion": "success",
+    "metadata_sha256": "7d3be4366ece5e452411a70a008a2aa5de98aa31de0fdfa65afcd65c1db65f1f",
+    "jobs": [
+      {
+        "id": 146173040623,
+        "name": "Windows (gate, clippy, tests)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173040837,
+        "name": "ubuntu-24.04 (platform-neutral crates)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173040890,
+        "name": "ubuntu-24.04 (experimental native workspace)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173040932,
+        "name": "Format and reference data",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173040934,
+        "name": "RustSec advisories",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173040952,
+        "name": "macos-latest (experimental native workspace)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173041062,
+        "name": "macos-latest (platform-neutral crates)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173041717,
+        "name": "Shared command admission stress",
+        "conclusion": "skipped"
+      },
+      {
+        "id": 146173041914,
+        "name": "Controlled synthetic ingress soak",
+        "conclusion": "skipped"
+      }
+    ]
+  },
+  "windows_isolated": {
+    "run": 47678269869,
+    "sha": "eae5297760733a5444ea2d711b590ece11575531",
+    "conclusion": "failure",
+    "metadata_sha256": "fb9eefa845de8dd5478671b3b7c57d86146a628a7a5281b04c4fd839a6a5f402",
+    "jobs": [
+      {
+        "id": 146173050717,
+        "name": "Native compilation (arm64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173050909,
+        "name": "Lab harness static and unit checks",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173050938,
+        "name": "Native compilation (x64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173050948,
+        "name": "Native workspace tests (arm64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146173051027,
+        "name": "Native workspace tests (x64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418471,
+        "name": "Native speech synthesis (arm64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418478,
+        "name": "Performance laboratory (x64)",
+        "conclusion": "failure"
+      },
+      {
+        "id": 146174418510,
+        "name": "Performance laboratory (arm64)",
+        "conclusion": "failure"
+      },
+      {
+        "id": 146174418512,
+        "name": "Recorded parity (arm64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418514,
+        "name": "Portable package (x64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418521,
+        "name": "Portable package (arm64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418538,
+        "name": "Desktop framework (arm64, Electron)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418540,
+        "name": "Native speech synthesis (x64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418548,
+        "name": "Desktop framework (arm64, Tauri)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418553,
+        "name": "Live native desktop (arm64, reader)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418554,
+        "name": "Live native desktop (x64, recovery)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418560,
+        "name": "Desktop framework (x64, Electron)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418573,
+        "name": "Recorded parity (x64)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418580,
+        "name": "Live native desktop (x64, controls)",
+        "conclusion": "failure"
+      },
+      {
+        "id": 146174418588,
+        "name": "Live native desktop (arm64, applications)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418591,
+        "name": "Live native desktop (x64, applications)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418599,
+        "name": "Live native desktop (arm64, recovery)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418660,
+        "name": "Live native desktop (x64, reader)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418670,
+        "name": "Desktop framework (x64, Tauri)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418744,
+        "name": "Live native desktop (arm64, controls)",
+        "conclusion": "failure"
+      },
+      {
+        "id": 146174418783,
+        "name": "Live browser (x64, ChromeAddress)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418798,
+        "name": "Live browser (arm64, Chrome)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418865,
+        "name": "Live browser (x64, EdgeLandmarks)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418867,
+        "name": "Live browser (x64, EdgeAddress)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418889,
+        "name": "Live browser (arm64, EdgeAddress)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418905,
+        "name": "Live browser (arm64, EdgeModes)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418910,
+        "name": "Live browser (arm64, ChromeLandmarks)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418911,
+        "name": "Live browser (arm64, ChromeModes)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418915,
+        "name": "Live browser (arm64, FirefoxProviders)",
+        "conclusion": "failure"
+      },
+      {
+        "id": 146174418925,
+        "name": "Live browser (x64, EdgeModes)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418927,
+        "name": "Live browser (arm64, Edge)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418932,
+        "name": "Live browser (arm64, ChromeAddress)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418937,
+        "name": "Live browser (x64, Edge)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418940,
+        "name": "Live browser (arm64, EdgeLandmarks)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418949,
+        "name": "Live browser (x64, FirefoxProviders)",
+        "conclusion": "failure"
+      },
+      {
+        "id": 146174418950,
+        "name": "Live browser (x64, ChromeLandmarks)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174418966,
+        "name": "Live browser (x64, Chrome)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146174419028,
+        "name": "Live browser (x64, ChromeModes)",
+        "conclusion": "success"
+      },
+      {
+        "id": 146176978609,
+        "name": "Consolidated coverage and acceptance",
+        "conclusion": "failure"
+      }
+    ],
+    "suite_counts": {
+      "passed": 56,
+      "failed": 6,
+      "not-run": 2,
+      "not-reached": 2,
+      "blocked": 2
+    },
+    "failed_assertions": [
+      {
+        "arch": "x64",
+        "suite": "Notification",
+        "name": "notification-repeat-announced",
+        "detail": "Timed out: second independent equal-text announcement"
+      },
+      {
+        "arch": "x64",
+        "suite": "LargeDocument",
+        "name": "web-page-ready",
+        "detail": "Timed out: reader published virtual buffer for AllAloud Web CI in intended foreground"
+      },
+      {
+        "arch": "x64",
+        "suite": "LargeDocument",
+        "name": "graceful-stop",
+        "detail": "Reader exited unexpectedly: 1"
+      },
+      {
+        "arch": "arm64",
+        "suite": "Desktop",
+        "name": "reader-startup",
+        "detail": "Timed out: reader keyboard hook initialization"
+      },
+      {
+        "arch": "arm64",
+        "suite": "Advanced",
+        "name": "native-text-focus",
+        "detail": "Timed out: native-text-focus"
+      },
+      {
+        "arch": "arm64",
+        "suite": "Advanced",
+        "name": "typing-echo",
+        "detail": "Timed out: typing echo dispatch"
+      },
+      {
+        "arch": "arm64",
+        "suite": "Notification",
+        "name": "notification-repeat-announced",
+        "detail": "Timed out: second independent equal-text announcement"
+      },
+      {
+        "arch": "arm64",
+        "suite": "LargeDocument",
+        "name": "web-page-ready",
+        "detail": "Timed out: reader published virtual buffer for AllAloud Web CI in intended foreground"
+      },
+      {
+        "arch": "arm64",
+        "suite": "LargeDocument",
+        "name": "graceful-stop",
+        "detail": "Reader exited unexpectedly: 1"
+      }
+    ],
+    "coverage_sha256": "167488975eed0f6230fc5d30c5627fecc8e29b0ce622e91c7c94e5c7672db084",
+    "retained_refetch_tests": {
+      "arm64": {
+        "job": 146173050948,
+        "test_names": [
+          "retained_refetch_native_retirement_after_install",
+          "retained_refetch_native_retirement_rejects_original_work",
+          "retained_refetch_normal_withdrawal_preserves_transfer",
+          "retained_refetch_permission_denial_rejects_original_work",
+          "retained_refetch_preserves_original_work_across_verifier_contention",
+          "retained_refetch_shared_retirement_after_install",
+          "retained_refetch_unexpected_abandonment_retires_transfer",
+          "retained_refetch_withdrawal_after_unvalidated_install"
+        ],
+        "filtered_log_sha256": "bcf1d2f3ca54b82f410b0b4d48ad84d0c61137207755ed9c265e8ee424dae1dd"
+      },
+      "x64": {
+        "job": 146173051027,
+        "test_names": [
+          "retained_refetch_native_retirement_after_install",
+          "retained_refetch_native_retirement_rejects_original_work",
+          "retained_refetch_normal_withdrawal_preserves_transfer",
+          "retained_refetch_permission_denial_rejects_original_work",
+          "retained_refetch_preserves_original_work_across_verifier_contention",
+          "retained_refetch_shared_retirement_after_install",
+          "retained_refetch_unexpected_abandonment_retires_transfer",
+          "retained_refetch_withdrawal_after_unvalidated_install"
+        ],
+        "filtered_log_sha256": "5b4668f03a77499148ba1755163a4696f05ea0ff6882a4ceed84f3690081bb2a"
+      }
+    },
+    "product_gate": false
+  },
+  "macos_isolated": {
+    "run": 47592825654,
+    "sha": "df2e6f5b83a7e90f4fb64c40fffe46d7d819a6c5",
+    "conclusion": "success",
+    "metadata_sha256": "9e6370b1afa658161d5bab03b16733ac3f7296e8c2d3fd359c08aff66f5638b3",
+    "jobs": [
+      {
+        "id": 145902896139,
+        "name": "native",
+        "conclusion": "success"
+      }
+    ],
+    "fixture_status": {
+      "Synthetic AX fixture and observed action": "PASS",
+      "Wrapped visual-line oracle": "PASS",
+      "Oversized document bounded fragment": "PASS",
+      "Listen-only tap lifecycle": "PASS",
+      "DOC-P01 AX range capability (not document completion)": "PASS",
+      "DOC-P01 synthetic text field full coverage (not revision authority)": "PASS",
+      "DOC-P01 direct native bytes (not shared credit)": "PASS",
+      "DOC-P01 wide/deep AX structural capability (sampled wide coverage)": "PASS",
+      "DOC-P01 complete synthetic wide/deep coverage (not revision authority)": "PASS",
+      "Passive C1 native focus ingress": "PASS",
+      "Native scalar query broker fixture (passive)": "PASS",
+      "Synthetic provider restart and stale lease recovery": "PASS",
+      "Objective-C speech callbacks": "PASS",
+      "Objective-C explicit voice selection": "PASS",
+      "Objective-C pause/resume/cancellation": "PASS",
+      "Rust speech callbacks": "PASS",
+      "Rust explicit voice selection": "PASS",
+      "Rust pause/resume/cancellation": "PASS",
+      "Physical keyboard, acoustics, application compatibility, VoiceOver": "NOT RUN"
+    },
+    "diagnostic_sha256": {
+      "build-environment.txt": "ae4a6868f2b33f054513d5a9b8568bfb77c10f8cd20ba4157140aef90acdced4",
+      "macos-cli-resources.txt": "8ef9d8f1692796243cc029dcd8c79ebdcc5e1ac44fa07693f6dfb70a8c7a488d",
+      "macos-document-ranges-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "macos-document-ranges.jsonl": "f27634d4a9a4068a4c6251eeb155126fff20f8f72d0a69660252faab3185f37b",
+      "macos-document-structure-full-resources.txt": "e6b4f4a77cfcb3f9e49da29e452b6ad3960922b416a5f173f723bedbf1c12c5a",
+      "macos-document-structure-full.jsonl": "5603a70efb5ea0d465639d842f03365416894dbb6538634e2acf8a5d9b717bbf",
+      "macos-document-structure-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "macos-document-structure.jsonl": "1a82d843f1369a60be4f9fd97688fcf764cb1a555a26f82ed5d4e6f97a1158c0",
+      "macos-fixture-resources.txt": "576585150253a111d1a5f69b376b59329c7160eb37b9f2b5ffe5e84d1ee17957",
+      "macos-fixture-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "macos-fixture.jsonl": "be5b26f8ab936483e65708782a9c232ed2598c03ca539f885e1735fd1e3d0e4a",
+      "macos-permissions.txt": "1a0394d61abf9a48f4591c9d9fe808437b293e2a7d22bc1157c5f0939ec86471",
+      "macos-recovery-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "macos-recovery.jsonl": "4cb3ec6348223312222c1ecd83d16f339b60fef0c906c0e5413ba142c7bba003",
+      "macos-rust-controls-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "macos-rust-controls.jsonl": "f3d39edfdbfae6d50989e316bdaccb4f22e2fed36260987ec07dada6d05698c9",
+      "macos-rust-speech-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "macos-rust-speech.jsonl": "c58a03d6403cb2a33198e0b7e1afa89458012ba073428c52bc424e5b78c1a734",
+      "macos-speech-controls-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "macos-speech-controls.jsonl": "39d7bdf55b5451fb1a7230bec6c484a950f595a5c74e101a585a6d8bd528c032",
+      "macos-speech-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "macos-speech.jsonl": "552afcdd52bbd923703075e6093f6b0ddfe13daf3bfeb5ec1bc33d0158da6303",
+      "macos-tap-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "macos-tap.jsonl": "702ef7c6cf4f7aa04b11bdb548e57e8647ecc434d5b696bf2ab6fc2ef56ee937",
+      "macos-typed-focus-stderr.txt": "f77fef8d0e43d7fa97d8d656a90cc9a68464d0dead47e26409523042fcc334ad",
+      "macos-typed-focus.jsonl": "9117264e0d33447ce2cc136fbd6c6b2fc38097d04703a8f5a052106136686f42",
+      "native-evidence-status.json": "7a3b08650a19f332d5e1e4372d0cd5be7a648f43b14266b2e04b37ffd83d98c6"
+    },
+    "environment": "df2e6f5b83a7e90f4fb64c40fffe46d7d819a6c5\nProductName:\t\tmacOS\nProductVersion:\t\t15.8.2\nBuildVersion:\t\t24H232\narm64\nXcode 16.4\nBuild version 16F6\nrustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-apple-darwin\nrelease: 1.99.0\nLLVM version: 23.1.1\n",
+    "wide_tree": [
+      {
+        "event": "preflight",
+        "accessibility": true
+      },
+      {
+        "event": "doc_p01_wide_structure",
+        "extent": 10000,
+        "samples": 10000,
+        "pages": 157,
+        "elapsed_us": 5645301,
+        "max_page_us": 106102,
+        "identity_order_verified": true,
+        "parent_verified": true,
+        "full_coverage": true
+      },
+      {
+        "event": "doc_p01_wide_structure",
+        "extent": 25000,
+        "samples": 25000,
+        "pages": 391,
+        "elapsed_us": 21203453,
+        "max_page_us": 146874,
+        "identity_order_verified": true,
+        "parent_verified": true,
+        "full_coverage": true
+      },
+      {
+        "event": "doc_p01_wide_structure",
+        "extent": 100001,
+        "samples": 100001,
+        "pages": 1563,
+        "elapsed_us": 168191043,
+        "max_page_us": 274623,
+        "identity_order_verified": true,
+        "parent_verified": true,
+        "full_coverage": true
+      },
+      {
+        "event": "doc_p01_structure_probe",
+        "status": "PASS",
+        "depth_edges": 160,
+        "wide_full_coverage": true,
+        "revision_pinned": false,
+        "max_child_batch": 64,
+        "cancelled_child_after_native_return": true
+      }
+    ],
+    "range": [
+      {
+        "event": "preflight",
+        "accessibility": true
+      },
+      {
+        "event": "doc_p01_full_page_probe",
+        "passed": true,
+        "pages": 3,
+        "units_per_page": 4096,
+        "cancelled_after_native_return": true
+      },
+      {
+        "event": "doc_p01_child_probe",
+        "passed": true,
+        "first_page_us": 2837,
+        "max_requested_handles": 1
+      },
+      {
+        "event": "doc_p01_full_field_coverage",
+        "passed": true,
+        "utf16_units": 1100000,
+        "utf8_bytes": 1100005,
+        "pages": 270,
+        "max_fragment_capacity": 8192,
+        "max_fragment_us": 27678,
+        "elapsed_ms": 754,
+        "surrogate_resliced": true,
+        "revision_pinned": false
+      },
+      {
+        "event": "doc_p01_direct_native_bytes",
+        "passed": true,
+        "utf16_scratch_bytes": 8192,
+        "utf8_destination_bytes": 12288,
+        "elapsed_us": 4221,
+        "post_return_denial": true,
+        "shared_credit": false
+      },
+      {
+        "event": "doc_p01_same_length_revision_limit",
+        "passed": true,
+        "journal": true,
+        "same_extent": true,
+        "same_focus": true,
+        "changed_content": true,
+        "revision_authority": false
+      },
+      {
+        "event": "doc_p01_range_probe",
+        "status": "PASS",
+        "extent_utf16": 1100000,
+        "extent_us": 2979,
+        "max_fragment_us": 4345,
+        "max_string_capacity": 8192,
+        "split_rejected": true,
+        "oversize_rejected": true,
+        "cancelled_before_acquisition": true,
+        "full_coverage": false,
+        "revision_pinned": false
+      }
+    ],
+    "speech": [
+      {
+        "event": "voice_catalog",
+        "count": 192,
+        "english_voice_available": true
+      },
+      {
+        "event": "explicit_voice_selected",
+        "id": "com.apple.eloquence.en-GB.Eddy"
+      },
+      {
+        "event": "speech_started",
+        "mark": 1,
+        "elapsed_ms": 317
+      },
+      {
+        "event": "speech_started",
+        "mark": 2,
+        "elapsed_ms": 3633
+      },
+      {
+        "event": "speech_started",
+        "mark": 3,
+        "elapsed_ms": 5117
+      },
+      {
+        "event": "speech_stopped",
+        "elapsed_ms": 83
+      },
+      {
+        "event": "speech_acceptance",
+        "passed": true,
+        "audible_verified": false
+      }
+    ],
+    "speech_controls": [
+      {
+        "event": "native_pause",
+        "passed": true,
+        "elapsed_ms": 91
+      },
+      {
+        "event": "native_resume",
+        "passed": true,
+        "elapsed_ms": 95
+      },
+      {
+        "event": "native_mark_recovery",
+        "passed": true
+      },
+      {
+        "event": "native_controls_acceptance",
+        "passed": true,
+        "audible_verified": false
+      }
+    ],
+    "recovery": [
+      {
+        "event": "preflight",
+        "accessibility": true
+      },
+      {
+        "event": "guarded_capture_denial",
+        "passed": true
+      },
+      {
+        "event": "recovery_first_lease",
+        "passed": true
+      },
+      {
+        "event": "recovery_old_lease_retired",
+        "passed": true,
+        "elapsed_ms": 127
+      },
+      {
+        "event": "recovery_process_exit",
+        "passed": true
+      },
+      {
+        "event": "recovery_new_lease",
+        "passed": true,
+        "elapsed_ms": 588
+      },
+      {
+        "event": "shared_focus_scope",
+        "passed": true
+      },
+      {
+        "event": "provider_restart",
+        "passed": true
+      }
+    ],
+    "typed_focus": [
+      {
+        "event": "typed_fixture_ingress",
+        "passed": true,
+        "roles": 2,
+        "duplicate_rejected": true,
+        "native_owner": true,
+        "speech_disabled": true
+      },
+      {
+        "event": "typed_fixture_scalar_queries",
+        "passed": true,
+        "scopes": 2,
+        "queries": 4,
+        "cancelled_before_dispatch": 2,
+        "reservations_drained": true
+      },
+      {
+        "event": "typed_fixture_switch_journal",
+        "passed": true
+      }
+    ],
+    "archive": {
+      "artifact_id": 15963613122,
+      "sha256": "450a0ca9619710cb5cd2177d556783d69d779731d514911033ab8c953947c693",
+      "members": {
+        "allaloud-macos-arm64/START-PILOT.command": "e5cdc3e81a3a6385c6963ac3cd179bf0e89503f2fdc0d65903533e7c23d08137",
+        "allaloud-macos-arm64/browser-fixture.html": "4c9df93fbea3bd15fc8f728e89c8f7004c7759c9e87c8068131e9fe6532680a2",
+        "allaloud-macos-arm64/run-recovery-scenario.sh": "1b2a52194c5fa2b9dd93a5c163ca0886ee2e698a8acff75127a5c1e1ee3e734f",
+        "allaloud-macos-arm64/run-fixture-scenario.sh": "c9c7c7084dac644c2d1d69ec803009efd72af249c9c332f6c406816c30e8eca4",
+        "allaloud-macos-arm64/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "allaloud-macos-arm64/BUNDLE-IDENTITY.txt": "f51de677f2ef7524e64e12695b1e320cbbfaf0204157cdd1bebe7d98a007065b",
+        "allaloud-macos-arm64/macos-lab": "6de96d9495e6550432e18ae27810b9dfbfc432f70d966472fe2340aedfc2b10d",
+        "allaloud-macos-arm64/LICENSE-xa11y": "f2d9c355bfd769a0eabfd81b4fa9b1db8d8f7a4ebaf93f0af63843c2fb9eed04",
+        "allaloud-macos-arm64/NOTICE": "ad7c4b66fef3cee7e100e262afb50343222898fe3f8ecb595608d328649cf0ad",
+        "allaloud-macos-arm64/README.md": "d6522d04c7768d10a650faf894bfd3e514dca3c1d9f9698ac7e2f0af36358498",
+        "allaloud-macos-arm64/run-typed-focus-scenario.sh": "9d2348e216d15a7e95789c97cacabccae35e95111a4423daa15db1cfb5a8d708",
+        "allaloud-macos-arm64/allaloud": "cd8515468978bc6214d08a7736b9599d6e187493754a1f1b626d6c230d5faeb6",
+        "allaloud-macos-arm64/LICENSE-objc2-upstream.md": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "allaloud-macos-arm64/run-document-structure-scenario.sh": "1984692b2962351d0411ce21afff727395ef8292f53be93cdddef8af395091dc",
+        "allaloud-macos-arm64/BUILD-INFO.txt": "aa2316b35e7a43cf51f332c3067cbc2363b8b7f619d542ada8ae6348ae5a1a1f",
+        "allaloud-macos-arm64/run-document-range-scenario.sh": "2582f2584c94e363398b2acd8f3143f9bdb8be1bf1571861d2f70062cc973d93",
+        "allaloud-macos-arm64/AllAloudValidation.app/Contents/Info.plist": "b21be123e147ebc0c515698d2b7490d0c5d5ebaf2d8474929b03ee6a3619c25c",
+        "allaloud-macos-arm64/AllAloudValidation.app/Contents/MacOS/AllAloudValidation": "a7ba688a5fe97d067217164306562f4285cbb0da34e87d8742c99651cfa47b0f",
+        "allaloud-macos-arm64/AllAloudValidation.app/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+        "allaloud-macos-arm64/AllAloudPilot.app/Contents/Info.plist": "c111e444a77870c60386b16040827f8d9922b525164bae2ce2a5e2dd91e2f870",
+        "allaloud-macos-arm64/AllAloudPilot.app/Contents/MacOS/allaloud": "e4844dcc1497d4ab512cf80f3df2da510f8f9dd414af392c687f529da1bbd457",
+        "allaloud-macos-arm64/AllAloudPilot.app/Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b"
+      },
+      "build_info": "df2e6f5b83a7e90f4fb64c40fffe46d7d819a6c5\nProductName:\t\tmacOS\nProductVersion:\t\t15.8.2\nBuildVersion:\t\t24H232\narm64\ntarget/release/okur:\nLoad command 10\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform MACOS\n    minos 11.0\n      sdk 15.5\n   ntools 1\n     tool LD\n  version 1167.5\n",
+      "verified_arm64_macho_members": 4,
+      "signature_verified": false
+    },
+    "product_gate": false
+  },
+  "linux_isolated": [
+    {
+      "run": 47622548798,
+      "sha": "6a079692b7b75b706c4cfee070fb105f7f637515",
+      "conclusion": "success",
+      "metadata_sha256": "0a8080a2f2640700d2a77ca0b2e9f9fb163009a289e743e2acbafd7f59e0473d",
+      "jobs": [
+        {
+          "id": 145996656420,
+          "name": "macos-latest (experimental native workspace)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145996656555,
+          "name": "ubuntu-24.04 (platform-neutral crates)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145996656568,
+          "name": "RustSec advisories",
+          "conclusion": "success"
+        },
+        {
+          "id": 145996656591,
+          "name": "DOC-P01 Linux native shared-credit fixture",
+          "conclusion": "success"
+        },
+        {
+          "id": 145996656618,
+          "name": "Format and reference data",
+          "conclusion": "success"
+        },
+        {
+          "id": 145996656625,
+          "name": "macos-latest (platform-neutral crates)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145996656642,
+          "name": "ubuntu-24.04 (experimental native workspace)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145996656719,
+          "name": "Windows (gate, clippy, tests)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145996657559,
+          "name": "Shared command admission stress",
+          "conclusion": "skipped"
+        },
+        {
+          "id": 145996657941,
+          "name": "Controlled synthetic ingress soak",
+          "conclusion": "skipped"
+        }
+      ],
+      "native_fixture_job": 145996656591,
+      "evidence_limit": "Hosted job/step result verified; detailed scenario logs unavailable from current retrieval. No general provider authority, integrated host, physical, or allocation pass."
+    },
+    {
+      "run": 47622828356,
+      "sha": "d21168913192c73e539c9c4e73fb4e5e011cd71d",
+      "conclusion": "failure",
+      "metadata_sha256": "3dac86e2e7286f93d499ae19f67a2ea1cbb7e5347c4d020defcf9a456ab25b92",
+      "jobs": [
+        {
+          "id": 146000117874,
+          "name": "DOC-P01 Linux raw lifetime fixture",
+          "conclusion": "success"
+        },
+        {
+          "id": 146000118052,
+          "name": "Format and reference data",
+          "conclusion": "success"
+        },
+        {
+          "id": 146000118080,
+          "name": "macos-latest (experimental native workspace)",
+          "conclusion": "success"
+        },
+        {
+          "id": 146000118081,
+          "name": "ubuntu-24.04 (platform-neutral crates)",
+          "conclusion": "success"
+        },
+        {
+          "id": 146000118092,
+          "name": "macos-latest (platform-neutral crates)",
+          "conclusion": "success"
+        },
+        {
+          "id": 146000118130,
+          "name": "RustSec advisories",
+          "conclusion": "success"
+        },
+        {
+          "id": 146000118169,
+          "name": "ubuntu-24.04 (experimental native workspace)",
+          "conclusion": "success"
+        },
+        {
+          "id": 146000118175,
+          "name": "Windows (gate, clippy, tests)",
+          "conclusion": "failure"
+        },
+        {
+          "id": 146000119096,
+          "name": "Controlled synthetic ingress soak",
+          "conclusion": "skipped"
+        },
+        {
+          "id": 146000119177,
+          "name": "Shared command admission stress",
+          "conclusion": "skipped"
+        }
+      ],
+      "native_fixture_job": 146000117874,
+      "evidence_limit": "Hosted job/step result verified; detailed scenario logs unavailable from current retrieval. No general provider authority, integrated host, physical, or allocation pass."
+    }
+  ],
+  "release_decision": "HOLD"
+}
