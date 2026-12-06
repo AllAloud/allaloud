@@ -703,6 +703,34 @@ fn deleted_before_caret(before: Option<&TextContext>, after: &TextContext) -> St
         .collect()
 }
 
+/// Content-free proof of the exact independently observed text effect.
+/// Only the semantic verifiers construct it. The original C1 owner consumes
+/// it at its existing completion fence; it neither renews nor consumes the
+/// action dispatch and never holds text.
+pub struct VerifiedTextEffect {
+    evidence: crate::semantic_contract::EffectEvidence,
+    original_scope: crate::semantic_contract::Scope,
+    original_revision: crate::semantic_contract::TextRevisionRef,
+    current: crate::semantic_contract::ScopeState,
+}
+
+impl VerifiedTextEffect {
+    /// Rebind to the same original request and independently resolved poststate.
+    /// C0's final deadline/cancellation/scope fence still must run exactly once.
+    pub fn into_evidence(
+        self,
+        dispatch: &crate::semantic_contract::ActionDispatch,
+        current: &crate::semantic_contract::ScopeState,
+    ) -> Option<crate::semantic_contract::EffectEvidence> {
+        let request = dispatch.request();
+        (request.id == self.evidence.request
+            && request.scope == self.original_scope
+            && request.text_revision == Some(self.original_revision)
+            && current == &self.current)
+            .then_some(self.evidence)
+    }
+}
+
 /// A borrowed native edit observation, without copying or logging text.
 /// The native owner must establish the original target and revision and
 /// must never acquire a protected payload to construct this value.
@@ -725,6 +753,20 @@ pub fn finish_observed_replacement(
     evidence: crate::semantic_contract::EffectEvidence,
     observation: ObservedReplacement<'_>,
 ) -> crate::semantic_contract::ActionOutcome {
+    let verified = verify_observed_replacement(&dispatch, current, receipt, evidence, observation)
+        .and_then(|proof| proof.into_evidence(&dispatch, current));
+    dispatch.finish(current, now, verified)
+}
+
+/// Verify without consuming the dispatch. Native owners can supply this
+/// proof to the original C1 request ledger's single completion fence.
+pub fn verify_observed_replacement(
+    dispatch: &crate::semantic_contract::ActionDispatch,
+    current: &crate::semantic_contract::ScopeState,
+    receipt: crate::semantic_contract::NativeReceipt,
+    evidence: crate::semantic_contract::EffectEvidence,
+    observation: ObservedReplacement<'_>,
+) -> Option<VerifiedTextEffect> {
     use crate::semantic_contract::*;
     let before = &observation.before;
     let after = &observation.after;
@@ -750,7 +792,12 @@ pub fn finish_observed_replacement(
             .is_some_and(|n| n <= request.budget.max_bytes as usize)
         && before.text != after.text
         && replacement_postcondition(&observation).is_some();
-    dispatch.finish(current, now, verified.then_some(evidence))
+    verified.then_some(VerifiedTextEffect {
+        evidence,
+        original_scope: request.scope,
+        original_revision: before.revision,
+        current: *current,
+    })
 }
 
 fn replacement_postcondition(observation: &ObservedReplacement<'_>) -> Option<()> {
@@ -821,6 +868,20 @@ pub fn finish_observed_selection(
     evidence: crate::semantic_contract::EffectEvidence,
     observation: ObservedSelection<'_>,
 ) -> crate::semantic_contract::ActionOutcome {
+    let verified = verify_observed_selection(&dispatch, current, receipt, evidence, observation)
+        .and_then(|proof| proof.into_evidence(&dispatch, current));
+    dispatch.finish(current, now, verified)
+}
+
+/// Verify without consuming the dispatch. Native owners can supply this
+/// proof to the original C1 request ledger's single completion fence.
+pub fn verify_observed_selection(
+    dispatch: &crate::semantic_contract::ActionDispatch,
+    current: &crate::semantic_contract::ScopeState,
+    receipt: crate::semantic_contract::NativeReceipt,
+    evidence: crate::semantic_contract::EffectEvidence,
+    observation: ObservedSelection<'_>,
+) -> Option<VerifiedTextEffect> {
     use crate::semantic_contract::*;
     let before = &observation.before;
     let after = &observation.after;
@@ -844,7 +905,12 @@ pub fn finish_observed_selection(
             .is_some_and(|n| n <= request.budget.max_bytes as usize)
         && before.text == after.text
         && selection_postcondition(&observation).is_some();
-    dispatch.finish(current, now, verified.then_some(evidence))
+    verified.then_some(VerifiedTextEffect {
+        evidence,
+        original_scope: request.scope,
+        original_revision: before.revision,
+        current: *current,
+    })
 }
 
 fn selection_postcondition(observation: &ObservedSelection<'_>) -> Option<()> {

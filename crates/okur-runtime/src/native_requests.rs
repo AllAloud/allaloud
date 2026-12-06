@@ -1,8 +1,9 @@
 //! Bounded shared request ledger. Native calls remain synchronous on the
 //! registered native owner thread; the ledger never holds a lock across them.
-use crate::command_admission::{CommandId, CommandOrigin};
+use crate::command_admission::{CommandId, CommandOrigin, Composition};
 pub use crate::event_budget::MeasuredQueryFacts;
 use crate::events::{EventSink, LiveContext, LiveEnvelope};
+use okur_core::editing::VerifiedTextEffect;
 use okur_core::semantic_contract::*;
 use std::{
     marker::PhantomData,
@@ -60,7 +61,8 @@ impl NativeOperation {
                 matches!(
                     meta.capability,
                     Capability::Focus | Capability::Activate | Capability::Select
-                ) && (meta.capability != Capability::Select || meta.revision.is_some())
+                ) && (meta.capability != Capability::Select
+                    || (meta.revision.is_some() && meta.text_revision.is_none()))
             }
             Self::TextAction => {
                 matches!(meta.capability, Capability::Edit | Capability::Select)
@@ -795,6 +797,13 @@ fn find(lane: &mut ProviderLane, id: RequestId) -> Result<&mut Entry, ErrorCode>
         .ok_or(ErrorCode::Stale)
 }
 
+/// Text actions require a verified postcondition on the original owner.
+#[derive(Clone, Copy)]
+enum ActionRoute {
+    Ordinary,
+    Text(Composition),
+}
+
 /// !Send/!Sync, tied to the thread that registered the actual native owner.
 pub struct NativeOwner {
     broker: NativeBroker,
@@ -1123,6 +1132,7 @@ impl NativeOwner {
         flight.finish_query(current, after, permit, usage, result, publish)
     }
 
+    /// Non-text action: raw metadata is not a text-effect proof.
     pub fn action(
         &self,
         id: RequestId,
@@ -1132,9 +1142,71 @@ impl NativeOwner {
         authorization: ActionAuthorization,
         invoke: impl FnOnce(&ActionDispatch) -> (LiveContext, NativeReceipt, Option<EffectEvidence>),
     ) -> Result<RequestTerminal, ErrorCode> {
-        if operation == NativeOperation::Query {
+        if operation != NativeOperation::Action {
             return Err(ErrorCode::Unsupported);
         }
+        self.action_with(
+            id,
+            ActionRoute::Ordinary,
+            current,
+            capability,
+            authorization,
+            |dispatch| {
+                let (after, _receipt, evidence) = invoke(dispatch);
+                (after, evidence)
+            },
+        )
+    }
+
+    /// The registered native owner independently resolves the original scope,
+    /// composition and bounded text before and after its actual operation.
+    /// Use verify_observed_* on this dispatch; no second dispatch or receipt-
+    /// only success. Unknown/active composition remains application-owned.
+    pub fn text_action(
+        &self,
+        id: RequestId,
+        current: LiveContext,
+        capability: CapabilityState,
+        authorization: ActionAuthorization,
+        composition: Composition,
+        invoke: impl FnOnce(&ActionDispatch) -> (LiveContext, Composition, Option<VerifiedTextEffect>),
+    ) -> Result<RequestTerminal, ErrorCode> {
+        self.action_with(
+            id,
+            ActionRoute::Text(composition),
+            current,
+            capability,
+            authorization,
+            |dispatch| {
+                let (after, composition, verified) = invoke(dispatch);
+                let evidence = if composition == Composition::Idle
+                    && after.permission == Permission::Granted
+                    && after.sensitivity == Sensitivity::Ordinary
+                    && (dispatch.request().capability != Capability::Edit
+                        || after.editable == Fact::Known(true))
+                {
+                    verified.and_then(|proof| proof.into_evidence(dispatch, &after.resolved))
+                } else {
+                    None
+                };
+                (after, evidence)
+            },
+        )
+    }
+
+    fn action_with(
+        &self,
+        id: RequestId,
+        route: ActionRoute,
+        current: LiveContext,
+        capability: CapabilityState,
+        authorization: ActionAuthorization,
+        invoke: impl FnOnce(&ActionDispatch) -> (LiveContext, Option<EffectEvidence>),
+    ) -> Result<RequestTerminal, ErrorCode> {
+        let operation = match route {
+            ActionRoute::Ordinary => NativeOperation::Action,
+            ActionRoute::Text(_) => NativeOperation::TextAction,
+        };
         let (flight, meta) = self.claim(id, operation, current, capability, false)?;
         let dispatch = match self
             .broker
@@ -1142,6 +1214,18 @@ impl NativeOwner {
             .fence_dispatch(flight.generation, current, || {
                 if !flight.command_current() {
                     return Err(ErrorCode::Stale);
+                }
+                if let ActionRoute::Text(composition) = route {
+                    if composition != Composition::Idle {
+                        return Err(ErrorCode::Unsupported);
+                    }
+                    if current.sensitivity != Sensitivity::Ordinary {
+                        return Err(ErrorCode::Protected);
+                    }
+                    if meta.capability == Capability::Edit && current.editable != Fact::Known(true)
+                    {
+                        return Err(ErrorCode::PermissionDenied);
+                    }
                 }
                 meta.begin_action(
                     &current.resolved,
@@ -1158,9 +1242,8 @@ impl NativeOwner {
                 return Err(error);
             }
         };
-        let (after, _receipt, evidence) = invoke(&dispatch);
-        // The owner may have independently observed a legitimate new revision.
-        // Do not preemptively reconcile this request against its own transition.
+        let (after, evidence) = invoke(&dispatch);
+        // Resolve the real new revision at the original C1 completion fence.
         let terminal = flight.finish_action(current, after, dispatch, evidence);
         self.broker.reconcile();
         Ok(terminal)
@@ -1886,27 +1969,55 @@ mod tests {
                 object: target,
                 revision: TextRevision::FIRST.checked_next().ok_or(ErrorCode::Fault)?,
             });
-            let result = owner.action(
+            let before_revision = before.resolved.text_revision.ok_or(ErrorCode::Fault)?;
+            let after_revision = after.resolved.text_revision.ok_or(ErrorCode::Fault)?;
+            let original_range =
+                TextRange::numeric(before_revision, OffsetUnit::UnicodeScalar, 1, 2)?;
+            let before_view = LegacyTextView {
+                revision: before_revision,
+                text: "A😀B",
+                caret: TextRange::numeric(before_revision, OffsetUnit::UnicodeScalar, 2, 2)?,
+                selection: Selection::Range {
+                    range: original_range,
+                    direction: Fact::Known(SelectionDirection::Forward),
+                },
+            };
+            let after_view = LegacyTextView {
+                revision: after_revision,
+                text: "AB",
+                caret: TextRange::numeric(after_revision, OffsetUnit::UnicodeScalar, 1, 1)?,
+                selection: Selection::None,
+            };
+            let result = owner.text_action(
                 id,
-                NativeOperation::TextAction,
                 before,
                 CapabilityState::Supported,
                 ActionAuthorization::Ordinary,
-                |_| {
+                Composition::Idle,
+                |dispatch| {
                     if cancelled {
                         assert_eq!(broker.cancel(provider, id), Ok(()));
                     }
-                    (
-                        after,
+                    let proof = okur_core::editing::verify_observed_replacement(
+                        dispatch,
+                        &after.resolved,
                         NativeReceipt::ReportedSuccess,
-                        Some(EffectEvidence {
+                        EffectEvidence {
                             request: id,
                             target,
                             observed_at: broker.now(),
                             revision: after.resolved.revision,
                             text_revision: after.resolved.text_revision,
-                        }),
-                    )
+                        },
+                        okur_core::editing::ObservedReplacement {
+                            before: before_view,
+                            after: after_view,
+                            original_range,
+                            replacement: "",
+                            sensitivity: Sensitivity::Ordinary,
+                        },
+                    );
+                    (after, Composition::Idle, proof)
                 },
             )?;
             if cancelled {
@@ -1925,6 +2036,183 @@ mod tests {
                 Some(RequestTerminal::Rejected(ErrorCode::Stale))
             );
             assert_eq!(broker.take_terminal(provider, id)?, Some(result));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn text_action_rejects_metadata_only_and_unowned_composition() -> Result<(), ErrorCode> {
+        for (scenario, composition) in [
+            (0, Composition::Idle),
+            (1, Composition::Active),
+            (2, Composition::Unknown),
+            (3, Composition::Idle),
+            (4, Composition::Idle),
+        ] {
+            let (sink, _receiver) = EventSink::bounded(8, || {});
+            let mut before = editable_context();
+            if scenario == 3 {
+                before.editable = Fact::Known(false);
+            }
+            if scenario == 4 {
+                before.sensitivity = Sensitivity::Protected;
+            }
+            let generation = sink.publish_live_contexts(0, &[before])?;
+            let broker = sink.native_broker();
+            let provider = ProviderInstanceId::FIRST;
+            let owner = broker.register_owner(provider)?;
+            let id = RequestId::FIRST;
+            let target = before.resolved.object.ok_or(ErrorCode::Fault)?;
+            let mut request = meta(&broker, before, id)?;
+            request.capability = Capability::Edit;
+            request.target = RequestTarget::Object(target);
+            request.required_match = ScopeMatch::TextRevision;
+            request.text_revision = before.resolved.text_revision;
+            // Protected/read-only may be rejected already by the submit fence.
+            let submitted = broker.submit(generation, request, NativeOperation::TextAction);
+            if matches!(scenario, 3 | 4) && submitted.is_err() {
+                assert_eq!(broker.outstanding(provider)?, 0);
+                continue;
+            }
+            submitted?;
+            let mut invoked = false;
+            let raw = owner.action(
+                id,
+                NativeOperation::TextAction,
+                before,
+                CapabilityState::Supported,
+                ActionAuthorization::Ordinary,
+                |_| {
+                    invoked = true;
+                    (before, NativeReceipt::ReportedSuccess, None)
+                },
+            );
+            assert_eq!(raw, Err(ErrorCode::Unsupported));
+            assert!(!invoked);
+            let result = owner.text_action(
+                id,
+                before,
+                CapabilityState::Supported,
+                ActionAuthorization::Ordinary,
+                composition,
+                |_| {
+                    invoked = true;
+                    (before, Composition::Idle, None)
+                },
+            );
+            match scenario {
+                0 => {
+                    assert!(invoked);
+                    assert_eq!(
+                        result,
+                        Ok(RequestTerminal::OutcomeUnknown(ErrorCode::OutcomeUnknown))
+                    );
+                }
+                1 | 2 => {
+                    assert!(!invoked);
+                    assert_eq!(result, Err(ErrorCode::Unsupported));
+                }
+                3 | 4 => {
+                    assert!(!invoked);
+                    assert!(result.is_err());
+                }
+                _ => return Err(ErrorCode::Fault),
+            }
+            assert!(broker.take_terminal(provider, id)?.is_some());
+            assert_eq!(broker.outstanding(provider)?, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn text_selection_original_receipt_commits_once_only_after_verified_effect(
+    ) -> Result<(), ErrorCode> {
+        for scenario in 0..5 {
+            let (sink, _receiver) = EventSink::bounded(8, || {});
+            let before = editable_context();
+            let generation = sink.publish_live_contexts(0, &[before])?;
+            let broker = sink.native_broker();
+            let provider = ProviderInstanceId::FIRST;
+            let owner = broker.register_owner(provider)?;
+            let id = RequestId::FIRST;
+            let target = before.resolved.object.ok_or(ErrorCode::Fault)?;
+            let revision = before.resolved.text_revision.ok_or(ErrorCode::Fault)?;
+            let mut request = meta(&broker, before, id)?;
+            request.capability = Capability::Select;
+            request.target = RequestTarget::Object(target);
+            request.required_match = ScopeMatch::TextRevision;
+            request.revision = before.resolved.revision;
+            request.text_revision = Some(revision);
+            assert!(!NativeOperation::Action.permits(&request));
+            broker.submit(generation, request, NativeOperation::TextAction)?;
+            let wanted = TextRange::numeric(revision, OffsetUnit::Utf16, 1, 3)?;
+            let caret = TextRange::numeric(revision, OffsetUnit::Utf16, 1, 1)?;
+            let old_caret = TextRange::numeric(revision, OffsetUnit::Utf16, 3, 3)?;
+            let terminal = owner.text_action(
+                id,
+                before,
+                CapabilityState::Supported,
+                ActionAuthorization::Ordinary,
+                Composition::Idle,
+                |dispatch| {
+                    let proof = okur_core::editing::verify_observed_selection(
+                        dispatch,
+                        &before.resolved,
+                        if scenario == 1 {
+                            NativeReceipt::DispatchUnknown
+                        } else {
+                            NativeReceipt::ReportedSuccess
+                        },
+                        EffectEvidence {
+                            request: id,
+                            target,
+                            observed_at: broker.now(),
+                            revision: before.resolved.revision,
+                            text_revision: Some(revision),
+                        },
+                        okur_core::editing::ObservedSelection {
+                            before: LegacyTextView {
+                                revision,
+                                text: "A😀B",
+                                caret: old_caret,
+                                selection: Selection::None,
+                            },
+                            after: LegacyTextView {
+                                revision,
+                                text: if scenario == 2 { "X😀B" } else { "A😀B" },
+                                caret,
+                                selection: Selection::Range {
+                                    range: wanted,
+                                    direction: if scenario == 3 {
+                                        Fact::Unknown
+                                    } else {
+                                        Fact::Known(SelectionDirection::Backward)
+                                    },
+                                },
+                            },
+                            original_range: wanted,
+                            direction: Some(SelectionDirection::Backward),
+                            sensitivity: Sensitivity::Ordinary,
+                        },
+                    );
+                    (
+                        before,
+                        if scenario == 4 {
+                            Composition::Active
+                        } else {
+                            Composition::Idle
+                        },
+                        proof,
+                    )
+                },
+            )?;
+            assert_eq!(
+                matches!(terminal, RequestTerminal::ActionObserved(_)),
+                scenario == 0
+            );
+            assert_eq!(broker.take_terminal(provider, id)?, Some(terminal));
+            assert_eq!(broker.take_terminal(provider, id)?, None);
+            assert_eq!(broker.outstanding(provider)?, 0);
         }
         Ok(())
     }
@@ -1968,25 +2256,15 @@ mod tests {
             .deadline_after(Duration::from_millis(35))
             .ok_or(ErrorCode::Fault)?;
         broker.submit(generation, request, NativeOperation::TextAction)?;
-        let terminal = owner.action(
+        let terminal = owner.text_action(
             id,
-            NativeOperation::TextAction,
             before,
             CapabilityState::Supported,
             ActionAuthorization::Ordinary,
+            Composition::Idle,
             |_| {
                 thread::sleep(Duration::from_millis(45));
-                (
-                    before,
-                    NativeReceipt::ReportedSuccess,
-                    Some(EffectEvidence {
-                        request: id,
-                        target,
-                        observed_at: broker.now(),
-                        revision: before.resolved.revision,
-                        text_revision: before.resolved.text_revision,
-                    }),
-                )
+                (before, Composition::Idle, None)
             },
         )?;
         assert_eq!(
