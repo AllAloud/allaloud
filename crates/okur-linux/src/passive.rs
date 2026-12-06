@@ -309,6 +309,153 @@ mod tests {
     use okur_runtime::command_profile::CommandProfile;
 
     #[test]
+    #[ignore = "requires independently supervised private real GTK long-line mutation"]
+    fn native_gtk_stall_recovery() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(
+            std::env::var("ALLALOUD_FIXTURE_STALL_RECOVERY").as_deref(),
+            Ok("1")
+        );
+        assert!(
+            std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        );
+        let sender = std::env::var("ALLALOUD_FIXTURE_OWNER")?;
+        let bus = std::env::var("ALLALOUD_FIXTURE_BUS_ID")?;
+        let path = std::env::var("ALLALOUD_FIXTURE_ORDINARY_PATH")?;
+        let pid: u32 = std::env::var("ALLALOUD_FIXTURE_PID")?.parse()?;
+        let lab = std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR")?);
+        let events = Arc::new(AtomicU64::new(0));
+        let observed = events.clone();
+        let mut owner = LinuxProvider::open_passive_observation(Box::new(move |_| {
+            observed.fetch_add(1, Ordering::AcqRel);
+        }))?;
+        // Fixture-only startup settling, no acquisition retries.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut previous = events.load(Ordering::Acquire);
+        let mut quiet = Instant::now();
+        while Instant::now() < deadline && quiet.elapsed() < Duration::from_millis(250) {
+            thread::sleep(POLL);
+            let current = events.load(Ordering::Acquire);
+            if current != previous {
+                previous = current;
+                quiet = Instant::now();
+            }
+        }
+        assert!(quiet.elapsed() >= Duration::from_millis(250));
+        let before = owner.observe(&bus, &sender, &path)?;
+        assert_eq!(before.pid, pid);
+        assert!(before.is_current());
+        let _ = before;
+        std::fs::write(lab.join("stall-ready"), b"ready")?;
+        let start = Instant::now();
+        while !lab.join("stall-go").exists() && start.elapsed() < Duration::from_secs(4) {
+            thread::sleep(POLL);
+        }
+        assert!(lab.join("stall-go").exists());
+        let started = Instant::now();
+        assert!(owner.observe(&bus, &sender, &path).is_err());
+        assert!(owner.is_retired());
+        // No redispatch allowed on retired owner.
+        assert!(owner.observe(&bus, &sender, &path).is_err());
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(3));
+        drop(owner);
+        std::fs::write(lab.join("stall-retired"), b"ready")?;
+        eprintln!("PASS: actual GTK mutation failed acquisition retires original owner, no retry; measured local retirement {:?} (not remote drain proof)",elapsed);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires independently supervised private real GTK/X11 fixture"]
+    fn native_gtk_same_owner_foreground() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(std::env::var("ALLALOUD_FIXTURE_FOCUS").as_deref(), Ok("1"));
+        assert!(
+            std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        );
+        let sender = std::env::var("ALLALOUD_FIXTURE_OWNER")?;
+        let bus = std::env::var("ALLALOUD_FIXTURE_BUS_ID")?;
+        let pid: u32 = std::env::var("ALLALOUD_FIXTURE_PID")?.parse()?;
+        let uid: u32 = std::env::var("ALLALOUD_FIXTURE_UID")?.parse()?;
+        let ordinary = std::env::var("ALLALOUD_FIXTURE_ORDINARY_PATH")?;
+        let protected = std::env::var("ALLALOUD_FIXTURE_PROTECTED_PATH")?;
+        assert_ne!(ordinary, protected);
+        let lab = std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR")?);
+        let observed = Arc::new(AtomicU64::new(0));
+        let all_events = Arc::new(AtomicU64::new(0));
+        let callback_events = all_events.clone();
+        let source = sender.clone();
+        let scope = bus.clone();
+        let observed_callback = observed.clone();
+        let mut native = LinuxProvider::open_passive_observation(Box::new(move |event| {
+            callback_events.fetch_add(1, Ordering::AcqRel);
+            if matches!(event, RawLifetime::Boundary {bus_id,sender,..}
+                if bus_id == scope && sender == source)
+            {
+                observed_callback.fetch_add(1, Ordering::AcqRel);
+            }
+        }))?;
+        // Fixture setup only: allow startup and short-lived independent
+        // supervisor clients to drain before beginning a NEW observation.
+        // Never retry a failed acquisition or change its original epoch.
+        let settle = || -> Result<(), &'static str> {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut previous = all_events.load(Ordering::Acquire);
+            let mut quiet = Instant::now();
+            while Instant::now() < deadline {
+                thread::sleep(POLL);
+                let current = all_events.load(Ordering::Acquire);
+                if current != previous {
+                    previous = current;
+                    quiet = Instant::now();
+                }
+                if quiet.elapsed() >= Duration::from_millis(250) {
+                    return Ok(());
+                }
+            }
+            Err("fixture startup notifications did not settle")
+        };
+        settle()?;
+        let facts = native.observe(&bus, &sender, &ordinary)?;
+        assert_eq!((facts.pid, facts.uid), (pid, uid));
+        assert!(matches!(facts.role, 61 | 79));
+        assert_ne!(facts.state & (1 << 12), 0);
+        assert!(facts.is_current());
+        let baseline = observed.load(Ordering::Acquire);
+        std::fs::write(lab.join("scalar-ordinary"), b"ready")?;
+        let start = Instant::now();
+        while (facts.is_current() || observed.load(Ordering::Acquire) == baseline)
+            && start.elapsed() < Duration::from_secs(4)
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!facts.is_current());
+        assert!(observed.load(Ordering::Acquire) > baseline);
+        std::fs::write(lab.join("scalar-stale"), b"ready")?;
+        let _ = facts;
+        let start = Instant::now();
+        while !lab.join("scalar-protected-go").exists() && start.elapsed() < Duration::from_secs(4)
+        {
+            thread::sleep(POLL);
+        }
+        assert!(lab.join("scalar-protected-go").exists());
+        settle()?;
+        let facts = native.observe(&bus, &sender, &protected)?;
+        assert_eq!((facts.pid, facts.uid, facts.role), (pid, uid, 40));
+        assert_ne!(facts.state & (1 << 12), 0);
+        assert!(facts.is_current());
+        std::fs::write(lab.join("scalar-protected"), b"ready")?;
+        eprintln!("PASS: real GTK ordinary and protected numeric scalar observations on one raw lifetime owner; original sample revoked by native event, no content acquired");
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires an explicitly isolated dbus-run-session with persistent fixture peer"]
     fn native_same_owner_scalar_observation() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
@@ -413,6 +560,8 @@ mod tests {
         for (mode, expected_calls) in [("5", 1), ("8", 1), ("7", 2)] {
             call("org.allaloud.FixtureControl.SetMode", &[mode])?;
             let mut native = LinuxProvider::open_passive_observation(Box::new(|_| {}))?;
+            assert!(native.observe(&bus, &sender, path).is_err());
+            assert!(native.is_retired());
             assert!(native.observe(&bus, &sender, path).is_err());
             drop(native);
             assert_eq!(state_calls()?, format!("(<uint32 {expected_calls}>,)"));

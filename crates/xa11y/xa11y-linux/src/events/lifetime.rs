@@ -286,7 +286,39 @@ impl PassiveObservationOwner {
         {
             return Err(failure("Native observation identity mismatch"));
         }
+        if self.is_retired() {
+            return Err(failure("Native observation retired"));
+        }
         let epoch = self.epoch.load(Ordering::Acquire);
+        let (pid, uid, role, state) = match self.read_facts(epoch, sender, path) {
+            Ok(facts) => facts,
+            Err(error) => {
+                // No retry or reuse of an owner with a failed native sample.
+                // Mark retirement before closing; cleanup is on the
+                // acquisition owner, never the event/input callback.
+                self.stop.store(true, Ordering::Release);
+                let _ = self.conn.clone().close();
+                return Err(error);
+            }
+        };
+        Ok(PassiveScalarObservation {
+            owner: self,
+            epoch,
+            sender,
+            path,
+            pid,
+            uid,
+            role,
+            state,
+        })
+    }
+
+    /// Diagnostic terminal state; no positive authority is represented.
+    pub fn is_retired(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    fn read_facts(&self, epoch: u64, sender: &str, path: &str) -> Result<(u32, u32, u32, u64)> {
         let pid = self.scalar(
             epoch,
             DAEMON,
@@ -333,16 +365,7 @@ impl PassiveObservationOwner {
             return Err(failure("Native observation changed"));
         }
         self.require_current(epoch)?;
-        Ok(PassiveScalarObservation {
-            owner: self,
-            epoch,
-            sender,
-            path,
-            pid,
-            uid,
-            role,
-            state,
-        })
+        Ok((pid, uid, role, state))
     }
 }
 

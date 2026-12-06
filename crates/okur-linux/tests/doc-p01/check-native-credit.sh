@@ -12,6 +12,9 @@ cases=(native_shared_full_unicode_and_retry native_shared_revision_change native
 if test "${ALLALOUD_ATOMIC_SCRATCH_ONLY:-0}" = 1; then
     cases=(native_shared_retained_cancel_pressure native_shared_parent_close_race native_shared_cancel_inflight)
 fi
+if test "${ALLALOUD_HEADER_REVIEW:-0}" = 1; then
+    cases=(native_shared_retained_cancel_pressure native_shared_header_refusal_recovery native_shared_cancel_inflight)
+fi
 for case in "${cases[@]}"; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"
     env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \

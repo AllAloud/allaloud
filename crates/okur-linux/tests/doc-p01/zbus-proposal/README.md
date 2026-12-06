@@ -247,3 +247,16 @@ metadata still require explicit bounded accounting. Decoded values
 and native provider-owned memory are separate. Do not claim full
 native accounting from this change. All source/lock/adoption
 decisions remain with D0.
+
+The additive header-zbus.patch (exact post-layout source SHA verified,
+zero-fuzz reapplication) removes the temporary heap primary header
+in bounded mode. Inline 16-byte receive-future storage handles the
+header, then the original shared reserve precedes one full frame
+allocation. Handshake leftovers retain their original buffer. The
+legacy default path retains the old allocation algorithm. New
+native header refusal/recovery fixture verifies oversized frame
+rejection and original owner retirement, existing slice's original
+charge retained, final drain, then distinct fresh test registration.
+New exact compile/run pending. This narrows peak frame allocation
+accounting; no full allocator, dynamic metadata, queue, ancillary,
+handshake, executor or provider-memory proof and no production adoption.

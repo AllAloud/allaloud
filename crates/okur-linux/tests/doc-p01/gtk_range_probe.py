@@ -108,12 +108,46 @@ if diagnose:
     assert int(re.fullmatch(r"\(uint32 (\d+),\)",bus_pid).group(1))==pid
     assert Path(f"/proc/{pid}").stat().st_uid==os.getuid()
     born=Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()[19]
+recovery=os.environ.get("ALLALOUD_FIXTURE_STALL_RECOVERY")=="1"
+worker=None
+lab=Path(os.environ["XDG_RUNTIME_DIR"])
+if recovery:
+    assert large_mutation and extent==600000
+    assert os.environ["AT_SPI_BUS_ADDRESS"]==os.environ["DBUS_SESSION_BUS_ADDRESS"]
+    bus_id=ast.literal_eval(call(DBUS,"/org/freedesktop/DBus",DBUS+".GetId"))[0]
+    bus_pid=call(DBUS,"/org/freedesktop/DBus",DBUS+".GetConnectionUnixProcessID",dest)
+    assert int(re.fullmatch(r"\(uint32 (\d+),\)",bus_pid).group(1))==pid
+    env=os.environ.copy()
+    env.pop("DISPLAY",None)
+    env.pop("WAYLAND_DISPLAY",None)
+    env.update(ALLALOUD_ISOLATED_ATSPI_TEST="1",ALLALOUD_FIXTURE_OWNER=dest,
+        ALLALOUD_FIXTURE_BUS_ID=bus_id,ALLALOUD_FIXTURE_PID=str(pid),
+        ALLALOUD_FIXTURE_ORDINARY_PATH=path)
+    worker=subprocess.Popen([env["ALLALOUD_FIXTURE_SCALAR_BINARY"],"--ignored","--exact",
+        "passive::tests::native_gtk_stall_recovery","--nocapture"],env=env,
+        stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+    import atexit
+    def cleanup_worker():
+        if worker.poll() is None:
+            worker.terminate()
+            try: worker.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait(timeout=3)
+    atexit.register(cleanup_worker)
+    deadline=time.monotonic()+4
+    while not (lab/"stall-ready").exists():
+        assert worker.poll() is None,worker.stdout.read()
+        assert time.monotonic()<deadline
+        time.sleep(.01)
 os.kill(pid,signal.SIGUSR1)
 journal=Path(os.environ["ALLALOUD_FIXTURE_JOURNAL"])
 deadline=time.monotonic()+3
 while not journal.exists() and time.monotonic()<deadline:
     time.sleep(.02)
 assert journal.read_text().strip()=="2"
+if recovery:
+    (lab/"stall-go").write_text("ready")
 start=time.monotonic()
 ticks=cpu_ticks(pid)
 try:
@@ -122,6 +156,16 @@ except subprocess.CalledProcessError as exc:
     idle=Path(os.environ["ALLALOUD_FIXTURE_IDLE_JOURNAL"]).exists()
     print("FAIL: fixture mutation committed, subsequent provider count query failed:", exc.stderr.strip(), "post-mutation main-loop idle observed:", idle, file=sys.stderr)
     print(f"DIAGNOSTIC: extent={expected_count}; wall={time.monotonic()-start:.3f}s; provider CPU={(cpu_ticks(pid)-ticks)/os.sysconf('SC_CLK_TCK'):.3f}s",file=sys.stderr)
+    if recovery:
+        output=worker.communicate(timeout=4)[0]
+        print(output,end="")
+        assert worker.returncode==0 and "1 passed; 0 failed" in output
+        assert (lab/"stall-retired").exists()
+        assert not idle
+        assert ast.literal_eval(call(DBUS,"/org/freedesktop/DBus",DBUS+".GetId"))[0]==bus_id
+        assert call(DBUS,"/org/freedesktop/DBus",DBUS+".NameHasOwner",dest)=="(true,)"
+        print("PASS: reproduced original GTK long-line failure; independent native owner retired while same provider and bus survived. Provider remote drain not established.")
+        sys.exit(0)
     if diagnose and shutil.which("eu-stack"):
         # Diagnostic only AFTER the original failed query. No core dump,
         # content reads, or changed acceptance deadline.
@@ -137,6 +181,7 @@ except subprocess.CalledProcessError as exc:
         except (OSError,subprocess.TimeoutExpired,AssertionError) as sample_error:
             print("Fixture stack sample unavailable:",type(sample_error).__name__,file=sys.stderr)
     raise
+if recovery: raise AssertionError("original GTK stall not reproduced; recovery test inconclusive")
 after,=ast.literal_eval(call(dest,path,TEXT+".GetText",0,4))
 assert after=="\u05d0\U0001f642b\u0301" and after!=before
 print(f"PASS: actual GTK same-object, same-length mutation ({expected_count} scalars); independent fixture revision journal and changed original range")

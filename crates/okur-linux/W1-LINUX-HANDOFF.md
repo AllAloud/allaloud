@@ -546,3 +546,28 @@ counts verify one read in malformed/held cases, two in silent change.
 20/20 unit tests plus five native passive opt-ins pass. This is not
 proof of uninterrupted delivery, atomic native fencing, general
 foreground/IME/security authority or complete receive accounting.
+
+## Consolidated native completion pass
+
+Previous registry 19b61503 / 47602420073 and scalar 3a5eab0b /
+47603053939 all eight applicable jobs passed; successor b28ec0a5
+dedicated native job green, remaining standard jobs pending.
+Real GTK linked Rust same-owner observation and independent X11/GIO
+foreground transition passed (0.94s); first startup sample was
+correctly rejected; bounded test-only quiet setup before new samples.
+Native scalar failure now terminal before exact connection close,
+no retry/reuse. Actual GTK 600k long-line mutation reproduced
+provider stall (3.647s wall/3.640s CPU, no idle); independent Rust
+owner retired locally in 1.000625s, provider/daemon still present,
+no remote drain claim. This qualifies local failure recovery,
+not GTK upstream rendering correction. 20/20 unit, five native
+passive checks and both real GTK tests pass locally. New isolated
+header proposal eliminates temporary bounded receive heap header
+and header-to-frame reallocation, verifies exact source hash and
+zero-fuzz patch; new oversized frame/fresh registration test and
+affected cases await hosted compile/run. Full native dynamic memory
+accounting and generic foreground C1 registration remain unqualified.
+D0 explicitly gates dependency adoption and positive authority;
+do not enable either. Inotify still errno24 with prior documented
+orphan session evidence; shared host owner remediation required.
+Original GTK failure remains as executable assertion. No main merge.

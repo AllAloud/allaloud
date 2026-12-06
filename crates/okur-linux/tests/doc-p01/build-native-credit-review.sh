@@ -37,6 +37,8 @@ patch --fuzz=0 -d "$lab/zvariant" -p1 < "$p/aggregate-zvariant.patch"
 (cd "$lab/zvariant"; sha256sum -c "$p/layout-zvariant-source.sha256")
 patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/layout-zbus.patch"
 patch --fuzz=0 -d "$lab/zvariant" -p1 < "$p/layout-zvariant.patch"
+(cd "$lab/zbus"; sha256sum -c "$p/header-zbus-source.sha256")
+patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/header-zbus.patch"
 cp "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$lab/crates/okur-runtime/src/events/"
 cp "$here/native-command-review.rs" "$lab/crates/okur-runtime/src/"
 cat >> "$lab/crates/okur-runtime/src/events/shared-credit-review.rs" <<'RS'

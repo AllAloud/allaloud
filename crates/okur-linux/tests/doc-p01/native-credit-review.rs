@@ -682,3 +682,89 @@ fn native_shared_cancel_inflight() -> Result<(), ErrorCode> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires independently supervised private D-Bus range peer"]
+fn native_shared_header_refusal_recovery() -> Result<(), ErrorCode> {
+    let source = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut transaction, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let mut credit = reserve(&transaction)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let mut scope = Scope::new(pool.clone()).map_err(|_| ErrorCode::Fault)?;
+    let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
+    source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
+    let msg = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
+    let held = msg.data().slice(..);
+    let original_bytes = held.len();
+    drop(msg);
+    // The controller is the independently supervised fixture control path,
+    // never the document acquisition owner.
+    let controller = Builder::session()
+        .and_then(|b| b.max_receive_frame_bytes(FRAME))
+        .and_then(|b| b.method_timeout(Duration::from_secs(2)).build())
+        .map_err(|_| ErrorCode::Fault)?;
+    let mode = |value: u32| {
+        controller
+            .call_method(
+                Some(source.owner.as_str()),
+                PATH,
+                Some(CONTROL),
+                "SetMode",
+                &(value,),
+            )
+            .map_err(|_| ErrorCode::Fault)
+    };
+    mode(2)?;
+    // The original provider responds with its independently defined
+    // oversized fixture field; bounded receive refuses the frame.
+    assert!(source.range(conn, 0..UNITS).is_err());
+    conn.closed();
+    assert!(transaction.terminate(DocumentTerminal::Cancelled));
+    assert!(source.range(conn, 0..UNITS).is_err());
+    scope.close();
+    drop(scope);
+    drop(credit);
+    drop(pool);
+    assert_eq!(held.len(), original_bytes);
+    assert_eq!(cache(&sink)?, baseline + SCRATCH);
+    drop(held);
+    wait_until(|| {
+        cache(&sink).ok() == Some(baseline)
+            && !transaction
+                .state
+                .worker_active
+                .load(std::sync::atomic::Ordering::Acquire)
+    })?;
+    drop(transaction);
+    final_drain(&sink)?;
+    mode(0)?;
+    controller.close().map_err(|_| ErrorCode::Fault)?;
+    // A distinct test registration and original shared reservation, not
+    // a retry or replacement on the retired transaction.
+    let (fresh_sink, _fresh_rx, context, generation) = fixture()?;
+    let (mut fresh, _) = begin(&fresh_sink, context, generation, SourceId::FIRST)?;
+    let mut credit = reserve(&fresh)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let mut scope = Scope::new(pool.clone()).map_err(|_| ErrorCode::Fault)?;
+    source
+        .check_bus(scope.conn().map_err(|_| ErrorCode::Fault)?)
+        .map_err(|_| ErrorCode::Fault)?;
+    let msg = source
+        .range(scope.conn().map_err(|_| ErrorCode::Fault)?, 0..UNITS)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(msg.data().len(), original_bytes);
+    drop(msg);
+    scope.close();
+    drop(scope);
+    assert!(fresh.terminate(DocumentTerminal::Cancelled));
+    drop(credit);
+    drop(pool);
+    drop(fresh);
+    final_drain(&fresh_sink)?;
+    eprintln!(
+        "PASS: oversized frame refused, original owner retired, retained backing charged until final release, distinct fresh registration succeeds"
+    );
+    Ok(())
+}

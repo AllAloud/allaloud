@@ -72,6 +72,7 @@ def wait_for(get, predicate, seconds=5):
     raise AssertionError("fixture observation deadline expired")
 
 witness=None
+scalar_probe=None
 selector=None
 buffer=b""
 def next_event(seconds=3):
@@ -172,6 +173,44 @@ try:
     os.kill(pid,signal.SIGUSR2)
     transition(windows[1],windows[0])
     assert wait_for(observation,lambda v:v==original)==original
+    # Optional combined real-provider Rust scalar owner, independently
+    # supervised by the original X11 and GIO observation witnesses.
+    binary=os.environ.get("ALLALOUD_FIXTURE_SCALAR_BINARY")
+    if binary:
+        env=os.environ.copy()
+        env.pop("DISPLAY",None)
+        env.pop("WAYLAND_DISPLAY",None)
+        env.update(ALLALOUD_ISOLATED_ATSPI_TEST="1",ALLALOUD_FIXTURE_OWNER=owner,
+            ALLALOUD_FIXTURE_BUS_ID=original_bus,ALLALOUD_FIXTURE_PID=str(pid),
+            ALLALOUD_FIXTURE_UID=str(os.getuid()),ALLALOUD_FIXTURE_ORDINARY_PATH=ordinary,
+            ALLALOUD_FIXTURE_PROTECTED_PATH=protected)
+        lab=Path(env["XDG_RUNTIME_DIR"])
+        scalar_probe=subprocess.Popen([binary,"--ignored","--exact",
+            "passive::tests::native_gtk_same_owner_foreground","--nocapture"],env=env,
+            stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        def stage(name):
+            deadline=time.monotonic()+4
+            while not (lab/name).exists():
+                assert scalar_probe.poll() is None,scalar_probe.stdout.read()
+                assert time.monotonic()<deadline,name
+                time.sleep(.01)
+        stage("scalar-ordinary")
+        assert focus()==windows[0] and birth()==born
+        os.kill(pid,signal.SIGUSR2)
+        transition(windows[0],windows[1])
+        stage("scalar-stale")
+        assert wait_for(observation,lambda v:v==(windows[1],windows[1],False,True))
+        (lab/"scalar-protected-go").write_text("ready")
+        stage("scalar-protected")
+        output=scalar_probe.communicate(timeout=4)[0]
+        print(output,end="")
+        assert scalar_probe.returncode==0 and "1 passed; 0 failed" in output
+        assert focus()==windows[1] and birth()==born
+        scalar_probe=None
+        os.kill(pid,signal.SIGUSR2)
+        transition(windows[1],windows[0])
+        assert wait_for(observation,lambda v:v==original)==original
+        print("PASS: linked Rust scalar + independent X11/GIO witness")
     # Still a controlled fixture, not general composition/authority proof.
     assert bus("GetConnectionUnixProcessID",owner)==pid
     os.kill(pid,signal.SIGTERM)
@@ -186,6 +225,14 @@ try:
     assert destroyed==set(windows)
     print("PASS: independent XGetInputFocus + AT-SPI focused state ordinary/protected/ordinary; event-only A-B-A revoked original sampled epoch; both native windows destroyed; provider exited while original bus survived; no protected content queried")
 finally:
+    if scalar_probe is not None:
+        if scalar_probe.poll() is None:
+            scalar_probe.terminate()
+        try: output=scalar_probe.communicate(timeout=3)[0]
+        except subprocess.TimeoutExpired:
+            scalar_probe.kill()
+            output=scalar_probe.communicate(timeout=3)[0]
+        print(output,end="",file=sys.stderr)
     if selector is not None: selector.close()
     if witness is not None:
         witness.stdin.close()

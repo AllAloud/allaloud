@@ -754,3 +754,62 @@ All these new negative cases passed on aiserver, along with 20/20
 unit tests and existing passive integration cases. This is sampled
 consistency and observed-boundary rejection, not atomic native effect
 fencing or complete event continuity. No positive C1 registration.
+
+## Linked real GTK scalar observations and actual stall recovery
+
+The original same-connection Rust observation owner is now tested
+inside the independent real GTK/X11 focus fixture. A private launcher
+shim selects the exact fixture accessibility daemon; the Rust process
+has no DISPLAY and never reads content or acquires input. It samples
+ordinary role/state/credentials, then the independent X11 witness
+observes the actual transition to the protected window. The Rust
+owner must observe an original-source raw boundary and mark its
+original sample stale. A distinct sampled observation on that same
+owner checks protected numeric role/state; X11 and GIO supervisor
+verify the protected foreground and original process birth. No positive
+C1 grant. The initial test rejected a sample during startup event
+activity, as designed; the fixture now waits for a bounded 250ms quiet
+setup interval before starting NEW observations, not retrying failed
+acquisitions. Combined local execution passes (Rust test 0.94s).
+Strict XRes combined hosted test pending; fixture window IDs still
+come from its application journal, not general object/window mapping.
+
+On a native scalar acquisition failure the original observation
+owner now becomes terminal before closing its exact connection.
+Identity-input rejection does not start native work. No retry or
+reuse of a failed owner. Existing synthetic negative test independently
+verifies no added state calls on reuse. This is local retirement,
+not cancellation of opaque provider work.
+
+The gtk-large-recovery mode preserves the actual GTK3 600000-scalar
+unbroken line, unchanged mutation and independent requested 2s
+CharacterCount timeout. Starts the real Rust observation owner before
+mutation, then independently observes mutation commit and provider
+stall. On aiserver the original count failed (3.647s observed wall,
+3.640s provider CPU, no idle); original Rust scalar observation
+failed and owner retired in 1.000625s, no redispatch. Both the
+original provider unique name and daemon survived. This passes the
+local failure-recovery assertion, NOT the original GTK mutation
+acceptance case or remote provider drain. Original failing mode
+unchanged; recovery mode is a separate assertion that requires the
+stall to reproduce, so it is not a universal hosted workload.
+Exact final local batch: 20/20 unit tests, real foreground, real stall
+recovery and all five native passive checks pass. No new local target.
+
+## Bounded receive primary header
+
+The additive source-verified header-zbus patch keeps the bounded
+receive's primary 16-byte header inline in the receive future,
+including bytes left over from handshake. The full frame Vec starts
+empty and is allocated only after the existing exact size/limit and
+shared reservation checks; no separate heap header or header-to-frame
+reallocation. Default unbounded read path retains its original
+algorithm. Existing fixed frame metadata and original control
+reservation remain; this does not bound handshake reallocations,
+ancillary/native dynamic decoding, async future/queue metadata,
+allocator rounding, outbound storage or provider memory. Patch
+hash/reapplication and fixture syntax checked. New exact hosted test
+requires oversized-frame refusal, owner retirement, retained original
+backing through final release and fresh distinct test registration,
+plus affected pressure and in-flight cancellation tests. No production
+dependency change.
