@@ -258,11 +258,10 @@ impl std::task::Wake for CommandWakeState {
             && unsafe { safe_reader_wake_source_signal(self.loop_ref, self.source) }
         {
             // Diagnostic only, never used to authorize or count commands.
-            let _ = self
-                .signals
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                    Some(count.saturating_add(1))
-                });
+            // A wrapping observation counter is sufficient for bounded
+            // fixture comparisons. One atomic operation, no retry loop,
+            // and compatible with the vendored crate's Rust 1.88 MSRV.
+            self.signals.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
