@@ -19,6 +19,8 @@ def daemon(method,*args):
     out=subprocess.check_output(["gdbus","call","--session","--timeout","2",
         "--dest","org.freedesktop.DBus","--object-path","/org/freedesktop/DBus",
         "--method","org.freedesktop.DBus."+method,*args],text=True)
+    if out.strip()=="(false,)": return False
+    if out.strip()=="(true,)": return True
     return ast.literal_eval(out)[0]
 try:
     assert select.select([peer.stdout],[],[],3)[0]
@@ -32,6 +34,10 @@ try:
     print(result.stdout,end="")
     print(result.stderr,end="",file=sys.stderr)
     assert result.returncode==0 and "1 passed; 0 failed" in result.stdout, result.returncode
+    if sys.argv[3]=="native_shared_provider_retirement":
+        assert peer.wait(timeout=3)==0
+        assert daemon("NameHasOwner",env["ALLALOUD_FIXTURE_OWNER"]) is False
+        print("Independent supervisor: original provider exited and native owner is absent.")
 finally:
     if peer.poll() is None:
         peer.terminate()
