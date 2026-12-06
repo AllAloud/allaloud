@@ -1,3 +1,4 @@
+mod document_metrics;
 pub mod windows;
 
 #[cfg(test)]
