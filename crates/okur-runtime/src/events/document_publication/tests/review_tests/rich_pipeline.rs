@@ -2814,6 +2814,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         Progress,
         Fragment,
         FinalFragment,
+        PreflightReject,
     }
     for (unit, cancel, inside, oversized) in [
         (SayAllUnit::Line, CancelAt::Never, false, false),
@@ -2826,6 +2827,14 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         (SayAllUnit::Paragraph, CancelAt::Never, false, true),
         (SayAllUnit::Paragraph, CancelAt::Fragment, false, true),
         (SayAllUnit::Paragraph, CancelAt::FinalFragment, false, true),
+        (
+            SayAllUnit::Paragraph,
+            CancelAt::PreflightReject,
+            false,
+            true,
+        ),
+        (SayAllUnit::Sentence, CancelAt::Never, false, true),
+        (SayAllUnit::Sentence, CancelAt::FinalFragment, false, true),
     ] {
         let (mut f, port) = reading_fixture()?;
         let map = |e: ErrorCode| format!("semantic: {e:?}");
@@ -2840,9 +2849,18 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         let mut storage = transaction.reserve_coverage_storage(16).map_err(reject)?;
         let mut consumer = storage.start_linked(&mut transaction).map_err(reject)?;
         let root = key.root.object;
+        let fragmented_stage = if unit == SayAllUnit::Sentence {
+            64
+        } else {
+            512
+        };
         let reference = root_header().with_children(vec![
-            AomNode::new(1, Role::Paragraph).with_text(if oversized {
-                "spacebar getElementById XMLRequest 12345 alpha beta ".repeat(18)
+            AomNode::new(1, Role::Paragraph).with_text(if oversized && unit == SayAllUnit::Sentence {
+                "Alpha beta café gamma delta שלום epsilon zeta eta theta iota kappa lambda. Next.".to_owned()
+            } else if oversized {
+                let mut text = "spacebar café é שלום 😀 getElementById 12345 total! ".repeat(15);
+                if cancel == CancelAt::PreflightReject { text.push_str(" late late late"); }
+                text
             } else {
                 "One. Two. Three שלום😀. The paragraph continues with words. ".repeat(3)
             }),
@@ -3033,7 +3051,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
             let (index, (offset, _)) = units
                 .iter()
                 .enumerate()
-                .find(|(_, (_, text))| text.len() > 512)
+                .find(|(_, (_, text))| text.len() > fragmented_stage)
                 .ok_or_else(|| {
                     format!(
                         "no oversized resident paragraph: lengths {:?}",
@@ -3084,6 +3102,21 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
             Box::new(RecordingEngine(calls.clone())),
             Synthesizer::Auto,
         );
+        let dictionary = if cancel == CancelAt::PreflightReject {
+            vec![okur_core::dictionary::DictionaryEntry::new(
+                "late",
+                "X".repeat(300),
+            )]
+        } else if oversized && unit == SayAllUnit::Paragraph {
+            vec![okur_core::dictionary::DictionaryEntry::new(
+                "café", "coffee",
+            )]
+        } else {
+            Vec::new()
+        };
+        if !dictionary.is_empty() {
+            okur_core::speech::SpeechOutput::set_dictionary(&mut manager, &dictionary);
+        }
         // Independent owned-buffer legacy oracle is permitted in the
         // synthetic test only. Production uses the exact resident Arc.
         let mut expected_units = Vec::new();
@@ -3226,13 +3259,13 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
             let before_buffer: &VirtualBuffer = cursor.buffer.borrow();
             let before_ptr = std::ptr::from_ref(before_buffer);
             if oversized && unit_index == 0 {
-                assert!(expected_speech.len() > 512);
+                assert!(expected_speech.len() > fragmented_stage);
                 assert_ne!(before.0, expected_offset);
                 let expected = okur_core::pronounce::spoken_in(
                     &expected_speech,
                     Punctuation::default(),
                     TextProcessing::default(),
-                    &[],
+                    &dictionary,
                 );
                 let mut rendered = String::new();
                 let mut fragments = 0;
@@ -3246,13 +3279,22 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                             &cursor,
                             &manager,
                             route,
-                            512,
+                            fragmented_stage,
                         )
                         .map_err(map)?
                     {
                         WindowReadingStep::Ready(job) => job,
                         _ => return Err("whole unit lost its resident pin".into()),
                     };
+                    if cancel == CancelAt::PreflightReject {
+                        assert_eq!(job.run(), Err(ErrorCode::InvalidBudget));
+                        assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+                        assert!(port.take_dispatch().map_err(map)?.is_none());
+                        assert!(calls.lock().map_err(|_| "calls")?.is_none());
+                        assert_eq!((cursor.offset, cursor.current_node_id), before);
+                        assert!(consumer.transaction().cancellation().cancel());
+                        break;
+                    }
                     let tag = job.run().map_err(map)?;
                     let ready = port.take_dispatch().map_err(map)?.ok_or("dispatch")?;
                     assert_eq!(ready.tag(), tag);
@@ -3380,7 +3422,9 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                     if fragments == 1 {
                         // Same source remains pinned even when evicted
                         // from the directory. No refetch or renewed origin.
-                        drop(directory.evict(a.anchor.range));
+                        if unit == SayAllUnit::Paragraph {
+                            drop(directory.evict(a.anchor.range));
+                        }
                         assert!(matches!(
                             reader.prepare_next_line(
                                 &port,
@@ -3390,11 +3434,14 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                                 &cursor,
                                 &manager,
                                 route,
-                                256,
+                                fragmented_stage / 2,
                             ),
                             Err(ErrorCode::Stale)
                         ));
                     }
+                }
+                if cancel == CancelAt::PreflightReject {
+                    break;
                 }
                 assert!(fragments > 1);
                 if matches!(cancel, CancelAt::Fragment | CancelAt::FinalFragment) {
@@ -3512,7 +3559,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                     &expected_speech,
                     Punctuation::default(),
                     TextProcessing::default(),
-                    &[]
+                    &dictionary
                 )
             );
             let mut started = native

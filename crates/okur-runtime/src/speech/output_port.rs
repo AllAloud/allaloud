@@ -1627,6 +1627,21 @@ impl DetachedRender {
         chunks: &[&str],
         marks: &[SpeechMark],
     ) -> Result<OutputTag, ErrorCode> {
+        self.run_with_preflight(origin, priority, chunks, marks, None)
+    }
+
+    // A fragmented resident unit must fit every bounded stage before
+    // publishing even its first piece. Use the existing charged worker,
+    // drop each temporary immediately, and never hold the output ledger
+    // over the scan. No source or rendered whole-unit copy is retained.
+    fn run_with_preflight(
+        self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        chunks: &[&str],
+        marks: &[SpeechMark],
+        preflight: Option<(okur_core::pronounce::WholeUnitPlan, [&str; 3])>,
+    ) -> Result<OutputTag, ErrorCode> {
         let Self {
             policy,
             profile,
@@ -1651,6 +1666,37 @@ impl DetachedRender {
                 drop(dictionary);
                 return Err(result.err().unwrap_or(ErrorCode::Stale));
             }
+        }
+        let checked = (|| -> Result<(), ErrorCode> {
+            if let Some((plan, parts)) = preflight {
+                let mut offset = 0;
+                while let Some((range, next)) = plan.next_parts(parts, offset)? {
+                    // Revalidate the original generation and presentation
+                    // during long scans, never turn a current sample into
+                    // new authority. Every temporary stays inside one charge.
+                    if !generation.upgrade().is_some_and(|current| {
+                        current.load(Ordering::Acquire) == profile.manager_revision
+                    }) || !port.reading_or_output_current(origin, priority)?
+                    {
+                        return Err(ErrorCode::Stale);
+                    }
+                    let source = okur_core::pronounce::WholeUnitPlan::slice_parts(parts, range)?;
+                    drop(OutputPort::render_pronounced(
+                        &source,
+                        NativePreparation {
+                            profile,
+                            dictionary: &dictionary,
+                            stage_limit,
+                        },
+                    )?);
+                    offset = next;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = checked {
+            drop(dictionary);
+            return Err(error);
         }
         let result = OutputPort::render_pronounced(
             chunks,
