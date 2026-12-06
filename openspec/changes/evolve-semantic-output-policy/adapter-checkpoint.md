@@ -324,3 +324,55 @@ Stress includes ordinary/interactive/critical byte reserves, exact
 charged-byte accounting, stop with native inventory retained, stale
 progress rejection and terminal release. No native latency or acoustic
 claims. Target 818 MiB; root free 9.0 GiB. No other worktrees modified.
+
+### Prepared ownership and independent operation watchdog — 2026-12-06
+
+Code candidate: 5335a694310a0f30b0d7a2e9dae103613a9198f4.
+Previous checkpoint: 306d5256. D0 integration inspected through f06d8fc9.
+No frozen C1/W1/host edits in this slice.
+
+- PreparedDispatch now abandons its exact prepared slot on Drop using
+  a single atomic ID and wake, without acquiring the ledger. On the
+  next ledger operation the abandoned entry retires once. Busy retains
+  the token for retry; after actual dispatch the prepared token is
+  detached and its Drop cannot release native inventory. An explicit
+  cancellation clears only the corresponding prepared ID. An old token
+  cannot clear a replacement even with priority-reordered output IDs.
+- The independent native_operation_lost watchdog checks the original
+  port/session/epoch and exact attempted native owner. Its one compare-
+  and-advance revokes current route availability without taking the
+  scheduler lock. No retry into a newer epoch. A concurrent genuine
+  terminal following the owner read may drain the failed operation;
+  revocation in that race is intentionally conservative. A delayed
+  report after retirement or replacement is rejected even in the same
+  epoch. Success is a stop/recovery request, not a terminal event.
+  Keep native inventory charged until independent release evidence.
+- The adapter example covers tagged watchdog reporting and preparation
+  abandonment. The platform must supply actual watchdog evidence and
+  independent native stop; no actual native watchdog timer or backend
+  replacement was implemented in this slice.
+
+W3-WEB coordination update: D0 82742a78 clarifies that W3-TEXT is future,
+not an active lane. W3-WEB owns the minimum document-specific offset,
+fragment and continuation work. Reviewed W3 preliminary 167c0b33 and
+handoff: transfer identity, page ordering, numeric/opaque ranges and
+fragment coverage do not confer output authority. Preserve original
+revision-scoped semantic anchor, explicit logical completeness and
+native-range proof when mapping to W2 rendered markers. Never speak
+transport fragments automatically. Existing W3 events/event_budget
+diagnostics proposal is distinct from W2 cancellation seams; no edits
+to those files here. D0 still must serialize overlapping changes and
+approve the shared port. No new W2-side document representation.
+
+Exact code candidate verification: strict runtime Clippy all targets and
+features (including example), full runtime library tests 189 passed,
+0 failed, 2 preexisting opt-in soaks ignored (2.33s test execution);
+workspace fmt, OpenSpec strict 29/29, reference separation, diff check
+passed. Four new tests cover dropped preparation while ledger is held,
+old token Drop after replacement and after dispatch, tagged failure
+while ledger is held with charge retained through recovery, and failure
+of a retired same-epoch operation. Initial Rust edition syntax and
+Clippy test guard lifetime errors corrected before clean verification.
+All work on aiserver, target 818 MiB, root free approximately 8.5 GiB.
+No native acoustic, long-playback lifetime, automatic document retirement
+wake, live ingress migration, or full platform acceptance claimed.
