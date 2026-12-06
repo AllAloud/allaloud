@@ -256,3 +256,40 @@ independent of the speech ledger. Lost token blocks replacement.
 No new transport, driver, payload budget, global audio stop or C6
 delivery. Native scope/device qualification and session shutdown
 supervision still required. No production interception activation.
+
+## Common W3 window reading and isolated native notification fixture
+
+8bb66231 + ff21bca7 on openspec/implement-window-reading-output descend
+from approved f31285d8. Use BoundDocumentReading::initial_cursor_for_unit
+with original starting line and fixed Line/Paragraph/Sentence mode;
+existing cache pin owns VirtualCursor<ResidentDocumentBuffer>. Use
+prepare_next_line (next logical unit in fixed mode), exact Demand
+request_refetch, Unknown wait/resnapshot; at_verified_end only exact
+ClosedEndReceipt after committed progress and terminal drain.
+NativeProgressReceipt::acknowledge_window_line reduces the actual
+retained start mark at the original final cursor boundary, swapping
+only the exact resident Arc. Busy retains receipt; transfer watcher
+revoked() independently retires original session. Do not use raw
+submit_reading for a W3-bound session. Existing host navigation must
+coordinate cancellation and shared cursor ownership; no active live
+route adopted. No arbitrary in-line start or oversized-unit support.
+
+4081fedb exposes events::notification_output::IsolatedNotificationReduction
+for W1 native LAB-P02 fixture. Create one fresh isolated reducer and
+use its sink for actual C1 registration, CommandAdmission and original
+OutputPort. Obtain begin_observation BEFORE native acquisition; retain
+tickets with the real registration-local identity, bounded by native
+owner. Send actual LiveEnvelope through existing send_live; only
+existing positive foreground attestation may pair both. Sole reducer
+next() -> metadata() -> bind(canonical_ticket, paired_ticket) ->
+presentation.prepare(port, manager, route, stage_limit) -> job.run().
+Use exact tagged native invoke/progress/terminal API, keep receipts on
+Busy; drop original presentation after publication. No raw receipt
+construction, same-numbered foreign lane rejected. Two independent
+equal-text reports retain two output identities; paired reports only
+one with both original metadata. Actual existing TTS manager used,
+no implicit interruption from text or priority. Explicit fixture
+scope: raw notification text through existing pronunciation, not
+complete production notification rules, state-only region effects,
+or history. D0 review and actual W1 native qualification required.
+No global dedup removal, main merge or interception activation.
