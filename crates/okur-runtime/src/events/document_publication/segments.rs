@@ -215,6 +215,7 @@ impl DocumentBuildCredit {
                 closed_extent: None,
                 closed_end: None,
                 closed_digest: None,
+                original_nodes: None,
                 list_request: None,
                 list_closed: None,
                 table_request: None,
@@ -230,6 +231,59 @@ impl DocumentBuildCredit {
     }
 }
 
+/// Identity from an actual original admitted Enter record. Semantic node
+/// IDs are not native object tokens. These coordinates remain read-only
+/// even after a digest-matching refetch, and cannot authorize an action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OriginalDocumentNode {
+    pub node_id: usize,
+    pub object: ObjectRef,
+    pub occurrence: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct OriginalNodeMap {
+    entries: [Option<OriginalDocumentNode>; okur_core::linearize::CLOSED_BLOCK_MAX_NODES],
+}
+impl OriginalNodeMap {
+    fn new() -> Self {
+        Self {
+            entries: [None; okur_core::linearize::CLOSED_BLOCK_MAX_NODES],
+        }
+    }
+    fn insert(&mut self, anchor: OriginalDocumentNode) -> Result<(), Rejection> {
+        if self.entries.iter().flatten().any(|entry| *entry == anchor) {
+            return Ok(());
+        }
+        let slot = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.is_none())
+            .ok_or(Rejection::Unsupported)?;
+        *slot = Some(anchor);
+        Ok(())
+    }
+    fn by_node(&self, id: usize) -> Result<OriginalDocumentNode, Rejection> {
+        let mut matches = self
+            .entries
+            .iter()
+            .flatten()
+            .filter(|entry| entry.node_id == id);
+        let original = *matches.next().ok_or(Rejection::Unsupported)?;
+        if matches.next().is_some() {
+            return Err(Rejection::Unsupported);
+        }
+        Ok(original)
+    }
+    fn by_occurrence(&self, occurrence: u64) -> Option<OriginalDocumentNode> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.occurrence == occurrence)
+            .copied()
+    }
+}
+
 /// Read-only, independently leased window. A pin is not a native action or
 /// speech authorization. W2's origin fence is still mandatory.
 pub struct PublishedDocumentSegment {
@@ -241,6 +295,7 @@ pub struct PublishedDocumentSegment {
     closed_extent: Option<ClosedWindowExtent>,
     closed_end: Option<okur_core::linearize::ClosedBlockPosition>,
     closed_digest: Option<[u8; 32]>,
+    original_nodes: Option<OriginalNodeMap>,
     list_request: Option<okur_core::linearize::ListWindowRequest>,
     list_closed: Option<okur_core::linearize::ClosedListExtent>,
     table_request: Option<okur_core::linearize::TableWindowRequest>,

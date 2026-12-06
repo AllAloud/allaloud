@@ -1340,3 +1340,90 @@ OpenSpec29/29 green. Core source unchanged from accepted b13f9cf2
 435 MiB reclaimed after verifying no active processes or shared
 links; current runtime executable rebuilt. Root free ~6.6 GiB.
 Exact successor hosted verification requested; no approval implied.
+
+## Practical navigation and stable semantic coordinates
+
+D0-approved b3f44ca4 exact hosted47655721393 all seven standard
+jobs passed. W2's independent controlled nonresident reading
+581a91ba now demonstrates genuine controlled terminal checkpoints,
+not global cursor commitment. This successor provides the requested
+read-only coordinate mapping for common reconciliation.
+
+PlainUnitReader.global_unit and DocumentReadingBinding.plain_global_unit
+derive the exact normalized global byte interval and logical line from
+the retained original closed-unit pin and original transaction. Only
+the existing admitted unnamed Document with one unadorned plain
+Paragraph is supported: each prior nonempty original line contributes
+one actual newline in the legacy VirtualBuffer. The field-local offset
+plus observed line ordinal is therefore the exact legacy byte offset
+in this restricted shape. No arbitrary paragraph base, native offset,
+or new authority is inferred. Wrapped Unicode line/word regression
+compares all units and both passes against the full reference and
+rejects retired original authority. Coordinates do not depend on
+input progress; W2's genuine terminal/reducer fence remains mandatory.
+
+Closed-window assembly records actual admitted Enter identities
+(node ID, ObjectRef and original preorder occurrence) for all
+bounded nodes, including retained real ancestor context. The fixed
+32-slot original-node map shares existing staging/build/retained and
+directory capacity reservations; no new cache, worker or budget.
+It is retained in the exact directory entry across eviction and
+digest-bound refetch. Repeated semantic IDs are ambiguous, not
+converted into native tokens. Stored object identity is original
+evidence, not a fresh native identity witness. Host owners must
+independently validate current provider identity and authority.
+
+ClosedCursorAnchor/ClosedCursorLookup provide exact global UTF-8
+and line coordinates, original object/occurrence, local offset and
+original transfer/range. closed_cursor_anchor maps the existing
+buffer selection, closed_focus_anchor accepts an independently
+observed object and occurrence, restore_closed_cursor preserves
+the original selected identity even if an enclosing object and
+child share the same text start. Invalid identity/coordinates
+reject, evicted windows return Demand and forgotten windows
+Unknown; unsupported shapes remain explicit errors. Reading binding
+wrappers check original registered lane/transaction before and
+after lookup. No independent cursor, focus action, command route
+or new host runtime. Actual native focus synchronization and
+reducer adoption remain W1-HOST/W2/D0 integration gates.
+
+Existing structural search adds original list-item, block-quote
+opening, form-control, button, edit, checkbox, radio, combo, slider
+and tab-stop indexes. Quote opening is recorded by the same
+original container renderer (including streamed openings, never
+closing announcements); new vector is included in retained buffer
+accounting. Ordinary closed form groups and controls inside bounded
+blocks use the existing renderer; standalone cross-window leading
+control labels are refused because legacy label suppression can
+depend on earlier text. Existing attribute and sensitivity guards
+remain; no arbitrary form fields or independent action authority.
+New admitted form fixture checks full-reference text, speech,
+words, paragraphs, sentences and spans, exact structural offsets
+and original focus object identity for six control types. Exact
+anchor recovery survives eviction, actual held live writer during
+installation, and original epoch retirement with old result pinned;
+final ledger drain zero. Existing shared-source fixture verifies
+table anchor and quote/list/landmark navigation, wrong object and
+coordinates, Demand, recovery and forgotten Unknown. No claimed
+real-browser or native provider result.
+
+All 49 previously accepted DOC-P01 regressions passed with the
+new navigation mapping; new ordinary-form regression passed;
+strict scoped core/runtime Clippy passed. A test-only borrow
+drop-order error was fixed, no production gate weakened.
+Final complete local verification in progress. Native owners'
+actual provider acquisition, revision retirement, host installation,
+contended reducer/terminal integration and resource optimization
+remain outstanding. Metadata density and acquisition amplification
+not yet improved by this change; original 40MiB replay not
+requalified as a separate milestone. No activation, Complete,
+production pin or main merge.
+
+Final exact local verification: 804 core / 218 runtime passed,
+3 / 2 existing ignored, zero failures. DOC-P01 50/50 including
+new form fixture; catalog 7/7, strict scoped core/runtime Clippy,
+fmt/diff, OpenSpec 29/29. Remaining ~6.3 GiB root free.
+The new "group" ARIA protocol literal is explicitly classified
+nonspoken. Hosted successor CI requested. Native end-to-end
+acceptance, dynamic browser behavior, common cursor integration
+and compact fragment metadata/query optimization remain open.

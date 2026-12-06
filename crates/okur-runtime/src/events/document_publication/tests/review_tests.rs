@@ -1955,7 +1955,10 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
         token: root.token.checked_next().ok_or(ErrorCode::Fault)?,
         ..root
     };
-    let text = "alpha abcdefgh😀ijkl - 3.5%";
+    let text = &format!(
+        "alpha abcdefgh😀ijkl - 3.5% {} next e\u{301} finish",
+        "x".repeat(151)
+    );
     let credit = consumer
         .reserve_page(page_allowance()?, 64 * 1024)
         .map_err(|_| ErrorCode::Fault)?;
@@ -2044,7 +2047,7 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
         _ => return Err(ErrorCode::Fault),
     };
     let mut builder = consumer
-        .reserve_published_plain_field_with_history(&page, 1, 7, 32)
+        .reserve_published_plain_field_with_history(&page, 1, 7, 64)
         .map_err(|_| ErrorCode::Fault)?;
     loop {
         let pin = builder
@@ -2059,15 +2062,32 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
         AomNode::new(0, Role::Document)
             .with_children(vec![AomNode::new(1, Role::Paragraph).with_text(text)]),
     );
-    assert_eq!(reference.lines.len(), 1);
-    let units = std::iter::once((PlainLogicalUnit::Line(0), text)).chain(
-        reference
-            .words
-            .iter()
-            .enumerate()
-            .map(|(i, w)| (PlainLogicalUnit::Word(i as u64), w.text.as_str())),
-    );
-    for (unit, expected) in units {
+    assert!(reference.lines.len() > 1);
+    let units = reference
+        .lines
+        .iter()
+        .map(|line| {
+            (
+                PlainLogicalUnit::Line(line.line_index as u64),
+                line.text.as_str(),
+                line.start_offset,
+                line.end_offset,
+                line.line_index,
+            )
+        })
+        .chain(reference.words.iter().map(|w| {
+            let line = reference
+                .line_at_offset(w.start_offset)
+                .expect("original word line");
+            (
+                PlainLogicalUnit::Word(w.word_index as u64),
+                w.text.as_str(),
+                w.start_offset,
+                w.end_offset,
+                line.line_index,
+            )
+        }));
+    for (unit, expected, global_start, global_end, global_line) in units {
         let mut reader = match binding
             .open_plain_unit(&lane, consumer.transaction(), &builder, unit)
             .map_err(|_| ErrorCode::Fault)?
@@ -2075,6 +2095,22 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
             PlainUnitOpen::Ready(reader) => reader,
             _ => return Err(ErrorCode::Fault),
         };
+        let mapping = binding
+            .plain_global_unit(&lane, consumer.transaction(), &reader)
+            .map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(
+            (
+                mapping.key,
+                mapping.object,
+                mapping.occurrence,
+                mapping.unit
+            ),
+            (key, child, 1, unit)
+        );
+        assert_eq!(
+            (mapping.start, mapping.end, mapping.line),
+            (global_start as u64, global_end as u64, global_line as u64)
+        );
         assert_eq!(
             binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
             Err(Rejection::InvalidChunk)
@@ -2098,6 +2134,10 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
                     .map_err(|_| ErrorCode::Fault)?;
             }
             assert_eq!(actual, expected);
+            assert_eq!(
+                binding.plain_global_unit(&lane, consumer.transaction(), &reader),
+                Ok(mapping)
+            );
             assert_eq!(reader.next_offset(), reader.extent().end);
             if pass == 0 {
                 let guard = consumer
@@ -2160,6 +2200,10 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
         Err(Rejection::Stale)
     );
     assert_eq!(reader.next_offset(), 0);
+    assert_eq!(
+        binding.plain_global_unit(&lane, consumer.transaction(), &reader),
+        Err(Rejection::Stale)
+    );
     assert_eq!(
         binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
         Err(Rejection::Stale)

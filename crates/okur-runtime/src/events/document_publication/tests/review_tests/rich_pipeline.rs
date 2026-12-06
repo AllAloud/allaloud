@@ -1233,6 +1233,24 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         matches!(directory.previous_closed_structure(consumer.transaction(), b.anchor.range, 0, ClosedStructure::Heading(None)),
         Ok(Some(ClosedStructureLookup::Found { global_offset, .. })) if global_offset == heading)
     );
+    for (kind, offset) in [
+        (
+            ClosedStructure::BlockQuote,
+            *full.block_quotes.first().ok_or(ErrorCode::Fault)?,
+        ),
+        (
+            ClosedStructure::ListItem,
+            *full.list_items.first().ok_or(ErrorCode::Fault)?,
+        ),
+        (
+            ClosedStructure::Landmark,
+            *full.landmarks.first().ok_or(ErrorCode::Fault)?,
+        ),
+    ] {
+        assert!(
+            matches!(directory.next_closed_structure(consumer.transaction(),a.anchor.range,0,kind),Ok(ClosedStructureLookup::Found{global_offset,..}) if global_offset==offset as u64)
+        );
+    }
     let first_pin = directory.evict(a.anchor.range).ok_or(ErrorCode::Fault)?;
     assert!(
         matches!(directory.closed_text_unit(consumer.transaction(), ClosedTextUnit::Sentence, a.start.sentences),
@@ -1308,7 +1326,49 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         }
         _ => return Err(ErrorCode::Fault),
     }
+    let anchor = match directory
+        .closed_cursor_anchor(consumer.transaction(), b.anchor.range, 0)
+        .map_err(|_| ErrorCode::Fault)?
+    {
+        ClosedCursorLookup::Resident { anchor, .. } => anchor,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(
+        (anchor.global_utf8, anchor.global_line),
+        (table_offset, b.start.lines)
+    );
+    assert_eq!(anchor.original.occurrence, b.anchor.range.logical_start);
+    assert_eq!(anchor.original.object, b.anchor.range.first);
+    let focus = match directory
+        .closed_focus_anchor(
+            consumer.transaction(),
+            anchor.original.object,
+            anchor.original.occurrence,
+        )
+        .map_err(|_| ErrorCode::Fault)?
+    {
+        ClosedCursorLookup::Resident { anchor, .. } => anchor,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(focus, anchor);
+    assert!(matches!(
+        directory.closed_focus_anchor(consumer.transaction(), root, anchor.original.occurrence),
+        Err(Rejection::Stale)
+    ));
+    let mut wrong_anchor = anchor;
+    wrong_anchor.global_utf8 += 1;
+    assert!(matches!(
+        directory.restore_closed_cursor(consumer.transaction(), wrong_anchor),
+        Err(Rejection::Stale)
+    ));
     drop(directory.evict(b.anchor.range));
+    assert!(
+        matches!(directory.restore_closed_cursor(consumer.transaction(),anchor),Ok(ClosedCursorLookup::Demand(known)) if known==b)
+    );
+    assert!(
+        matches!(directory.closed_focus_anchor(consumer.transaction(),anchor.original.object,anchor.original.occurrence),Ok(ClosedCursorLookup::Demand(known)) if known==b)
+    );
+
     assert_eq!(
         directory.closed_descriptor(consumer.transaction(), b.anchor.range.logical_start),
         Ok(Some(b))
@@ -1471,6 +1531,9 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
     assert_eq!(refetched.buffer().tables, pin.buffer().tables);
     assert_eq!(refetched.closed_extent(), pin.closed_extent());
     assert_eq!(refetched.closed_position(), pin.closed_position());
+    assert!(
+        matches!(directory.restore_closed_cursor(consumer.transaction(),anchor),Ok(ClosedCursorLookup::Resident{anchor:restored,..}) if restored==anchor)
+    );
     drop(refetched);
     drop(directory.evict(b.anchor.range));
     let request = directory
@@ -1488,6 +1551,10 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         .finish(observation(), refetch_root)
         .map_err(|_| ErrorCode::Fault)?;
     assert!(directory.forget(b.anchor.range));
+    assert!(
+        matches!(directory.restore_closed_cursor(consumer.transaction(),anchor),Ok(ClosedCursorLookup::Unknown{occurrence}) if occurrence==b.anchor.range.logical_start)
+    );
+
     assert!(matches!(
         directory.closed_text_unit_to_end(
             consumer.transaction(),
@@ -3168,5 +3235,235 @@ fn qualify_nested_wide_regions(role: Role, narrow: bool) -> Result<(), ErrorCode
     }
     oracle.compare(&full);
     eprintln!("nested region fixture: {next} nodes, {high} bytes peak charged");
+    Ok(())
+}
+
+#[test]
+fn ordinary_form_navigation_keeps_original_focus_and_global_offsets() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut directory = t.reserve_directory(4).map_err(|_| ErrorCode::Fault)?;
+    let mut assembly = directory
+        .reserve_closed_assembly(&t)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut storage = t
+        .reserve_coverage_storage(8)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    let mut edit = AomNode::new(4, Role::Edit).with_name("Name");
+    edit.value = Some("Example".into());
+    let mut check = AomNode::new(5, Role::CheckBox).with_name("Subscribe");
+    check.states.checked = Some(true);
+    let mut radio = AomNode::new(6, Role::RadioButton).with_name("Standard");
+    radio.states.checked = Some(false);
+    let mut combo = AomNode::new(7, Role::ComboBox).with_name("Category");
+    combo.value = Some("Books".into());
+    let mut slider = AomNode::new(8, Role::Slider).with_name("Volume");
+    slider.value = Some("50".into());
+    let group = attribute(
+        AomNode::new(2, Role::Group).with_name("Preferences"),
+        "aria_role",
+        "group",
+    )
+    .with_children(vec![
+        AomNode::new(3, Role::Paragraph).with_text("Name"),
+        edit,
+        check,
+        radio,
+        combo,
+        slider,
+        AomNode::new(9, Role::Button).with_name("Save"),
+    ]);
+    let reference = root_header().with_children(vec![
+        AomNode::new(1, Role::Heading { level: 1 }).with_text("Account"),
+        group.clone(),
+        AomNode::new(10, Role::Paragraph).with_text("After"),
+    ]);
+    let mut oracle = Oracle::default();
+    let mut pieces = Vec::new();
+    let mut next = 1;
+    let mut token = root.token;
+    split_node(
+        &mut pieces,
+        reference.clone(),
+        DocumentNodePosition {
+            object: root,
+            parent: None,
+            ordinal: 0,
+        },
+        0,
+        None,
+        3,
+        &mut next,
+        &mut token,
+    )?;
+    let count = pieces.len();
+    let mut continuation = ContinuationId::FIRST;
+    let mut start = 0;
+    let mut originals = Vec::new();
+    for (index, piece) in pieces.into_iter().enumerate() {
+        if let SourcePiece::Enter(enter, node) = &piece {
+            originals.push((node.id, enter.position.object, enter.occurrence));
+        }
+        let page = admit_piece(
+            &mut consumer,
+            piece,
+            (index + 1 != count).then_some(DocumentContinuation {
+                key,
+                id: continuation,
+                native_range: None,
+            }),
+        )?;
+        let progress = assembly
+            .ingest_page(consumer.transaction(), &page)
+            .map_err(|_| ErrorCode::Fault)?;
+        drop(page);
+        if progress == ClosedPageProgress::UnitReady {
+            assembly
+                .prepare_staged(consumer.transaction(), &mut directory)
+                .map_err(|_| ErrorCode::Fault)?;
+            assert!(matches!(
+                assembly.install(consumer.transaction(), &mut directory),
+                ClosedBlockInstallation::Installed { .. }
+            ));
+            let pin = match directory
+                .lookup(consumer.transaction(), start)
+                .map_err(|_| ErrorCode::Fault)?
+            {
+                DocumentWindowLookup::Resident(pin) => pin,
+                _ => return Err(ErrorCode::Fault),
+            };
+            oracle.push(pin.buffer(), pin.closed_position().ok_or(ErrorCode::Fault)?)?;
+            start = pin.range().logical_end;
+        }
+        continuation = continuation.checked_next().ok_or(ErrorCode::Fault)?;
+    }
+    let full = VirtualBuffer::from_aom_owned(reference);
+    oracle.compare(&full);
+    let first = directory
+        .closed_descriptor(consumer.transaction(), 0)
+        .map_err(|_| ErrorCode::Fault)?
+        .ok_or(ErrorCode::Fault)?;
+    for (kind, offsets) in [
+        (ClosedStructure::FormControl, &full.form_controls),
+        (ClosedStructure::Button, &full.buttons),
+        (ClosedStructure::Edit, &full.edits),
+        (ClosedStructure::CheckBox, &full.checkboxes),
+        (ClosedStructure::RadioButton, &full.radio_buttons),
+        (ClosedStructure::ComboBox, &full.comboboxes),
+        (ClosedStructure::Slider, &full.sliders),
+        (ClosedStructure::TabStop, &full.tab_stops),
+    ] {
+        assert!(!offsets.is_empty());
+        let mut range = first.anchor.range;
+        let mut offset = 0;
+        for expected in offsets {
+            match directory
+                .next_closed_structure(consumer.transaction(), range, offset, kind)
+                .map_err(|_| ErrorCode::Fault)?
+            {
+                ClosedStructureLookup::Found {
+                    segment,
+                    local_offset,
+                    global_offset,
+                } => {
+                    assert_eq!(global_offset, *expected as u64);
+                    range = segment.range();
+                    offset = local_offset;
+                }
+                _ => return Err(ErrorCode::Fault),
+            }
+        }
+    }
+    let mut anchor = None;
+    for (id, object, occurrence) in originals
+        .into_iter()
+        .filter(|(id, _, _)| (4..=9).contains(id))
+    {
+        let expected = full.start_of(id).ok_or(ErrorCode::Fault)?;
+        let actual = match directory
+            .closed_focus_anchor(consumer.transaction(), object, occurrence)
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            ClosedCursorLookup::Resident { anchor, .. } => anchor,
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(
+            actual.original,
+            OriginalDocumentNode {
+                node_id: id,
+                object,
+                occurrence
+            }
+        );
+        assert_eq!(actual.global_utf8, expected as u64);
+        assert_eq!(
+            actual.global_line,
+            full.line_at_offset(expected)
+                .ok_or(ErrorCode::Fault)?
+                .line_index as u64
+        );
+        anchor = Some(actual);
+    }
+    let anchor = anchor.ok_or(ErrorCode::Fault)?;
+    let desc = directory
+        .closed_descriptor(consumer.transaction(), anchor.original.occurrence)
+        .map_err(|_| ErrorCode::Fault)?
+        .ok_or(ErrorCode::Fault)?;
+    let retained = directory.evict(anchor.range).ok_or(ErrorCode::Fault)?;
+    assert!(
+        matches!(directory.restore_closed_cursor(consumer.transaction(),anchor),Ok(ClosedCursorLookup::Demand(known)) if known==desc)
+    );
+    let request = directory
+        .request_closed_refetch(consumer.transaction(), desc)
+        .map_err(|_| ErrorCode::Fault)?;
+    let credit = directory
+        .reserve_closed_refetch(
+            consumer.transaction(),
+            request,
+            page_allowance()?,
+            64 * 1024,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let pending = credit
+        .finish(
+            ClosedRefetchObservation {
+                source: key.source,
+                before: context.resolved,
+                after: context.resolved,
+                range: anchor.range,
+                sensitivity: Sensitivity::Ordinary,
+            },
+            root_header().with_children(vec![group]),
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let guard = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    let pending = match directory.install_closed_refetch(consumer.transaction(), pending) {
+        ClosedRefetchInstallation::Retry(pending) => pending,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert!(matches!(
+        directory.restore_closed_cursor(consumer.transaction(), anchor),
+        Err(Rejection::WouldBlock)
+    ));
+    drop(guard);
+    assert!(matches!(
+        directory.install_closed_refetch(consumer.transaction(), pending),
+        ClosedRefetchInstallation::Installed
+    ));
+    assert!(
+        matches!(directory.restore_closed_cursor(consumer.transaction(),anchor),Ok(ClosedCursorLookup::Resident{anchor:actual,..}) if actual==anchor)
+    );
+    sink.document_epoch().advance();
+    assert!(matches!(
+        directory.restore_closed_cursor(consumer.transaction(), anchor),
+        Err(Rejection::Stale)
+    ));
+    drop(consumer);
+    drop((directory, assembly, storage, t));
+    assert!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 > 0);
+    drop(retained);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }

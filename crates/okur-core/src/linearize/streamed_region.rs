@@ -172,6 +172,7 @@ pub fn build_region_path_window_with_table(
                 | Role::Table
                 | Role::BlockQuote
                 | Role::Landmark { .. }
+                | Role::Group
         )
     {
         return Err(ErrorCode::Unsupported);
@@ -305,6 +306,13 @@ pub fn build_region_path_window_with_table(
         .lines
         .first()
         .is_some_and(|line| line.text.is_empty())
+    {
+        return Err(ErrorCode::Unsupported);
+    }
+    if buffer
+        .lines
+        .first()
+        .is_some_and(|line| super::closed_block::ordinary_control(&line.role))
     {
         return Err(ErrorCode::Unsupported);
     }
