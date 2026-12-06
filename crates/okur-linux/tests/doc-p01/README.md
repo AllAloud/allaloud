@@ -520,3 +520,31 @@ window PID properties as hints rather than authority, retain unknown
 composition/secure state as unsupported. Only original registered scope
 and current revision may enter C1. Existing passive normalized revocation
 remains fail-closed; no vendor/shared code modification in this checkpoint.
+
+## Independent real X11/AT-SPI foreground observation
+
+`check-gtk-ranges.sh gtk-focus` runs an isolated real GTK3 application
+with two runner-owned top-level windows and ordinary/protected entries.
+The application journals its own XIDs and changes its own focus on a
+fixture signal. The independent probe obtains XGetInputFocus directly
+from the private X server before and after AT-SPI queries; checks daemon
+ID, original unique sender, actual sender PID and UID; enumerates only
+bounded indexed children and numeric roles; observes ordinary focus,
+protected focus, and return to ordinary focus. No protected text/name
+is queried. The final identical sampled facts cannot restore the
+fixture's earlier observation epoch. The probe then terminates only its
+own fixture application and verifies the unique sender is absent while
+the original daemon remains alive. Three consecutive runs passed;
+ordinary GTK and native action regressions also passed.
+
+This is independent native foreground/lifetime evidence, not production
+C1 registration. The application-supplied XID journal is a fixture
+oracle, not an independently established general X client process
+incarnation. XRes headers/library are not available in this lab; no
+assumed PID authority from X window properties. Polling cannot detect
+unobserved A-B-A transitions. Need the previously requested narrow
+raw native lifetime seam, event witness, independent window/client
+identity and composition/security evidence before any positive grant.
+No physical interception, key synthesis or production transport change.
+The duplicated extent diagnostic helper in gtk_range_probe.py was
+removed without changing the previous size sweep or deadlines.

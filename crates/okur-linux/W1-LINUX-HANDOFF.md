@@ -396,3 +396,12 @@ provider bus-owner loss are missing from inherited normalized filter;
 D0 narrow additive existing-provider seam requested, with original
 native identity, content-free boundaries, bounded scalar acquisition,
 independent retirement and no positive C1 until independently resolved.
+
+Real private X11/GTK foreground fixture: XGetInputFocus before/after
+AT-SPI numeric role/state; original bus/sender/PID/UID, ordinary to
+protected to ordinary focus, stale sampled epoch even at identical
+return state, actual own provider exit with daemon surviving. Three
+consecutive runs pass; ordinary and action fixture regressions pass.
+Own-app XID journal is a controlled oracle, not general window/client
+identity; XRes development support absent, unobserved A-B-A and
+composition/secure evidence not qualified. No positive C1 publication.

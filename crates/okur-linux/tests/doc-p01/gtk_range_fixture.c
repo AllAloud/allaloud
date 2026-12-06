@@ -1,5 +1,6 @@
 /* Synthetic application using real GTK3 accessibility implementation. */
 #include <gtk/gtk.h>
+#include <gdk/gdkx.h>
 #include <atk/atk.h>
 #include <glib-unix.h>
 #include <signal.h>
@@ -33,8 +34,51 @@ static void fixture_clicked(GtkButton *button, gpointer data) {
     gtk_widget_set_sensitive(GTK_WIDGET(button), FALSE);
 }
 
+typedef struct {
+    GtkWidget *windows[2];
+    GtkWidget *fields[2];
+    guint current;
+} FocusFixture;
+
+static gboolean switch_fixture_focus(gpointer data) {
+    FocusFixture *fixture = data;
+    fixture->current = 1 - fixture->current;
+    GtkWidget *window = fixture->windows[fixture->current];
+    gtk_widget_grab_focus(fixture->fields[fixture->current]);
+    gtk_window_present(GTK_WINDOW(window));
+    GdkWindow *native = gtk_widget_get_window(window);
+    gdk_window_focus(native, GDK_CURRENT_TIME);
+    return G_SOURCE_CONTINUE;
+}
+
+static void run_focus_fixture(void) {
+    FocusFixture fixture = { .current = 1 };
+    for (guint i = 0; i < 2; ++i) {
+        fixture.windows[i] = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+        gtk_window_set_title(GTK_WINDOW(fixture.windows[i]),
+            i ? "Fixture protected window" : "Fixture ordinary window");
+        gtk_window_set_default_size(GTK_WINDOW(fixture.windows[i]), 320, 100);
+        fixture.fields[i] = gtk_entry_new();
+        if (i) gtk_entry_set_visibility(GTK_ENTRY(fixture.fields[i]), FALSE);
+        gtk_entry_set_text(GTK_ENTRY(fixture.fields[i]), "fixture-only");
+        gtk_container_add(GTK_CONTAINER(fixture.windows[i]), fixture.fields[i]);
+        gtk_widget_show_all(fixture.windows[i]);
+    }
+    const gchar *journal = g_getenv("ALLALOUD_FIXTURE_FOCUS_JOURNAL");
+    gchar *ids = g_strdup_printf("%lu %lu\n",
+        (unsigned long)gdk_x11_window_get_xid(gtk_widget_get_window(fixture.windows[0])),
+        (unsigned long)gdk_x11_window_get_xid(gtk_widget_get_window(fixture.windows[1])));
+    if (!journal || !g_file_set_contents(journal, ids, -1, NULL))
+        g_error("could not record fixture window identities");
+    g_free(ids);
+    g_unix_signal_add(SIGUSR2, switch_fixture_focus, &fixture);
+    switch_fixture_focus(&fixture);
+    gtk_main();
+}
+
 int main(int argc, char **argv) {
     gtk_init(&argc, &argv);
+    if (g_getenv("ALLALOUD_FIXTURE_FOCUS")) { run_focus_fixture(); return 0; }
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "AllAloud DOC-P01 GTK fixture");
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);

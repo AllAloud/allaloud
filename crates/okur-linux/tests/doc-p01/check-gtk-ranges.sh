@@ -8,8 +8,9 @@ case "$mode" in
     gtk-large-mutation) package=gtk+-3.0; mode=gtk; export ALLALOUD_FIXTURE_MUTATE_LARGE=1 ;;
     gtk-large-paragraph-mutation) package=gtk+-3.0; mode=gtk; export ALLALOUD_FIXTURE_MUTATE_LARGE=1 ALLALOUD_FIXTURE_PARAGRAPHS=1 ;;
     gtk-action) package=gtk+-3.0; mode=gtk; export ALLALOUD_FIXTURE_ACTION=1 ALLALOUD_FIXTURE_PARAGRAPHS=1 ;;
+    gtk-focus) package=gtk+-3.0; mode=gtk; export ALLALOUD_FIXTURE_FOCUS=1 ;;
     webkit) package=webkit2gtk-4.1 ;;
-    *) echo "expected gtk, gtk-large-mutation, gtk-large-paragraph-mutation, gtk-action or webkit" >&2; exit 2 ;;
+    *) echo "expected gtk, gtk-large-mutation, gtk-large-paragraph-mutation, gtk-action, gtk-focus or webkit" >&2; exit 2 ;;
 esac
 lab=$(mktemp -d)
 trap 'rm -rf -- "$lab"' EXIT
@@ -47,7 +48,7 @@ done
 xdpyinfo >/dev/null
 export AT_SPI_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" NO_AT_BRIDGE=0 LC_ALL=C.UTF-8
 export ALLALOUD_FIXTURE_JOURNAL="$lab/revision" ALLALOUD_FIXTURE_IDLE_JOURNAL="$lab/idle"
-export ALLALOUD_FIXTURE_ACTION_JOURNAL="$lab/action"
+export ALLALOUD_FIXTURE_ACTION_JOURNAL="$lab/action" ALLALOUD_FIXTURE_FOCUS_JOURNAL="$lab/focus"
 /usr/libexec/at-spi2-registryd > "$lab/registry.log" 2>&1 &
 rp=$!
 # Avoid racing application registration against registry startup.
@@ -63,5 +64,6 @@ gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/
 gp=$!
 probe="$here/${mode}_range_probe.py"
 if test "${ALLALOUD_FIXTURE_ACTION:-}" = 1; then probe="$here/gtk_action_probe.py"; fi
+if test "${ALLALOUD_FIXTURE_FOCUS:-}" = 1; then probe="$here/gtk_focus_probe.py"; fi
 if ! python3 "$probe" "$gp"; then cat "$lab/provider.log" >&2; exit 1; fi
 LAB

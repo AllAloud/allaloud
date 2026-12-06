@@ -82,13 +82,6 @@ def expected_scalar(index):
         return "\n"
     return pattern[index % 4]
 range_times=[]
-extent=int(os.environ.get("ALLALOUD_FIXTURE_SCALARS","600000"))
-assert 4096<=extent<=600000 and extent%4==0
-def cpu_ticks(pid):
-    # Only our own disposable application, no user-process inspection.
-    fields=Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()
-    return int(fields[11])+int(fields[12])
-
 for begin,end in ((0,1024),(extent//2-1,extent//2+1023),(extent-1000,extent),(extent,extent)):
     text,=ast.literal_eval(call(dest,path,TEXT+".GetText",begin,end))
     range_times.append(times[-1])
