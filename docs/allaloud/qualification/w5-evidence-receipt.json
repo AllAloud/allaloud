@@ -1,0 +1,115 @@
+{
+  "reader_sha": "88d6ac5845cf0896e40bd6e66e2af26e6cb262f8",
+  "run": "47671617288",
+  "attempt": 1,
+  "source_hashes": {
+    "capabilities.csv": "47a84f4a25bc2b392dbd1b78a8cea8322fc50bb6057f02da64085089612a21f6",
+    "acceptance-catalog.csv": "9171b737c5498b0ea71f76a7e5ffb0675644bbd1df8b9fb10509989028212148",
+    "source-crosswalk.csv": "c7ace9d6b637cb73c6f519beb4f37e852fffef21d26ee8fb721baba7072bc2e6",
+    "supplementary-acceptance.csv": "0716fc21439ce130517d0cd091be6fb815cc19ff3fa4b28b0176175ed97d44e5"
+  },
+  "canonical_capabilities": 129,
+  "matrix_rows": 516,
+  "unique_source_obligations": 331,
+  "source_platform_rows": 1324,
+  "supplemental_variants": 117,
+  "suite_status": {
+    "passed": 57,
+    "failed": 6,
+    "not-run": 2,
+    "not-reached": 1,
+    "blocked": 2
+  },
+  "scenario_outcomes": {
+    "info": 87,
+    "PASS": 628,
+    "FAIL": 9,
+    "NOT RUN": 2,
+    "BLOCKED": 5,
+    "NOT REACHED": 52
+  },
+  "matrix_status": {
+    "windows_x64": {
+      "Implemented, not qualified": 31,
+      "Inherited, not qualified": 60,
+      "Failed": 4,
+      "UNKNOWN": 12,
+      "Unsupported": 19,
+      "Portable qualified": 1,
+      "Native fixture qualified": 2
+    },
+    "windows_arm64": {
+      "Implemented, not qualified": 30,
+      "Inherited, not qualified": 60,
+      "Failed": 6,
+      "UNKNOWN": 12,
+      "Unsupported": 19,
+      "Portable qualified": 1,
+      "Native fixture qualified": 1
+    },
+    "macos_apple_silicon": {
+      "UNKNOWN": 106,
+      "Unsupported": 17,
+      "Implemented, not qualified": 6
+    },
+    "linux_x11": {
+      "UNKNOWN": 105,
+      "Unsupported": 20,
+      "Implemented, not qualified": 4
+    }
+  },
+  "coverage_sha256": "7fca2843f3d7ab3b3cfadeb564cf350beae1b1125129ab5dede3b37bce8c57f8",
+  "packages": {
+    "x64": {
+      "artifact_id": 15997495938,
+      "zip_sha256": "47ca02b36b8ef702cf734f7056ad3b8baa6d83118dbdbd7c9353b5ac1b71ede1",
+      "manifest": {
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "pe_machine": 34404,
+        "commit": "88d6ac5845cf0896e40bd6e66e2af26e6cb262f8",
+        "architecture": "x64",
+        "compiled_commit": "88d6ac5845cf0896e40bd6e66e2af26e6cb262f8",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1"
+      },
+      "verified_internal_file_count": 12,
+      "both_PE_machine_verified": true,
+      "zip_crc_verified": true
+    },
+    "arm64": {
+      "artifact_id": 15997441756,
+      "zip_sha256": "1e24f990e3435ae5bfe5753c87d5c112fe67559f292dcfcdb562968b2599cd9a",
+      "manifest": {
+        "architecture": "arm64",
+        "build_inputs": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+        "rust": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+        "compiled_commit": "88d6ac5845cf0896e40bd6e66e2af26e6cb262f8",
+        "commit": "88d6ac5845cf0896e40bd6e66e2af26e6cb262f8",
+        "pe_machine": 43620
+      },
+      "verified_internal_file_count": 12,
+      "both_PE_machine_verified": true,
+      "zip_crc_verified": true
+    }
+  },
+  "product_gate": false,
+  "build_inputs_independently_recomputed": "16ddd05325b391f3344a3594cb8b14c000baba6a01329cda31572f5cd70ef1e2",
+  "supplementary_platform_rows": 468,
+  "common_ci": {
+    "run_id": 47671491316,
+    "conclusion": "success"
+  },
+  "successor": {
+    "sha": "0db8b47ddfb68eac018dfc60842dbaa7d4d74ada",
+    "run_id": 47673821750,
+    "attempt": 1,
+    "conclusion": "failure",
+    "suite_status": {
+      "passed": 58,
+      "failed": 4,
+      "not-run": 2,
+      "not-reached": 2,
+      "blocked": 2
+    },
+    "coverage_sha256": "2858498b56897e2298d45c8b7df3b2739e0e6b0f4727c3fb15081d2622448850"
+  }
+}
