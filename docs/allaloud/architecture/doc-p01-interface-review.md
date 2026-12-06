@@ -432,3 +432,68 @@ declarations and page-independent staged rich units; hosted
 requires separate review. Combined 3a2cfd11 standard jobs and command
 stress green, ingress soak running. No main merge or interception.
 Root free 6.3 GiB; no additional worktrees or heavy local builds.
+
+## Linux shared scratch and C1 fixture qualification accepted
+
+D0 independently retrieved exact run 47596894358, native job
+145915877604, SHA 75666f820d7ed73a259003a616fcd57d2f17c447.
+All eight applicable jobs passed (Windows now green); optional stress
+and soak skipped. Three controlled-source and nine explicitly executed
+native tests passed: six document and three C1 command tests. Unicode
+600000-scalar/retry 0.69s; provider retirement 0.03s; sampled pool
+15791/16104 B with original 16384 B scratch retained through parent,
+owner and pool drop and actual backing clone; final zero. Independent
+supervisor confirms provider absent, one actual action call and correct
+effect journal for both Completed/OutcomeUnknown. Accept this isolated
+native milestone and typed C1 fixtures; not production accounting,
+registration, permission or active input. Tracked core/runtime exact
+62065fc8; temporary lab-only compilation injects test sources and
+source-verified dependency patches, not production Cargo adoption.
+
+Reviewed 5e00aada and c52de13e: real private X11 focus + AT-SPI numeric
+role/state, original sender PID/UID and bus, ordinary/protected/ordinary
+observations, no protected text/name acquisition, independent provider
+exit with bus surviving. Accept fixture design and three agent-reported
+passes, not independently rerun. Application XID journal and sampled
+epoch cannot establish generic identity or detect unobserved A-B-A.
+Approve narrow additive PASSIVE provider-layer seam proposal in existing
+xa11y: content-free original lifetime/role/parent/defunct/unknown state
+boundaries before payload normalization; daemon-verified exact sender
+retirement and independent loss notification. No new transport, active
+hook, positive C1 grant, unbounded payload or permissive fallback.
+Qualify event loss/pressure, authentic original identity, independent
+revocation and fresh registration; X11 client/window/process binding
+requires independent proof (not application PID property), unknown
+composition/security remains ineligible. D0 reviews code/dependency
+changes before production adoption. GTK 600000-line mutation remains
+unresolved; observed CPU-heavy provider call is not causal proof.
+Inotify open. Do not repeat accepted isolated milestones unnecessarily.
+
+W3 dc09f2af5f0670b5d8563754414ea9f21badbe7a reviewed: one atomic
+closed/used word orders reservation vs parent close. Approve additive
+scratch correction for next isolated Linux fixture pin, coordinated
+with W3; exact hosted 47597595035 running, not qualified yet. Existing
+62065fc8 evidence remains accepted, no mandatory other-platform repin.
+Reserve-before-close retains charge until actual release; does not
+linearize native calls against C1 retirement. Retest actual native
+backing on new pin, preserve prior results. Production dependency
+adoption remains gated.
+
+## First combined W2/W3 portable baseline accepted
+
+Exact 3a2cfd1139cb33ab3d867f15b34675748796ec3a CI 47593919299 now
+all nine jobs passed, OpenSpec 47593969674 passed. D0 verified logs:
+command stress 20 rounds x100000 offers, 83000 accepted/17000 passed
+and exact terminals per round, peak64 slots/54296 B; 3.82s.
+Controlled ingress 1800.016s, 84686 rounds, 1354976 critical ordered,
+18969664 mouse delivered, 8129856 shed, 84686 stale pages discarded
+and current pages delivered, peak242 slots/542710 B, queue wait
+upper p50/p95/p99 127/127/127us. Synthetic only.
+D0 promoted qualified code via merge 3209a8265d966af5c5dd34608e01e393d1912228 on
+integration/reconcile-reader-runtime; diff confirms production crates,
+manifests, CI, agents and tests identical to exact qualified candidate.
+This is accepted portable engineering baseline, not final native or
+production qualification. Existing native fixture pins remain valid;
+latest W2/W3 descendants still require separate reconciliation and
+review. No active interception, main merge or release. Root free
+approximately 6.1 GiB; no heavy local build or additional checkout.
