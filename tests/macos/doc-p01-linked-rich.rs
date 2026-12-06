@@ -30,12 +30,12 @@ fn native(error: ReaderTextError) -> DocumentAdmissionError {
 }
 
 struct NativeCursor<'a> {
-    root: FixtureRichRoot<'a>,
+    root: Option<FixtureRichRoot<'a>>,
     next: usize,
     pending: Option<DocumentPageHeader>,
     sink: &'a EventSink,
     dropped: &'a std::cell::Cell<bool>,
-    charged_drop: &'a std::cell::Cell<bool>,
+    charged_drop: &'a std::cell::Cell<Option<usize>>,
 }
 
 impl NativeTraversalCommit for NativeCursor<'_> {
@@ -44,7 +44,12 @@ impl NativeTraversalCommit for NativeCursor<'_> {
         header: &DocumentPageHeader,
     ) -> Result<(), DocumentAdmissionError> {
         // Local cursor update only. Never issue a native query from commit.
-        if self.pending != Some(*header) || self.next >= self.root.extent() {
+        if self.pending != Some(*header)
+            || self
+                .root
+                .as_ref()
+                .is_none_or(|root| self.next >= root.extent())
+        {
             return Err(DocumentAdmissionError::Stale);
         }
         self.next += 1;
@@ -55,14 +60,13 @@ impl NativeTraversalCommit for NativeCursor<'_> {
 
 impl Drop for NativeCursor<'_> {
     fn drop(&mut self) {
-        self.charged_drop.set(
-            self.sink
-                .document_cache_usage()
-                .is_some_and(|usage| usage.0 >= OWNER_BYTES),
-        );
+        // Release the actual retained native root while the original
+        // traversal wrapper still owns its cache reservation. Measure
+        // after native release, not merely at the start of Drop.
+        drop(self.root.take());
+        self.charged_drop
+            .set(self.sink.document_cache_usage().map(|usage| usage.0));
         self.dropped.set(true);
-        // Actual native root field drops on this owner before the common
-        // wrapper releases its original traversal reservation.
     }
 }
 
@@ -230,7 +234,7 @@ pub(super) fn run(
             .reserve_native_traversal(owner_allowance)
             .map_err(native_error)?;
         let dropped = std::cell::Cell::new(false);
-        let charged_drop = std::cell::Cell::new(false);
+        let charged_drop = std::cell::Cell::new(None);
         let mut consumer = storage.start_linked(&mut t).map_err(native_error)?;
         let mut permit = Some(permit);
         let mut traversal = None;
@@ -255,9 +259,13 @@ pub(super) fn run(
                 let owner = permit
                     .bind(&credit, |_| {
                         Ok(NativeCursor {
-                            root: reader
-                                .fixture_bind_rich_root(&receipt, original)
-                                .map_err(native)?,
+                            root: Some(
+                                reader
+                                    .fixture_bind_rich_root(&receipt, || {
+                                        original() && credit.validate().is_ok()
+                                    })
+                                    .map_err(native)?,
+                            ),
                             next: 0,
                             pending: None,
                             sink,
@@ -289,9 +297,9 @@ pub(super) fn run(
                 if cursor.next != ordinal || cursor.pending.is_some() {
                     return Err(ErrorCode::Fault);
                 }
-                observed_extent = cursor.root.extent();
-                let result = cursor
-                    .root
+                let root = cursor.root.as_ref().ok_or(ErrorCode::Fault)?;
+                observed_extent = root.extent();
+                let result = root
                     .paragraph_into(ordinal, destination, guard)
                     .map_err(native)
                     .map_err(native_error)?;
@@ -423,10 +431,21 @@ pub(super) fn run(
         {
             return Err(ErrorCode::Fault);
         }
+        let cache_before_drop = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
         drop(traversal);
-        if !dropped.get() || !charged_drop.get() {
+        let cache_after_drop = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        let charged_after_native_release = charged_drop.get().ok_or(ErrorCode::Fault)?;
+        if !dropped.get()
+            || charged_after_native_release != cache_before_drop
+            || cache_before_drop
+                .checked_sub(cache_after_drop)
+                .is_none_or(|bytes| bytes < OWNER_BYTES)
+        {
             return Err(ErrorCode::Fault);
         }
+        println!(
+            r#"{{"event":"doc_p01_ax_linked_owner_drain","cache_before":{cache_before_drop},"cache_after_native_release":{charged_after_native_release},"cache_after_owner_drop":{cache_after_drop},"native_drop_before_charge":true}}"#
+        );
         // End only after actual final native query observed original extent,
         // exact accepted final acknowledgment, and owner root release.
         if !reader.revalidate_observation(&receipt, original) {
@@ -464,6 +483,20 @@ pub(super) fn run(
             .map_err(native_error)?
             .ok_or(ErrorCode::Fault)?;
         let old = dir.evict(descriptor.anchor.range).ok_or(ErrorCode::Fault)?;
+        match dir
+            .closed_coverage_status(consumer.transaction(), &end)
+            .map_err(native_error)?
+        {
+            ClosedCoverageStatus::Demand(actual) if actual == descriptor => {}
+            _ => return Err(ErrorCode::Fault),
+        }
+        match dir
+            .lookup(consumer.transaction(), 2)
+            .map_err(native_error)?
+        {
+            DocumentWindowLookup::Refetch(anchor) if anchor == descriptor.anchor => {}
+            _ => return Err(ErrorCode::Fault),
+        }
         let request = dir
             .request_closed_refetch(consumer.transaction(), descriptor)
             .map_err(native_error)?;
@@ -532,9 +565,26 @@ pub(super) fn run(
             DocumentWindowLookup::Resident(pin) => pin,
             _ => return Err(ErrorCode::Fault),
         };
-        if restored.buffer().text != old.buffer().text {
+        if restored.buffer().text != old.buffer().text
+            || restored.range() != old.range()
+            || restored.closed_position() != old.closed_position()
+            || restored.buffer().lines != old.buffer().lines
+            || restored.buffer().words != old.buffer().words
+            || restored.buffer().paragraphs != old.buffer().paragraphs
+            || restored.buffer().spans != old.buffer().spans
+        {
             return Err(ErrorCode::Fault);
         }
+        if !matches!(
+            dir.closed_coverage_status(consumer.transaction(), &end)
+                .map_err(native_error)?,
+            ClosedCoverageStatus::AllResident
+        ) {
+            return Err(ErrorCode::Fault);
+        }
+        println!(
+            r#"{{"event":"doc_p01_ax_linked_refetch","exact_descriptor":true,"evicted_demand":true,"text_and_coordinates_equal":true,"all_resident":true}}"#
+        );
         drop((old, restored, end));
         drop(consumer);
         drop(storage);
@@ -546,13 +596,24 @@ pub(super) fn run(
         Ok(bytes) => bytes,
         Err(error) => {
             reader.retire_observation(&receipt);
-            t.terminate(DocumentTerminal::Failed(error));
+            let failed = t.terminate(DocumentTerminal::Failed(error));
+            let terminal = t.terminal();
+            let terminal_once = terminal
+                .is_some_and(|outcome| outcome != DocumentTerminal::Complete)
+                && !t.terminate(DocumentTerminal::Cancelled);
             drop(t);
-            eprintln!(
-                "Linked rich failure cleanup: cache={:?} ingress={:?}",
-                sink.document_cache_usage(),
-                sink.ingress_bytes()
+            sink.invalidate_live(LiveInvalidation::DocumentRetired);
+            let cache_drained = sink.document_cache_usage().is_some_and(|v| v.0 == 0);
+            let ingress_drained = sink.ingress_bytes().is_some_and(|v| v.0 == 0);
+            let original_retired = !reader.observation_unrevoked(&receipt)
+                && sink.is_closed()
+                && sink.live_lease(ProviderInstanceId::FIRST).is_none();
+            println!(
+                r#"{{"event":"doc_p01_ax_linked_failure_cleanup","failed_terminal_set":{failed},"terminal_once":{terminal_once},"cache_drained":{cache_drained},"ingress_drained":{ingress_drained},"original_retired":{original_retired},"complete":false}}"#
             );
+            if !terminal_once || !cache_drained || !ingress_drained || !original_retired {
+                return Err(ErrorCode::Fault);
+            }
             return Err(error);
         }
     };
