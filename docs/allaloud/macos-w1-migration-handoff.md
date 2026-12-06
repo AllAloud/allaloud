@@ -633,3 +633,85 @@ Hosted latest candidates pending. Root free ~6.3GiB, no heavy local
 build or physical Mac use. W1 source commits published through
 review refs; authoritative W1 branch remains local ahead to avoid
 unnecessary accepted exhaustive rerun.
+
+## Checkpoint 15 — real command origin and explicit native failure cleanup
+
+Exact d6436c14 / CI47597080771 artifact15966180307: full shared-credit
+run accepted16 pages, then native root pre-focus AXFocusedUIElement
+Unavailable at page17 (212251us native lookup, 216718us accept-root).
+C1 lease and epoch still current. Exit-only and demand/revision whole
+steps PASS: exact requested ranges 16715/16137/12539us, first including
+setup691578us, retirement36us, original provider journal, original
+page rejection, cache drain, owner join and cooperative provider exit.
+Exact ad6d8746 / CI47597085713 all seven standard jobs SUCCESS,
+native strict lint and unit tests; extended stress/soak not run.
+
+b4275456/a4675589 implement owner-borrowed negative-only notice fence.
+Owner-thread callback changes checked scalar serial only, no native
+data access, raw callback context, queue, allocation or waiting.
+Overflow or observer/identity loss revokes, registration and silence
+are not positive evidence. Native command service needs independent
+fixture revision witness and original notice fence; no generic grant.
+ad2517e6 separates reusable scalar_service, fixture-authored scalar
+revision journal and real original structural root. 7e3ee932/aa2513a6
+provide hosted-only disposable test overlay of pinned C1 contract-test
+route, with actual AX owner/source/queries, same service implementation
+and simulated contract-test input only. Persistent core/runtime trees
+unchanged; temporary overlay-only dev dependencies and pinned external
+resolution check. No active interception, native action or speech.
+
+53f59568 consolidates root checks inside reserved native acquisition;
+original root/role/focus/window/process/privacy retained before/after
+and independent final shared acceptance remains. 13260964 explicit
+failure terminal, no completion/duplicate terminal, exact credit drain
+and original retirement on incomplete full traversal. No retry or
+retargeting. Exact isolated 0166df17 / CI47598795428 artifact15966082442
+full run FAIL after two accepted pages: AXFocusedWindow status -25204
+(kAXErrorCannotComplete), root pre-focus Unavailable. Observed native
+boundary failure, not proven underlying provider cause. Failure cleanup
+assertions PASS (terminal_once=true, declared_end=false, cache_drained,
+ingress_drained, original_retired), native owner join and cooperative
+provider exit. Demand/revision whole PASS again: 64014/16342/14191us
+range, first including setup1385429us, retirement81us. Exit-only PASS.
+
+Artifact15965698057 on same exact revision: real command-origin
+role/name PASS, role3123us, total5773us, one reducer delivery, terminal
+once, outstanding reservations drained, original cooperative provider
+exit. Simulated input; no native effect/speech or production authority.
+Separate revision-notification test FAIL despite provider scalar-revised
+receipt and cooperative exit; callback not observed in original test.
+Do not conflate notification delivery with provider revision authority.
+Exact owner db535991 / CI47598799817 all seven standard jobs SUCCESS.
+
+2ca39c3c adds content-free native structural acquisition and atomic
+generation commit. Typed passive fixture and isolated command fixture
+now obtain original structural authority before bounded scalar content.
+No titles/descriptions/values/selection/text in structural path;
+secure/uncertain identities fail closed; generic ordinary sensitivity
+still UNKNOWN. C1 does not accept Unknown, no production positive grant.
+4f9f1f9e immediately retires old revision from independent witness loss,
+checks old pending query rejection/noncompletion and drain, records
+actual notification separately (OBSERVED/NOT_OBSERVED/NOT_REGISTERED).
+65c28c5e requests exactly original focused element/window in one native
+pair call; strict type/count/status and retained-handle cleanup, no
+fallback/retry. No proof of opaque AX allocation bound. e8b0b6bf
+distinguishes actual callback counter change from other fence retirement;
+reserves 8513 known scratch bytes (8192 range +256 metadata +65 journal)
+within existing shared budget, not total stack/opaque native memory.
+Document fixture initial structure also content-free before root check.
+3fbcb240 passive typed fixture requires actual owner join and cooperative
+provider exit receipts; uses accepted credit fixture cleanup polling
+100x100ms (previous typed-only polling 30x100ms); no credit timeout
+or C1 lease change, no forced kill.
+
+Published latest isolated review 03ddc2689dcc4c59a5d478a08a0bbac40e8de0ae
+CI47600014524, exact original core/runtime 0321f2cc; owner review
+c392deb781f250faf2fdfe0fc4dd9a9e11e624d1 CI47600019439 includes targeted
+packaged passive structural C1 fixture in addition to strict native lint
+and adapter tests. Hosted verdicts pending. Do not rerun accepted
+exhaustive standalone scenario. D0 66ad1450 accepts Linux-specific
+scratch correction and combined baseline; no Mac repin authorized.
+Local formatting (including standalone overlays), shell syntax,
+classifier13/13, strict OpenSpec29/29, diff check PASS. No heavy local
+build, new worktree, physical Mac work, production activation or main
+merge. W1 source published via review refs, W1 local branch ahead.
