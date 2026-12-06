@@ -554,3 +554,86 @@ runtime Clippy all targets/features, workspace fmt, OpenSpec strict
 root free approximately 7.5 GiB. No native/acoustic, full historical
 parity, actual Say All integration or DOC-P01 closure. No main merge,
 release or modification to another lane.
+
+### D0-authorized original command commitment and reading session — 2026-12-06
+
+Binding review be6d9c9cd3b0045571d4953d77cc59b002bfe28f,
+docs/allaloud/architecture/doc-p01-interface-review.md.
+Exact code candidate 909f2ac27e3513882646fa3599160564676f8d46.
+Previous checkpoint 5cd65068. W2 proposal for D0 review; do not merge
+overlapping C1/W1/W3 files independently or enable new command routes.
+
+- Move the single reading generation to CommandAdmission's atomic
+  watermark. W2 remains its only writer, under the existing publication
+  ledger. At original W1 down/repeat commitment, read before existing
+  final authority checks and verify unchanged afterward. A cut during
+  validation aborts the invisible reservation; a cut after successful
+  validation cannot undo the physical pair or committed command, but
+  its stored generation remains old. A cut before sampling yields the
+  new generation. No additional scheduler lock, allocation, wait or
+  provider call on the hook path. All CommandOrigin constructors,
+  including focus_read, copy the committed generation. First derivation
+  and repeated derivation do not read a later generation. Failed cuts
+  have no effect; checked overflow fails before commitment.
+- ReadingSession is a noncloneable, independently revocable token,
+  started once from a current committed SayAll command. A monotonic
+  command-ID watermark rejects reuse/out-of-order older starts even
+  after cancellation. One active token; four outstanding logical
+  utterances maximum within the unchanged shared caps (matches legacy
+  AHEAD+1). The fixture conservatively requires the exact C1-resolved
+  revision/object as root and start anchor; no arbitrary descendant
+  anchors, native offsets or W3 coverage are claimed. W3 must supply
+  actual verified logical units and richer revision-pinned anchors.
+- Ongoing reading has its own authority, retaining the original
+  command, epoch, route, reading generation, C1 generation/context and
+  document epoch. It checks independently current C1 and selected
+  output health; it does not extend the short W1 deadline or require
+  new key activation. A generic direct SayAll Reading submission is
+  rejected: only the session can publish reading. Session cancel/Drop
+  atomically retires only its ID and wakes cancellation/work; old
+  token Drop cannot cancel a replacement. A successful selective cut
+  also retires the active session. Native inventory stays charged
+  until exact terminal release. Old marks cannot continue reading.
+  Independent health renewal does not resurrect an explicitly revoked
+  session or old document/route epoch. Producers must cancel/drop an
+  invalid token before attempting a fresh start; no automatic retry.
+- DOC-P01 overlapping seam proposal: DocumentEpoch retains one
+  cancellation waker; current epoch advance wakes the owner directly.
+  New retire_if_current CAS rejects delayed retirement of an older
+  expected epoch; authoritative W3 must prove actual committed transfer
+  ownership before calling it, never use it for staging cancellation.
+  OutputTag carries the original document epoch and the exact native
+  cancel check observes retirement even while the ledger is held.
+  Compatibility advance retains prior behavior plus wake. Direct
+  epoch retirement invalidates old document authority without assuming
+  route failure. D0 must serialize with W3's actual generation/coverage
+  install and C1 lifecycle publication. Native owner must serialize
+  physical stop against handle replacement. No claim of actual acoustic
+  interruption or atomic final document/cursor install.
+- No new scheduler, document representation, producer engine or active
+  interception. Legacy Say All/replay unchanged. The compile-checked
+  example supplies start and bounded unit submission, not live host
+  integration. Root-only restriction and four-unit lookahead are
+  provisional fixture decisions for D0. Reading callbacks remain
+  logical delivery evidence, not heard audio; cursor mutation still
+  requires W3/reducer final original revision/anchor fence.
+
+Verification: actual W1 committed SayAll fixtures with cut before/after
+the existing commitment boundary, delayed/repeated derivation, short
+command expiry with five independent C1/output health renewals beyond
+250ms, bounded lookahead, exact cancellation/terminal drain, immediate
+cancel and same-epoch replacement, old command reuse rejected, document
+replacement and stale health recovery. Enhanced direct-document
+regression verifies wake with ledger held and late retirement rejection
+without manual global stop. Full runtime lib 204 passed, 0 failed,
+2 existing opt-in soaks ignored (1.85s). Strict runtime Clippy all
+targets/features including example, fmt, OpenSpec 29/29, reference
+separation and diff check PASS. Initial compilation found one missed
+focus_read CommandOrigin constructor, corrected before final verification.
+Target 819 MiB; root free 7.3 GiB; no heavy local workspace/native build.
+
+Open: D0 review and common W2/W3 integration, actual revision-pinned
+semantic cursor mutation/continuation, actual native adapter health
+and cancellation owners, live observation carriage, exact hosted
+workspace and platform/replay/stress evidence, native LAB-P02 and
+acoustic qualification. No production completion, no main merge.
