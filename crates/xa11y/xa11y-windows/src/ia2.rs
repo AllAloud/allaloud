@@ -255,7 +255,8 @@ pub use com::capture::{
     chromium_document_busy, chromium_focus_runs, chromium_modal_dialog_of, chromium_object_chain,
     chromium_object_location, chromium_scroll_to_object, chromium_scroll_to_object_if,
     chromium_text_state, has_chromium_document, perform_chromium_action,
-    perform_chromium_action_if, probe_window, ChromiumTextField, Ia2Action, Ia2CaptureError,
+    perform_chromium_action_if, probe_window, ChromiumTextField, FixtureIa2Node, Ia2Action,
+    Ia2CaptureError, Ia2RangeError,
 };
 
 #[cfg(target_os = "windows")]
@@ -1114,6 +1115,251 @@ mod com {
                         walk_runs(&child, depth + 1, lines);
                     }
                 }
+            }
+        }
+
+        /// Explicit fixture-only, owner-affine IA2 acquisition seam. No
+        /// whole-document capture, focus lookup, or replacement target.
+        /// Native identity and extent are not a content revision witness.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Ia2RangeError {
+            InvalidBudget,
+            InvalidBoundary,
+            Stale,
+            Protected,
+            Unsupported,
+            Partial,
+            NativeFailure,
+        }
+
+        impl From<windows::core::Error> for Ia2RangeError {
+            fn from(_: windows::core::Error) -> Self {
+                Self::NativeFailure
+            }
+        }
+
+        const FIXTURE_TEXT_UNITS: i32 = 4096;
+
+        fn valid_text_range(total: i32, start: i32, end: i32) -> Result<(), Ia2RangeError> {
+            if total < 0 || start < 0 || end < start || end > total {
+                return Err(Ia2RangeError::InvalidBoundary);
+            }
+            if end - start > FIXTURE_TEXT_UNITS {
+                return Err(Ia2RangeError::InvalidBudget);
+            }
+            Ok(())
+        }
+
+        fn fixture_identity(acc: &IAccessible) -> Result<(HWND, i32), Ia2RangeError> {
+            let ia2 = ia2_of(acc).ok_or(Ia2RangeError::Unsupported)?;
+            let mut hwnd = HWND::default();
+            let mut id = 0;
+            // SAFETY: valid local COM reference and initialized out-pointers.
+            unsafe {
+                ia2.get_windowHandle(&mut hwnd).ok()?;
+                ia2.get_uniqueID(&mut id).ok()?;
+            }
+            if hwnd.is_invalid() || id == 0 {
+                return Err(Ia2RangeError::Stale);
+            }
+            Ok((hwnd, id))
+        }
+
+        /// This fixture API deliberately rejects missing or protected state.
+        /// Even an explicit ordinary state is not a C1 permission grant.
+        fn fixture_ordinary(acc: &IAccessible) -> Result<(), Ia2RangeError> {
+            // SAFETY: state-only query on the exact valid object.
+            let state = unsafe { acc.get_accState(&self_child()) }?;
+            let state = i32::try_from(&state).map_err(|_| Ia2RangeError::Protected)? as u32;
+            if state
+                & (super::super::msaa_states::STATE_SYSTEM_PROTECTED
+                    | super::super::msaa_states::STATE_SYSTEM_UNAVAILABLE)
+                != 0
+            {
+                return Err(Ia2RangeError::Protected);
+            }
+            Ok(())
+        }
+
+        /// Owned native node of an explicitly supplied synthetic fixture.
+        /// No Send/Sync: COM object stays on its acquisition owner.
+        pub struct FixtureIa2Node {
+            acc: IAccessible,
+            identity: (HWND, i32),
+            _owner: std::marker::PhantomData<std::rc::Rc<()>>,
+        }
+
+        impl FixtureIa2Node {
+            fn from_object(acc: IAccessible) -> Result<Self, Ia2RangeError> {
+                fixture_ordinary(&acc)?;
+                let identity = fixture_identity(&acc)?;
+                Ok(Self {
+                    acc,
+                    identity,
+                    _owner: std::marker::PhantomData,
+                })
+            }
+
+            /// Exact caller-owned Chromium render HWND, not a foreground
+            /// or top-level window search. The caller supplies an independent
+            /// fixture lifetime/revision fence for all subsequent operations.
+            pub fn open_render(render: HWND) -> Result<Self, Ia2RangeError> {
+                let acc = render_document(render).map_err(|_| Ia2RangeError::NativeFailure)?;
+                let node = Self::from_object(acc)?;
+                if node.identity.0 != render {
+                    return Err(Ia2RangeError::Stale);
+                }
+                Ok(node)
+            }
+
+            fn validate(&self, current: &impl Fn() -> bool) -> Result<(), Ia2RangeError> {
+                if !current() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                fixture_ordinary(&self.acc)?;
+                if fixture_identity(&self.acc)? != self.identity || !current() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                Ok(())
+            }
+
+            pub fn native_id(&self) -> i32 {
+                self.identity.1
+            }
+
+            pub fn child_count(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
+                self.validate(&current)?;
+                // SAFETY: read-only call on this exact object.
+                let count = unsafe { self.acc.accChildCount() }?;
+                self.validate(&current)?;
+                if count < 0 {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                Ok(count)
+            }
+
+            /// One exact indexed child, including independent provider
+            /// index-in-parent verification. Simple MSAA child IDs are not
+            /// promoted to IA2 objects; unsupported is explicit.
+            pub fn child_at(
+                &self,
+                index: i32,
+                current: impl Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                let before = self.child_count(&current)?;
+                if index < 0 || index >= before {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                let mut slots = [VARIANT::default()];
+                let mut obtained = 0;
+                // SAFETY: request exactly one initialized output VARIANT.
+                unsafe { AccessibleChildren(&self.acc, index, &mut slots, &mut obtained) }?;
+                self.validate(&current)?;
+                if obtained != 1 {
+                    return Err(Ia2RangeError::Partial);
+                }
+                let child = slots
+                    .first()
+                    .and_then(dispatch_child)
+                    .ok_or(Ia2RangeError::Unsupported)?;
+                let child = Self::from_object(child)?;
+                if child.identity.0 != self.identity.0 || child.identity == self.identity {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let ia2 = ia2_of(&child.acc).ok_or(Ia2RangeError::Unsupported)?;
+                let mut ordinal = -1;
+                // SAFETY: initialized out-pointer on the acquired child's interface.
+                unsafe {
+                    ia2.get_indexInParent(&mut ordinal).ok()?;
+                }
+                if ordinal != index || self.child_count(&current)? != before {
+                    return Err(Ia2RangeError::Stale);
+                }
+                child.validate(&current)?;
+                Ok(child)
+            }
+
+            pub fn text_extent(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
+                self.validate(&current)?;
+                let text = ia2_of(&self.acc)
+                    .and_then(|ia2| ia2.cast::<IAccessibleText>().ok())
+                    .ok_or(Ia2RangeError::Unsupported)?;
+                let mut length = -1;
+                // SAFETY: initialized out-pointer on a valid text interface.
+                unsafe {
+                    text.get_nCharacters(&mut length).ok()?;
+                }
+                self.validate(&current)?;
+                if length < 0 {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                Ok(length)
+            }
+
+            /// Read an explicit nonnegative range only; no -1 sentinel or
+            /// full-field fallback. For Chromium's fixture, require exact
+            /// UTF-16 extent and strict surrogate validity. Opaque BSTR
+            /// allocation remains provider-controlled, not a proven bound.
+            pub fn read_utf16_range(
+                &self,
+                start: i32,
+                end: i32,
+                current: impl Fn() -> bool,
+            ) -> Result<BSTR, Ia2RangeError> {
+                if start < 0 || end < start {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                if end - start > FIXTURE_TEXT_UNITS {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                let before = self.text_extent(&current)?;
+                valid_text_range(before, start, end)?;
+                let text = ia2_of(&self.acc)
+                    .and_then(|ia2| ia2.cast::<IAccessibleText>().ok())
+                    .ok_or(Ia2RangeError::Unsupported)?;
+                self.validate(&current)?;
+                let mut reply = BSTR::default();
+                // SAFETY: bounded nonnegative endpoints, valid interface,
+                // initialized BSTR out-pointer, owned reply on return.
+                unsafe {
+                    text.get_text(start, end, &mut reply).ok()?;
+                }
+                if !current() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                if reply.len() != (end - start) as usize {
+                    return Err(Ia2RangeError::Partial);
+                }
+                if char::decode_utf16(reply.iter().copied()).any(|scalar| scalar.is_err()) {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                if self.text_extent(&current)? != before {
+                    return Err(Ia2RangeError::Stale);
+                }
+                self.validate(&current)?;
+                Ok(reply)
+            }
+        }
+
+        #[cfg(test)]
+        mod fixture_range_tests {
+            use super::*;
+
+            #[test]
+            fn range_cap_is_independent_of_logical_extent() {
+                assert_eq!(valid_text_range(1_100_000, 1_095_904, 1_100_000), Ok(()));
+                assert_eq!(
+                    valid_text_range(1_100_000, 0, 4097),
+                    Err(Ia2RangeError::InvalidBudget)
+                );
+                assert_eq!(
+                    valid_text_range(1_100_000, 0, -1),
+                    Err(Ia2RangeError::InvalidBoundary)
+                );
+                assert_eq!(
+                    valid_text_range(100, 99, 101),
+                    Err(Ia2RangeError::InvalidBoundary)
+                );
             }
         }
 
