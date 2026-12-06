@@ -255,8 +255,8 @@ pub use com::capture::{
     chromium_document_busy, chromium_focus_runs, chromium_modal_dialog_of, chromium_object_chain,
     chromium_object_location, chromium_scroll_to_object, chromium_scroll_to_object_if,
     chromium_text_state, has_chromium_document, perform_chromium_action,
-    perform_chromium_action_if, probe_window, ChromiumTextField, FixtureIa2Node, Ia2Action,
-    Ia2CaptureError, Ia2RangeError,
+    perform_chromium_action_if, probe_window, ChromiumTextField, FixtureIa2Enter, FixtureIa2Frame,
+    FixtureIa2Node, FixtureIa2Record, FixtureIa2Walker, Ia2Action, Ia2CaptureError, Ia2RangeError,
 };
 
 #[cfg(target_os = "windows")]
@@ -1431,6 +1431,281 @@ mod com {
                 }
                 self.validate(&current)?;
                 Ok(reply)
+            }
+        }
+
+        /// One independently acquired structural occurrence. The native
+        /// ID stays within this fixture walk; it is not a C0 object token.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub struct FixtureIa2Enter {
+            pub native_id: i32,
+            pub parent_native_id: Option<i32>,
+            pub occurrence: u64,
+            pub parent_occurrence: Option<u64>,
+            pub ordinal: i32,
+            pub depth: usize,
+            pub role: i32,
+            pub child_count: i32,
+        }
+
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum FixtureIa2Record {
+            Enter(FixtureIa2Enter),
+            Leave {
+                native_id: i32,
+                occurrence: u64,
+                depth: usize,
+            },
+        }
+
+        /// Caller-reserved stack cell. Only active ancestors and one
+        /// pending child retain a native reference; width is never a
+        /// scratch allocation. Opaque COM backing remains unqualified.
+        pub struct FixtureIa2Frame {
+            node: FixtureIa2Node,
+            enter: FixtureIa2Enter,
+            entered: bool,
+            next_child: i32,
+        }
+
+        impl FixtureIa2Frame {
+            fn acquire(
+                node: FixtureIa2Node,
+                parent: Option<FixtureIa2Enter>,
+                ordinal: i32,
+                depth: usize,
+                occurrence: u64,
+                current: &dyn Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                let role = node.role(current)?;
+                let child_count = node.child_count(current)?;
+                let enter = FixtureIa2Enter {
+                    native_id: node.native_id(),
+                    parent_native_id: parent.map(|p| p.native_id),
+                    occurrence,
+                    parent_occurrence: parent.map(|p| p.occurrence),
+                    ordinal,
+                    depth,
+                    role,
+                    child_count,
+                };
+                Ok(Self {
+                    node,
+                    enter,
+                    entered: false,
+                    next_child: 0,
+                })
+            }
+        }
+
+        /// Owner-local, fixture-only incremental structural traversal.
+        /// No queue, scheduler, native ID registry or shared-credit
+        /// replacement. The caller must reserve scratch before acquisition
+        /// and accept each record through its real shared consumer before
+        /// committing this native continuation. No claim of stable native
+        /// revision or production permission follows from a completed walk.
+        pub struct FixtureIa2Walker<'a> {
+            storage: &'a mut [Option<FixtureIa2Frame>],
+            current: &'a dyn Fn() -> bool,
+            depth: usize,
+            next_occurrence: u64,
+            pending: Option<FixtureIa2Record>,
+            finished: bool,
+        }
+
+        impl<'a> FixtureIa2Walker<'a> {
+            pub fn start(
+                root: FixtureIa2Node,
+                storage: &'a mut [Option<FixtureIa2Frame>],
+                current: &'a dyn Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                if storage.is_empty() || storage.iter().any(Option::is_some) {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                let root = FixtureIa2Frame::acquire(root, None, 0, 1, 0, current)?;
+                let pending = Some(FixtureIa2Record::Enter(root.enter));
+                *storage.first_mut().ok_or(Ia2RangeError::InvalidBudget)? = Some(root);
+                Ok(Self {
+                    storage,
+                    current,
+                    depth: 1,
+                    next_occurrence: 0,
+                    pending,
+                    finished: false,
+                })
+            }
+
+            /// Return a pending record unchanged on Retry; do not reacquire
+            /// a child merely because the consumer has not accepted it.
+            pub fn prepare(&mut self) -> Result<Option<FixtureIa2Record>, Ia2RangeError> {
+                fixture_current(&self.current)?;
+                if self.finished {
+                    return Ok(None);
+                }
+                if let Some(record) = self.pending {
+                    return Ok(Some(record));
+                }
+                let index = self.depth.checked_sub(1).ok_or(Ia2RangeError::Stale)?;
+                let frame = self
+                    .storage
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .ok_or(Ia2RangeError::Stale)?;
+                if !frame.entered || frame.next_child > frame.enter.child_count {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let record = if frame.next_child < frame.enter.child_count {
+                    let depth = self
+                        .depth
+                        .checked_add(1)
+                        .ok_or(Ia2RangeError::InvalidBudget)?;
+                    if depth > self.storage.len() {
+                        // Exhausted scratch is not verified end-of-tree.
+                        return Err(Ia2RangeError::InvalidBudget);
+                    }
+                    let child = frame.node.child_at(frame.next_child, self.current)?;
+                    if self
+                        .storage
+                        .iter()
+                        .take(self.depth)
+                        .flatten()
+                        .any(|ancestor| ancestor.node.identity == child.identity)
+                    {
+                        return Err(Ia2RangeError::Stale);
+                    }
+                    let child = FixtureIa2Frame::acquire(
+                        child,
+                        Some(frame.enter),
+                        frame.next_child,
+                        depth,
+                        self.next_occurrence,
+                        self.current,
+                    )?;
+                    let record = FixtureIa2Record::Enter(child.enter);
+                    let slot = self
+                        .storage
+                        .get_mut(self.depth)
+                        .ok_or(Ia2RangeError::InvalidBudget)?;
+                    if slot.is_some() {
+                        return Err(Ia2RangeError::Stale);
+                    }
+                    *slot = Some(child);
+                    self.depth = depth;
+                    record
+                } else {
+                    // Verify extent at native end, rather than assume a
+                    // previous count establishes complete coverage.
+                    if frame.node.child_count(self.current)? != frame.enter.child_count {
+                        return Err(Ia2RangeError::Stale);
+                    }
+                    FixtureIa2Record::Leave {
+                        native_id: frame.enter.native_id,
+                        occurrence: frame.enter.occurrence,
+                        depth: frame.enter.depth,
+                    }
+                };
+                self.pending = Some(record);
+                Ok(Some(record))
+            }
+
+            /// Borrow the exact pending node; no clone or replacement root.
+            /// Fixture field reads still require their own credit and current
+            /// checks. Borrow ends before committing this continuation.
+            pub fn pending_node(&self) -> Option<&FixtureIa2Node> {
+                if !matches!(self.pending, Some(FixtureIa2Record::Enter(_))) || !(self.current)() {
+                    return None;
+                }
+                self.storage
+                    .get(self.depth.checked_sub(1)?)
+                    .and_then(Option::as_ref)
+                    .map(|frame| &frame.node)
+            }
+
+            /// Commit only after consumer acceptance of the exact pending
+            /// record. Reject/retry does not advance the parent's ordinal.
+            pub fn accept(&mut self, record: FixtureIa2Record) -> Result<(), Ia2RangeError> {
+                fixture_current(&self.current)?;
+                if self.pending != Some(record) || self.finished {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let index = self.depth.checked_sub(1).ok_or(Ia2RangeError::Stale)?;
+                match record {
+                    FixtureIa2Record::Enter(enter) => {
+                        if enter.occurrence != self.next_occurrence {
+                            return Err(Ia2RangeError::Stale);
+                        }
+                        let next = self
+                            .next_occurrence
+                            .checked_add(1)
+                            .ok_or(Ia2RangeError::InvalidBoundary)?;
+                        let (parents, tail) = self
+                            .storage
+                            .split_at_mut_checked(index)
+                            .ok_or(Ia2RangeError::Stale)?;
+                        let child = tail
+                            .first_mut()
+                            .and_then(Option::as_mut)
+                            .ok_or(Ia2RangeError::Stale)?;
+                        if child.entered || child.enter != enter {
+                            return Err(Ia2RangeError::Stale);
+                        }
+                        if let Some(parent) = parents.last_mut().and_then(Option::as_mut) {
+                            if !parent.entered
+                                || enter.parent_occurrence != Some(parent.enter.occurrence)
+                                || enter.ordinal != parent.next_child
+                                || parent.next_child >= parent.enter.child_count
+                            {
+                                return Err(Ia2RangeError::Stale);
+                            }
+                            parent.next_child = parent
+                                .next_child
+                                .checked_add(1)
+                                .ok_or(Ia2RangeError::InvalidBoundary)?;
+                        } else if index != 0 || enter.parent_occurrence.is_some() {
+                            return Err(Ia2RangeError::Stale);
+                        }
+                        child.entered = true;
+                        self.next_occurrence = next;
+                    }
+                    FixtureIa2Record::Leave {
+                        native_id,
+                        occurrence,
+                        depth,
+                    } => {
+                        let slot = self.storage.get_mut(index).ok_or(Ia2RangeError::Stale)?;
+                        let frame = slot.as_ref().ok_or(Ia2RangeError::Stale)?;
+                        if !frame.entered
+                            || frame.next_child != frame.enter.child_count
+                            || frame.enter.native_id != native_id
+                            || frame.enter.occurrence != occurrence
+                            || frame.enter.depth != depth
+                        {
+                            return Err(Ia2RangeError::Stale);
+                        }
+                        let _ = slot.take();
+                        self.depth = index;
+                        self.finished = index == 0;
+                    }
+                }
+                self.pending = None;
+                Ok(())
+            }
+
+            pub fn accepted_nodes(&self) -> u64 {
+                self.next_occurrence
+            }
+            pub fn declared_end(&self) -> bool {
+                self.finished
+            }
+        }
+
+        impl Drop for FixtureIa2Walker<'_> {
+            fn drop(&mut self) {
+                // Release every retained COM reference even after a
+                // rejected/cancelled pending acquisition.
+                for slot in self.storage.iter_mut() {
+                    *slot = None;
+                }
             }
         }
 
