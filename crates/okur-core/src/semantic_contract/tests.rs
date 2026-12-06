@@ -1567,3 +1567,349 @@ fn action_effect_cannot_omit_supplied_revisions_but_may_advance_them() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn document_fragment_lossless_numeric_coverage() -> Result<(), ErrorCode> {
+    let (scope, object, root, _, state) = fixture();
+    let key = DocumentTransferKey {
+        source: SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        },
+        scope,
+        root,
+        transfer: RequestId::FIRST,
+        source_sequence: SourceSequence::FIRST,
+    };
+    key.validate(&state, Sensitivity::Ordinary)?;
+    assert_eq!(
+        key.validate(&state, Sensitivity::Sensitive),
+        Err(ErrorCode::Protected)
+    );
+    let changed = ScopeState {
+        scope: Scope {
+            document: DocumentGeneration::FIRST.checked_next(),
+            ..scope
+        },
+        ..state
+    };
+    assert_eq!(
+        key.validate(&changed, Sensitivity::Ordinary),
+        Err(ErrorCode::Stale)
+    );
+    // More than a page: split a combining sequence and preserve an astral scalar.
+    let input = "e\u{301}😀 ".repeat(160_000);
+    assert!(input.len() > DOCUMENT_PAGE_BYTES);
+    for unit in [
+        OffsetUnit::Utf8Byte,
+        OffsetUnit::Utf16,
+        OffsetUnit::UnicodeScalar,
+    ] {
+        let mut coverage = DocumentFragmentCoverage::new(
+            key,
+            object,
+            DocumentTextField::Text,
+            FragmentCoordinate::Numeric {
+                unit,
+                start: 0,
+                end: 0,
+            },
+        )?;
+        let mut rest = input.as_str();
+        let mut native = 0;
+        let mut actual = String::new(); // test reference only; not a production accumulator
+        while !rest.is_empty() {
+            let text = document_fragment_prefix(rest, 4093)?;
+            let end = native + document_fragment_units(text, unit)?;
+            let fragment = DocumentTextFragment {
+                key,
+                object,
+                field: DocumentTextField::Text,
+                utf8_start: coverage.utf8_end(),
+                coordinate: FragmentCoordinate::Numeric {
+                    unit,
+                    start: native,
+                    end,
+                },
+                text,
+                last: text.len() == rest.len(),
+            };
+            coverage.accept(&fragment, false)?;
+            assert_eq!(
+                coverage.accept(&fragment, false),
+                Err(ErrorCode::InvalidBoundary)
+            );
+            actual.push_str(text);
+            rest = rest.get(text.len()..).ok_or(ErrorCode::InvalidBoundary)?;
+            native = end;
+        }
+        assert!(coverage.is_complete());
+        assert_eq!(actual, input);
+    }
+    assert_eq!(
+        document_fragment_prefix("😀", 3),
+        Err(ErrorCode::InvalidBudget)
+    );
+    assert_eq!(document_fragment_prefix("e\u{301}", 1)?, "e");
+    Ok(())
+}
+
+#[test]
+fn document_page_credit_and_sequence_are_independent_of_completion() -> Result<(), ErrorCode> {
+    let (scope, _, root, _, _) = fixture();
+    let key = DocumentTransferKey {
+        source: SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        },
+        scope,
+        root,
+        transfer: RequestId::FIRST,
+        source_sequence: SourceSequence::FIRST,
+    };
+    assert!(DocumentPageAllowance::new(1001, 1).is_err());
+    assert!(DocumentPageAllowance::new(1, DOCUMENT_PAGE_BYTES + 1).is_err());
+    let allowance = DocumentPageAllowance::new(0, 1024)?;
+    assert!(allowance.accepts(0, 1024));
+    assert!(!allowance.accepts(0, 1025));
+    assert!(!allowance.accepts(1, 0));
+    let token = DocumentContinuation {
+        key,
+        id: ContinuationId::FIRST,
+        native_range: Some(ProviderRangeToken::FIRST),
+    };
+    let first = DocumentPageHeader {
+        key,
+        sequence: Sequence::FIRST,
+        requested: None,
+        next: Some(token),
+    };
+    let second = DocumentPageHeader {
+        key,
+        sequence: Sequence::FIRST.checked_next().ok_or(ErrorCode::Fault)?,
+        requested: Some(token),
+        next: None,
+    };
+    let mut order = DocumentPageOrder::new(key);
+    assert_eq!(
+        order.validate(&second),
+        Err(DocumentAdmissionError::InvalidChunk)
+    );
+    // Validation without acceptance models exhausted credit: retry is safe.
+    assert_eq!(order.validate(&first), Ok(()));
+    assert_eq!(order.validate(&first), Ok(()));
+    assert_eq!(order.accepted(&first), Ok(()));
+    assert!(!order.declared_end());
+    assert_eq!(
+        order.accepted(&first),
+        Err(DocumentAdmissionError::InvalidChunk)
+    );
+    let wrong = DocumentPageHeader {
+        key: DocumentTransferKey {
+            transfer: RequestId::FIRST.checked_next().ok_or(ErrorCode::Fault)?,
+            ..key
+        },
+        ..second
+    };
+    assert_eq!(order.accepted(&wrong), Err(DocumentAdmissionError::Stale));
+    assert_eq!(order.accepted(&second), Ok(()));
+    assert!(order.declared_end());
+    assert_eq!(
+        order.accepted(&second),
+        Err(DocumentAdmissionError::InvalidChunk)
+    );
+    Ok(())
+}
+
+#[test]
+fn document_structure_100001_nodes_and_large_logical_extent() -> Result<(), ErrorCode> {
+    let (scope, root_object, root, _, _) = fixture();
+    let key = DocumentTransferKey {
+        source: SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        },
+        scope,
+        root,
+        transfer: RequestId::FIRST,
+        source_sequence: SourceSequence::FIRST,
+    };
+    let begin = DocumentBegin {
+        key,
+        snapshot: DocumentSnapshot::Full,
+        known_nodes: Some(100_001),
+    };
+    let mut storage = [DocumentCoverageFrame::default(); 4];
+    let mut coverage = DocumentCoverageVerifier::new(begin, &mut storage)?;
+    let absent = DocumentFieldDeclarations {
+        name: DocumentFieldPresence::Absent,
+        text: DocumentFieldPresence::Absent,
+        value: DocumentFieldPresence::Absent,
+    };
+    coverage.enter(DocumentNodeEnter {
+        position: DocumentNodePosition {
+            object: root_object,
+            parent: None,
+            ordinal: 0,
+        },
+        occurrence: 0,
+        parent_occurrence: None,
+        known_children: Some(100_000),
+        fields: absent,
+    })?;
+    assert_eq!(coverage.proof(), Err(ErrorCode::Partial));
+    let mut token = root_object.token;
+    // Logical payload >32 MiB, generated one bounded text field at a time.
+    let text = "e\u{301}😀 ".repeat(50);
+    let expected_bytes = u64::try_from(text.len()).map_err(|_| ErrorCode::Fault)? * 100_000;
+    assert!(expected_bytes > DOCUMENT_CACHE_BYTES as u64);
+    for ordinal in 0..100_000u64 {
+        token = token.checked_next().ok_or(ErrorCode::Fault)?;
+        let object = ObjectRef {
+            token,
+            ..root_object
+        };
+        let node = DocumentNodeEnter {
+            position: DocumentNodePosition {
+                object,
+                parent: Some(root_object),
+                ordinal,
+            },
+            occurrence: ordinal + 1,
+            parent_occurrence: Some(0),
+            known_children: Some(0),
+            fields: DocumentFieldDeclarations {
+                text: DocumentFieldPresence::Present,
+                ..absent
+            },
+        };
+        if ordinal == 0 {
+            let gap = DocumentNodeEnter {
+                occurrence: 2,
+                ..node
+            };
+            assert_eq!(coverage.enter(gap), Err(ErrorCode::InvalidBoundary));
+        }
+        coverage.enter(node)?;
+        assert_eq!(coverage.enter(node), Err(ErrorCode::InvalidBoundary));
+        assert_eq!(
+            coverage.leave(object, ordinal + 1),
+            Err(ErrorCode::InvalidBoundary)
+        );
+        let end = document_fragment_units(&text, OffsetUnit::UnicodeScalar)?;
+        coverage.fragment(
+            &DocumentTextFragment {
+                key,
+                object,
+                field: DocumentTextField::Text,
+                utf8_start: 0,
+                coordinate: FragmentCoordinate::Numeric {
+                    unit: OffsetUnit::UnicodeScalar,
+                    start: 0,
+                    end,
+                },
+                text: &text,
+                last: true,
+            },
+            false,
+        )?;
+        coverage.leave(object, ordinal + 1)?;
+    }
+    coverage.leave(root_object, 0)?;
+    let proof = coverage.proof()?;
+    assert_eq!(proof.key(), key);
+    assert_eq!(proof.nodes(), 100_001);
+    assert_eq!(proof.utf8_bytes(), expected_bytes);
+    assert!(coverage
+        .enter(DocumentNodeEnter {
+            position: DocumentNodePosition {
+                object: root_object,
+                parent: None,
+                ordinal: 0
+            },
+            occurrence: 100_001,
+            parent_occurrence: None,
+            known_children: Some(0),
+            fields: absent,
+        })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn document_structure_deep_iterative_and_explicit_depth_exhaustion() -> Result<(), ErrorCode> {
+    let (scope, root_object, root, _, _) = fixture();
+    let key = DocumentTransferKey {
+        source: SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        },
+        scope,
+        root,
+        transfer: RequestId::FIRST,
+        source_sequence: SourceSequence::FIRST,
+    };
+    let begin = DocumentBegin {
+        key,
+        snapshot: DocumentSnapshot::Full,
+        known_nodes: Some(512),
+    };
+    let absent = DocumentFieldDeclarations {
+        name: DocumentFieldPresence::Absent,
+        text: DocumentFieldPresence::Absent,
+        value: DocumentFieldPresence::Absent,
+    };
+    let mut frames = vec![DocumentCoverageFrame::default(); 512]; // fixture budget, not a provider allocation
+    let mut coverage = DocumentCoverageVerifier::new(begin, &mut frames)?;
+    let mut objects = Vec::new();
+    let mut token = root_object.token;
+    for occurrence in 0..512u64 {
+        if occurrence != 0 {
+            token = token.checked_next().ok_or(ErrorCode::Fault)?;
+        }
+        let object = ObjectRef {
+            token,
+            ..root_object
+        };
+        coverage.enter(DocumentNodeEnter {
+            position: DocumentNodePosition {
+                object,
+                parent: objects.last().copied(),
+                ordinal: 0,
+            },
+            occurrence,
+            parent_occurrence: occurrence.checked_sub(1),
+            known_children: Some(u64::from(occurrence != 511)),
+            fields: absent,
+        })?;
+        objects.push(object);
+    }
+    let last = objects.last().copied().ok_or(ErrorCode::Fault)?;
+    assert_eq!(
+        coverage.enter(DocumentNodeEnter {
+            position: DocumentNodePosition {
+                object: last,
+                parent: Some(last),
+                ordinal: 0
+            },
+            occurrence: 512,
+            parent_occurrence: Some(511),
+            known_children: Some(0),
+            fields: absent,
+        }),
+        Err(ErrorCode::InvalidBudget)
+    );
+    assert_eq!(coverage.proof(), Err(ErrorCode::Partial));
+    for (occurrence, object) in objects.into_iter().enumerate().rev() {
+        coverage.leave(
+            object,
+            u64::try_from(occurrence).map_err(|_| ErrorCode::Fault)?,
+        )?;
+    }
+    assert_eq!(coverage.proof()?.nodes(), 512);
+    Ok(())
+}

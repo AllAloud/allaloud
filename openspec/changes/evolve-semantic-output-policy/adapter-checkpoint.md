@@ -1,0 +1,808 @@
+# W2 native adapter checkpoint — D0 review requested
+
+Date: 2026-12-05 UTC / 2026-12-06 Israel.
+Baseline: 5575fab4de65464d0c393ae6d1d2ac6b837b1c58.
+Implementation candidate: b43586862675744e6aa8a23c8714717a18fda844.
+Branch: openspec/implement-origin-fenced-output.
+
+This is the early reviewable interface, not acceptance of the entire change.
+No main merge, platform activation, native synthesis backend replacement,
+reference update or legacy replay change is included.
+
+## Contract and proposed shared seam changes
+
+- Use okur_runtime::speech::output_port. Native host supplies FocusOutput
+  to the existing SharedFocusOutput seam and retrieves the attached port
+  through OutputConnection. Exactly one port per CommandAdmission.
+  No second command engine or independently fabricated origin.
+- Command origins retain the original W1 command, scope, generation,
+  activation and expiry; scalar focus additionally records the independent
+  role/name source and capability statuses. Unknown facts are not invented.
+- ObservationCapture is obtained before acquisition with source/sequence;
+  AdmittedObservation is an opaque, single-use receipt from the existing C1
+  receiver. Both pre-acquisition captures are required for an attested
+  pair. The native adapter must not construct or refresh a receipt.
+  D0 must review the bounded carriage of those captures through the live
+  ingress and existing reducer; currently only the receipt seam and
+  synthetic end-to-end fixture exist, not live event-path migration.
+- Proposed W1 changes: exclusive output owner, shared compare-and-advance
+  monotonic epoch, independent cancel waker, health deadline publication and
+  eligibility validation, original authority checks at publication and
+  dispatch, and C1 lifecycle/sleep/stop cancellation notifications.
+  These are candidates for D0 review, not unilateral changes to frozen APIs.
+- Submit reserves count/bytes invisibly under a bounded exclusive ledger,
+  then checks the original authority with monotonic epoch/generation,
+  document, original deadline, route and protection checks before making
+  the reservation visible. The epoch read is the logical fence when
+  subsequent checks succeed. No native API runs within the ledger.
+- PreparedDispatch reserves one native slot but exposes no text. Call
+  begin_native_call immediately before invoking the real backend; it
+  rechecks original authority and transfers the payload and immutable tag.
+  Native invocation after logical commitment is not physically atomic with
+  stop; the independent native cancellation owner must handle that race.
+- Keep the exact tag (session, output ID, epoch, backend/settings revisions)
+  with the native handle/callback context. Do not retry an uncertain effect
+  or assign old callbacks to new output. A terminal acknowledgment means
+  that retained native resources are released, not merely that stop was
+  requested. Preserve the prepared/native inventory on Busy; retry ledger
+  bookkeeping, never the native effect. A stale terminal can retire only
+  its own inventory. Any continuation requires a fresh fenced submission
+  using the original authority.
+- Health starts Unknown. Obtain a ticket before independently probing the
+  selected usable feedback route. Report the actual observed time or
+  Unknown/Muted/Unavailable. A configured voice or queue acceptance is
+  not health proof. W1 must cap its immutable eligibility deadline to the
+  actual lease; W1 checks the published bound. Use an independent monitor
+  timer for expire_health, and do not recover from stale probe results.
+- Register both work and independent cancellation wakers, then recheck
+  state to avoid lost wakes. Wakers must notify only, not synchronously
+  execute native APIs or reenter the ledger. On epoch mismatch request
+  native stop independent of semantic engine and output queue. Do not
+  count stop request as acoustic silence. On backend loss invalidate
+  authority; route/settings revisions must monotonically advance on
+  replacement. Reacquire actual health before W1 preparation.
+- Provisional limits: 64 outstanding entries, 256 KiB accounted live-entry
+  charge (structural size + conservative overhead + retained text), 16 KiB
+  single text, one in-flight native utterance, 250 ms health lease.
+  Fixed vector capacity and bounded scalar focus rendering are additional
+  storage; native-owned copies and buffers require platform-specific
+  accounting. Priority classes use FIFO within class; full arbitration,
+  interrupt policy, history, Say All and independent Braille lanes are
+  not yet migrated. No network/AI dependency.
+
+## Native agent integration instructions (review candidate)
+
+Compile-checked common example:
+crates/okur-runtime/examples/shared_output_adapter.rs.
+
+Windows: map SAPI/OneCore backend-specific utterance IDs and callbacks to
+the original OutputTag, independent stop and route monitor. Preserve voice
+selection and fallback behavior. macOS: preserve utterance identity across
+native speech delegate callbacks and cancel independently of accessibility
+reduction. Linux: preserve native speech service message identity and
+monitor actual connection/route health independently of AT-SPI work.
+All platforms must report supported vs unavailable callback capabilities,
+not synthesize a Started/Completed event from submission. None of these
+platform mappings is implemented or acoustically qualified here.
+
+## LAB-P02 coordination request — W1-WINDOWS
+
+Use the C1 owner-attested pair for same-action duplicate observations
+only after positive correlation. Two independent actions with identical
+spoken text must retain two original observation identities and produce
+two tagged outputs. Do not infer pairing from equality, proximity, or
+provider-local causal IDs alone. W2 now has synthetic actual C1 receiver
+tests for both cases; Windows owner should run the real BlindBase
+notification reproducer and report capture identities, C1 admission/pair
+disposition, W2 output IDs, native submission and physical audio separately.
+No real Windows result or owner acknowledgment is asserted.
+
+## Verification, blockers and rollback
+
+See the dated evidence entry below. D0 review of the proposed C1/W1 seam
+changes and native ownership contract is required before integration.
+Host legacy presentation can still bypass W2; the complete publication gap
+is not closed until all applicable live paths are migrated. Direct document
+epoch and some fault paths reject stale commitment but still require audit
+of independent native cancellation notification. No physical latency,
+stop, recovery, protected-content or device/voice failover gate is qualified.
+Full workspace/platform/parity and extended soak gates remain open.
+Do not enable active interception or archive the OpenSpec change.
+
+Rollback: before native integration revert the candidate and its evidence
+commit on the integration branch; keep existing legacy adapters and corpus
+unchanged. Do not reset other agents' branches. After integration,
+coordinate rollback with D0 and all native owners before enabling any
+affected route.
+
+### Evidence — 2026-12-06 UTC
+
+Executed on aiserver as debian, using the allocated worktree and retained
+cache; CARGO_INCREMENTAL=0, CARGO_BUILD_JOBS=2, debug info disabled for
+dev/test. No build or test ran on the founder's Mac. Candidate SHA above.
+
+| Gate | Result |
+| --- | --- |
+| cargo fmt --all --check | PASS |
+| cargo clippy -p okur-runtime --all-targets --all-features --offline -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice | PASS, including adapter example |
+| cargo test -p okur-runtime --lib --offline -- --test-threads=1 | 175 passed, 0 failed, 2 existing opt-in soaks ignored; 1.94 s test execution |
+| openspec validate --all --strict | 29 passed, 0 failed |
+| check-reference-separation.sh baseline..HEAD | PASS |
+| git diff --check | PASS |
+| target storage | 818 MiB including retained cache, below 3 GiB allocation |
+
+New executable cases (8): invisible reservation vs stop, committed
+then revoked before native dispatch, stale callback and health rejection,
+independent equal-text notifications, positively attested same-action C1
+pair, full lane vs emergency/document revocation, backend/protected
+rejection, and real W1 focus command origin/health eligibility deadline.
+All passed on the candidate. Existing W1 and C1 portable regression
+tests passed in the same suite. Initial strict Clippy flagged redundant
+large enum metadata; removed that copy and reran successfully.
+No performance claim is inferred from total unit-suite duration.
+
+### Second W2 checkpoint — 2026-12-06
+
+Candidate: 30c6350aa2ab9d7a89e302723633cfe10a00cfb1 (on
+994a685436c4a622996cf12ace111ea8e8d768af). D0 integration head at inspection:
+4366c9f0. No D0 approval of the first shared-interface proposal was found in
+the integration branch; this slice modifies W2 output_port.rs only.
+
+- Health probes now carry a private port incarnation and monotonic probe
+  ID. Cross-port results, replayed reports and older probes superseded by
+  a newer accepted report are rejected. An expired previous usable lease
+  causes a new output epoch even when recovery succeeds before the
+  monitor's next expiry tick. Old dispatch cannot be retagged.
+- Native tags include a private monotonic process-local port incarnation,
+  preventing accidental callback collision even across separately created
+  fixture sessions with the same nominal session ID.
+- The hard 64-entry / 256 KiB accounted live-entry caps are unchanged.
+  Reserve two slots and two maximum-sized charged utterances for each of
+  Critical and Interactive. Other classes cannot consume the unused
+  reserve; charges include prepared and native in-flight inventory.
+  Urgent FIFO precedence remains, with an interactive FIFO turn after
+  at most four consecutive urgent dispatch attempts when interactive
+  output is pending. This is an admission/dispatch fairness rule, not
+  a physical latency guarantee or a promise to present expired origins.
+  Native preemption, independent active cancellation, and long utterance
+  / continuation authority remain separate outstanding concerns.
+- The reserve counts, burst limit and process-local incarnation are
+  provisional W2 engineering decisions for D0 review. No new public
+  constructor or C1/W1 seam changes; the opaque tag/ticket representation
+  changed, so rebuild native adapter examples at the pinned revision.
+- No changes to LAB-P02 correlation, native worktrees or legacy renderer.
+  Prior same-action and independent repeat regression tests still pass.
+
+Exact candidate checks (aiserver, debian, same lane-local cache and
+CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
+CARGO_PROFILE_TEST_DEBUG=0):
+- Strict runtime Clippy, all targets/all features, offline: PASS.
+- Full runtime library suite: 179 passed, zero failed, two existing
+  opt-in soaks ignored; 1.48 s test execution. Four new test functions:
+  essential reserve count and byte saturation (both directions), bounded
+  urgent burst, cross-port/reordered/replayed health and callbacks,
+  expired lease recovery without timer poll. Existing full-lane emergency
+  test now saturates both essential classes; all prior tests pass.
+- Workspace format check, reference separation, git diff check: PASS.
+- OpenSpec strict: 29 passed, zero failed.
+- target: 818 MiB inclusive of retained cache. Root free at last build:
+  approximately 9.9 GiB, above heavy-build minimum but below desired
+  operational headroom. No full workspace or native builds attempted.
+- Initial Clippy rejected deprecated fetch_update; replaced with the
+  repository's existing try_update idiom and reverified.
+
+D0 next dependency: review the original C1/W1 changes and bounded live
+observation carriage, and ratify separate active playback lifetime versus
+short original publication deadline, including how direct document/stop
+revocation independently reaches the actual native cancellation owner.
+Do not claim the 250 ms publication lease is a physical audio timeout.
+No native acoustic, platform, full scheduler, or LAB-P02 closure.
+
+### DOC-P01 — W2/W3 coordination proposal, 2026-12-06
+
+Binding D0 contract:
+4366c9f0c33423074961c8d6c831540131ab0634,
+docs/allaloud/architecture/bounded-document-publication.md.
+W2 portable test candidate: 8811ffca963e5ca75d3cc99e64c80637d7aea889.
+W3-WEB branch at inspection: openspec/implement-bounded-document-publication,
+4366c9f0. No new document representation or scheduler added. No changes to
+C0/C1/W1 or host interfaces in this checkpoint.
+
+Proposed integration requirements for D0 and W3 owners:
+
+1. Carry the original document transfer key and revision/base revision
+   through acquisition, build and install. W3 owns validation of the
+   actual transfer and its continuation, not W2. A compatibility
+   DocumentEpoch is only an additional monotonic fence, never evidence of
+   native document identity. Do not create output origins from completed
+   document chunks, new revision IDs, current focus or rendered strings.
+2. Same-revision partial commits are coverage updates, not a new speech
+   authorization. An explicit navigation request may publish only a
+   separately validated original W1 command or C1 observation origin,
+   with proof that its requested anchor/range belongs to the committed
+   revision. A continuation must retain its original authority and never
+   silently rebind to a newly installed revision. D0/W3 must review how
+   the original revision-bound proof accompanies that request through
+   the existing reducer; no new W2-side document cache or transfer IDs.
+3. For a current revision replacement or retirement, revoke the original
+   C1 generation/document authority before making the replacement
+   available to the reducer, and independently advance the W2 epoch
+   and notify the cancellation owner. Existing W2 commit and dispatch
+   fences reject the old origin; native inventory remains charged until
+   actual release. Old marks cannot authorize cursor movement. A late
+   cancellation for a previously retired transfer must not revoke a
+   newer current transfer. A cancelled unpublished staging transfer
+   must not automatically invalidate unrelated valid committed coverage;
+   W3/C1 determine which authority was retired.
+4. Existing changed C1 context publication already advances document
+   and W2 epochs in the W2 candidate. Direct DocumentEpoch::advance
+   rejects stale submissions/dispatch/callbacks but does not itself
+   signal native cancellation. Do not rely on it alone. Request D0 to
+   serialize the authoritative document retirement notification through
+   the existing C1 lifecycle control and W2 epoch/cancel wake mechanism.
+   Review the order against concurrent native health recovery and C1
+   resynchronization: no usable new input/output authority during a
+   pending transition; no health report or successful document install
+   may implicitly rearm. Reuse the same control lane, not a second
+   cancellation queue. A native call already logically dispatched can
+   race actual stop; physical stop remains a separate native gate.
+5. W3-TEXT owns native offsets and Unicode-safe fragmented logical units.
+   W2 consumes only validated logical output units, not raw chunks;
+   do not fabricate whitespace or marks at chunk boundaries. The existing
+   W2 utterance byte bound is not a document length limit. Large speech
+   units need separately qualified revision-pinned continuation, preserving
+   original authority and explicit unsupported/partial outcomes.
+
+Evidence: three additional portable tests in W2 output_port.rs:
+- Same-root revision change during invisible reservation: stale output
+  rejected, no committed inventory, output health Unknown.
+- Document generation replacement with prepared or attempted output:
+  old epoch revoked, no dispatch/marks, charge retired only on terminal
+  acknowledgment, no fresh output without new health and original origin.
+- Direct compatibility epoch retirement with prepared or attempted
+  output: stale admission/dispatch/marks rejected; existing independent
+  interrupt works with the ledger held. This test explicitly invokes
+  that interrupt, not proof of automatic C1 wiring or physical stop.
+
+Full runtime library suite: 182 passed, zero failed, two existing opt-in
+soaks ignored (1.47 s). Strict runtime Clippy all-targets/all-features,
+workspace formatting, OpenSpec strict 29/29, reference separation and
+diff checks passed. Local target 818 MiB, free root 9.6 GiB, aiserver only.
+No W3 transfer implementation, native LargeDocument, Unicode acquisition,
+physical audio, or end-to-end DOC-P01 qualification asserted. D0 must
+review the overlapping integration requirements above and coordinate
+with W3-WEB/W3-TEXT before changing shared interfaces.
+
+### Bounded native progress manifest — 2026-12-06
+
+Candidate acd51e445a829b789fd6804e403b3da6696637b2, following DOC-P01
+coordination commit f74a426d. D0 integration head at inspection remained
+4366c9f0. Only W2-owned output_port.rs and its adapter example changed.
+No frozen C1/W1/host seam changes, no W3 document model changes.
+
+- submit_marked admits an ordered manifest of at most 64 opaque nonzero
+  marker IDs with strictly increasing byte offsets into the exact UTF-8
+  rendered utterance. Offsets must lie within the payload at scalar
+  boundaries; this is NOT native-offset conversion, grapheme segmentation,
+  or document-anchor validation. Those obligations stay with W3-TEXT,
+  W3-WEB and native adapter owners. Never invent semantic markers from
+  byte offsets or synth submission. No speech permission follows from
+  committing document chunks.
+- Manifest storage is shared between the charged ledger entry and the
+  native dispatch, not duplicated. Admission includes manifest size and
+  reserves headroom for maximally marked essential utterances. The same
+  64-entry / 256 KiB / 16 KiB caps and original-origin fence apply.
+  Native owners separately account their own conversions/buffers and
+  acknowledge terminal only after releasing retained resources.
+- Callback markers must match the exact output tag and an admitted
+  marker ID, be strictly advancing, occur after start while not paused,
+  and pass the original authority fence. Unmarked utterances reject
+  progress callbacks. A stale nonterminal callback has no semantic
+  effect regardless of marker validity. Late terminal acknowledges only
+  actual inventory release.
+- Current callback disposition is NOT independently sufficient to mutate
+  a cursor or dispatch continuation: the existing reducer must validate
+  the original revision/anchor at its own final mutation boundary.
+  No physical audible-progress guarantee from callback ordering.
+- The existing example now includes marked admission; W3 owners and
+  native adapter owners should coordinate marker-to-anchor mapping via
+  D0 and retain the pinned original origin. The 64-mark limit is a
+  provisional W2 decision, not a document limit. No automatic long-unit
+  splitting, native SSML conversion, or active playback lifetime change.
+  Direct document-epoch cancellation notification and live host
+  observation carriage remain D0 integration dependencies.
+
+Verified on aiserver with the existing lane-local cache:
+strict runtime Clippy all-targets/all-features (including example),
+workspace formatting, full runtime library tests (185 passed, 0 failed,
+2 preexisting opt-in soaks ignored; 1.49s execution), OpenSpec strict
+29/29, reference separation and diff check all PASS.
+Three new test functions cover UTF-8 marker boundaries, duplicates and
+ordering, unregistered/paused/late marks, oversized/unmarked manifests,
+and 128 bounded saturation-and-drain cycles (>1000 marked submissions).
+Stress includes ordinary/interactive/critical byte reserves, exact
+charged-byte accounting, stop with native inventory retained, stale
+progress rejection and terminal release. No native latency or acoustic
+claims. Target 818 MiB; root free 9.0 GiB. No other worktrees modified.
+
+### Prepared ownership and independent operation watchdog — 2026-12-06
+
+Code candidate: 5335a694310a0f30b0d7a2e9dae103613a9198f4.
+Previous checkpoint: 306d5256. D0 integration inspected through f06d8fc9.
+No frozen C1/W1/host edits in this slice.
+
+- PreparedDispatch now abandons its exact prepared slot on Drop using
+  a single atomic ID and wake, without acquiring the ledger. On the
+  next ledger operation the abandoned entry retires once. Busy retains
+  the token for retry; after actual dispatch the prepared token is
+  detached and its Drop cannot release native inventory. An explicit
+  cancellation clears only the corresponding prepared ID. An old token
+  cannot clear a replacement even with priority-reordered output IDs.
+- The independent native_operation_lost watchdog checks the original
+  port/session/epoch and exact attempted native owner. Its one compare-
+  and-advance revokes current route availability without taking the
+  scheduler lock. No retry into a newer epoch. A concurrent genuine
+  terminal following the owner read may drain the failed operation;
+  revocation in that race is intentionally conservative. A delayed
+  report after retirement or replacement is rejected even in the same
+  epoch. Success is a stop/recovery request, not a terminal event.
+  Keep native inventory charged until independent release evidence.
+- The adapter example covers tagged watchdog reporting and preparation
+  abandonment. The platform must supply actual watchdog evidence and
+  independent native stop; no actual native watchdog timer or backend
+  replacement was implemented in this slice.
+
+W3-WEB coordination update: D0 82742a78 clarifies that W3-TEXT is future,
+not an active lane. W3-WEB owns the minimum document-specific offset,
+fragment and continuation work. Reviewed W3 preliminary 167c0b33 and
+handoff: transfer identity, page ordering, numeric/opaque ranges and
+fragment coverage do not confer output authority. Preserve original
+revision-scoped semantic anchor, explicit logical completeness and
+native-range proof when mapping to W2 rendered markers. Never speak
+transport fragments automatically. Existing W3 events/event_budget
+diagnostics proposal is distinct from W2 cancellation seams; no edits
+to those files here. D0 still must serialize overlapping changes and
+approve the shared port. No new W2-side document representation.
+
+Exact code candidate verification: strict runtime Clippy all targets and
+features (including example), full runtime library tests 189 passed,
+0 failed, 2 preexisting opt-in soaks ignored (2.33s test execution);
+workspace fmt, OpenSpec strict 29/29, reference separation, diff check
+passed. Four new tests cover dropped preparation while ledger is held,
+old token Drop after replacement and after dispatch, tagged failure
+while ledger is held with charge retained through recovery, and failure
+of a retired same-epoch operation. Initial Rust edition syntax and
+Clippy test guard lifetime errors corrected before clean verification.
+All work on aiserver, target 818 MiB, root free approximately 8.5 GiB.
+No native acoustic, long-playback lifetime, automatic document retirement
+wake, live ingress migration, or full platform acceptance claimed.
+
+### Opt-in native output history — 2026-12-06
+
+Code candidate d1cffc24cc3e0e92fa9e88363ed5fdf75dcdaef3; previous
+handoff d754acb7. D0 integration inspected through f06d8fc9.
+Changed only W2 output_port.rs and the compile-checked adapter example.
+
+- History defaults off. Explicit user opt-in and explicit trusted
+  presentation-owner eligibility are both required; ordinary submission
+  and marked submission do not record history. Never opt in the viewer,
+  diagnostic narration, typing echo, or private fields.
+- All nonordinary origins are rejected before payload copying at W2
+  admission. The original commit/dispatch authority fences still apply.
+  History is created only at the successful logical native dispatch
+  boundary, not on queued publication. A cancelled/stale preparation
+  has no history entry. No claimed acoustic delivery.
+- Each item distinguishes logical Attempted, native Accepted/Started,
+  Paused/Resumed, and terminal outcomes; separate accepted and started
+  evidence survives terminal status. Stale terminal release is labelled.
+  Stale nonterminal callbacks remain rejected, not inferred delivery.
+- Bounded in-memory history: at most 32 items, 64 KiB charged history
+  storage, 2048 UTF-8 bytes per item at a valid scalar boundary, explicit
+  truncation label and oldest-first eviction. These are provisional
+  separate W2 history budgets, not changes to the existing output
+  queue limit. No disk/network/serialization or raw payload logging.
+- Content-free summary snapshots contain tag, priority and stages, not
+  text or semantic target. A selected item can be retrieved only via
+  the explicit text accessor for an actual user selection; its wrapper
+  intentionally lacks Debug/Display/Clone/serialization. No clipboard
+  action, automatic export, UI or new speech permission. The caller
+  must gate selected-text access on the user request and not log it.
+- Clear and disable retire history generation and contents; pending
+  submissions admitted before those operations cannot repopulate
+  history, even after re-enable. Late callbacks only update an extant
+  exact tag. Default-excluded viewer submission prevents recursion
+  when the presentation owner uses the prescribed path.
+- Ordinary classification is not proof that arbitrary user data are
+  public. Opt-in history is private in-process text, not a redaction
+  engine; no claim of arbitrary secret detection, secure allocator
+  erasure, or recall of a selected-text copy already returned to the
+  caller. Caller allocations and native buffer retention still require
+  separate accounting. Production UI/settings, trusted presentation
+  classification and viewer exclusion must be wired and independently
+  tested before AC-AA-SPK-06/07 closure. Legacy SpeechThread history and
+  speech-log behavior remain unchanged for historical parity; they
+  cannot be used to assert W2 privacy or acoustic acceptance.
+
+Exact candidate checks: strict runtime Clippy all targets/all features,
+full runtime lib 193 passed, 0 failed, 2 existing opt-in soaks ignored
+(2.41s test execution), format, OpenSpec 29/29, reference separation and
+diff checks PASS. Four new test functions cover opt-in and stage
+provenance, clearing and default-excluded viewer, actual C1 protected/
+unknown invalidation and Sensitive rejection at W2, stale document
+dispatch, canaries, bounded eviction/accounting and UTF-8 truncation.
+Two initial fixture failures exposed the existing C1 distinction:
+Sensitive envelopes and contexts are admitted by C1, Protected/Unknown
+envelopes and contexts are rejected (context rejection invalidates old
+authority). Corrected the tests to preserve that distinction, verify
+W2 rejects all nonordinary captures and reran the full suite.
+No frozen seam changes. Target 818 MiB, free root 7.9 GiB, aiserver
+only. Full native privacy canaries, acoustic, historical parity and
+UI acceptance remain open. No active interception or release.
+
+### Selective reading interruption — 2026-12-06
+
+Code candidate: 94e38c1e3012f99db2a5b58d557fd82639919aac.
+Previous handoff: 06d3bd1b. D0 integration inspected through f06d8fc9;
+shared active-playback lifetime and automatic document retirement wake
+remain unapproved. Changed W2 output_port.rs and adapter example only.
+
+- Added explicit submit_interrupting_reading for authorized Interactive
+  or Critical presentations. It is not an automatic rule for every
+  focus or alert, and never deduplicates by text, timing or provider
+  causal IDs. The presentation owner must explicitly select policy.
+  Invalid, stale, protected or saturated submission cannot preempt
+  reading merely by attempting admission. The new utterance must win
+  the existing original-origin fence and commit first.
+- Under the same ledger, the successful submission retires previously
+  pending Reading inventory and marks prepared/attempted Reading
+  obsolete. A prepared payload cannot dispatch; an attempted utterance
+  cannot publish more progress. Non-reading output is preserved,
+  including separate identical Critical notifications. Native ownership
+  and charges remain until abandonment or actual terminal release.
+- OutputControl::cancellation_requested checks the exact live native
+  tag for global epoch retirement or selective preemption, without the
+  ledger. The registered cancellation owner is woken after commitment.
+  Native stop must remain bound to the actual native handle/lifecycle:
+  do not apply a delayed untagged stop to a replacement. The existing
+  global Stop, mute, route loss and C1 revocation remain epoch based.
+  This selective policy intentionally does not change the entire epoch
+  or falsely mark the otherwise healthy route unavailable. D0 should
+  ratify this distinction before live native migration.
+- This is a committed-inventory interruption, not complete Say All
+  stream authority: it does not prevent a trusted producer from
+  separately submitting more Reading using a still-current origin.
+  The eventual revision-scoped Say All owner must retire continuation
+  authority and fence cursor mutation, using an approved shared
+  lifecycle rather than reusing an old origin or creating another
+  scheduler. Active playback expiry remains conservatively unchanged.
+  Native stop/physical silence and native progress qualification remain
+  open. No new document representation, command engine or frozen
+  C1/W1/host change.
+
+Three new portable regressions: committed interactive interruption
+of active and queued reading with exact cancellation wake, two
+independent identical critical alerts preserved and completed, stale
+mark rejection and exact drain; rejected stale/unsupported interruption
+cannot preempt prepared reading but valid critical interruption fences
+dispatch; full count saturation cannot cause destructive preemption
+on Busy and independent epoch Stop remains available. The existing
+marker stress, history, W1 and C1 suites also pass.
+
+Verification on aiserver: full runtime lib 196 passed, 0 failed,
+2 existing opt-in soaks ignored (2.14s); strict runtime Clippy all
+targets/features including adapter example, workspace fmt, OpenSpec
+29/29, reference separation and diff checks PASS. Target 819 MiB,
+root free 7.6 GiB. No native, acoustic, full historical replay or
+end-to-end DOC-P01 acceptance inferred. No main merge or release.
+
+### Selective reading continuation generation — 2026-12-06
+
+Candidate 6be186ac19f8000cc2acb6b3922515c8664a6bf8; previous
+handoff 1c2e5669. D0 integration inspected through f06d8fc9; no approval
+yet for overlapping C1/W1/host seams. W2-owned output_port.rs and
+compile-checked adapter example only.
+
+- A monotonic reading generation is stored in the existing W2 ledger.
+  Each original OutputOrigin retains it; C1 ObservationCapture records
+  it before native acquisition. When a positive C1 pair spans a
+  selective interruption, its reading generation is the older one.
+  No correlation or non-reading presentation permission is fabricated.
+- Successful selective interrupting submission advances the generation
+  within the same final commitment/ledger transaction and retires
+  existing Reading inventory. Even if no reading has been queued, an
+  older retained producer origin cannot commit a subsequent reading unit.
+  Pending, prepared, and callback checks preserve the additional fence.
+  Plain, marked and history-eligible Reading all use that same rule.
+  A stale/unsupported/Busy interrupt cannot advance the generation;
+  checked exhaustion is a failure, not wrap or partial mutation.
+- Existing independent non-reading observations are not revoked by this
+  reading-only transition. Global stop, provider/document invalidation,
+  health loss and route replacement retain their original authority
+  requirements. No new scheduler, semantic model, producer queue or
+  native calls.
+- reading_is_current is only an advisory pre-acquisition check. The
+  existing producer must retain its original W2 origin, never derive
+  another command_origin from a retained W1 command as a refresh and
+  never change a Reading continuation into another priority to bypass
+  this fence. Native marks still require exact utterance identity and
+  reducer-side final cursor mutation authority.
+- IMPORTANT remaining D0 dependency: command_origin currently captures
+  reading generation when W1 command output is derived, not at W1's
+  earlier command admission. Thus re-derivation from a retained W1
+  command, or delayed first derivation across a selective interrupt,
+  is not mechanically prevented by this slice. Request D0 review of
+  carrying original reading generation with the existing command
+  commitment/origin and revision-pinned producer lifecycle. No new
+  command route, no deadline extension or live Say All activation until
+  approved. The existing legacy Say All refresh/replay path remains
+  unchanged. Complete long-lived producer/playback authority, actual
+  native stop and automatic document retirement notification are open.
+
+Four new deterministic regressions: old origin and clones cannot
+resume Reading after successful interruption with zero queued reading;
+delayed acquisition/reduction retains old reading generation but
+independent critical feedback remains eligible; rejected and overflow
+interruptions do not advance generation; actual C1 attested pair across
+a reading cut cannot refresh older capture, still delivers its legitimate
+non-reading feedback. Prior saturation, LAB-P02 synthetic independent
+repeat, marker, privacy, lifecycle and W1 tests pass.
+
+Exact candidate verification on aiserver: runtime lib 200 passed, zero
+failed, two existing opt-in soaks ignored (3.47s execution); strict
+runtime Clippy all targets/features, workspace fmt, OpenSpec strict
+29/29, reference separation and diff checks PASS. Target 819 MiB,
+root free approximately 7.5 GiB. No native/acoustic, full historical
+parity, actual Say All integration or DOC-P01 closure. No main merge,
+release or modification to another lane.
+
+### D0-authorized original command commitment and reading session — 2026-12-06
+
+Binding review be6d9c9cd3b0045571d4953d77cc59b002bfe28f,
+docs/allaloud/architecture/doc-p01-interface-review.md.
+Exact code candidate 909f2ac27e3513882646fa3599160564676f8d46.
+Previous checkpoint 5cd65068. W2 proposal for D0 review; do not merge
+overlapping C1/W1/W3 files independently or enable new command routes.
+
+- Move the single reading generation to CommandAdmission's atomic
+  watermark. W2 remains its only writer, under the existing publication
+  ledger. At original W1 down/repeat commitment, read before existing
+  final authority checks and verify unchanged afterward. A cut during
+  validation aborts the invisible reservation; a cut after successful
+  validation cannot undo the physical pair or committed command, but
+  its stored generation remains old. A cut before sampling yields the
+  new generation. No additional scheduler lock, allocation, wait or
+  provider call on the hook path. All CommandOrigin constructors,
+  including focus_read, copy the committed generation. First derivation
+  and repeated derivation do not read a later generation. Failed cuts
+  have no effect; checked overflow fails before commitment.
+- ReadingSession is a noncloneable, independently revocable token,
+  started once from a current committed SayAll command. A monotonic
+  command-ID watermark rejects reuse/out-of-order older starts even
+  after cancellation. One active token; four outstanding logical
+  utterances maximum within the unchanged shared caps (matches legacy
+  AHEAD+1). The fixture conservatively requires the exact C1-resolved
+  revision/object as root and start anchor; no arbitrary descendant
+  anchors, native offsets or W3 coverage are claimed. W3 must supply
+  actual verified logical units and richer revision-pinned anchors.
+- Ongoing reading has its own authority, retaining the original
+  command, epoch, route, reading generation, C1 generation/context and
+  document epoch. It checks independently current C1 and selected
+  output health; it does not extend the short W1 deadline or require
+  new key activation. A generic direct SayAll Reading submission is
+  rejected: only the session can publish reading. Session cancel/Drop
+  atomically retires only its ID and wakes cancellation/work; old
+  token Drop cannot cancel a replacement. A successful selective cut
+  also retires the active session. Native inventory stays charged
+  until exact terminal release. Old marks cannot continue reading.
+  Independent health renewal does not resurrect an explicitly revoked
+  session or old document/route epoch. Producers must cancel/drop an
+  invalid token before attempting a fresh start; no automatic retry.
+- DOC-P01 overlapping seam proposal: DocumentEpoch retains one
+  cancellation waker; current epoch advance wakes the owner directly.
+  New retire_if_current CAS rejects delayed retirement of an older
+  expected epoch; authoritative W3 must prove actual committed transfer
+  ownership before calling it, never use it for staging cancellation.
+  OutputTag carries the original document epoch and the exact native
+  cancel check observes retirement even while the ledger is held.
+  Compatibility advance retains prior behavior plus wake. Direct
+  epoch retirement invalidates old document authority without assuming
+  route failure. D0 must serialize with W3's actual generation/coverage
+  install and C1 lifecycle publication. Native owner must serialize
+  physical stop against handle replacement. No claim of actual acoustic
+  interruption or atomic final document/cursor install.
+- No new scheduler, document representation, producer engine or active
+  interception. Legacy Say All/replay unchanged. The compile-checked
+  example supplies start and bounded unit submission, not live host
+  integration. Root-only restriction and four-unit lookahead are
+  provisional fixture decisions for D0. Reading callbacks remain
+  logical delivery evidence, not heard audio; cursor mutation still
+  requires W3/reducer final original revision/anchor fence.
+
+Verification: actual W1 committed SayAll fixtures with cut before/after
+the existing commitment boundary, delayed/repeated derivation, short
+command expiry with five independent C1/output health renewals beyond
+250ms, bounded lookahead, exact cancellation/terminal drain, immediate
+cancel and same-epoch replacement, old command reuse rejected, document
+replacement and stale health recovery. Enhanced direct-document
+regression verifies wake with ledger held and late retirement rejection
+without manual global stop. Full runtime lib 204 passed, 0 failed,
+2 existing opt-in soaks ignored (1.85s). Strict runtime Clippy all
+targets/features including example, fmt, OpenSpec 29/29, reference
+separation and diff check PASS. Initial compilation found one missed
+focus_read CommandOrigin constructor, corrected before final verification.
+Target 819 MiB; root free 7.3 GiB; no heavy local workspace/native build.
+
+Open: D0 review and common W2/W3 integration, actual revision-pinned
+semantic cursor mutation/continuation, actual native adapter health
+and cancellation owners, live observation carriage, exact hosted
+workspace and platform/replay/stress evidence, native LAB-P02 and
+acoustic qualification. No production completion, no main merge.
+
+### Independent expiry, contention preservation and portable timing — 2026-12-06
+
+Code 5393a9939a067e97016cde22a2e674b36fa645c1; compile-checked
+adapter c14b15481136d7cf575618c83fabbb3f4f98e574. Builds on D0
+authorized 909f2ac2 and previously published handoff 43698654.
+D0 integration inspected through be6d9c9c. Proposed overlapping
+command_admission.rs/events.rs corrections stay on W2 for D0 review.
+
+- Existing shared atomic selected-output health proof is now the
+  independent timer authority. Same-epoch renewal CASes the previous
+  proof deadline and cannot restore a claimed/expired proof. Expiry
+  claims the exact elapsed deadline before advancing only the observed
+  epoch; a stale timer cannot overwrite a replacement epoch or newer
+  deadline. No scheduler lock or native invocation. The cached ledger
+  proof is not usable after retirement. Native cancellation checks
+  route proof directly, even before the timer runs. Existing resource
+  retention and independent terminal obligations remain unchanged.
+- A contended C1 lifecycle read is explicitly Busy, distinct from
+  definitive stale authority. Ongoing reading retains pending inventory,
+  prepared tokens, and exact callback identity on Busy. Non-reading
+  feedback can still be admitted. No retry of a native effect or new
+  output authority; retain the same tag/event and retry the bounded
+  operation. An independently revoked reading session can drain its
+  terminal even with the lifecycle writer held. The existing C1 lease
+  remains authoritative; no additional freshness registry or deadline
+  extension. Native owners need bounded callback retention and actual
+  owner wake/retry integration. Poisoned lifecycle is a fault, not Busy.
+- Adapter example adds independent timer and explicit exact callback
+  retry guidance, plus separate ongoing-session advisory check.
+  Neither advisory check authorizes cursor mutation.
+- Timing fixture uses actual synthetic C1 observation admission and
+  original W2 commitment/dispatch. 1000 cycles, 2000 committed and
+  retired utterances, 1000 obsolete progress callbacks rejected, zero
+  residual charges. Peak simultaneously charged inventory 2 entries /
+  3648 bytes in this workload, not the scheduler-wide maximum.
+  Optimized test profile, Linux x86_64, Intel Xeon E5-1620 v2 3.70 GHz,
+  8 logical CPUs, aiserver. Final code measurement in nanoseconds:
+  capture-to-logical-native-attempt p50 5676, p95 5807, p99 8002,
+  max 53814; selective interrupt submission-to-cancel-check p50 815,
+  p95 874, p99 899, max 13342; global stop-to-cancel-check while
+  scheduler ledger held p50 71, p95 72, p99 74, max 184. The prior
+  measurement at intermediate code was slower; no comparative claim.
+  These are synthetic in-process stages, NOT native event acquisition,
+  actual focus-to-synth, audio onset, physical stop, or RSS evidence.
+  /usr/bin/time unavailable on aiserver; no package installation.
+  Full 30-minute/8-hour, cold and real-platform benchmarks still open.
+
+Final local verification: runtime library 207 passed, zero failed,
+two preexisting opt-in soaks ignored (2.24s execution), strict runtime
+Clippy all targets/features including adapter, workspace formatting,
+OpenSpec 29/29, reference separation and diff checks PASS. Three new
+tests cover independent health expiry with ledger held, 1000-cycle
+timing and exact terminal inventory, and actual C1 lock contention
+through W1 committed Say All. Target 819 MiB; root free 7.1 GiB.
+Prior hosted run 47591188927 at 43698654: RustSec, format/reference,
+Linux/macOS portable and Linux/macOS experimental workspace green;
+Windows still in progress at last inspection. Hosted OpenSpec
+47591191363 green. These results do not qualify the new descendant.
+
+No active interception, new scheduler, competing document model,
+budget increase, other-lane edit or main merge. No production
+acceptance claimed. Remaining common revision is D0-owned; W3
+validated logical units/anchors, real producer cursor commitment,
+native owners, modality integration, historical baseline and actual
+acoustic/device/real-user evidence must qualify the same source.
+
+### Exact watchdog claims and bounded typed announcements — 2026-12-06
+
+Exact code candidate 80d020ad4e448001f282d087dfcdb44c59c97f2e
+(previous qualification handoff 6afea046). D0 integration at be6d9c9c,
+W3 latest inspected cbe8b4e3. No new command routes, no other-lane changes.
+
+- The existing native-owner atomic now encodes exact utterance ID,
+  failure claim and terminal-seen state. A watchdog CAS must win against
+  terminal retirement. If retirement wins, the delayed claim is rejected;
+  if the failure claim wins, genuine terminal evidence can drain resources
+  but a replacement cannot start dispatch until the epoch transition
+  resolves. Duplicate claims and stale epoch changes cannot authorize
+  another failure. No ledger wait. This closes the earlier conservative
+  owner-read/terminal/replacement gap. Output IDs use 62 bits, monotonic
+  exhaustion rejected before allocation; no budget increase. A current
+  failure may conservatively retire the old epoch including pending output;
+  stale terminal failure/unknown after a reading cut merely releases its
+  inventory. Independent actual route failure must be reported separately
+  by native health/watchdog evidence, not inferred from stale callbacks.
+- Existing Announcement/Line/Part model now supports a borrowed bounded
+  rendering reservation; line+part count and UTF-8 byte length measured
+  before allocation. 1024 structural items per presentation is a new
+  conservative work bound, not a document limit. Existing 16 KiB payload,
+  queue count and byte caps unchanged. Preserve historical JAWS role/state
+  markers, exact line separation, caller-applied verbosity and short form;
+  no truncation. Materialize only inside the existing W2 reservation,
+  retain exactly one rendered owned payload; scalar focus uses the same
+  allocation boundary. Original authority wins at the final fence, not
+  during measurement. The source Announcement belongs to its producer;
+  native conversion/SSML, source and provider buffers remain separately
+  accountable. No replacement formatter or semantic engine.
+- Continuous-read selection now uses existing Command::output_policy_intent
+  rather than direct key/command matching; the other eight policy
+  operations remain detached until their existing settings/producer owners
+  are integrated. Typed presentation is an additional compile-checked
+  adapter pattern, not a new live route, language switching or TTS rewrite.
+- Four new runtime tests: failure claim/terminal race with replacement
+  blocked, stale terminal failures preserve independent alerts, typed
+  role/state rendering and intentional repeat with exact byte charge,
+  typed protection/budget/final-commit race. One core regression verifies
+  exact legacy marker/line equivalence, Unicode, empty lines and byte/item
+  limits. Strict Clippy for core/runtime all targets/features, fmt,
+  reference separation, OpenSpec 29/29 passed. Combined compile+test
+  command hit its 180s limit after Clippy and during test execution;
+  cached full lib rerun 788 core passed / 3 ignored, 211 runtime passed /
+  2 ignored, zero failures, 0.35s and 2.21s test execution. Adapter-only
+  final edit compile-checked before commit. Target 819 MiB, root free
+  approximately 6.9 GiB. All work on aiserver. No increased budgets.
+
+Hosted evidence: 47591188927 at 43698654 completed all seven standard
+jobs successfully (two optional jobs skipped), including Windows
+workspace test/Clippy and both Linux/macOS portable/native-build jobs.
+Windows log explicitly reports jaws_parity_matches_baseline,
+atspi_parity_matches_baseline, buffer_invariants_match_baseline,
+linux_replay_matches_its_baseline and linux_live_runs_match_their_baseline
+passed. Unchanged committed speech baselines: IA2 12818/13414, AT-SPI
+12549/13414, 392 accepted divergences each and zero errors. Those
+are exact earlier revision replay results, not native audio or final
+descendant replay. 47592321955 OpenSpec success at 6afea046; CI
+47592319523 at that revision has passed command-admission stress,
+Linux/macOS portable and native checks, format and RustSec, with Windows
+and 30-minute ingress soak still running at inspection. New exact source
+needs hosted CI and replay, particularly after bounded renderer change.
+
+D0 common revision: W3 cbe8b4e3 adds broadcast Notify on the SAME
+DocumentEpoch transition and wait_revoked currently uses document.1.
+W2 adds atomic expected-epoch retire_if_current and AtomicWaker for
+native cancellation. D0 should combine into one shared epoch state
+with both wake mechanisms; both successful transition APIs must publish
+both wakes AFTER advancing the value, with no wake/retirement on stale
+expected epoch. Preserve the W3 register-before-check broadcast pattern
+and W2 exact tag comparison. Keep transfer cancellation separate from
+committed retirement and preserve transfer/credit/pin lifetimes.
+No second epoch or scheduler. The shared reading-session start remains
+root-only until actual W3 committed logical anchor coverage is validated.
+W3 directory eviction/forgotten range is not logical end; do not speak
+transport fragments or fabricate continuation. Bind original anchor and
+revision at existing reducer's final cursor mutation; no external calls
+inside the bounded final fence. D0 alone combines overlapping files.
+
+Acceptance coverage (portable evidence only, not final acceptance):
+AC-AA-SPK-01 typed role/state and independent/intentional repeats; full
+native state/verbosity fixture open. AC-AA-SPK-02 original command,
+session/cut/epoch/marker and exact cancellation; native producer/cursor,
+physical stop and LAB-P02 open. AC-AA-SPK-03 voice ID persistence,
+fallback/device actual recovery open. AC-AA-SPK-04 typed UTF-8 marker
+boundary and renderer, existing legacy pronunciation; new native
+language/profile/punctuation path unqualified. AC-AA-SPK-05 health,
+deadline, failure and exact resource accounting; actual native device
+and acoustic recovery open. AC-AA-SPK-06/07 nonordinary rejection,
+history and text-free structural summaries; live input/IME and native
+privacy canaries, explicit UI copy/export open. AC-AA-SPK-09 and
+SPK-CUES Braille/independent selected modality and actual sound cues
+unqualified. AC-AA-VIS-02 geometry remains unqualified. Source-specific
+obligations remain in normative acceptance.md. No final production
+checkbox or archive. No main merge, activation, release or scope bypass.
+
+Remaining completion depends on D0 integration and native owner
+implementations/qualification. Do not extend W1 command lease, count
+synthetic timings as acoustic, or independently merge conflicting
+W2/W3 runtime patches. Keep legacy rollback path until common candidate
+passes acceptance.

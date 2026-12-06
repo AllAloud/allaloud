@@ -1,5 +1,7 @@
 //! A system's accessibility events: the focus, menus, text and values, as the engine takes them.
 
+pub mod document_publication;
+
 use crate::event_budget::{event_bytes, MeasuredQueryFacts, QueueBudget, Reservation};
 use crate::live_state::LiveState;
 pub use crate::live_state::{LiveContext, LiveLease, ProviderHealth, HEALTH_LEASE};
@@ -149,12 +151,41 @@ fn validates_scope(
 
 /// Shared, monotonically advancing source-side document identity. This is
 /// separate from replay event types and from the engine's build generation.
+#[derive(Debug, Default)]
+struct DocumentEpochState {
+    value: AtomicU64,
+    output_cancel: atomic_waker::AtomicWaker,
+    revoked: tokio::sync::Notify,
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct DocumentEpoch(Arc<AtomicU64>);
+pub struct DocumentEpoch(Arc<DocumentEpochState>);
 
 impl DocumentEpoch {
     pub fn current(&self) -> u64 {
-        self.0.load(Ordering::Acquire)
+        self.0.value.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn register_output_cancel_waker(&self, waker: &std::task::Waker) {
+        self.0.output_cancel.register(waker);
+    }
+
+    /// A current committed document retirement, not cancellation of an
+    /// unpublished transfer. The caller must first prove transfer ownership.
+    /// An old expected epoch cannot retire a newer committed revision.
+    pub fn retire_if_current(&self, expected: u64) -> Result<u64, ErrorCode> {
+        let next = expected.checked_add(1).ok_or(ErrorCode::Fault)?;
+        self.0
+            .value
+            .compare_exchange(expected, next, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ErrorCode::Stale)?;
+        self.0.revoked.notify_waiters();
+        self.0.output_cancel.wake();
+        if next == u64::MAX {
+            Err(ErrorCode::Fault)
+        } else {
+            Ok(next)
+        }
     }
 
     /// MAX is a retired sentinel, never a valid epoch. Legacy callers retain
@@ -162,11 +193,14 @@ impl DocumentEpoch {
     pub fn try_advance(&self) -> Option<u64> {
         let old = self
             .0
+            .value
             .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 value.checked_add(1)
             })
             .ok()?;
         let next = old + 1;
+        self.0.revoked.notify_waiters();
+        self.0.output_cancel.wake();
         (next != u64::MAX).then_some(next)
     }
 
@@ -431,6 +465,42 @@ pub(crate) struct QueuedEvent {
     pub(crate) paired_region: Option<Box<PairedRegion>>,
     _reservation: Reservation,
     mouse: Option<MouseCell>,
+}
+
+/// Opaque, single-use C1 reduction receipt. It contains only structural
+/// identities from the actual receiver-validated item. Native adapters
+/// cannot construct it from a guessed event or a matching string.
+pub struct AdmittedObservation {
+    generation: u64,
+    document_epoch: u64,
+    metadata: LiveMetadata,
+    paired: Option<LiveMetadata>,
+}
+
+impl AdmittedObservation {
+    pub(crate) fn parts(self) -> (u64, u64, LiveMetadata, Option<LiveMetadata>) {
+        (
+            self.generation,
+            self.document_epoch,
+            self.metadata,
+            self.paired,
+        )
+    }
+}
+
+impl QueuedEvent {
+    /// W2 reducer integration seam, pending D0 review. Only call on a
+    /// receiver-returned item, before discarding its original metadata.
+    /// Legacy replay and presentation do not take this receipt.
+    #[allow(dead_code)]
+    pub(crate) fn take_output_receipt(&mut self) -> Option<AdmittedObservation> {
+        Some(AdmittedObservation {
+            generation: self.live_generation?,
+            document_epoch: self.scope?,
+            metadata: self.live_metadata.take()?,
+            paired: self.paired_region.as_ref().map(|pair| pair.first),
+        })
+    }
 }
 
 type ReductionFault = Arc<dyn Fn(&'static str) + Send + Sync>;
@@ -848,6 +918,20 @@ impl EventSink {
             && now < expires_at
     }
 
+    /// W2 observation publication watermark. Only a lease validated at
+    /// original acquisition may be used; the W2 epoch was sampled first.
+    pub(crate) fn output_observation_authority(
+        &self,
+        original: LiveLease,
+        document_epoch: u64,
+    ) -> bool {
+        self.command_generation.load(Ordering::Acquire) == original.generation
+            && !self.is_closed()
+            && self.document.accepts(Some(document_epoch))
+            && std::time::Instant::now() < original.expires_at
+            && original.context.sensitivity == Sensitivity::Ordinary
+    }
+
     /// Logical dispatch fence, not an OS effect guarantee. Only bounded C0
     /// validation/permit creation runs under the lifecycle read lock. Stop
     /// can fault independently of this lock; the final health read is the
@@ -1032,6 +1116,11 @@ impl EventSink {
                 let generation = state.generation;
                 drop(state);
                 if changed {
+                    if let Some(admission) = self.command_admission() {
+                        admission.revoke_output_for_lifecycle(
+                            crate::command_admission::OutputAvailability::Unknown,
+                        );
+                    }
                     self.requests.reconcile(|| self.current_live_generation());
                 }
                 Ok(generation)
@@ -1096,6 +1185,33 @@ impl EventSink {
             .ok()?
             .lease(provider, std::time::Instant::now())?;
         (!self.is_closed()).then_some(lease)
+    }
+
+    /// Off-hook reading-session lease lookup. A healthy lifecycle writer
+    /// in progress is not evidence of retirement. Preserve original
+    /// inventory on Busy and retry the exact operation, never retag it.
+    pub(crate) fn reading_live_lease(
+        &self,
+        provider: ProviderInstanceId,
+    ) -> Result<Option<LiveLease>, ErrorCode> {
+        if self.is_closed() {
+            return Ok(None);
+        }
+        let state = self.live.try_read().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => ErrorCode::Busy,
+            std::sync::TryLockError::Poisoned(_) => ErrorCode::Fault,
+        })?;
+        let lease = state.lease(provider, std::time::Instant::now());
+        Ok(if self.is_closed() { None } else { lease })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_live_write_held<T>(
+        &self,
+        probe: impl FnOnce() -> T,
+    ) -> Result<T, ErrorCode> {
+        let _held = self.live.try_write().map_err(|_| ErrorCode::Busy)?;
+        Ok(probe())
     }
 
     /// Count native-owner-confirmed reader console feedback observations.
@@ -1539,13 +1655,42 @@ impl EventSink {
                             self.requests.reconcile(|| Ok(None));
                             tracing::error!(
                                 capacity = sender.max_capacity(),
+                                available_slots = sender.capacity(),
+                                source = ?live_metadata.map(|m| m.source),
+                                source_sequence = ?live_metadata.map(|m| m.source_seq),
+                                admission_sequence = ?sequence,
+                                phase = "ingress_slots",
                                 "runtime event queue exhausted; stopping reader"
                             );
                         }
                         return Admission::FullFault;
                     }
                 };
-                let Some(reservation) = bytes.and_then(|bytes| budget.reserve(bytes)) else {
+                let charge = bytes.map(|bytes| budget.reserve_detailed(bytes));
+                let reservation = match charge {
+                    Some(Ok(reservation)) => Some(reservation),
+                    Some(Err(rejection)) => {
+                        if matches!(
+                            &event,
+                            AccessibilityEvent::DocumentLoaded { .. }
+                                | AccessibilityEvent::PagePartsLoaded(_)
+                                | AccessibilityEvent::PageElements(_)
+                        ) {
+                            tracing::warn!(
+                                source = ?live_metadata.map(|m| m.source),
+                                source_sequence = ?live_metadata.map(|m| m.source_seq),
+                                admission_sequence = ?sequence,
+                                occupied = rejection.occupied,
+                                requested = rejection.requested,
+                                phase = "aggregate_ingress",
+                                "document event aggregate byte reservation rejected"
+                            );
+                        }
+                        None
+                    }
+                    None => None,
+                };
+                let Some(reservation) = reservation else {
                     if mouse {
                         let count = mouse_shed.fetch_add(1, Ordering::Relaxed) + 1;
                         if count.is_power_of_two() {
@@ -1557,7 +1702,14 @@ impl EventSink {
                         self.document.advance();
                         on_overflow();
                         self.requests.reconcile(|| Ok(None));
-                        tracing::error!("runtime event byte budget exhausted; stopping reader");
+                        tracing::error!(
+                            measured_bytes = ?bytes,
+                            source = ?live_metadata.map(|m| m.source),
+                            source_sequence = ?live_metadata.map(|m| m.source_seq),
+                            admission_sequence = ?sequence,
+                            document_epoch = ?scope,
+                            "runtime event byte budget exhausted; stopping reader"
+                        );
                     }
                     return Admission::FullFault;
                 };
@@ -1646,6 +1798,11 @@ impl EventSink {
     /// Close typed authority on normal host shutdown without inventing a
     /// runtime fault or replacing the already selected exit reason.
     pub(crate) fn retire_on_shutdown(&self) {
+        if let Some(admission) = self.command_admission() {
+            admission.revoke_output_for_lifecycle(
+                crate::command_admission::OutputAvailability::Unavailable,
+            );
+        }
         if let EventSender::Bounded { failed, .. } = &self.sender {
             self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
             if !failed.swap(true, Ordering::AcqRel) {
@@ -1659,6 +1816,11 @@ impl EventSink {
     /// releases keyboard interception instead of continuing with missing actions.
     pub fn fault(&self, boundary: &'static str) {
         self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
+        if let Some(admission) = self.command_admission() {
+            admission.revoke_output_for_lifecycle(
+                crate::command_admission::OutputAvailability::Unavailable,
+            );
+        }
         if let EventSender::Bounded {
             failed,
             on_overflow,
@@ -2624,9 +2786,55 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn combined_document_retirement_wakes_both_owners() -> Result<(), ErrorCode> {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::{Wake, Waker};
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let epoch = DocumentEpoch::default();
+        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        for expected_retirement in [true, false] {
+            let before = epoch.current();
+            epoch.register_output_cancel_waker(&waker);
+            let first = epoch.0.revoked.notified();
+            let second = epoch.0.revoked.notified();
+            let previous_wakes = counter.0.load(Ordering::Relaxed);
+            if expected_retirement {
+                assert_eq!(epoch.retire_if_current(before), Ok(before + 1));
+            } else {
+                assert_eq!(epoch.try_advance(), Some(before + 1));
+            }
+            assert_eq!(epoch.current(), before + 1);
+            assert_eq!(counter.0.load(Ordering::Relaxed), previous_wakes + 1);
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                tokio::join!(first, second);
+            })
+            .await
+            .map_err(|_| ErrorCode::Deadline)?;
+            epoch.register_output_cancel_waker(&waker);
+            let mut stale_notification = std::pin::pin!(epoch.0.revoked.notified());
+            let mut cx = std::task::Context::from_waker(Waker::noop());
+            assert_eq!(epoch.retire_if_current(before), Err(ErrorCode::Stale));
+            assert_eq!(epoch.current(), before + 1);
+            assert_eq!(counter.0.load(Ordering::Relaxed), previous_wakes + 1);
+            assert!(std::future::Future::poll(stale_notification.as_mut(), &mut cx).is_pending());
+        }
+        Ok(())
+    }
+
     #[test]
     fn document_epoch_exhaustion_never_wraps() {
-        let epoch = DocumentEpoch(Arc::new(AtomicU64::new(u64::MAX - 2)));
+        let epoch = DocumentEpoch(Arc::new(DocumentEpochState {
+            value: AtomicU64::new(u64::MAX - 2),
+            ..DocumentEpochState::default()
+        }));
         assert_eq!(epoch.try_advance(), Some(u64::MAX - 1));
         assert_eq!(epoch.try_advance(), None);
         assert_eq!(epoch.advance(), u64::MAX);

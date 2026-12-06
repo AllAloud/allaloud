@@ -1,0 +1,4755 @@
+//! W2 native output checkpoint. No native call, payload logging or second
+//! semantic reducer lives here. Native owners must drain/cancel independently.
+use crate::command_admission::{
+    CommandAdmission, CommandId, CommandOutputOrigin, OutputAvailability, OutputState,
+};
+use crate::events::{AdmittedObservation, LiveLease};
+use atomic_waker::AtomicWaker;
+use okur_core::announcement::Announcement;
+use okur_core::semantic_contract::{
+    Capability, ErrorCode, Fact, LiveMetadata, ObjectRef, ProviderFact, ProviderKind, RevisionRef,
+    ScopeState, Sensitivity, SessionId, SourceRef, SourceSequence,
+};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::task::Waker;
+use std::time::{Duration, Instant};
+
+pub const MAX_OUTPUTS: usize = 64;
+pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+pub const MAX_UTTERANCE_BYTES: usize = 16 * 1024;
+pub const MAX_UTTERANCE_MARKS: usize = 64;
+/// Bound line/part traversal for already built typed presentations.
+pub const MAX_ANNOUNCEMENT_ITEMS: usize = 1024;
+pub const MAX_HISTORY_ENTRIES: usize = 32;
+pub const MAX_HISTORY_BYTES: usize = 64 * 1024;
+const MAX_HISTORY_TEXT: usize = 2048;
+const MAX_MARK_BYTES: usize = MAX_UTTERANCE_MARKS * std::mem::size_of::<SpeechMark>();
+pub const OUTPUT_HEALTH_LEASE: Duration = Duration::from_millis(250);
+const ENTRY_CHARGE: usize = std::mem::size_of::<Entry>() + 64;
+// Reserve two maximum-sized utterances and slots for each essential class.
+// These are shared accounting limits, not native buffer guarantees.
+const CRITICAL_RESERVED_SLOTS: usize = 2;
+const CRITICAL_RESERVED_BYTES: usize =
+    CRITICAL_RESERVED_SLOTS * (MAX_UTTERANCE_BYTES + MAX_MARK_BYTES + ENTRY_CHARGE);
+const INTERACTIVE_RESERVED_SLOTS: usize = 2;
+const INTERACTIVE_RESERVED_BYTES: usize =
+    INTERACTIVE_RESERVED_SLOTS * (MAX_UTTERANCE_BYTES + MAX_MARK_BYTES + ENTRY_CHARGE);
+const MAX_CRITICAL_BURST: usize = 4;
+// Two state bits in the existing exact native-owner atomic. No new
+// inventory: a failure claim blocks replacement until it is resolved.
+const NATIVE_FAILURE_CLAIM: u64 = 1 << 63;
+const NATIVE_TERMINAL_SEEN: u64 = 1 << 62;
+const NATIVE_ID_MASK: u64 = NATIVE_TERMINAL_SEEN - 1;
+static NEXT_PORT: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Route {
+    pub backend_revision: u64,
+    pub settings_revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Priority {
+    Background,
+    Reading,
+    Interactive,
+    Critical,
+}
+
+/// Structural tag only; no native handle or private content.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OutputTag {
+    port: u64,
+    session: SessionId,
+    id: u64,
+    epoch: u64,
+    document_epoch: u64,
+    route: Route,
+}
+
+impl OutputTag {
+    pub fn session(self) -> SessionId {
+        self.session
+    }
+    pub fn id(self) -> u64 {
+        self.id
+    }
+    pub fn epoch(self) -> u64 {
+        self.epoch
+    }
+    pub fn route(self) -> Route {
+        self.route
+    }
+    pub fn document_epoch(self) -> u64 {
+        self.document_epoch
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FactStatus {
+    Known,
+    Absent,
+    Unknown,
+    Unsupported,
+    Denied,
+    Protected,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScalarFactIdentity {
+    pub source: SourceRef,
+    pub provider_kind: ProviderKind,
+    pub capability: Capability,
+    pub status: FactStatus,
+}
+
+impl ScalarFactIdentity {
+    fn from_fact<T>(fact: &ProviderFact<T>) -> Self {
+        Self {
+            source: fact.source,
+            provider_kind: fact.provider_kind,
+            capability: fact.capability,
+            status: match &fact.fact {
+                Fact::Known(_) => FactStatus::Known,
+                Fact::Absent => FactStatus::Absent,
+                Fact::Unknown => FactStatus::Unknown,
+                Fact::Unsupported => FactStatus::Unsupported,
+                Fact::Denied => FactStatus::Denied,
+                Fact::Protected => FactStatus::Protected,
+                Fact::Unavailable => FactStatus::Unavailable,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FocusProvenance {
+    pub role: ScalarFactIdentity,
+    pub name: ScalarFactIdentity,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OriginIdentity {
+    pub scope: ScopeState,
+    pub generation: u64,
+    pub command: Option<CommandId>,
+    pub observation: Option<LiveMetadata>,
+    pub correlated_observation: Option<LiveMetadata>,
+    pub focus: Option<FocusProvenance>,
+    pub sensitivity: Sensitivity,
+}
+
+#[derive(Clone)]
+enum Authority {
+    Command(CommandOutputOrigin),
+    Reading {
+        original: CommandOutputOrigin,
+        session: u64,
+    },
+    Observation {
+        lease: LiveLease,
+        document_epoch: u64,
+        paired: Option<LiveLease>,
+    },
+}
+
+/// Original authority and immutable output context. No public field may
+/// be refreshed from the currently focused object.
+#[derive(Clone)]
+pub struct OutputOrigin {
+    owner: Weak<Inner>,
+    authority: Authority,
+    epoch: u64,
+    reading_generation: u64,
+    route: Route,
+    expires_at: Instant,
+    identity: OriginIdentity,
+}
+
+impl OutputOrigin {
+    pub fn identity(&self) -> OriginIdentity {
+        self.identity
+    }
+}
+
+/// A single-use Say All start produces one independently revocable
+/// session, retaining original provenance. No constructor or refresh
+/// API; the existing producer keeps this token and validates logical
+/// units against the pinned document and anchor.
+pub struct ReadingSession {
+    origin: OutputOrigin,
+    root: RevisionRef,
+    anchor: ObjectRef,
+    id: u64,
+}
+
+impl ReadingSession {
+    pub fn root(&self) -> RevisionRef {
+        self.root
+    }
+    pub fn anchor(&self) -> ObjectRef {
+        self.anchor
+    }
+    pub fn cancel(&self) {
+        if let Some(owner) = self.origin.owner.upgrade() {
+            if owner
+                .active_reading
+                .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                owner.selective_cancel.wake();
+                owner.work.wake();
+            }
+        }
+    }
+}
+
+impl Drop for ReadingSession {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Obtained BEFORE independently reading native facts. The original
+/// lease and output epoch survive acquisition, admission and reduction.
+pub struct ObservationCapture {
+    owner: Weak<Inner>,
+    lease: LiveLease,
+    document_epoch: u64,
+    source: SourceRef,
+    sequence: SourceSequence,
+    epoch: u64,
+    reading_generation: u64,
+    route: Route,
+    expires_at: Instant,
+}
+
+impl ObservationCapture {
+    fn validate(
+        &self,
+        generation: u64,
+        document_epoch: u64,
+        metadata: LiveMetadata,
+    ) -> Result<(), ErrorCode> {
+        if metadata.sensitivity != Sensitivity::Ordinary
+            || self.lease.context.sensitivity != Sensitivity::Ordinary
+        {
+            return Err(ErrorCode::Protected);
+        }
+        if metadata.source != self.source
+            || metadata.source_seq != self.sequence
+            || generation != self.lease.generation
+            || document_epoch != self.document_epoch
+        {
+            return Err(ErrorCode::Stale);
+        }
+        metadata.validate(&self.lease.context.resolved)
+    }
+
+    /// Consume actual C1 reduction receipt and original capture ticket(s).
+    /// A positively paired observation must carry both original tickets
+    /// with the same epoch and route. Text and timing are never proof.
+    pub fn admitted(
+        self,
+        receipt: AdmittedObservation,
+        correlated: Option<Self>,
+    ) -> Result<OutputOrigin, ErrorCode> {
+        let (generation, document_epoch, metadata, paired_metadata) = receipt.parts();
+        self.validate(generation, document_epoch, metadata)?;
+        let mut expires_at = self.expires_at.min(self.lease.expires_at);
+        let mut reading_generation = self.reading_generation;
+        let paired = match (paired_metadata, correlated) {
+            (Some(metadata), Some(other)) => {
+                other.validate(generation, document_epoch, metadata)?;
+                if !self.owner.ptr_eq(&other.owner)
+                    || self.epoch != other.epoch
+                    || self.route != other.route
+                {
+                    return Err(ErrorCode::Stale);
+                }
+                expires_at = expires_at.min(other.expires_at).min(other.lease.expires_at);
+                // Preserve independent alert correlation across a selective
+                // reading interruption, but never upgrade reading authority.
+                reading_generation = reading_generation.min(other.reading_generation);
+                Some(other.lease)
+            }
+            (None, None) => None,
+            _ => return Err(ErrorCode::Stale),
+        };
+        Ok(OutputOrigin {
+            owner: self.owner,
+            identity: OriginIdentity {
+                scope: self.lease.context.resolved,
+                generation: self.lease.generation,
+                command: None,
+                observation: Some(metadata),
+                correlated_observation: paired_metadata,
+                focus: None,
+                sensitivity: metadata.sensitivity,
+            },
+            authority: Authority::Observation {
+                lease: self.lease,
+                document_epoch: self.document_epoch,
+                paired,
+            },
+            epoch: self.epoch,
+            reading_generation,
+            route: self.route,
+            expires_at,
+        })
+    }
+}
+
+/// Health evidence is acquired independently of queue activity. A native
+/// owner obtains this ticket before probing the actual selected route.
+#[derive(Clone, Copy)]
+pub struct HealthTicket {
+    port: u64,
+    probe: u64,
+    issued_at: Instant,
+    state: OutputState,
+    route: Route,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HealthEvidence {
+    SelectedUsable { observed_at: Instant },
+    Muted,
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+struct Health {
+    epoch: u64,
+    observed_at: Instant,
+    expires_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Stage {
+    Pending,
+    Prepared,
+    Attempted,
+    Accepted,
+    Started,
+    Paused,
+}
+
+/// A marker in the exact submitted UTF-8 payload. The ID is opaque to
+/// W2; the existing semantic owner retains the revision-pinned anchor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpeechMark {
+    pub id: u64,
+    pub byte_offset: usize,
+}
+
+fn valid_marks(text: &str, marks: &[SpeechMark]) -> bool {
+    marks.len() <= MAX_UTTERANCE_MARKS
+        && marks.iter().all(|mark| {
+            mark.id != 0 && mark.byte_offset < text.len() && text.is_char_boundary(mark.byte_offset)
+        })
+        && marks.windows(2).all(|pair| {
+            if let [first, second] = pair {
+                first.id < second.id && first.byte_offset < second.byte_offset
+            } else {
+                false
+            }
+        })
+}
+
+struct Entry {
+    tag: OutputTag,
+    origin: OutputOrigin,
+    priority: Priority,
+    stage: Stage,
+    preempted: bool,
+    last_mark: Option<u64>,
+    history_generation: Option<u64>,
+    marks: Arc<[SpeechMark]>,
+    charge: usize,
+    text: Option<Box<str>>,
+}
+
+/// A prepared token exposes no text; the final dispatch fence transfers
+/// text only after current authority wins. Keep this token on Busy.
+pub struct PreparedDispatch {
+    owner: Weak<Inner>,
+    tag: OutputTag,
+}
+
+impl PreparedDispatch {
+    pub fn tag(&self) -> OutputTag {
+        self.tag
+    }
+}
+
+impl Drop for PreparedDispatch {
+    fn drop(&mut self) {
+        // No native submission can have used this token while it is being
+        // destroyed. After dispatch the slot has already been detached.
+        // Never lock the ledger or reclaim native-owned inventory here.
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        if owner
+            .prepared_owner
+            .compare_exchange(self.tag.id, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            owner.work.wake();
+        }
+    }
+}
+
+/// Text is intentionally not Debug or Clone. A native adapter owns it
+/// only after the dispatch fence and must account additional native copies.
+pub struct NativeDispatch {
+    tag: OutputTag,
+    identity: OriginIdentity,
+    marks: Arc<[SpeechMark]>,
+    text: Box<str>,
+}
+
+impl NativeDispatch {
+    pub fn tag(&self) -> OutputTag {
+        self.tag
+    }
+    pub fn origin(&self) -> OriginIdentity {
+        self.identity
+    }
+    pub fn marks(&self) -> &[SpeechMark] {
+        &self.marks
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeEvent {
+    Accepted,
+    Started,
+    Mark(u64),
+    Paused,
+    Resumed,
+    Completed,
+    Cancelled,
+    Failed,
+    Unknown,
+}
+
+impl NativeEvent {
+    fn terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Cancelled | Self::Failed | Self::Unknown
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CallbackDisposition {
+    Current,
+    Stale,
+    StaleRetired,
+    InvalidOrder,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Accounting {
+    pub committed: u64,
+    pub retired: u64,
+    pub attempted: u64,
+    pub accepted: u64,
+    pub started: u64,
+    pub completed: u64,
+    pub cancelled_before_dispatch: u64,
+    pub interrupted: u64,
+    pub failed: u64,
+    pub unknown: u64,
+    pub entries: usize,
+    pub charged_bytes: usize,
+}
+
+/// Content-free history metadata. Every stage describes the native
+/// callback protocol, never a claim of acoustic delivery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryStage {
+    Attempted,
+    Accepted,
+    Started,
+    Paused,
+    Completed,
+    Cancelled,
+    Failed,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistorySummary {
+    pub tag: OutputTag,
+    pub priority: Priority,
+    pub stage: HistoryStage,
+    pub truncated: bool,
+    pub stale_terminal: bool,
+    pub accepted: bool,
+    pub started: bool,
+}
+
+/// Explicit user-selected in-memory text. Deliberately not Debug,
+/// Display, Clone or serializable; no implicit diagnostic formatting.
+pub struct HistoryText(Box<str>);
+
+impl HistoryText {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+struct HistoryItem {
+    summary: HistorySummary,
+    // No Debug, serialization, hashing, log output or persistence.
+    text: Box<str>,
+}
+
+const HISTORY_ITEM_CHARGE: usize = std::mem::size_of::<HistoryItem>() + 64;
+
+struct History {
+    enabled: bool,
+    generation: u64,
+    charged: usize,
+    items: VecDeque<HistoryItem>,
+}
+
+impl History {
+    fn new() -> Self {
+        Self {
+            enabled: false,
+            generation: 1,
+            charged: 0,
+            items: VecDeque::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+        self.charged = 0;
+        // Fail closed if the generation ever exhausts.
+        if let Some(next) = self.generation.checked_add(1) {
+            self.generation = next;
+        } else {
+            self.enabled = false;
+        }
+    }
+
+    fn record(&mut self, generation: Option<u64>, tag: OutputTag, priority: Priority, text: &str) {
+        if !self.enabled || generation != Some(self.generation) {
+            return;
+        }
+        let mut end = text.len().min(MAX_HISTORY_TEXT);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let charge = HISTORY_ITEM_CHARGE + end;
+        while self.items.len() >= MAX_HISTORY_ENTRIES || self.charged + charge > MAX_HISTORY_BYTES {
+            let Some(old) = self.items.pop_front() else {
+                return;
+            };
+            self.charged -= HISTORY_ITEM_CHARGE + old.text.len();
+        }
+        let Some(prefix) = text.get(..end) else {
+            return;
+        };
+        self.items.push_back(HistoryItem {
+            summary: HistorySummary {
+                tag,
+                priority,
+                stage: HistoryStage::Attempted,
+                truncated: end != text.len(),
+                stale_terminal: false,
+                accepted: false,
+                started: false,
+            },
+            text: prefix.into(),
+        });
+        self.charged += charge;
+    }
+
+    fn update(&mut self, tag: OutputTag, event: NativeEvent, current: bool) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.summary.tag == tag) {
+            let summary = &mut item.summary;
+            summary.stage = match event {
+                NativeEvent::Accepted => {
+                    summary.accepted = true;
+                    HistoryStage::Accepted
+                }
+                NativeEvent::Started => {
+                    summary.started = true;
+                    HistoryStage::Started
+                }
+                NativeEvent::Paused => HistoryStage::Paused,
+                NativeEvent::Resumed => HistoryStage::Started,
+                NativeEvent::Completed => HistoryStage::Completed,
+                NativeEvent::Cancelled => HistoryStage::Cancelled,
+                NativeEvent::Failed => HistoryStage::Failed,
+                NativeEvent::Unknown => HistoryStage::Unknown,
+                NativeEvent::Mark(_) => return,
+            };
+            if event.terminal() {
+                summary.stale_terminal = !current;
+            }
+        }
+    }
+}
+
+struct Ledger {
+    route: Route,
+    next_id: u64,
+    next_probe: u64,
+    last_reported_probe: u64,
+    last_started_reading_command: u64,
+    critical_burst: usize,
+    entries: Vec<Entry>,
+    charged: usize,
+    health: Option<Health>,
+    counts: Accounting,
+    history: History,
+}
+
+impl Ledger {
+    fn retire(&mut self, index: usize, event: NativeEvent) {
+        let entry = self.entries.remove(index);
+        self.charged -= entry.charge;
+        self.counts.retired = self.counts.retired.saturating_add(1);
+        let counter = match event {
+            NativeEvent::Completed => &mut self.counts.completed,
+            NativeEvent::Cancelled if matches!(entry.stage, Stage::Pending | Stage::Prepared) => {
+                &mut self.counts.cancelled_before_dispatch
+            }
+            NativeEvent::Cancelled => &mut self.counts.interrupted,
+            NativeEvent::Failed => &mut self.counts.failed,
+            _ => &mut self.counts.unknown,
+        };
+        *counter = counter.saturating_add(1);
+    }
+}
+
+struct Inner {
+    incarnation: u64,
+    admission: CommandAdmission,
+    session: SessionId,
+    ledger: Mutex<Ledger>,
+    // One exclusive prepared owner; zero means no live token. IDs are
+    // never reused even when priority changes dispatch ordering.
+    prepared_owner: AtomicU64,
+    // Exact attempted inventory, plus independently claimed failure and
+    // terminal-seen bits. Zero alone permits another native attempt.
+    native_owner: AtomicU64,
+    // Selective reading interruption, never a replacement output epoch.
+    preempted_native: AtomicU64,
+    active_reading: AtomicU64,
+    native_reading: AtomicU64,
+    selective_cancel: AtomicWaker,
+    work: AtomicWaker,
+}
+
+impl Inner {
+    fn native_terminal(&self, id: u64) {
+        // Called under the ledger, so no replacement dispatch can start
+        // during this transition. A concurrent failure claimant keeps its
+        // exact slot until its epoch decision resolves.
+        let _ = self
+            .native_owner
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                if word & NATIVE_ID_MASK != id {
+                    None
+                } else if word & NATIVE_FAILURE_CLAIM != 0 {
+                    Some(word | NATIVE_TERMINAL_SEEN)
+                } else {
+                    Some(0)
+                }
+            });
+        self.native_reading.store(0, Ordering::Release);
+    }
+
+    fn release_failure_claim(&self, id: u64) {
+        let _ = self
+            .native_owner
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                if word & NATIVE_ID_MASK != id || word & NATIVE_FAILURE_CLAIM == 0 {
+                    None
+                } else if word & NATIVE_TERMINAL_SEEN != 0 {
+                    Some(0)
+                } else {
+                    Some(id)
+                }
+            });
+        self.work.wake();
+    }
+}
+
+/// One W2-owned output port for the shared session. The checkpoint
+/// supports one selected speech route and one native in-flight utterance.
+/// Braille must later have an independent native lane and health lease.
+#[derive(Clone)]
+pub struct OutputPort(Arc<Inner>);
+
+/// Independent control: no ledger lock, engine, ordinary slot or backend
+/// invocation. The native cancellation owner must observe the new epoch.
+#[derive(Clone)]
+pub struct OutputControl(Arc<Inner>);
+
+impl OutputControl {
+    pub fn epoch(&self) -> u64 {
+        self.0.admission.output_state().epoch
+    }
+    pub fn register_cancel_waker(&self, waker: &Waker) {
+        self.0.admission.register_output_cancel_waker(waker);
+        self.0.selective_cancel.register(waker);
+    }
+
+    /// Query the exact attempted native handle for global epoch retirement
+    /// or a committed selective reading interruption. Register then check
+    /// again on the native cancellation owner; never stop a different handle.
+    /// A true result is a cancellation request, not terminal evidence.
+    pub fn cancellation_requested(&self, tag: OutputTag) -> bool {
+        let owner = self.0.native_owner.load(Ordering::Acquire);
+        tag.port == self.0.incarnation
+            && tag.session == self.0.session
+            && owner & NATIVE_ID_MASK == tag.id
+            && owner & NATIVE_TERMINAL_SEEN == 0
+            && (owner & NATIVE_FAILURE_CLAIM != 0
+                || !self.0.admission.output_health_current(tag.epoch)
+                || !self.0.admission.output_document_current(tag.document_epoch)
+                || self.0.preempted_native.load(Ordering::Acquire) == tag.id
+                || {
+                    let reading = self.0.native_reading.load(Ordering::Acquire);
+                    reading != 0 && self.0.active_reading.load(Ordering::Acquire) != reading
+                })
+    }
+
+    pub fn interrupt(&self) -> Result<u64, ErrorCode> {
+        self.revoke(OutputAvailability::Unknown)
+    }
+    pub fn mute(&self) -> Result<u64, ErrorCode> {
+        self.revoke(OutputAvailability::MutedWithoutAlternative)
+    }
+    pub fn backend_lost(&self) -> Result<u64, ErrorCode> {
+        self.revoke(OutputAvailability::Unavailable)
+    }
+
+    /// Independent watchdog for a specific attempted native dispatch.
+    /// Unlike backend_lost (a current route-level observation), delayed
+    /// operation failure must not invalidate an unrelated utterance.
+    /// Success requests cancellation; it does not acknowledge release.
+    pub fn native_operation_lost(&self, tag: OutputTag) -> Result<u64, ErrorCode> {
+        self.native_operation_lost_at_boundary(tag, || {})
+    }
+
+    fn native_operation_lost_at_boundary(
+        &self,
+        tag: OutputTag,
+        after_claim: impl FnOnce(),
+    ) -> Result<u64, ErrorCode> {
+        let expected = self.0.admission.output_state();
+        if tag.port != self.0.incarnation
+            || tag.session != self.0.session
+            || tag.epoch != expected.epoch
+            || expected.availability != OutputAvailability::Usable
+            || self
+                .0
+                .native_owner
+                .compare_exchange(
+                    tag.id,
+                    tag.id | NATIVE_FAILURE_CLAIM,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+        {
+            return Err(ErrorCode::Stale);
+        }
+        // The claim and actual terminal release compete on the same
+        // atomic. If terminal won first, the CAS above cannot succeed.
+        // If the claim won first, terminal can drain its resource but
+        // replacement dispatch cannot start before this decision resolves.
+        after_claim();
+        let result = match self
+            .0
+            .admission
+            .advance_output_state(expected, OutputAvailability::Unavailable)
+        {
+            Ok(next) => Ok(next.epoch),
+            Err(crate::command_admission::ActivationError::Stale) => Err(ErrorCode::Stale),
+            Err(_) => {
+                self.0.admission.emergency_stop();
+                Err(ErrorCode::Fault)
+            }
+        };
+        self.0.release_failure_claim(tag.id);
+        result
+    }
+    pub fn emergency_stop(&self) -> Result<u64, ErrorCode> {
+        self.0.admission.emergency_stop();
+        Ok(self.epoch())
+    }
+    fn revoke(&self, availability: OutputAvailability) -> Result<u64, ErrorCode> {
+        loop {
+            let expected = self.0.admission.output_state();
+            match self
+                .0
+                .admission
+                .advance_output_state(expected, availability)
+            {
+                Ok(next) => {
+                    self.0.work.wake();
+                    return Ok(next.epoch);
+                }
+                Err(crate::command_admission::ActivationError::Stale) => continue,
+                Err(_) => {
+                    self.0.admission.emergency_stop();
+                    return Err(ErrorCode::Fault);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct AdmissionPolicy {
+    history_eligible: bool,
+    interrupt_reading: bool,
+}
+
+impl OutputPort {
+    pub fn new(
+        admission: CommandAdmission,
+        session: SessionId,
+        route: Route,
+    ) -> Result<Self, ErrorCode> {
+        if route.backend_revision == 0 || route.settings_revision == 0 {
+            return Err(ErrorCode::InvalidVersion);
+        }
+        let incarnation = NEXT_PORT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| ErrorCode::Fault)?;
+        if !admission.claim_output_owner() {
+            return Err(ErrorCode::Busy);
+        }
+        let port = Self(Arc::new(Inner {
+            incarnation,
+            admission,
+            session,
+            ledger: Mutex::new(Ledger {
+                route,
+                next_id: 1,
+                next_probe: 1,
+                last_reported_probe: 0,
+                last_started_reading_command: 0,
+                critical_burst: 0,
+                entries: Vec::with_capacity(MAX_OUTPUTS),
+                charged: 0,
+                health: None,
+                counts: Accounting::default(),
+                history: History::new(),
+            }),
+            prepared_owner: AtomicU64::new(0),
+            native_owner: AtomicU64::new(0),
+            preempted_native: AtomicU64::new(0),
+            active_reading: AtomicU64::new(0),
+            native_reading: AtomicU64::new(0),
+            selective_cancel: AtomicWaker::new(),
+            work: AtomicWaker::new(),
+        }));
+        port.control().interrupt()?;
+        Ok(port)
+    }
+
+    pub fn control(&self) -> OutputControl {
+        OutputControl(self.0.clone())
+    }
+
+    fn ledger(&self) -> Result<MutexGuard<'_, Ledger>, ErrorCode> {
+        self.0.ledger.try_lock().map_err(|_| ErrorCode::Busy)
+    }
+
+    pub fn register_work_waker(&self, waker: &Waker) {
+        self.0.work.register(waker);
+    }
+
+    pub fn health_ticket(&self) -> Result<HealthTicket, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        let probe = ledger.next_probe;
+        ledger.next_probe = probe.checked_add(1).ok_or(ErrorCode::Fault)?;
+        Ok(HealthTicket {
+            port: self.0.incarnation,
+            probe,
+            issued_at: Instant::now(),
+            state: self.0.admission.output_state(),
+            route: ledger.route,
+        })
+    }
+
+    /// A stale probe cannot restore an interrupted/replaced route. Usability
+    /// must come from a native health probe, not configuration or acceptance.
+    /// Renewal changes only the lease, never the original origin deadline.
+    pub fn report_health(
+        &self,
+        ticket: HealthTicket,
+        evidence: HealthEvidence,
+    ) -> Result<OutputState, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if ticket.port != self.0.incarnation
+            || ticket.probe <= ledger.last_reported_probe
+            || ticket.route != ledger.route
+            || ticket.state != self.0.admission.output_state()
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let (availability, proof) = match evidence {
+            HealthEvidence::SelectedUsable { observed_at } => {
+                let now = Instant::now();
+                let expires_at = observed_at
+                    .checked_add(OUTPUT_HEALTH_LEASE)
+                    .ok_or(ErrorCode::Deadline)?;
+                if observed_at < ticket.issued_at
+                    || observed_at > now
+                    || expires_at <= now
+                    || ledger.health.is_some_and(|h| observed_at <= h.observed_at)
+                {
+                    return Err(ErrorCode::Stale);
+                }
+                (OutputAvailability::Usable, Some((observed_at, expires_at)))
+            }
+            HealthEvidence::Muted => (OutputAvailability::MutedWithoutAlternative, None),
+            HealthEvidence::Unavailable => (OutputAvailability::Unavailable, None),
+            HealthEvidence::Unknown => (OutputAvailability::Unknown, None),
+        };
+        // A gap in verified usability is a revocation even when the new
+        // probe succeeds. Never resurrect the old native epoch.
+        let uninterrupted =
+            availability != OutputAvailability::Usable || self.health(&ledger).is_ok();
+        let next = if availability == ticket.state.availability && uninterrupted {
+            ticket.state
+        } else {
+            self.0
+                .admission
+                .advance_output_state(ticket.state, availability)
+                .map_err(|_| ErrorCode::Stale)?
+        };
+        if let Some((_, expires_at)) = proof {
+            self.0
+                .admission
+                .record_output_health_deadline(next, expires_at)
+                .map_err(|_| ErrorCode::Stale)?;
+        }
+        ledger.health = proof.map(|(observed_at, expires_at)| Health {
+            epoch: next.epoch,
+            observed_at,
+            expires_at,
+        });
+        if self.0.admission.output_state() != next {
+            ledger.health = None;
+            return Err(ErrorCode::Stale);
+        }
+        ledger.last_reported_probe = ticket.probe;
+        drop(ledger);
+        if next.epoch != ticket.state.epoch {
+            self.0.work.wake();
+        }
+        Ok(next)
+    }
+
+    /// The native monitor must call on its independent timer, even when no
+    /// semantic work arrives. W1 preparation must cap eligibility by this
+    /// lease; W1 rejects an eligibility deadline beyond the recorded proof.
+    pub fn health_deadline(&self) -> Result<Instant, ErrorCode> {
+        let ledger = self.ledger()?;
+        self.health(&ledger).map(|h| h.expires_at)
+    }
+
+    pub fn expire_health(&self) -> Result<(), ErrorCode> {
+        // The native timer does not wait for ledger, engine, or backend.
+        // The ledger's cached health is unusable after epoch retirement.
+        if self
+            .0
+            .admission
+            .expire_output_health()
+            .map_err(|_| ErrorCode::Fault)?
+        {
+            self.0.work.wake();
+        }
+        Ok(())
+    }
+
+    pub fn replace_route(&self, route: Route) -> Result<(), ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if route.backend_revision < ledger.route.backend_revision
+            || route.settings_revision < ledger.route.settings_revision
+            || route == ledger.route
+        {
+            return Err(ErrorCode::InvalidVersion);
+        }
+        self.control().interrupt()?;
+        ledger.route = route;
+        ledger.health = None;
+        drop(ledger);
+        Ok(())
+    }
+
+    fn health(&self, ledger: &Ledger) -> Result<Health, ErrorCode> {
+        let state = self.0.admission.output_state();
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        ledger
+            .health
+            .filter(|h| {
+                h.epoch == state.epoch
+                    && state.availability == OutputAvailability::Usable
+                    && Instant::now() < h.expires_at
+                    && self.0.admission.output_health_current(h.epoch)
+            })
+            .ok_or(ErrorCode::Stale)
+    }
+
+    pub fn command_origin(&self, command: &CommandOutputOrigin) -> Result<OutputOrigin, ErrorCode> {
+        let ledger = self.ledger()?;
+        let health = self.health(&ledger)?;
+        if command.sensitivity() != Sensitivity::Ordinary {
+            return Err(ErrorCode::Protected);
+        }
+        if command.scope().session != self.0.session || command.output_epoch() != health.epoch {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(OutputOrigin {
+            owner: Arc::downgrade(&self.0),
+            identity: OriginIdentity {
+                scope: command.scope_state(),
+                generation: command.generation(),
+                command: Some(command.command_id()),
+                observation: None,
+                correlated_observation: None,
+                focus: None,
+                sensitivity: command.sensitivity(),
+            },
+            authority: Authority::Command(command.clone()),
+            epoch: health.epoch,
+            reading_generation: command.reading_generation(),
+            route: ledger.route,
+            expires_at: health.expires_at.min(command.expires_at()),
+        })
+    }
+
+    pub fn begin_observation(
+        &self,
+        source: SourceRef,
+        sequence: SourceSequence,
+    ) -> Result<ObservationCapture, ErrorCode> {
+        let ledger = self.ledger()?;
+        let health = self.health(&ledger)?;
+        if source.session != self.0.session {
+            return Err(ErrorCode::Stale);
+        }
+        let (lease, document_epoch) = self
+            .0
+            .admission
+            .output_capture_lease(source)
+            .ok_or(ErrorCode::Stale)?;
+        Ok(ObservationCapture {
+            owner: Arc::downgrade(&self.0),
+            lease,
+            document_epoch,
+            source,
+            sequence,
+            epoch: health.epoch,
+            reading_generation: self.0.admission.reading_generation(),
+            route: ledger.route,
+            expires_at: health.expires_at,
+        })
+    }
+
+    /// Start once from a current, actually committed Say All command.
+    /// The fixture seam conservatively accepts a root revision explicitly
+    /// resolved by C1 and that exact object as the start anchor. W3 must
+    /// validate richer committed anchor coverage before integration.
+    /// No command route or input activation is added here.
+    pub fn start_reading(
+        &self,
+        command: &CommandOutputOrigin,
+        root: RevisionRef,
+        anchor: ObjectRef,
+    ) -> Result<ReadingSession, ErrorCode> {
+        if !command.is_say_all() {
+            return Err(ErrorCode::Unsupported);
+        }
+        let mut origin = self.command_origin(command)?;
+        let mut ledger = self.ledger()?;
+        let scope = command.scope_state();
+        if scope.scope.root.is_none()
+            || scope.scope.document.is_none()
+            || scope.revision != Some(root)
+            || scope.object != Some(root.object)
+            || anchor != root.object
+            || !anchor.belongs_to(scope.scope)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let id = command.command_id().get();
+        if id <= ledger.last_started_reading_command {
+            return Err(ErrorCode::Stale);
+        }
+        if self.0.active_reading.load(Ordering::Acquire) != 0 {
+            return Err(ErrorCode::Busy);
+        }
+        if origin.reading_generation != self.0.admission.reading_generation()
+            || !self.authority(&ledger, &origin)?
+        {
+            return Err(ErrorCode::Stale);
+        }
+        ledger.last_started_reading_command = id;
+        origin.authority = Authority::Reading {
+            original: command.clone(),
+            session: id,
+        };
+        self.0.active_reading.store(id, Ordering::Release);
+        Ok(ReadingSession {
+            origin,
+            root,
+            anchor,
+            id,
+        })
+    }
+
+    /// The existing semantic producer supplies validated logical units,
+    /// never raw transport fragments. Retain the same session for every
+    /// unit; a short command lease is not renewed.
+    pub fn submit_reading(
+        &self,
+        session: &ReadingSession,
+        text: &str,
+        marks: &[SpeechMark],
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_marked(&session.origin, Priority::Reading, text, marks)
+    }
+
+    pub fn reading_session_current(&self, session: &ReadingSession) -> Result<bool, ErrorCode> {
+        self.reading_is_current(&session.origin)
+    }
+
+    /// Last authority read at the bounded logical commitment/dispatch
+    /// boundary. Caller owns the exclusive ledger and all reservations.
+    fn authority(&self, ledger: &Ledger, origin: &OutputOrigin) -> Result<bool, ErrorCode> {
+        if !origin.owner.ptr_eq(&Arc::downgrade(&self.0))
+            || origin.identity.scope.scope.session != self.0.session
+            || origin.identity.sensitivity != Sensitivity::Ordinary
+            || origin.route != ledger.route
+            || self.health(ledger).is_err()
+        {
+            return Ok(false);
+        }
+        if let Authority::Reading { original, session } = &origin.authority {
+            if self.0.active_reading.load(Ordering::Acquire) != *session
+                || origin.reading_generation != self.0.admission.reading_generation()
+            {
+                return Ok(false);
+            }
+            let current = self.0.admission.reading_session_authority(original)?;
+            return Ok(current && self.0.active_reading.load(Ordering::Acquire) == *session);
+        }
+        if Instant::now() >= origin.expires_at {
+            return Ok(false);
+        }
+        let current = match &origin.authority {
+            Authority::Reading { .. } => false,
+            Authority::Command(command) => self
+                .0
+                .admission
+                .output_commit_command(command, origin.epoch),
+            Authority::Observation {
+                lease,
+                document_epoch,
+                paired,
+            } => {
+                self.0
+                    .admission
+                    .output_commit_observation(*lease, *document_epoch, origin.epoch)
+                    && paired.is_none_or(|other| {
+                        self.0.admission.output_commit_observation(
+                            other,
+                            *document_epoch,
+                            origin.epoch,
+                        )
+                    })
+            }
+        };
+        Ok(current && Instant::now() < origin.expires_at)
+    }
+
+    /// The same original authority is needed for all output. Reading
+    /// additionally requires the immutable selective-reading generation.
+    /// A continuation cannot refresh that generation from the current port.
+    fn presentation_current(
+        &self,
+        ledger: &Ledger,
+        origin: &OutputOrigin,
+        priority: Priority,
+    ) -> Result<bool, ErrorCode> {
+        if priority == Priority::Reading
+            && (origin.reading_generation != self.0.admission.reading_generation()
+                || matches!(&origin.authority, Authority::Command(command) if command.is_say_all()))
+        {
+            return Ok(false);
+        }
+        self.authority(ledger, origin)
+    }
+
+    fn reap_pending(&self, ledger: &mut Ledger) -> Result<(), ErrorCode> {
+        let mut index = 0;
+        while let Some(entry) = ledger.entries.get(index) {
+            let abandoned = entry.stage == Stage::Prepared
+                && self.0.prepared_owner.load(Ordering::Acquire) != entry.tag.id;
+            let retired = if entry.stage == Stage::Pending {
+                match self.presentation_current(ledger, &entry.origin, entry.priority) {
+                    Ok(current) => !current,
+                    // Preserve inventory and let unrelated output proceed.
+                    Err(ErrorCode::Busy) => false,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                false
+            };
+            if abandoned || retired {
+                ledger.retire(index, NativeEvent::Cancelled);
+            } else {
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Advisory check for the existing Say All producer to stop acquiring
+    /// further units. This never authorizes output or a cursor mutation;
+    /// the final admission/dispatch fence rechecks the immutable origin.
+    pub fn reading_is_current(&self, original: &OutputOrigin) -> Result<bool, ErrorCode> {
+        let ledger = self.ledger()?;
+        self.presentation_current(&ledger, original, Priority::Reading)
+    }
+
+    /// Reserve capacity invisibly, allocate bounded text, validate original
+    /// authority at the last fallible step, then infallibly commit the entry.
+    /// No string equality deduplication; C1 owns positive causal pairing.
+    pub fn submit(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_at_boundary(origin, priority, text, || {})
+    }
+
+    /// Submit the existing semantic announcement after the presentation
+    /// owner has applied its verbosity/short-form policy. Measure without
+    /// allocation, then materialize only inside the existing reservation.
+    /// This does not authorize raw document fragments or new command routes.
+    pub fn submit_announcement(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        announcement: &Announcement,
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_announcement_at_boundary(origin, priority, announcement, || {})
+    }
+
+    fn submit_announcement_at_boundary(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        announcement: &Announcement,
+        before_commit: impl FnOnce(),
+    ) -> Result<OutputTag, ErrorCode> {
+        if origin.identity.sensitivity != Sensitivity::Ordinary {
+            return Err(ErrorCode::Protected);
+        }
+        let measured = announcement.prepare_bounded(MAX_UTTERANCE_BYTES, MAX_ANNOUNCEMENT_ITEMS)?;
+        self.submit_payload_at_boundary(
+            origin,
+            priority,
+            measured.byte_len(),
+            &[],
+            AdmissionPolicy::default(),
+            || measured.render(),
+            before_commit,
+        )
+    }
+
+    /// A bounded manifest of semantic progress markers for this exact
+    /// payload. Native offsets must be mapped by the native adapter;
+    /// submission alone is not evidence of having reached a marker.
+    pub fn submit_marked(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+        marks: &[SpeechMark],
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_marked_at_boundary(
+            origin,
+            priority,
+            text,
+            marks,
+            AdmissionPolicy::default(),
+            || {},
+        )
+    }
+
+    /// Explicit user-history eligibility, from the trusted presentation
+    /// owner, in addition to the same original semantic authority.
+    /// Never use this for the history/diagnostic viewer, typing echo,
+    /// or private fields. Ordinary submit/submit_marked never retain text.
+    pub fn submit_history_eligible(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+        marks: &[SpeechMark],
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_marked_at_boundary(
+            origin,
+            priority,
+            text,
+            marks,
+            AdmissionPolicy {
+                history_eligible: true,
+                ..AdmissionPolicy::default()
+            },
+            || {},
+        )
+    }
+
+    /// Explicit presentation policy: a current interactive or critical
+    /// output may interrupt continuous reading. Never infer this policy
+    /// from matching strings, alert timing, or provider-local IDs.
+    /// The new output must win admission before any reading is retired.
+    /// Global Stop remains the independent shared epoch operation.
+    pub fn submit_interrupting_reading(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_marked_at_boundary(
+            origin,
+            priority,
+            text,
+            &[],
+            AdmissionPolicy {
+                interrupt_reading: true,
+                ..AdmissionPolicy::default()
+            },
+            || {},
+        )
+    }
+
+    /// Called only after the new output has passed final commitment.
+    /// Pending reading has no external owner and releases immediately.
+    /// Prepared/attempted reading retains its existing ownership until
+    /// abandonment/terminal; its progress can never continue reading.
+    fn preempt_reading(&self, ledger: &mut Ledger) -> bool {
+        let mut wake_cancel = false;
+        let mut index = 0;
+        while let Some(entry) = ledger.entries.get_mut(index) {
+            if entry.priority != Priority::Reading {
+                index += 1;
+                continue;
+            }
+            if entry.stage == Stage::Pending {
+                ledger.retire(index, NativeEvent::Cancelled);
+                continue;
+            }
+            entry.preempted = true;
+            if entry.stage != Stage::Prepared {
+                self.0
+                    .preempted_native
+                    .store(entry.tag.id, Ordering::Release);
+                wake_cancel = true;
+            }
+            index += 1;
+        }
+        wake_cancel
+    }
+
+    fn submit_at_boundary(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+        before_commit: impl FnOnce(),
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_marked_at_boundary(
+            origin,
+            priority,
+            text,
+            &[],
+            AdmissionPolicy::default(),
+            before_commit,
+        )
+    }
+
+    fn submit_marked_at_boundary(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+        marks: &[SpeechMark],
+        policy: AdmissionPolicy,
+        before_commit: impl FnOnce(),
+    ) -> Result<OutputTag, ErrorCode> {
+        if origin.identity.sensitivity != Sensitivity::Ordinary {
+            return Err(ErrorCode::Protected);
+        }
+        if policy.interrupt_reading
+            && !matches!(priority, Priority::Interactive | Priority::Critical)
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        if text.is_empty() || text.len() > MAX_UTTERANCE_BYTES || !valid_marks(text, marks) {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        self.submit_payload_at_boundary(
+            origin,
+            priority,
+            text.len(),
+            marks,
+            policy,
+            || Ok(text.into()),
+            before_commit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_payload_at_boundary(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text_bytes: usize,
+        marks: &[SpeechMark],
+        policy: AdmissionPolicy,
+        render: impl FnOnce() -> Result<Box<str>, ErrorCode>,
+        before_commit: impl FnOnce(),
+    ) -> Result<OutputTag, ErrorCode> {
+        if text_bytes == 0 || text_bytes > MAX_UTTERANCE_BYTES {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        let charge = text_bytes
+            .checked_add(ENTRY_CHARGE)
+            .and_then(|bytes| bytes.checked_add(std::mem::size_of_val(marks)))
+            .ok_or(ErrorCode::InvalidBudget)?;
+        let mut ledger = self.ledger()?;
+        self.reap_pending(&mut ledger)?;
+        if let Authority::Reading { session, .. } = &origin.authority {
+            if ledger
+                .entries
+                .iter()
+                .filter(|entry| {
+                    matches!(&entry.origin.authority,
+                Authority::Reading { session: old, .. } if old == session)
+                })
+                .count()
+                >= 4
+            {
+                return Err(ErrorCode::Busy);
+            }
+        }
+        // Keep the unused part of each other essential class's reserve.
+        // Count retained native resources as well as pending output.
+        let (mut slots, mut bytes) = (MAX_OUTPUTS, MAX_OUTPUT_BYTES);
+        for (class, reserved_slots, reserved_bytes) in [
+            (
+                Priority::Critical,
+                CRITICAL_RESERVED_SLOTS,
+                CRITICAL_RESERVED_BYTES,
+            ),
+            (
+                Priority::Interactive,
+                INTERACTIVE_RESERVED_SLOTS,
+                INTERACTIVE_RESERVED_BYTES,
+            ),
+        ] {
+            if class != priority {
+                let (used_slots, used_bytes) = ledger
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.priority == class)
+                    .fold((0usize, 0usize), |(count, bytes), entry| {
+                        (count + 1, bytes + entry.charge)
+                    });
+                slots -= reserved_slots.saturating_sub(used_slots);
+                bytes -= reserved_bytes.saturating_sub(used_bytes);
+            }
+        }
+        if ledger.entries.len() >= slots || ledger.charged + charge > bytes {
+            return Err(ErrorCode::Busy);
+        }
+        let id = ledger.next_id;
+        let next = id
+            .checked_add(1)
+            .filter(|_| id <= NATIVE_ID_MASK)
+            .ok_or(ErrorCode::Fault)?;
+        // Reserve the monotonic reading generation before final commitment.
+        // Exhaustion is a typed failure, never wrapping or partial interruption.
+        let next_reading = if policy.interrupt_reading {
+            Some(
+                self.0
+                    .admission
+                    .reading_generation()
+                    .checked_add(1)
+                    .ok_or(ErrorCode::Fault)?,
+            )
+        } else {
+            None
+        };
+        let tag = OutputTag {
+            port: self.0.incarnation,
+            session: self.0.session,
+            id,
+            epoch: origin.epoch,
+            document_epoch: match &origin.authority {
+                Authority::Command(command)
+                | Authority::Reading {
+                    original: command, ..
+                } => command.document_epoch(),
+                Authority::Observation { document_epoch, .. } => *document_epoch,
+            },
+            route: origin.route,
+        };
+        let rendered = render()?;
+        if rendered.len() != text_bytes {
+            return Err(ErrorCode::Fault);
+        }
+        let entry = Entry {
+            tag,
+            origin: origin.clone(),
+            priority,
+            stage: Stage::Pending,
+            preempted: false,
+            last_mark: None,
+            history_generation: (policy.history_eligible && ledger.history.enabled)
+                .then_some(ledger.history.generation),
+            marks: Arc::from(marks),
+            charge,
+            text: Some(rendered),
+        };
+        before_commit();
+        if !self.presentation_current(&ledger, origin, priority)? {
+            return Err(ErrorCode::Stale);
+        }
+        ledger.next_id = next;
+        ledger.charged += charge;
+        ledger.counts.committed = ledger.counts.committed.saturating_add(1);
+        ledger.entries.push(entry);
+        let wake_cancel = if let Some(generation) = next_reading {
+            self.0.admission.commit_reading_cut(generation);
+            self.0.active_reading.store(0, Ordering::Release);
+            self.preempt_reading(&mut ledger)
+        } else {
+            false
+        };
+        drop(ledger);
+        if wake_cancel || next_reading.is_some() {
+            self.0.selective_cancel.wake();
+        }
+        self.0.work.wake();
+        Ok(tag)
+    }
+
+    /// Only one in-flight native utterance in this checkpoint. A stopped
+    /// or lost backend retains its charge until independently retired.
+    pub fn take_dispatch(&self) -> Result<Option<PreparedDispatch>, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        self.reap_pending(&mut ledger)?;
+        if self.0.native_owner.load(Ordering::Acquire) != 0
+            || ledger.entries.iter().any(|e| e.stage != Stage::Pending)
+        {
+            return Ok(None);
+        }
+        // Once a bounded urgent burst has been dispatched, service an
+        // admitted intentional command before the next urgent item.
+        // No premature release of native resources or text-based coalescing.
+        let interactive_due = ledger.critical_burst >= MAX_CRITICAL_BURST;
+        let rank = |p| match p {
+            Priority::Background => 0,
+            Priority::Reading => 1,
+            Priority::Interactive if interactive_due => 4,
+            Priority::Interactive => 2,
+            Priority::Critical => 3,
+        };
+        let Some(index) = ledger
+            .entries
+            .iter()
+            .enumerate()
+            .max_by_key(|(i, e)| (rank(e.priority), std::cmp::Reverse(*i)))
+            .map(|(i, _)| i)
+        else {
+            return Ok(None);
+        };
+        let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
+        entry.stage = Stage::Prepared;
+        self.0.prepared_owner.store(entry.tag.id, Ordering::Release);
+        Ok(Some(PreparedDispatch {
+            owner: Arc::downgrade(&self.0),
+            tag: entry.tag,
+        }))
+    }
+
+    /// Invoke immediately before native submission. The final logical
+    /// dispatch fence transfers payload after current authority wins.
+    /// Native acceptance and acoustic delivery are separate outcomes.
+    pub fn begin_native_call(
+        &self,
+        prepared: &PreparedDispatch,
+    ) -> Result<NativeDispatch, ErrorCode> {
+        if !prepared.owner.ptr_eq(&Arc::downgrade(&self.0)) {
+            return Err(ErrorCode::Stale);
+        }
+        let mut ledger = self.ledger()?;
+        let index = ledger
+            .entries
+            .iter()
+            .position(|e| e.tag == prepared.tag)
+            .ok_or(ErrorCode::Stale)?;
+        let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+        if entry.stage != Stage::Prepared {
+            return Err(ErrorCode::Stale);
+        }
+        if entry.preempted || !self.presentation_current(&ledger, &entry.origin, entry.priority)? {
+            return Err(ErrorCode::CancelledBeforeDispatch);
+        }
+        let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
+        let text = entry.text.take().ok_or(ErrorCode::Fault)?;
+        entry.stage = Stage::Attempted;
+        self.0.prepared_owner.store(0, Ordering::Release);
+        self.0.preempted_native.store(0, Ordering::Release);
+        let reading = match &entry.origin.authority {
+            Authority::Reading { session, .. } => *session,
+            _ => 0,
+        };
+        self.0.native_reading.store(reading, Ordering::Release);
+        self.0.native_owner.store(entry.tag.id, Ordering::Release);
+        let dispatch = NativeDispatch {
+            tag: entry.tag,
+            identity: entry.origin.identity,
+            marks: entry.marks.clone(),
+            text,
+        };
+        let priority = entry.priority;
+        let history_generation = entry.history_generation;
+        ledger
+            .history
+            .record(history_generation, dispatch.tag, priority, dispatch.text());
+        ledger.critical_burst = if priority == Priority::Critical {
+            (ledger.critical_burst + 1).min(MAX_CRITICAL_BURST)
+        } else {
+            0
+        };
+        ledger.counts.attempted = ledger.counts.attempted.saturating_add(1);
+        Ok(dispatch)
+    }
+
+    /// Terminal acknowledgement releases only this exact native inventory
+    /// entry. Stale terminal events cannot continue reading or affect health.
+    /// A terminal must mean the native owner released its retained resource.
+    pub fn callback(
+        &self,
+        tag: OutputTag,
+        event: NativeEvent,
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        let Some(index) = ledger.entries.iter().position(|e| e.tag == tag) else {
+            return Ok(CallbackDisposition::Stale);
+        };
+        let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+        let native_owner = self.0.native_owner.load(Ordering::Acquire);
+        let claimed =
+            native_owner & NATIVE_ID_MASK == tag.id && native_owner & NATIVE_FAILURE_CLAIM != 0;
+        let current = !claimed
+            && !entry.preempted
+            && self.presentation_current(&ledger, &entry.origin, entry.priority)?;
+        // Non-terminal stale callbacks have no semantic effect, regardless
+        // of their marker or state. Terminal inventory still drains below.
+        if !current && !event.terminal() {
+            return Ok(CallbackDisposition::Stale);
+        }
+        let next = match (entry.stage, event) {
+            (Stage::Attempted, NativeEvent::Accepted) => Some(Stage::Accepted),
+            (Stage::Attempted | Stage::Accepted, NativeEvent::Started) => Some(Stage::Started),
+            (Stage::Started, NativeEvent::Mark(mark))
+                if entry.last_mark.is_none_or(|old| mark > old)
+                    && entry
+                        .marks
+                        .binary_search_by_key(&mark, |item| item.id)
+                        .is_ok() =>
+            {
+                Some(Stage::Started)
+            }
+            (Stage::Started, NativeEvent::Paused) => Some(Stage::Paused),
+            (Stage::Paused, NativeEvent::Resumed) => Some(Stage::Started),
+            (Stage::Prepared, NativeEvent::Cancelled)
+            | (
+                Stage::Attempted | Stage::Accepted | Stage::Started | Stage::Paused,
+                NativeEvent::Completed
+                | NativeEvent::Cancelled
+                | NativeEvent::Failed
+                | NativeEvent::Unknown,
+            ) => None,
+            _ => return Ok(CallbackDisposition::InvalidOrder),
+        };
+        if event.terminal() {
+            if entry.stage == Stage::Prepared {
+                // An explicitly cancelled token may still be held by the
+                // adapter. Its later Drop must not cancel a newer token.
+                let _ = self.0.prepared_owner.compare_exchange(
+                    tag.id,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+            if entry.stage != Stage::Prepared {
+                self.0.native_terminal(tag.id);
+            }
+            ledger.history.update(tag, event, current);
+            ledger.retire(index, event);
+            if current && matches!(event, NativeEvent::Failed | NativeEvent::Unknown) {
+                let state = self.0.admission.output_state();
+                if state.epoch == tag.epoch {
+                    let _ = self
+                        .0
+                        .admission
+                        .advance_output_state(state, OutputAvailability::Unavailable);
+                    ledger.health = None;
+                }
+            }
+            drop(ledger);
+            self.0.work.wake();
+            return Ok(if current {
+                CallbackDisposition::Current
+            } else {
+                CallbackDisposition::StaleRetired
+            });
+        }
+        if let Some(stage) = next {
+            let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
+            entry.stage = stage;
+            if let NativeEvent::Mark(mark) = event {
+                entry.last_mark = Some(mark);
+            }
+            match event {
+                NativeEvent::Accepted => {
+                    ledger.counts.accepted = ledger.counts.accepted.saturating_add(1)
+                }
+                NativeEvent::Started => {
+                    ledger.counts.started = ledger.counts.started.saturating_add(1)
+                }
+                _ => {}
+            }
+        }
+        ledger.history.update(tag, event, true);
+        Ok(CallbackDisposition::Current)
+    }
+
+    /// Explicit user opt-in. Disabling or clearing prevents pending old
+    /// requests and late callbacks from recreating history.
+    pub fn set_history_enabled(&self, enabled: bool) -> Result<(), ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if ledger.history.enabled != enabled {
+            ledger.history.clear();
+            ledger.history.enabled = enabled && ledger.history.generation != u64::MAX;
+        }
+        Ok(())
+    }
+
+    pub fn clear_history(&self) -> Result<(), ErrorCode> {
+        self.ledger()?.history.clear();
+        Ok(())
+    }
+
+    /// Bounded content-free metadata for a user-initiated history view.
+    /// No text, provider payload or document anchor in this snapshot.
+    pub fn history_summaries(&self) -> Result<Vec<HistorySummary>, ErrorCode> {
+        let ledger = self.ledger()?;
+        Ok(ledger
+            .history
+            .items
+            .iter()
+            .map(|item| item.summary)
+            .collect())
+    }
+
+    /// Only call for an explicit user request to inspect/copy one item.
+    /// Does not invoke the clipboard or speak, and cannot re-authorize
+    /// playback. The caller must not export or log the returned text.
+    pub fn history_item_text(&self, tag: OutputTag) -> Result<HistoryText, ErrorCode> {
+        let ledger = self.ledger()?;
+        if !ledger.history.enabled {
+            return Err(ErrorCode::Stale);
+        }
+        ledger
+            .history
+            .items
+            .iter()
+            .find(|item| item.summary.tag == tag)
+            .map(|item| HistoryText(item.text.clone()))
+            .ok_or(ErrorCode::Stale)
+    }
+
+    pub fn accounting(&self) -> Result<Accounting, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        self.reap_pending(&mut ledger)?;
+        Ok(Accounting {
+            entries: ledger.entries.len(),
+            charged_bytes: ledger.charged,
+            ..ledger.counts
+        })
+    }
+}
+
+/// A native owner obtains the exact host-attached W2 port, never creates
+/// another scheduler or claims usability before the route is probed.
+#[derive(Clone, Default)]
+pub struct OutputConnection(Arc<OnceLock<OutputPort>>);
+
+impl OutputConnection {
+    pub fn port(&self) -> Option<OutputPort> {
+        self.0.get().cloned()
+    }
+}
+
+/// Implements the existing W1 scalar focus port. This is not full focus
+/// reporting: the two independently obtained role/name facts have no
+/// value, state, selection, hint or context payload.
+pub struct FocusOutput {
+    session: SessionId,
+    route: Route,
+    connection: OutputConnection,
+}
+
+impl FocusOutput {
+    pub fn new(session: SessionId, route: Route) -> (Self, OutputConnection) {
+        let connection = OutputConnection::default();
+        (
+            Self {
+                session,
+                route,
+                connection: connection.clone(),
+            },
+            connection,
+        )
+    }
+}
+
+impl crate::host::SharedFocusOutput for FocusOutput {
+    fn attach(&mut self, admission: &CommandAdmission) -> Result<(), crate::RuntimeError> {
+        let port = OutputPort::new(admission.clone(), self.session, self.route)
+            .map_err(|error| crate::RuntimeError::Speech(error.to_string()))?;
+        self.connection
+            .0
+            .set(port)
+            .map_err(|_| crate::RuntimeError::Speech("shared output already attached".into()))
+    }
+
+    fn submit(
+        &mut self,
+        command: &CommandOutputOrigin,
+        role: &ProviderFact<okur_core::Role>,
+        name: &ProviderFact<String>,
+    ) -> Result<(), ErrorCode> {
+        let port = self.connection.port().ok_or(ErrorCode::ProviderLost)?;
+        let mut origin = port.command_origin(command)?;
+        let scope = command.scope();
+        for (source, capability, expected) in [
+            (role.source, role.capability, Capability::Role),
+            (name.source, name.capability, Capability::Name),
+        ] {
+            if source.session != scope.session
+                || source.provider != scope.provider
+                || capability != expected
+            {
+                return Err(ErrorCode::Stale);
+            }
+        }
+        let provenance = FocusProvenance {
+            role: ScalarFactIdentity::from_fact(role),
+            name: ScalarFactIdentity::from_fact(name),
+        };
+        if matches!(provenance.role.status, FactStatus::Protected)
+            || matches!(provenance.name.status, FactStatus::Protected)
+        {
+            return Err(ErrorCode::Protected);
+        }
+        if matches!(provenance.role.status, FactStatus::Denied)
+            || matches!(provenance.name.status, FactStatus::Denied)
+        {
+            return Err(ErrorCode::PermissionDenied);
+        }
+        origin.identity.focus = Some(provenance);
+        let name = match &name.fact {
+            Fact::Known(name) => name.as_str(),
+            _ => "",
+        };
+        let role = match &role.fact {
+            Fact::Known(role) => okur_core::native_focus::role_word(role).unwrap_or(""),
+            _ => "",
+        };
+        let separator = usize::from(!name.is_empty() && !role.is_empty());
+        let bytes = name
+            .len()
+            .checked_add(role.len())
+            .and_then(|n| n.checked_add(separator))
+            .ok_or(ErrorCode::InvalidBudget)?;
+        if bytes == 0 {
+            return Err(ErrorCode::Partial);
+        }
+        // Use inherited role vocabulary, but no synthesized missing states.
+        // Materialize the exact reserved payload, not a temporary copy.
+        port.submit_payload_at_boundary(
+            &origin,
+            Priority::Interactive,
+            bytes,
+            &[],
+            AdmissionPolicy::default(),
+            || {
+                let mut rendered = String::with_capacity(bytes);
+                rendered.push_str(name);
+                if separator != 0 {
+                    rendered.push(' ');
+                }
+                rendered.push_str(role);
+                Ok(rendered.into_boxed_str())
+            },
+            || {},
+        )
+        .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command_profile::CommandProfile;
+    use crate::events::{EventReceiver, LiveContext, ProviderHealth};
+    use crate::EventSink;
+    use okur_core::semantic_contract::*;
+    use okur_core::settings::KeyboardSettings;
+
+    struct Fixture {
+        sink: EventSink,
+        receiver: EventReceiver,
+        admission: CommandAdmission,
+        port: OutputPort,
+        source: SourceRef,
+        context: LiveContext,
+    }
+
+    impl Fixture {
+        fn new() -> Result<Self, String> {
+            let (sink, receiver) = EventSink::bounded(8, || {});
+            let scope = Scope {
+                provider: Some(ProviderInstanceId::FIRST),
+                process: Some(ProcessIncarnation::FIRST),
+                window: Some(WindowIncarnation::FIRST),
+                root: Some(RootIncarnation::FIRST),
+                document: Some(DocumentGeneration::FIRST),
+                focus: Some(FocusGeneration::FIRST),
+                ..Scope::session(SessionId::FIRST)
+            };
+            let target = ObjectRef {
+                scope: ObjectScope {
+                    session: scope.session,
+                    provider: ProviderInstanceId::FIRST,
+                    process: ProcessIncarnation::FIRST,
+                    window: WindowIncarnation::FIRST,
+                    root: scope.root,
+                    generation: ObjectGeneration::FIRST,
+                },
+                token: ObjectToken::FIRST,
+            };
+            let context = LiveContext {
+                resolved: ScopeState {
+                    scope,
+                    object: Some(target),
+                    revision: Some(RevisionRef {
+                        object: target,
+                        revision: Revision::FIRST,
+                    }),
+                    text_revision: None,
+                },
+                permission: Permission::Granted,
+                sensitivity: Sensitivity::Ordinary,
+                editable: Fact::Known(false),
+                health: ProviderHealth::Healthy,
+            };
+            let source = SourceRef {
+                session: scope.session,
+                provider: scope.provider,
+                source: SourceId::FIRST,
+            };
+            let generation = sink
+                .publish_live_contexts(0, &[context])
+                .map_err(|e| e.to_string())?;
+            sink.register_live_source(generation, source)
+                .map_err(|e| e.to_string())?;
+            let profile = CommandProfile::inherited(1, KeyboardSettings::default())
+                .map_err(|e| format!("{e:?}"))?;
+            let admission =
+                CommandAdmission::new(sink.clone(), profile).map_err(|e| format!("{e:?}"))?;
+            let port = OutputPort::new(
+                admission.clone(),
+                scope.session,
+                Route {
+                    backend_revision: 1,
+                    settings_revision: 1,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            let f = Self {
+                sink,
+                receiver,
+                admission,
+                port,
+                source,
+                context,
+            };
+            assert_eq!(
+                f.admission.output_state().availability,
+                OutputAvailability::Unknown
+            );
+            f.ready()?;
+            Ok(f)
+        }
+        fn ready(&self) -> Result<(), String> {
+            let ticket = self.port.health_ticket().map_err(|e| e.to_string())?;
+            self.port
+                .report_health(
+                    ticket,
+                    HealthEvidence::SelectedUsable {
+                        observed_at: Instant::now(),
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        fn metadata(&self, sequence: SourceSequence) -> LiveMetadata {
+            LiveMetadata {
+                schema: LIVE_VERSION,
+                source: self.source,
+                source_seq: sequence,
+                scope: self.context.resolved.scope,
+                matching: ScopeMatch::Window,
+                observed_at: MonoInstant {
+                    clock: ClockId::FIRST,
+                    nanos: sequence.get(),
+                },
+                enqueued_at: MonoInstant {
+                    clock: ClockId::FIRST,
+                    nanos: sequence.get(),
+                },
+                causal: None,
+                target: None,
+                revision: None,
+                text_revision: None,
+                sensitivity: Sensitivity::Ordinary,
+            }
+        }
+        async fn origin(&mut self, sequence: SourceSequence) -> Result<OutputOrigin, ErrorCode> {
+            let capture = self.port.begin_observation(self.source, sequence)?;
+            let metadata = self.metadata(sequence);
+            let envelope = crate::events::LiveEnvelope::new(
+                capture.lease.generation,
+                metadata,
+                okur_core::event::AccessibilityEvent::AppNotification {
+                    text: "synthetic notification".into(),
+                    politeness: okur_core::event::Politeness::Assertive,
+                    app: None,
+                },
+            )?;
+            if !matches!(
+                self.sink.send_live(
+                    envelope,
+                    &self.context.resolved,
+                    Some(capture.document_epoch)
+                ),
+                Admission::Accepted(_)
+            ) {
+                return Err(ErrorCode::Fault);
+            }
+            let mut item = self.receiver.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+            capture.admitted(item.take_output_receipt().ok_or(ErrorCode::Fault)?, None)
+        }
+        fn next(&self) -> Result<PreparedDispatch, ErrorCode> {
+            self.port.take_dispatch()?.ok_or(ErrorCode::Stale)
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_announcement_reserves_exact_rendered_bytes_and_preserves_role_state(
+    ) -> Result<(), String> {
+        use okur_core::announcement::{Line, Part, PartKind};
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut announcement = Announcement::new(vec![
+            Line::new(vec![
+                Part::new(PartKind::Name, "א😀"),
+                Part::role("check box"),
+                Part::state("checked"),
+            ]),
+            Line::text(""),
+            Line::of(PartKind::Hint, "hint").on_arrival(),
+        ]);
+        announcement.retain(|kind| kind != PartKind::Hint);
+        let expected = announcement.render();
+        let tag = f
+            .port
+            .submit_announcement(&original, Priority::Interactive, &announcement)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            ENTRY_CHARGE + expected.len()
+        );
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(native.text(), expected);
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        // Deliberate repeat is a new identity, not text-based deduplication.
+        let repeat = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let second = f
+            .port
+            .submit_announcement(&repeat, Priority::Interactive, &announcement)
+            .map_err(|e| e.to_string())?;
+        assert_ne!(tag, second);
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(native.text(), expected);
+        drop(native);
+        assert_eq!(
+            f.port.callback(second, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn typed_announcement_budget_protection_and_final_fence() -> Result<(), String> {
+        use okur_core::announcement::Line;
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let oversized = Announcement::new(vec![Line::text("x".repeat(MAX_UTTERANCE_BYTES + 1))]);
+        let too_many = Announcement::new(vec![Line::default(); MAX_ANNOUNCEMENT_ITEMS + 1]);
+        assert_eq!(
+            f.port
+                .submit_announcement(&original, Priority::Interactive, &oversized),
+            Err(ErrorCode::InvalidBudget)
+        );
+        assert_eq!(
+            f.port
+                .submit_announcement(&original, Priority::Interactive, &too_many),
+            Err(ErrorCode::InvalidBudget)
+        );
+        let mut protected = original.clone();
+        protected.identity.sensitivity = Sensitivity::Protected;
+        assert_eq!(
+            f.port
+                .submit_announcement(&protected, Priority::Interactive, &oversized),
+            Err(ErrorCode::Protected)
+        );
+        let ordinary = Announcement::from_text("synthetic ordinary");
+        let control = f.port.control();
+        assert_eq!(
+            f.port.submit_announcement_at_boundary(
+                &original,
+                Priority::Interactive,
+                &ordinary,
+                || {
+                    assert!(control.interrupt().is_ok());
+                }
+            ),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port.accounting().map_err(|e| e.to_string())?,
+            Accounting::default()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reservation_is_invisible_when_stop_wins_before_commit() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                assert!(control.interrupt().is_ok());
+                barrier.wait();
+            });
+            assert_eq!(
+                f.port
+                    .submit_at_boundary(&origin, Priority::Interactive, "synthetic", || {
+                        barrier.wait();
+                        barrier.wait();
+                    }),
+                Err(ErrorCode::Stale)
+            );
+        });
+        assert_eq!(
+            f.port.accounting().map_err(|e| e.to_string())?,
+            Accounting::default()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commit_wins_then_stop_prevents_dispatch_and_cancels_prepared() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "one")
+            .map_err(|e| e.to_string())?;
+        let dispatch = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(tag, dispatch.tag());
+        f.port.control().interrupt().map_err(|e| e.to_string())?;
+        assert!(matches!(
+            f.port.begin_native_call(&dispatch),
+            Err(ErrorCode::CancelledBeforeDispatch)
+        ));
+        assert!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes
+                > 0
+        );
+        drop(dispatch);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::Stale)
+        );
+        let a = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(
+            (a.committed, a.retired, a.entries, a.charged_bytes),
+            (1, 1, 0, 0)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_native_callbacks_cannot_resume_or_clear_new_output() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Reading, "old")
+            .map_err(|e| e.to_string())?;
+        let dispatch = f.next().map_err(|e| e.to_string())?;
+        let dispatch = f
+            .port
+            .begin_native_call(&dispatch)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        let stale_probe = f.port.health_ticket().map_err(|e| e.to_string())?;
+        f.port.control().interrupt().map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.report_health(
+                stale_probe,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now()
+                }
+            ),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(1)),
+            Ok(CallbackDisposition::Stale)
+        );
+        drop(dispatch);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        f.ready()?;
+        let fresh = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let newer = f
+            .port
+            .submit(&fresh, Priority::Interactive, "new")
+            .map_err(|e| e.to_string())?;
+        assert_ne!(tag, newer);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Failed),
+            Ok(CallbackDisposition::Stale)
+        );
+        assert_eq!(
+            f.admission.output_state().availability,
+            OutputAvailability::Usable
+        );
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn independent_equal_text_is_not_deduplicated() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let a = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let b = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let t1 = f
+            .port
+            .submit(&a, Priority::Interactive, "same move")
+            .map_err(|e| e.to_string())?;
+        let t2 = f
+            .port
+            .submit(&b, Priority::Interactive, "same move")
+            .map_err(|e| e.to_string())?;
+        assert_ne!(t1, t2);
+        for expected in [t1, t2] {
+            let dispatch = f.next().map_err(|e| e.to_string())?;
+            assert_eq!(dispatch.tag(), expected);
+            let dispatch = f
+                .port
+                .begin_native_call(&dispatch)
+                .map_err(|e| e.to_string())?;
+            assert_eq!(dispatch.text(), "same move");
+            drop(dispatch);
+            assert_eq!(
+                f.port.callback(expected, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn attested_same_action_pair_retains_both_original_observations() -> Result<(), String> {
+        use crate::events::LiveEnvelope;
+        use okur_core::event::{AccessibilityEvent, LiveRegionEvent, Politeness};
+        let mut f = Fixture::new()?;
+        let first = SourceSequence::FIRST;
+        let second = first.checked_next().ok_or("sequence")?;
+        let a = f
+            .port
+            .begin_observation(f.source, first)
+            .map_err(|e| e.to_string())?;
+        let b = f
+            .port
+            .begin_observation(f.source, second)
+            .map_err(|e| e.to_string())?;
+        let mut ma = f.metadata(first);
+        ma.matching = ScopeMatch::ObjectRevision;
+        ma.target = f.context.resolved.object;
+        ma.revision = f.context.resolved.revision;
+        ma.causal = Some(CausalId::FIRST);
+        let mb = LiveMetadata {
+            source_seq: second,
+            observed_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: second.get(),
+            },
+            enqueued_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: second.get(),
+            },
+            ..ma
+        };
+        let mut region = LiveRegionEvent::new("same move", Politeness::Assertive);
+        region.atomic = true;
+        region.region_id = Some("synthetic".into());
+        let e1 = LiveEnvelope::new(
+            a.lease.generation,
+            ma,
+            AccessibilityEvent::LiveRegion(region),
+        )
+        .map_err(|e| e.to_string())?;
+        let e2 = LiveEnvelope::new(
+            b.lease.generation,
+            mb,
+            AccessibilityEvent::AppNotification {
+                text: "same move".into(),
+                politeness: Politeness::Assertive,
+                app: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let pair = LiveEnvelope::owner_attested_pair(e1, e2).map_err(|_| "pair rejected")?;
+        assert!(matches!(
+            f.sink
+                .send_live(pair, &f.context.resolved, Some(b.document_epoch)),
+            Admission::Accepted(_)
+        ));
+        let mut item = f.receiver.recv_scoped().await.ok_or("missing item")?;
+        let origin = b
+            .admitted(
+                item.take_output_receipt().ok_or("missing receipt")?,
+                Some(a),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(origin.identity().observation, Some(mb));
+        assert_eq!(origin.identity().correlated_observation, Some(ma));
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "same move")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(native.tag(), tag);
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn attested_pair_across_reading_cut_cannot_refresh_older_capture() -> Result<(), String> {
+        use crate::events::LiveEnvelope;
+        use okur_core::event::{AccessibilityEvent, LiveRegionEvent, Politeness};
+        let mut f = Fixture::new()?;
+        let feedback = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let first = SourceSequence::FIRST.checked_next().ok_or("sequence")?;
+        let second = first.checked_next().ok_or("sequence")?;
+        let a = f
+            .port
+            .begin_observation(f.source, first)
+            .map_err(|e| e.to_string())?;
+        let interrupt = f
+            .port
+            .submit_interrupting_reading(&feedback, Priority::Critical, "urgent")
+            .map_err(|e| e.to_string())?;
+        let b = f
+            .port
+            .begin_observation(f.source, second)
+            .map_err(|e| e.to_string())?;
+        let mut ma = f.metadata(first);
+        ma.matching = ScopeMatch::ObjectRevision;
+        ma.target = f.context.resolved.object;
+        ma.revision = f.context.resolved.revision;
+        ma.causal = Some(CausalId::FIRST);
+        let mb = LiveMetadata {
+            source_seq: second,
+            observed_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: second.get(),
+            },
+            enqueued_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: second.get(),
+            },
+            ..ma
+        };
+        let mut region = LiveRegionEvent::new("same move", Politeness::Assertive);
+        region.atomic = true;
+        region.region_id = Some("synthetic".into());
+        let e1 = LiveEnvelope::new(
+            a.lease.generation,
+            ma,
+            AccessibilityEvent::LiveRegion(region),
+        )
+        .map_err(|e| e.to_string())?;
+        let e2 = LiveEnvelope::new(
+            b.lease.generation,
+            mb,
+            AccessibilityEvent::AppNotification {
+                text: "same move".into(),
+                politeness: Politeness::Assertive,
+                app: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let pair = LiveEnvelope::owner_attested_pair(e1, e2).map_err(|_| "pair rejected")?;
+        assert!(matches!(
+            f.sink
+                .send_live(pair, &f.context.resolved, Some(b.document_epoch)),
+            Admission::Accepted(_)
+        ));
+        let mut item = f.receiver.recv_scoped().await.ok_or("missing item")?;
+        let origin = b
+            .admitted(
+                item.take_output_receipt().ok_or("missing receipt")?,
+                Some(a),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(origin.identity().observation, Some(mb));
+        assert_eq!(origin.identity().correlated_observation, Some(ma));
+        assert_eq!(
+            f.port.submit(&origin, Priority::Reading, "old pair"),
+            Err(ErrorCode::Stale)
+        );
+        assert!(!f
+            .port
+            .reading_is_current(&origin)
+            .map_err(|e| e.to_string())?);
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(prepared.tag(), interrupt);
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(interrupt, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "same move")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(native.tag(), tag);
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn critical_reserve_preserves_count_and_byte_headroom() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        for _ in 0..(MAX_OUTPUTS - CRITICAL_RESERVED_SLOTS - INTERACTIVE_RESERVED_SLOTS) {
+            f.port
+                .submit(&origin, Priority::Background, "background")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port.submit(&origin, Priority::Background, "ordinary"),
+            Err(ErrorCode::Busy)
+        );
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Interactive, "intentional")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port.submit(&origin, Priority::Interactive, "overflow"),
+            Err(ErrorCode::Busy)
+        );
+        let first = f
+            .port
+            .submit(&origin, Priority::Critical, "urgent one")
+            .map_err(|e| e.to_string())?;
+        let second = f
+            .port
+            .submit(&origin, Priority::Critical, "urgent two")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.submit(&origin, Priority::Critical, "overflow"),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(f.next().map_err(|e| e.to_string())?.tag(), first);
+        assert_ne!(first, second);
+
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let full = "x".repeat(MAX_UTTERANCE_BYTES);
+        let mut admitted = 0;
+        loop {
+            match f.port.submit(&origin, Priority::Reading, &full) {
+                Ok(_) => admitted += 1,
+                Err(ErrorCode::Busy) => break,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        assert!(admitted < MAX_OUTPUTS - CRITICAL_RESERVED_SLOTS - INTERACTIVE_RESERVED_SLOTS);
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Interactive, &full)
+                .map_err(|e| e.to_string())?;
+        }
+        for _ in 0..CRITICAL_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Critical, &full)
+                .map_err(|e| e.to_string())?;
+        }
+        assert!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes
+                <= MAX_OUTPUT_BYTES
+        );
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        loop {
+            match f.port.submit(&origin, Priority::Critical, &full) {
+                Ok(_) => {}
+                Err(ErrorCode::Busy) => break,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Interactive, &full)
+                .map_err(|e| e.to_string())?;
+        }
+        assert!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes
+                <= MAX_OUTPUT_BYTES
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn urgent_burst_does_not_starve_intentional_feedback() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let interactive = f
+            .port
+            .submit(&origin, Priority::Interactive, "intentional")
+            .map_err(|e| e.to_string())?;
+        let mut urgent = Vec::new();
+        for _ in 0..(MAX_CRITICAL_BURST + 1) {
+            urgent.push(
+                f.port
+                    .submit(&origin, Priority::Critical, "urgent")
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let last = urgent.pop().ok_or("urgent")?;
+        urgent.push(interactive);
+        urgent.push(last);
+        for tag in urgent {
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            assert_eq!(prepared.tag(), tag);
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            drop(native);
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+        }
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn health_probe_order_and_port_incarnation_are_fenced() -> Result<(), String> {
+        let mut a = Fixture::new()?;
+        let mut b = Fixture::new()?;
+        let older = a.port.health_ticket().map_err(|e| e.to_string())?;
+        let newer = a.port.health_ticket().map_err(|e| e.to_string())?;
+        assert_eq!(
+            b.port.report_health(newer, HealthEvidence::Unavailable),
+            Err(ErrorCode::Stale)
+        );
+        a.port
+            .report_health(
+                newer,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            a.port.report_health(older, HealthEvidence::Unavailable),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            a.port.report_health(newer, HealthEvidence::Unavailable),
+            Err(ErrorCode::Stale)
+        );
+        let oa = a
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let ob = b
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let ta = a
+            .port
+            .submit(&oa, Priority::Interactive, "one")
+            .map_err(|e| e.to_string())?;
+        let tb = b
+            .port
+            .submit(&ob, Priority::Interactive, "two")
+            .map_err(|e| e.to_string())?;
+        assert_ne!(ta, tb);
+        let prepared = b.next().map_err(|e| e.to_string())?;
+        let native = b
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            b.port.callback(ta, NativeEvent::Failed),
+            Ok(CallbackDisposition::Stale)
+        );
+        assert_eq!(b.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        drop(native);
+        assert_eq!(
+            b.port.callback(tb, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_health_renewal_revokes_old_native_epoch_without_timer_poll(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "old")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        // Force the prior lease to expire without relying on wall-clock sleep.
+        {
+            let mut ledger = f.port.ledger().map_err(|e| e.to_string())?;
+            ledger.health.as_mut().ok_or("health")?.expires_at = Instant::now();
+        }
+        let ticket = f.port.health_ticket().map_err(|e| e.to_string())?;
+        let state = f
+            .port
+            .report_health(
+                ticket,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        assert!(state.epoch > tag.epoch());
+        assert_eq!(
+            f.port.submit(&origin, Priority::Interactive, "old"),
+            Err(ErrorCode::Stale)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn health_expiry_wakes_native_without_scheduler_lock() -> Result<(), String> {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "synthetic active")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        let old_deadline = f.port.health_deadline().map_err(|e| e.to_string())?;
+        // Renew before expiry; a timer for the earlier proof must not
+        // revoke the selected route while the new proof remains current.
+        std::thread::sleep(Duration::from_millis(40));
+        f.ready()?;
+        let renewed = f.port.health_deadline().map_err(|e| e.to_string())?;
+        assert!(renewed > old_deadline);
+        std::thread::sleep(old_deadline.saturating_duration_since(Instant::now()));
+        // On a heavily loaded host the second lease may already expire;
+        // the following actual expiration test remains authoritative.
+        if Instant::now() < renewed {
+            f.port.expire_health().map_err(|e| e.to_string())?;
+            assert_eq!(control.epoch(), tag.epoch());
+            assert!(!control.cancellation_requested(tag));
+        }
+        std::thread::sleep(renewed.saturating_duration_since(Instant::now()));
+        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        control.register_cancel_waker(&waker);
+        {
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            assert!(control.cancellation_requested(tag));
+            f.port.expire_health().map_err(|e| e.to_string())?;
+            assert!(control.epoch() > tag.epoch());
+            assert_eq!(
+                f.admission.output_state().availability,
+                OutputAvailability::Unknown
+            );
+            assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+            assert_eq!(held.entries.len(), 1);
+            assert!(held.charged > 0);
+            f.port.expire_health().map_err(|e| e.to_string())?;
+            assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        }
+        f.ready()?;
+        assert!(control.cancellation_requested(tag));
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    /// Portable boundary timing, not native/acoustic performance. Keep
+    /// measurement assertions semantic; report measured distributions
+    /// rather than making CI scheduler jitter a correctness failure.
+    #[tokio::test]
+    async fn synthetic_output_boundary_timing_and_terminal_inventory() -> Result<(), String> {
+        const SAMPLES: usize = 1000;
+        let mut capture_dispatch = Vec::with_capacity(SAMPLES);
+        let mut selective = Vec::with_capacity(SAMPLES);
+        let mut global = Vec::with_capacity(SAMPLES);
+        let mut peak_entries = 0;
+        let mut peak_charged = 0;
+        for _ in 0..SAMPLES {
+            let mut f = Fixture::new()?;
+            let control = f.port.control();
+            let started = Instant::now();
+            let original = f
+                .origin(SourceSequence::FIRST)
+                .await
+                .map_err(|e| e.to_string())?;
+            let reading = f
+                .port
+                .submit_marked(
+                    &original,
+                    Priority::Reading,
+                    "synthetic reading",
+                    &[SpeechMark {
+                        id: 1,
+                        byte_offset: 0,
+                    }],
+                )
+                .map_err(|e| e.to_string())?;
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            capture_dispatch.push(started.elapsed().as_nanos());
+            assert_eq!(
+                f.port.callback(reading, NativeEvent::Started),
+                Ok(CallbackDisposition::Current)
+            );
+            let feedback = f
+                .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+                .await
+                .map_err(|e| e.to_string())?;
+            let started = Instant::now();
+            let alert = f
+                .port
+                .submit_interrupting_reading(&feedback, Priority::Critical, "synthetic alert")
+                .map_err(|e| e.to_string())?;
+            assert!(control.cancellation_requested(reading));
+            selective.push(started.elapsed().as_nanos());
+            let inventory = f.port.accounting().map_err(|e| e.to_string())?;
+            peak_entries = peak_entries.max(inventory.entries);
+            peak_charged = peak_charged.max(inventory.charged_bytes);
+            assert_eq!(
+                f.port.callback(reading, NativeEvent::Mark(1)),
+                Ok(CallbackDisposition::Stale)
+            );
+            drop(native);
+            assert_eq!(
+                f.port.callback(reading, NativeEvent::Cancelled),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            assert_eq!(prepared.tag(), alert);
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            {
+                let held = f.port.ledger().map_err(|e| e.to_string())?;
+                let started = Instant::now();
+                control.interrupt().map_err(|e| e.to_string())?;
+                assert!(control.cancellation_requested(alert));
+                global.push(started.elapsed().as_nanos());
+                assert_eq!(held.entries.len(), 1);
+            }
+            drop(native);
+            assert_eq!(
+                f.port.callback(alert, NativeEvent::Cancelled),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            let end = f.port.accounting().map_err(|e| e.to_string())?;
+            assert_eq!(end.committed, 2);
+            assert_eq!(end.retired, end.committed);
+            assert_eq!(end.charged_bytes, 0);
+        }
+        for (name, values) in [
+            (
+                "synthetic_capture_to_logical_native_attempt",
+                &mut capture_dispatch,
+            ),
+            ("committed_selective_cut_to_cancel_check", &mut selective),
+            ("global_stop_to_cancel_check_ledger_held", &mut global),
+        ] {
+            values.sort_unstable();
+            let percentile = |p: usize| -> Result<u128, String> {
+                values
+                    .get((values.len() * p).div_ceil(100).saturating_sub(1))
+                    .copied()
+                    .ok_or("sample".into())
+            };
+            eprintln!(
+                "W2_BOUNDARY {name} n={} p50_ns={} p95_ns={} p99_ns={} max_ns={}",
+                values.len(),
+                percentile(50)?,
+                percentile(95)?,
+                percentile(99)?,
+                percentile(100)?
+            );
+        }
+        eprintln!("W2_BOUNDARY peak_entries={peak_entries} peak_charged_bytes={peak_charged} committed={} retired={} stale_progress={} leaks=0", SAMPLES * 2, SAMPLES * 2, SAMPLES);
+        Ok(())
+    }
+
+    // DOC-P01 portable boundary fixtures: C1 original document identity,
+    // not a new W3 transfer model. Actual document transport is owned by W3.
+    #[tokio::test]
+    async fn document_revision_replacement_during_reservation_rejects_publication(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let old_generation = origin.identity().generation;
+        let mut replacement = f.context;
+        let revision = replacement.resolved.revision.as_mut().ok_or("revision")?;
+        revision.revision = revision
+            .revision
+            .checked_next()
+            .ok_or("revision exhausted")?;
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                let result = f.sink.publish_live_contexts(old_generation, &[replacement]);
+                barrier.wait();
+                assert!(result.is_ok_and(|generation| generation > old_generation));
+            });
+            assert_eq!(
+                f.port.submit_at_boundary(
+                    &origin,
+                    Priority::Interactive,
+                    "retired revision",
+                    || {
+                        barrier.wait();
+                        barrier.wait();
+                    }
+                ),
+                Err(ErrorCode::Stale)
+            );
+        });
+        assert_eq!(
+            f.port.accounting().map_err(|e| e.to_string())?,
+            Accounting::default()
+        );
+        assert_eq!(
+            f.admission.output_state().availability,
+            OutputAvailability::Unknown
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn document_generation_replacement_revokes_prepared_and_active_output(
+    ) -> Result<(), String> {
+        for dispatched in [false, true] {
+            let mut f = Fixture::new()?;
+            let origin = f
+                .origin(SourceSequence::FIRST)
+                .await
+                .map_err(|e| e.to_string())?;
+            let old = f
+                .port
+                .submit(&origin, Priority::Reading, "old document")
+                .map_err(|e| e.to_string())?;
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = if dispatched {
+                let dispatch = f
+                    .port
+                    .begin_native_call(&prepared)
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(
+                    f.port.callback(old, NativeEvent::Started),
+                    Ok(CallbackDisposition::Current)
+                );
+                Some(dispatch)
+            } else {
+                None
+            };
+            let old_generation = origin.identity().generation;
+            f.context.resolved.scope.document = Some(
+                f.context
+                    .resolved
+                    .scope
+                    .document
+                    .ok_or("document")?
+                    .checked_next()
+                    .ok_or("generation exhausted")?,
+            );
+            let generation = f
+                .sink
+                .publish_live_contexts(old_generation, &[f.context])
+                .map_err(|e| e.to_string())?;
+            assert!(generation > old_generation);
+            assert!(f.port.control().epoch() > old.epoch());
+            assert_eq!(
+                f.admission.output_state().availability,
+                OutputAvailability::Unknown
+            );
+            // Document readiness does not establish native output health.
+            assert!(matches!(
+                f.port.begin_observation(f.source, SourceSequence::FIRST),
+                Err(ErrorCode::Stale)
+            ));
+            if dispatched {
+                assert_eq!(
+                    f.port.callback(old, NativeEvent::Mark(1)),
+                    Ok(CallbackDisposition::Stale)
+                );
+            } else {
+                assert!(matches!(
+                    f.port.begin_native_call(&prepared),
+                    Err(ErrorCode::CancelledBeforeDispatch)
+                ));
+            }
+            drop(native);
+            assert_eq!(
+                f.port.callback(old, NativeEvent::Cancelled),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            assert_eq!(
+                f.port
+                    .accounting()
+                    .map_err(|e| e.to_string())?
+                    .charged_bytes,
+                0
+            );
+
+            f.ready()?;
+            assert_eq!(
+                f.port
+                    .submit(&origin, Priority::Reading, "old document after recovery"),
+                Err(ErrorCode::Stale)
+            );
+            let fresh = f
+                .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+                .await
+                .map_err(|e| e.to_string())?;
+            let new = f
+                .port
+                .submit(&fresh, Priority::Interactive, "new document")
+                .map_err(|e| e.to_string())?;
+            assert_ne!(old, new);
+            assert_eq!(
+                f.port.callback(old, NativeEvent::Completed),
+                Ok(CallbackDisposition::Stale)
+            );
+            assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn direct_document_epoch_retirement_fences_prepared_payload_and_marks(
+    ) -> Result<(), String> {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        for dispatched in [false, true] {
+            let mut f = Fixture::new()?;
+            let origin = f
+                .origin(SourceSequence::FIRST)
+                .await
+                .map_err(|e| e.to_string())?;
+            let tag = f
+                .port
+                .submit(&origin, Priority::Reading, "retired document")
+                .map_err(|e| e.to_string())?;
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = if dispatched {
+                let dispatch = f
+                    .port
+                    .begin_native_call(&prepared)
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Started),
+                    Ok(CallbackDisposition::Current)
+                );
+                Some(dispatch)
+            } else {
+                None
+            };
+            let control = f.port.control();
+            let counter = Arc::new(Counter(AtomicUsize::new(0)));
+            let waker = Waker::from(counter.clone());
+            control.register_cancel_waker(&waker);
+            let document = f.sink.document_epoch();
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            let next = document
+                .retire_if_current(tag.document_epoch())
+                .map_err(|e| e.to_string())?;
+            assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+            assert_eq!(control.cancellation_requested(tag), dispatched);
+            assert_eq!(
+                document.retire_if_current(tag.document_epoch()),
+                Err(ErrorCode::Stale)
+            );
+            assert_eq!(document.current(), next);
+            assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+            drop(held);
+            assert_eq!(
+                f.port.submit(&origin, Priority::Interactive, "old"),
+                Err(ErrorCode::Stale)
+            );
+            if dispatched {
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Mark(1)),
+                    Ok(CallbackDisposition::Stale)
+                );
+            } else {
+                assert!(matches!(
+                    f.port.begin_native_call(&prepared),
+                    Err(ErrorCode::CancelledBeforeDispatch)
+                ));
+            }
+            drop(native);
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Cancelled),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            assert_eq!(
+                f.port
+                    .accounting()
+                    .map_err(|e| e.to_string())?
+                    .charged_bytes,
+                0
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn progress_requires_exact_manifest_and_original_authority() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let text = "א😀b";
+        let marks = [
+            SpeechMark {
+                id: 7,
+                byte_offset: 0,
+            },
+            SpeechMark {
+                id: 9,
+                byte_offset: 2,
+            },
+            SpeechMark {
+                id: 12,
+                byte_offset: 6,
+            },
+        ];
+        for invalid in [
+            SpeechMark {
+                id: 0,
+                byte_offset: 0,
+            },
+            SpeechMark {
+                id: 1,
+                byte_offset: 1,
+            },
+            SpeechMark {
+                id: 1,
+                byte_offset: 3,
+            },
+            SpeechMark {
+                id: 1,
+                byte_offset: text.len(),
+            },
+        ] {
+            assert_eq!(
+                f.port
+                    .submit_marked(&origin, Priority::Reading, text, &[invalid]),
+                Err(ErrorCode::InvalidBudget)
+            );
+        }
+        assert_eq!(
+            f.port.submit_marked(
+                &origin,
+                Priority::Reading,
+                text,
+                &[
+                    SpeechMark {
+                        id: 9,
+                        byte_offset: 2
+                    },
+                    SpeechMark {
+                        id: 7,
+                        byte_offset: 0
+                    }
+                ]
+            ),
+            Err(ErrorCode::InvalidBudget)
+        );
+        assert_eq!(
+            f.port.submit_marked(
+                &origin,
+                Priority::Reading,
+                text,
+                &[
+                    SpeechMark {
+                        id: 7,
+                        byte_offset: 0
+                    },
+                    SpeechMark {
+                        id: 7,
+                        byte_offset: 0
+                    }
+                ]
+            ),
+            Err(ErrorCode::InvalidBudget)
+        );
+        let tag = f
+            .port
+            .submit_marked(&origin, Priority::Reading, text, &marks)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            ENTRY_CHARGE + text.len() + std::mem::size_of_val(&marks)
+        );
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(native.marks(), &marks);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(7)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(8)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(7)),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(7)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Paused),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(9)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Resumed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(9)),
+            Ok(CallbackDisposition::Current)
+        );
+        f.sink.document_epoch().advance();
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(12)),
+            Ok(CallbackDisposition::Stale)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unmarked_or_oversized_manifest_cannot_claim_progress() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let text = "x".repeat(MAX_UTTERANCE_MARKS + 1);
+        let marks: Vec<_> = (0..=MAX_UTTERANCE_MARKS)
+            .map(|i| SpeechMark {
+                id: i as u64 + 1,
+                byte_offset: i,
+            })
+            .collect();
+        assert_eq!(
+            f.port
+                .submit_marked(&origin, Priority::Reading, &text, &marks),
+            Err(ErrorCode::InvalidBudget)
+        );
+        let tag = f
+            .port
+            .submit(&origin, Priority::Reading, "unmarked")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert!(native.marks().is_empty());
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(1)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn marked_inventory_stress_releases_exact_charge_after_terminal() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let text = "x".repeat(MAX_UTTERANCE_BYTES);
+        let marks: Vec<_> = (0..MAX_UTTERANCE_MARKS)
+            .map(|i| SpeechMark {
+                id: i as u64 + 1,
+                byte_offset: i,
+            })
+            .collect();
+        let mut sequence = SourceSequence::FIRST;
+        let mut total = 0u64;
+        for round in 0..128 {
+            // Refresh independently before new synthetic captures, never
+            // extend existing origins. The fixture's C1 lease is short.
+            f.ready()?;
+            let origin = f.origin(sequence).await.map_err(|e| e.to_string())?;
+            sequence = sequence.checked_next().ok_or("sequence")?;
+            let mut admitted = Vec::new();
+            loop {
+                match f
+                    .port
+                    .submit_marked(&origin, Priority::Reading, &text, &marks)
+                {
+                    Ok(tag) => admitted.push(tag),
+                    Err(ErrorCode::Busy) => break,
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            assert!(!admitted.is_empty());
+            for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+                admitted.push(
+                    f.port
+                        .submit_marked(&origin, Priority::Interactive, &text, &marks)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            for _ in 0..CRITICAL_RESERVED_SLOTS {
+                admitted.push(
+                    f.port
+                        .submit_marked(&origin, Priority::Critical, &text, &marks)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            let inventory = f.port.accounting().map_err(|e| e.to_string())?;
+            assert_eq!(inventory.entries, admitted.len());
+            assert_eq!(
+                inventory.charged_bytes,
+                admitted.len()
+                    * (ENTRY_CHARGE + text.len() + std::mem::size_of_val(marks.as_slice()))
+            );
+            assert!(inventory.charged_bytes <= MAX_OUTPUT_BYTES);
+            total += admitted.len() as u64;
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            let tag = native.tag();
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Started),
+                Ok(CallbackDisposition::Current)
+            );
+            if round % 2 == 0 {
+                f.port.control().interrupt().map_err(|e| e.to_string())?;
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Mark(1)),
+                    Ok(CallbackDisposition::Stale)
+                );
+                let pending = f.port.accounting().map_err(|e| e.to_string())?;
+                assert_eq!(pending.entries, 1);
+                assert_eq!(
+                    pending.charged_bytes,
+                    ENTRY_CHARGE + text.len() + std::mem::size_of_val(marks.as_slice())
+                );
+                drop(native);
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Cancelled),
+                    Ok(CallbackDisposition::StaleRetired)
+                );
+            } else {
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Mark(1)),
+                    Ok(CallbackDisposition::Current)
+                );
+                drop(native);
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Completed),
+                    Ok(CallbackDisposition::Current)
+                );
+                // Revoke all remaining pending inventory.
+                f.port.control().interrupt().map_err(|e| e.to_string())?;
+            }
+            let end = f.port.accounting().map_err(|e| e.to_string())?;
+            assert_eq!(end.committed, total);
+            assert_eq!(end.retired, total);
+            assert_eq!(end.entries, 0);
+            assert_eq!(end.charged_bytes, 0);
+        }
+        assert!(total > 1000);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn abandoned_preparation_wakes_and_releases_without_ledger_access() -> Result<(), String>
+    {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let first = f
+            .port
+            .submit(&origin, Priority::Interactive, "first")
+            .map_err(|e| e.to_string())?;
+        let second = f
+            .port
+            .submit(&origin, Priority::Interactive, "second")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(prepared.tag(), first);
+        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        f.port.register_work_waker(&waker);
+        let held = f.port.ledger().map_err(|e| e.to_string())?;
+        assert!(matches!(
+            f.port.begin_native_call(&prepared),
+            Err(ErrorCode::Busy)
+        ));
+        drop(prepared);
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        assert_eq!(held.entries.len(), 2);
+        drop(held);
+        let next = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(next.tag(), second);
+        let accounting = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(accounting.cancelled_before_dispatch, 1);
+        assert_eq!(accounting.entries, 1);
+        assert_eq!(
+            f.port.callback(first, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::Stale)
+        );
+        drop(next);
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.cancelled_before_dispatch, 2);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn old_token_drop_cannot_cancel_replacement_or_native_inventory() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Later ID is dispatched first, proving Drop uses identity rather
+        // than a monotonic high-water mark of prepared output IDs.
+        let second = f
+            .port
+            .submit(&origin, Priority::Reading, "second")
+            .map_err(|e| e.to_string())?;
+        let first = f
+            .port
+            .submit(&origin, Priority::Critical, "first")
+            .map_err(|e| e.to_string())?;
+        let old = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(old.tag(), first);
+        assert_eq!(
+            f.port.callback(first, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::Current)
+        );
+        let replacement = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(replacement.tag(), second);
+        drop(old);
+        let native = f
+            .port
+            .begin_native_call(&replacement)
+            .map_err(|e| e.to_string())?;
+        drop(replacement);
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        // Dropping the shared payload is not proof of native release.
+        drop(native);
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        assert_eq!(
+            f.port.callback(second, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.entries, 0);
+        assert_eq!(end.charged_bytes, 0);
+        assert_eq!(end.retired, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tagged_watchdog_revokes_without_ledger_and_keeps_native_charge() -> Result<(), String>
+    {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Reading, "stalled")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        assert_eq!(control.native_operation_lost(tag), Err(ErrorCode::Stale));
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        {
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            let epoch = control
+                .native_operation_lost(tag)
+                .map_err(|e| e.to_string())?;
+            assert!(epoch > tag.epoch());
+            assert_eq!(
+                f.admission.output_state().availability,
+                OutputAvailability::Unavailable
+            );
+            assert_eq!(held.entries.len(), 1);
+            assert!(held.charged > 0);
+            assert_eq!(control.native_operation_lost(tag), Err(ErrorCode::Stale));
+        }
+        f.ready()?;
+        let fresh = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("seq")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let next = f
+            .port
+            .submit(&fresh, Priority::Interactive, "fresh")
+            .map_err(|e| e.to_string())?;
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Failed),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        let replacement = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(replacement.tag(), next);
+        let new_native = f
+            .port
+            .begin_native_call(&replacement)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(control.native_operation_lost(tag), Err(ErrorCode::Stale));
+        assert_eq!(control.epoch(), next.epoch());
+        drop(new_native);
+        assert_eq!(
+            f.port.callback(next, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.entries, 0);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watchdog_for_retired_operation_cannot_revoke_same_epoch_replacement(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let old = f
+            .port
+            .submit(&origin, Priority::Interactive, "first")
+            .map_err(|e| e.to_string())?;
+        let new = f
+            .port
+            .submit(&origin, Priority::Interactive, "second")
+            .map_err(|e| e.to_string())?;
+        let first = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&first)
+            .map_err(|e| e.to_string())?;
+        drop(native);
+        assert_eq!(
+            f.port.callback(old, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let replacement = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&replacement)
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        assert_eq!(old.epoch(), new.epoch());
+        assert_eq!(control.native_operation_lost(old), Err(ErrorCode::Stale));
+        assert_eq!(control.epoch(), new.epoch());
+        drop(native);
+        assert_eq!(
+            f.port.callback(new, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watchdog_claim_serializes_terminal_and_replacement_attempt() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "old")
+            .map_err(|e| e.to_string())?;
+        let pending = f
+            .port
+            .submit(&origin, Priority::Interactive, "pending")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        drop(native);
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| -> Result<(), String> {
+            let claimant = scope.spawn(|| {
+                control.native_operation_lost_at_boundary(tag, || {
+                    barrier.wait();
+                    barrier.wait();
+                })
+            });
+            barrier.wait();
+            let result = (|| -> Result<(), String> {
+                assert!(control.cancellation_requested(tag));
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Completed),
+                    Ok(CallbackDisposition::StaleRetired)
+                );
+                assert!(!control.cancellation_requested(tag));
+                let accounting = f.port.accounting().map_err(|e| e.to_string())?;
+                assert_eq!(accounting.retired, 1);
+                assert_eq!(accounting.entries, 1);
+                assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+                assert_eq!(control.native_operation_lost(tag), Err(ErrorCode::Stale));
+                Ok(())
+            })();
+            barrier.wait();
+            let epoch = claimant
+                .join()
+                .map_err(|_| "watchdog panic")?
+                .map_err(|e| e.to_string())?;
+            assert!(epoch > tag.epoch());
+            result
+        })?;
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        assert_eq!(
+            f.port.callback(pending, NativeEvent::Completed),
+            Ok(CallbackDisposition::Stale)
+        );
+        f.ready()?;
+        let fresh = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let new_tag = f
+            .port
+            .submit(&fresh, Priority::Critical, "replacement")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(control.native_operation_lost(tag), Err(ErrorCode::Stale));
+        assert!(!control.cancellation_requested(new_tag));
+        drop(native);
+        assert_eq!(
+            f.port.callback(new_tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.committed, end.retired);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_terminal_failure_does_not_revoke_independent_feedback() -> Result<(), String> {
+        for failure in [NativeEvent::Failed, NativeEvent::Unknown] {
+            let mut f = Fixture::new()?;
+            let origin = f
+                .origin(SourceSequence::FIRST)
+                .await
+                .map_err(|e| e.to_string())?;
+            let old = f
+                .port
+                .submit(&origin, Priority::Reading, "old")
+                .map_err(|e| e.to_string())?;
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            let fresh = f
+                .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+                .await
+                .map_err(|e| e.to_string())?;
+            let alert = f
+                .port
+                .submit_interrupting_reading(&fresh, Priority::Critical, "independent")
+                .map_err(|e| e.to_string())?;
+            let control = f.port.control();
+            assert!(control.cancellation_requested(old));
+            drop(native);
+            assert_eq!(
+                f.port.callback(old, failure),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            assert_eq!(control.epoch(), alert.epoch());
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            drop(native);
+            assert_eq!(
+                f.port.callback(alert, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+            assert_eq!(
+                f.port
+                    .accounting()
+                    .map_err(|e| e.to_string())?
+                    .charged_bytes,
+                0
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_is_explicit_bounded_and_never_claims_acoustic_delivery() -> Result<(), String>
+    {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let off = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "disabled", &[])
+            .map_err(|e| e.to_string())?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(off, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        let tag = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "ordinary synthetic", &[])
+            .map_err(|e| e.to_string())?;
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        let summary = |port: &OutputPort| -> Result<HistorySummary, String> {
+            port.history_summaries()
+                .map_err(|e| e.to_string())?
+                .last()
+                .copied()
+                .ok_or("history".into())
+        };
+        assert_eq!(summary(&f.port)?.stage, HistoryStage::Attempted);
+        assert!(!summary(&f.port)?.started);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Accepted),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(summary(&f.port)?.accepted);
+        assert!(!summary(&f.port)?.started);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(summary(&f.port)?.stage, HistoryStage::Started);
+        assert!(summary(&f.port)?.started);
+        f.port.control().interrupt().map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(summary(&f.port)?.stage, HistoryStage::Cancelled);
+        assert!(summary(&f.port)?.stale_terminal);
+        assert_eq!(
+            f.port
+                .history_item_text(tag)
+                .map_err(|e| e.to_string())?
+                .as_str(),
+            "ordinary synthetic"
+        );
+        // No text in the Debug representation of diagnostic summaries.
+        assert!(!format!(
+            "{:?}",
+            f.port.history_summaries().map_err(|e| e.to_string())?
+        )
+        .contains("ordinary synthetic"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_clear_and_default_exclusion_prevent_recreation_and_recursion(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let pending = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "pending old", &[])
+            .map_err(|e| e.to_string())?;
+        f.port.clear_history().map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(pending, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let tag = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "history item", &[])
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.history_summaries().map_err(|e| e.to_string())?.len(),
+            1
+        );
+        f.port
+            .set_history_enabled(false)
+            .map_err(|e| e.to_string())?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f.port.history_item_text(tag).is_err());
+        let viewer = f
+            .port
+            .submit(&origin, Priority::Interactive, "history viewer")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(viewer, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_cannot_record_revoked_pending_output_or_unclassified_capture(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit_history_eligible(&origin, Priority::Interactive, "synthetic old", &[])
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        f.sink.document_epoch().advance();
+        assert!(matches!(
+            f.port.begin_native_call(&prepared),
+            Err(ErrorCode::CancelledBeforeDispatch)
+        ));
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        for sensitivity in [
+            Sensitivity::Sensitive,
+            Sensitivity::Protected,
+            Sensitivity::Unknown,
+        ] {
+            let mut f = Fixture::new()?;
+            f.port
+                .set_history_enabled(true)
+                .map_err(|e| e.to_string())?;
+            let mut metadata = f.metadata(SourceSequence::FIRST);
+            metadata.sensitivity = sensitivity;
+            let envelope = crate::events::LiveEnvelope::new(
+                f.sink.live_generation().ok_or("generation")?,
+                metadata,
+                okur_core::event::AccessibilityEvent::AppNotification {
+                    text: "SYNTHETIC_PRIVATE_CANARY".into(),
+                    politeness: okur_core::event::Politeness::Assertive,
+                    app: None,
+                },
+            );
+            // C1 allows Sensitive envelopes; W2 is deliberately stricter
+            // for all non-ordinary output. Preserve the frozen C1 contract.
+            if sensitivity == Sensitivity::Sensitive {
+                assert!(envelope.is_ok());
+            } else {
+                assert!(matches!(envelope, Err(ErrorCode::Protected)));
+            }
+            let old = f
+                .origin(SourceSequence::FIRST)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut changed = f.context;
+            changed.sensitivity = sensitivity;
+            let generation = f.sink.live_generation().ok_or("generation")?;
+            let publication = f.sink.publish_live_contexts(generation, &[changed]);
+            if sensitivity == Sensitivity::Sensitive {
+                let generation = publication.map_err(|e| e.to_string())?;
+                f.sink
+                    .register_live_source(generation, f.source)
+                    .map_err(|e| e.to_string())?;
+                f.ready()?;
+            } else {
+                // Protected and Unknown fail closed at C1 context
+                // publication and invalidate existing authority.
+                assert_eq!(publication, Err(ErrorCode::Protected));
+            }
+            assert!(f.admission.output_capture_lease(f.source).is_none());
+            assert!(matches!(
+                f.port.begin_observation(
+                    f.source,
+                    SourceSequence::FIRST.checked_next().ok_or("sequence")?
+                ),
+                Err(ErrorCode::Stale)
+            ));
+            assert_eq!(
+                f.port
+                    .submit_history_eligible(&old, Priority::Interactive, "synthetic stale", &[]),
+                Err(ErrorCode::Stale)
+            );
+            assert!(f
+                .port
+                .history_summaries()
+                .map_err(|e| e.to_string())?
+                .is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_rejects_protected_unknown_and_evicts_with_utf8_bound() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        f.port
+            .set_history_enabled(true)
+            .map_err(|e| e.to_string())?;
+        for sensitivity in [
+            Sensitivity::Sensitive,
+            Sensitivity::Protected,
+            Sensitivity::Unknown,
+        ] {
+            let mut invalid = origin.clone();
+            invalid.identity.sensitivity = sensitivity;
+            assert_eq!(
+                f.port.submit_history_eligible(
+                    &invalid,
+                    Priority::Interactive,
+                    "PRIVATE_CANARY",
+                    &[]
+                ),
+                Err(ErrorCode::Protected)
+            );
+        }
+        assert!(f
+            .port
+            .history_summaries()
+            .map_err(|e| e.to_string())?
+            .is_empty());
+        let text = format!("{}😀", "x".repeat(MAX_HISTORY_TEXT - 1));
+        let mut first = None;
+        for _ in 0..(MAX_HISTORY_ENTRIES + 5) {
+            let tag = f
+                .port
+                .submit_history_eligible(&origin, Priority::Interactive, &text, &[])
+                .map_err(|e| e.to_string())?;
+            first.get_or_insert(tag);
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            drop(
+                f.port
+                    .begin_native_call(&prepared)
+                    .map_err(|e| e.to_string())?,
+            );
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+            let kept = f.port.history_item_text(tag).map_err(|e| e.to_string())?;
+            assert_eq!(kept.as_str().len(), MAX_HISTORY_TEXT - 1);
+        }
+        assert!(f.port.history_item_text(first.ok_or("first")?).is_err());
+        let ledger = f.port.ledger().map_err(|e| e.to_string())?;
+        assert!(ledger.history.items.len() <= MAX_HISTORY_ENTRIES);
+        assert!(ledger.history.charged <= MAX_HISTORY_BYTES);
+        assert_eq!(
+            ledger.history.charged,
+            ledger
+                .history
+                .items
+                .iter()
+                .map(|item| HISTORY_ITEM_CHARGE + item.text.len())
+                .sum::<usize>()
+        );
+        assert!(ledger
+            .history
+            .items
+            .iter()
+            .all(|item| item.summary.truncated && !item.text.contains("PRIVATE_CANARY")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn explicit_interrupt_retires_reading_but_preserves_independent_alerts(
+    ) -> Result<(), String> {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let mut f = Fixture::new()?;
+        let reading = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let active = f
+            .port
+            .submit_marked(
+                &reading,
+                Priority::Reading,
+                "read active",
+                &[SpeechMark {
+                    id: 1,
+                    byte_offset: 0,
+                }],
+            )
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(active, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        let queued = f
+            .port
+            .submit(&reading, Priority::Reading, "read queued")
+            .map_err(|e| e.to_string())?;
+        let s2 = SourceSequence::FIRST.checked_next().ok_or("sequence")?;
+        let s3 = s2.checked_next().ok_or("sequence")?;
+        let s4 = s3.checked_next().ok_or("sequence")?;
+        let a = f.origin(s2).await.map_err(|e| e.to_string())?;
+        let b = f.origin(s3).await.map_err(|e| e.to_string())?;
+        let focus = f.origin(s4).await.map_err(|e| e.to_string())?;
+        let one = f
+            .port
+            .submit(&a, Priority::Critical, "identical alert")
+            .map_err(|e| e.to_string())?;
+        let two = f
+            .port
+            .submit(&b, Priority::Critical, "identical alert")
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        control.register_cancel_waker(&waker);
+        let epoch = control.epoch();
+        let next = f
+            .port
+            .submit_interrupting_reading(&focus, Priority::Interactive, "focus")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(control.epoch(), epoch);
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        {
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            assert!(control.cancellation_requested(active));
+            assert!(!control.cancellation_requested(one));
+            assert!(!held.entries.iter().any(|e| e.tag == queued));
+            assert_eq!(held.entries.len(), 4);
+        }
+        assert_eq!(
+            f.port.callback(active, NativeEvent::Mark(1)),
+            Ok(CallbackDisposition::Stale)
+        );
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        drop(native);
+        assert_eq!(
+            f.port.callback(active, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert!(!control.cancellation_requested(active));
+        for tag in [one, two, next] {
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            assert_eq!(prepared.tag(), tag);
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            assert!(!control.cancellation_requested(active));
+            assert!(!control.cancellation_requested(tag));
+            drop(native);
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+        }
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(
+            (
+                end.committed,
+                end.retired,
+                end.completed,
+                end.interrupted,
+                end.cancelled_before_dispatch
+            ),
+            (5, 5, 3, 1, 1)
+        );
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejected_interrupt_has_no_effect_and_prepared_reading_cannot_dispatch(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let reading = f
+            .port
+            .submit(&origin, Priority::Reading, "read")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let mut expired = origin.clone();
+        expired.expires_at = Instant::now();
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&expired, Priority::Interactive, "stale"),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&origin, Priority::Reading, "invalid policy"),
+            Err(ErrorCode::Unsupported)
+        );
+        {
+            let ledger = f.port.ledger().map_err(|e| e.to_string())?;
+            assert!(!ledger.entries.first().ok_or("entry")?.preempted);
+        }
+        let alert = f
+            .port
+            .submit_interrupting_reading(&origin, Priority::Critical, "urgent")
+            .map_err(|e| e.to_string())?;
+        assert!(matches!(
+            f.port.begin_native_call(&prepared),
+            Err(ErrorCode::CancelledBeforeDispatch)
+        ));
+        assert_eq!(
+            f.port.callback(reading, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        let next = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(next.tag(), alert);
+        let native = f.port.begin_native_call(&next).map_err(|e| e.to_string())?;
+        drop(native);
+        assert_eq!(
+            f.port.callback(alert, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saturated_interrupt_admission_does_not_cancel_unrelated_output() -> Result<(), String>
+    {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let reading = f
+            .port
+            .submit(&origin, Priority::Reading, "active")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        for _ in 0..(MAX_OUTPUTS - INTERACTIVE_RESERVED_SLOTS - 1) {
+            f.port
+                .submit(&origin, Priority::Critical, "independent")
+                .map_err(|e| e.to_string())?;
+        }
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Interactive, "intentional")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&origin, Priority::Critical, "full"),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&origin, Priority::Interactive, "full"),
+            Err(ErrorCode::Busy)
+        );
+        assert!(!control.cancellation_requested(reading));
+        assert_eq!(
+            f.port.accounting().map_err(|e| e.to_string())?.entries,
+            MAX_OUTPUTS
+        );
+        assert_eq!(
+            f.port.callback(reading, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        control.interrupt().map_err(|e| e.to_string())?;
+        assert!(control.cancellation_requested(reading));
+        drop(native);
+        assert_eq!(
+            f.port.callback(reading, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.committed, MAX_OUTPUTS as u64);
+        assert_eq!(end.retired, end.committed);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_producer_cannot_resume_with_old_reading_origin() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let clone = original.clone();
+        assert!(f
+            .port
+            .reading_is_current(&original)
+            .map_err(|e| e.to_string())?);
+        let next = SourceSequence::FIRST.checked_next().ok_or("sequence")?;
+        let feedback = f.origin(next).await.map_err(|e| e.to_string())?;
+        // Even an interruption with no Reading inventory must retire a
+        // producer that is acquiring its next unit off the scheduler.
+        let tag = f
+            .port
+            .submit_interrupting_reading(&feedback, Priority::Interactive, "focus")
+            .map_err(|e| e.to_string())?;
+        assert!(!f
+            .port
+            .reading_is_current(&clone)
+            .map_err(|e| e.to_string())?);
+        assert_eq!(
+            f.port
+                .submit(&original, Priority::Reading, "old continuation"),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port.submit_marked(
+                &clone,
+                Priority::Reading,
+                "old",
+                &[SpeechMark {
+                    id: 1,
+                    byte_offset: 0
+                }]
+            ),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port
+                .submit_history_eligible(&clone, Priority::Reading, "old", &[]),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port
+                .submit(&feedback, Priority::Reading, "not a fresh read"),
+            Err(ErrorCode::Stale)
+        );
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let fresh = f
+            .origin(next.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(f
+            .port
+            .reading_is_current(&fresh)
+            .map_err(|e| e.to_string())?);
+        let reading = f
+            .port
+            .submit(&fresh, Priority::Reading, "new reading")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        drop(
+            f.port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?,
+        );
+        assert_eq!(
+            f.port.callback(reading, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn capture_started_before_interrupt_cannot_acquire_new_reading_generation(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let first = SourceSequence::FIRST;
+        let capture = f
+            .port
+            .begin_observation(f.source, first)
+            .map_err(|e| e.to_string())?;
+        // Use a separate original origin for the interruption; enqueue
+        // the first capture before reducing it, to preserve C1 sequence.
+        let metadata = f.metadata(first);
+        let envelope = crate::events::LiveEnvelope::new(
+            capture.lease.generation,
+            metadata,
+            okur_core::event::AccessibilityEvent::AppNotification {
+                text: "synthetic delayed".into(),
+                politeness: okur_core::event::Politeness::Assertive,
+                app: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(matches!(
+            f.sink
+                .send_live(envelope, &f.context.resolved, Some(capture.document_epoch)),
+            Admission::Accepted(_)
+        ));
+        let mut delayed = f.receiver.recv_scoped().await.ok_or("receipt")?;
+        let receipt = delayed.take_output_receipt().ok_or("receipt")?;
+        let feedback = f
+            .origin(first.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        f.port
+            .submit_interrupting_reading(&feedback, Priority::Critical, "urgent")
+            .map_err(|e| e.to_string())?;
+        let old = capture.admitted(receipt, None).map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.submit(&old, Priority::Reading, "old"),
+            Err(ErrorCode::Stale)
+        );
+        // The delayed independent observation retains its original
+        // authority for non-reading presentation, not new reading.
+        assert!(f
+            .port
+            .submit(&old, Priority::Critical, "independent")
+            .is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_interrupt_does_not_retire_producer_generation() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut expired = original.clone();
+        expired.expires_at = Instant::now();
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&expired, Priority::Critical, "old"),
+            Err(ErrorCode::Stale)
+        );
+        assert!(f
+            .port
+            .reading_is_current(&original)
+            .map_err(|e| e.to_string())?);
+        {
+            let _ledger = f.port.ledger().map_err(|e| e.to_string())?;
+            f.admission.commit_reading_cut(u64::MAX);
+        }
+        let mut original = original;
+        original.reading_generation = u64::MAX;
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&original, Priority::Critical, "overflow"),
+            Err(ErrorCode::Fault)
+        );
+        assert!(f
+            .port
+            .reading_is_current(&original)
+            .map_err(|e| e.to_string())?);
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.committed, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn full_lane_emergency_and_document_revocation_are_independent() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let a = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        for _ in 0..(MAX_OUTPUTS - INTERACTIVE_RESERVED_SLOTS) {
+            f.port
+                .submit(&a, Priority::Critical, "synthetic")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port.submit(&a, Priority::Critical, "overflow"),
+            Err(ErrorCode::Busy)
+        );
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&a, Priority::Interactive, "intentional")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port.submit(&a, Priority::Critical, "overflow"),
+            Err(ErrorCode::Busy)
+        );
+        let ledger = f.port.ledger().map_err(|e| e.to_string())?;
+        let before = f.port.control().epoch();
+        f.admission.emergency_control().stop();
+        assert!(f.port.control().epoch() > before);
+        drop(ledger);
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        let mut f = Fixture::new()?;
+        let a = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        f.sink.document_epoch().advance();
+        assert_eq!(
+            f.port.submit(&a, Priority::Reading, "stale document"),
+            Err(ErrorCode::Stale)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn backend_failure_and_protected_origin_are_rejected() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let mut metadata = f.metadata(SourceSequence::FIRST);
+        metadata.sensitivity = Sensitivity::Protected;
+        assert!(matches!(
+            crate::events::LiveEnvelope::new(
+                f.sink.live_generation().ok_or("generation")?,
+                metadata,
+                okur_core::event::AccessibilityEvent::AppNotification {
+                    text: "synthetic protected canary".into(),
+                    politeness: okur_core::event::Politeness::Assertive,
+                    app: None,
+                }
+            ),
+            Err(ErrorCode::Protected)
+        ));
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "ordinary")
+            .map_err(|e| e.to_string())?;
+        let dispatch = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(1)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        let dispatch = f
+            .port
+            .begin_native_call(&dispatch)
+            .map_err(|e| e.to_string())?;
+        drop(dispatch);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Failed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.admission.output_state().availability,
+            OutputAvailability::Unavailable
+        );
+        assert_eq!(
+            f.port.submit(&origin, Priority::Critical, "old"),
+            Err(ErrorCode::Stale)
+        );
+        Ok(())
+    }
+}

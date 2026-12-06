@@ -1,0 +1,252 @@
+//! Immutable existing-VirtualBuffer segment ownership. No alternate semantic
+//! engine. A bounded linearizer still has to produce valid context-complete
+//! windows; do not call the current whole-tree builder in production here.
+mod directory;
+pub use directory::*;
+
+use super::*;
+use okur_core::semantic_contract::ObjectRef;
+use okur_core::VirtualBuffer;
+
+const MAX_BUILDS: usize = 4;
+const ARC_OVERHEAD: usize = 32;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DocumentSegmentRange {
+    pub first: ObjectRef,
+    pub logical_start: u64,
+    pub logical_end: u64,
+}
+
+struct BuildWorker {
+    owner: Arc<QueueBudget>,
+}
+impl Drop for BuildWorker {
+    fn drop(&mut self) {
+        self.owner
+            .document_cache
+            .builds
+            .fetch_sub(1, Ordering::AcqRel);
+        self.owner.document_wake.notify_one();
+    }
+}
+
+/// Cache credit for all build-retained and temporary allocations. It remains
+/// charged while the builder is active or a completed result is uninstalled.
+/// Do not treat this reservation as proof that an unbounded builder is safe.
+pub struct DocumentBuildCredit {
+    state: Arc<TransferState>,
+    sink: EventSink,
+    retained: CacheLease,
+    _scratch: CacheLease,
+    _worker: BuildWorker,
+}
+
+impl DocumentTransaction {
+    pub fn reserve_segment_build(
+        &self,
+        retained_bytes: usize,
+        scratch_bytes: usize,
+    ) -> Result<DocumentBuildCredit, Rejection> {
+        self.state.validate(&self.sink)?;
+        if retained_bytes == 0
+            || retained_bytes
+                .checked_add(scratch_bytes)
+                .is_none_or(|total| total > DOCUMENT_CACHE_BYTES)
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        let owner = &self.state._lease.0;
+        owner
+            .document_cache
+            .builds
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                old.checked_add(1).filter(|next| *next <= MAX_BUILDS)
+            })
+            .map_err(|_| Rejection::WouldBlock)?;
+        let worker = BuildWorker {
+            owner: owner.clone(),
+        };
+        let retained = CacheBudget::reserve(owner, retained_bytes)?;
+        let scratch = CacheBudget::reserve(owner, scratch_bytes)?;
+        self.state.validate(&self.sink)?;
+        Ok(DocumentBuildCredit {
+            state: self.state.clone(),
+            sink: self.sink.clone(),
+            retained,
+            _scratch: scratch,
+            _worker: worker,
+        })
+    }
+}
+
+impl DocumentBuildCredit {
+    pub fn validate(&self) -> Result<(), Rejection> {
+        self.state.validate(&self.sink)
+    }
+
+    /// Seal an already bounded, exclusively-owned window from the existing
+    /// VirtualBuffer linearizer. The producer must reserve construction
+    /// copies/scratch before doing the work and prove semantic boundaries.
+    /// This post-build check alone is not a pre-allocation bound.
+    pub fn finish(
+        self,
+        range: DocumentSegmentRange,
+        buffer: VirtualBuffer,
+    ) -> Result<PendingDocumentSegment, Rejection> {
+        self.validate()?;
+        if range.logical_start >= range.logical_end
+            || !range.first.belongs_to(self.state.key.scope)
+            || !buffer.segment_indices_ready()
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        let Some(page) = buffer.page() else {
+            return Err(Rejection::InvalidChunk);
+        };
+        // A cloned shared page would require ownership accounting outside
+        // this candidate. Require a unique AOM owner instead of double charge.
+        if Arc::strong_count(page) != 1 {
+            return Err(Rejection::InvalidChunk);
+        }
+        let retained = buffer
+            .retained_buffer_bytes()
+            .and_then(|bytes| {
+                bytes.checked_add(crate::event_budget::retained_aom_bytes(
+                    page,
+                    self.retained.bytes,
+                )?)
+            })
+            .and_then(|bytes| {
+                bytes.checked_add(
+                    std::mem::size_of::<PublishedDocumentSegment>()
+                        .checked_sub(std::mem::size_of::<VirtualBuffer>())?,
+                )
+            })
+            .and_then(|bytes| bytes.checked_add(ARC_OVERHEAD))
+            .ok_or(Rejection::InvalidChunk)?;
+        if retained > self.retained.bytes {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.validate()?;
+        let DocumentBuildCredit {
+            state,
+            retained: lease,
+            _worker: worker,
+            ..
+        } = self;
+        Ok(PendingDocumentSegment {
+            state,
+            _worker: worker,
+            segment: Arc::new(PublishedDocumentSegment {
+                range,
+                buffer,
+                retained,
+                _lease: lease,
+            }),
+        })
+    }
+}
+
+/// Read-only, independently leased window. A pin is not a native action or
+/// speech authorization. W2's origin fence is still mandatory.
+pub struct PublishedDocumentSegment {
+    range: DocumentSegmentRange,
+    buffer: VirtualBuffer,
+    retained: usize,
+    _lease: CacheLease,
+}
+impl PublishedDocumentSegment {
+    pub fn range(&self) -> DocumentSegmentRange {
+        self.range
+    }
+    pub fn retained_estimate(&self) -> usize {
+        self.retained
+    }
+    pub fn buffer(&self) -> &VirtualBuffer {
+        &self.buffer
+    }
+}
+
+pub struct PendingDocumentSegment {
+    state: Arc<TransferState>,
+    _worker: BuildWorker,
+    segment: Arc<PublishedDocumentSegment>,
+}
+
+pub enum SegmentInstallation {
+    /// Release the retired Arc on the non-engine side. Old pins remain
+    /// charged and valid only as read-only historical data, never authority.
+    Installed {
+        retired: Option<Arc<PublishedDocumentSegment>>,
+    },
+    Retry(PendingDocumentSegment),
+    Rejected(Rejection),
+}
+
+/// One immutable visible window (not an independent document engine).
+/// All old pins continue owning their reservations until actually dropped.
+/// This is not a full document directory, refetch cache or cursor integration.
+#[derive(Default)]
+pub struct DocumentPublicationSlot {
+    key: Option<DocumentTransferKey>,
+    current: Option<Arc<PublishedDocumentSegment>>,
+}
+
+impl DocumentTransaction {
+    /// Short C1-fenced pointer swap, no provider call, linearization, speech,
+    /// or arbitrary callback under the lifecycle lock. The host must serialize
+    /// mutation of this slot. A window does not establish Complete.
+    pub fn install_segment(
+        &self,
+        slot: &mut DocumentPublicationSlot,
+        pending: PendingDocumentSegment,
+    ) -> SegmentInstallation {
+        if !Arc::ptr_eq(&pending.state, &self.state) || self.terminal().is_some() {
+            return SegmentInstallation::Rejected(Rejection::Stale);
+        }
+        let Ok(state) = self.sink.live.try_read() else {
+            return SegmentInstallation::Retry(pending);
+        };
+        if let Err(reason) = validate_locked(
+            &self.sink,
+            &state,
+            self.state.key,
+            self.state.generation,
+            self.state.epoch,
+        ) {
+            return SegmentInstallation::Rejected(reason);
+        }
+        let Ok(commit) = self.state.commit.try_lock() else {
+            return SegmentInstallation::Retry(pending);
+        };
+        if self.terminal().is_some() {
+            return SegmentInstallation::Rejected(Rejection::Stale);
+        }
+        slot.key = Some(self.state.key);
+        let old = slot.current.replace(pending.segment);
+        // Destruction of the previous window may free substantial storage;
+        // do not run it while holding the C1 lifecycle read lock.
+        drop(commit);
+        drop(state);
+        SegmentInstallation::Installed { retired: old }
+    }
+
+    pub fn pin_segment(
+        &self,
+        slot: &DocumentPublicationSlot,
+    ) -> Result<Option<Arc<PublishedDocumentSegment>>, Rejection> {
+        self.state.validate(&self.sink)?;
+        if slot.key != Some(self.state.key) {
+            return Ok(None);
+        }
+        Ok(slot.current.clone())
+    }
+}
+
+impl DocumentPublicationSlot {
+    pub fn clear(&mut self) -> Option<Arc<PublishedDocumentSegment>> {
+        self.key = None;
+        self.current.take()
+    }
+}

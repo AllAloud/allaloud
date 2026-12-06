@@ -1,6 +1,7 @@
 //! Speech: the synthesizer speaking, with the voice settings applied to it, and the speech log
 //! (Okur's record of what it said, beside JAWS's speech history).
 
+pub mod output_port;
 pub mod thread;
 
 pub use thread::{MarkReport, SpeechIdle, SpeechThread};
