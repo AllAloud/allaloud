@@ -196,18 +196,57 @@ impl ReadingSession {
     pub fn anchor(&self) -> ObjectRef {
         self.anchor
     }
-    pub fn cancel(&self) {
-        if let Some(owner) = self.origin.owner.upgrade() {
-            if owner
-                .active_reading
-                .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                owner.selective_cancel.wake();
-                owner.work.wake();
-            }
+    /// An exact weak revocation handle for the independently supervised
+    /// original transfer. It retains no document or native resources.
+    pub fn revocation(&self) -> ReadingRevocation {
+        ReadingRevocation {
+            owner: self.origin.owner.clone(),
+            id: self.id,
         }
     }
+
+    pub fn cancel(&self) {
+        self.revocation().cancel();
+    }
+}
+
+/// A delayed document terminal may cancel only the original session,
+/// never a newer reading session of the same root or output epoch.
+pub struct ReadingRevocation {
+    owner: Weak<Inner>,
+    id: u64,
+}
+
+impl ReadingRevocation {
+    pub fn cancel(&self) -> bool {
+        let Some(owner) = self.owner.upgrade() else {
+            return false;
+        };
+        if owner
+            .active_reading
+            .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        owner.selective_cancel.wake();
+        owner.work.wake();
+        true
+    }
+}
+
+/// Narrow, runtime-internal seam for the original cache-charged W3
+/// DocumentReadingBinding. The common integration owns the sole real
+/// implementation. No generic application callback, native work,
+/// allocation or blocking lock may run here. Validation never grants
+/// speech independently of W1/C1 and W2's original session.
+pub(crate) trait ReadingDocumentFence: Send + Sync {
+    fn current(&self, admission: &CommandAdmission) -> Result<bool, ErrorCode>;
+}
+
+struct BoundReadingDocument {
+    session: u64,
+    fence: Arc<dyn ReadingDocumentFence>,
 }
 
 impl Drop for ReadingSession {
@@ -1367,6 +1406,8 @@ struct Ledger {
     next_probe: u64,
     last_reported_probe: u64,
     last_started_reading_command: u64,
+    reading_document: Option<BoundReadingDocument>,
+    reading_has_committed: bool,
     critical_burst: usize,
     entries: Vec<Entry>,
     charged: usize,
@@ -1650,6 +1691,8 @@ impl OutputPort {
                 next_probe: 1,
                 last_reported_probe: 0,
                 last_started_reading_command: 0,
+                reading_document: None,
+                reading_has_committed: false,
                 critical_burst: 0,
                 entries: Vec::with_capacity(MAX_OUTPUTS),
                 charged: 0,
@@ -2075,6 +2118,9 @@ impl OutputPort {
             return Err(ErrorCode::Stale);
         }
         ledger.last_started_reading_command = id;
+        // Retired guard must not follow a later original reading session.
+        ledger.reading_document = None;
+        ledger.reading_has_committed = false;
         origin.authority = Authority::Reading {
             original: command.clone(),
             session: id,
@@ -2086,6 +2132,40 @@ impl OutputPort {
             anchor,
             id,
         })
+    }
+
+    /// D0/W3 common integration attaches its exact original transfer
+    /// fence before admitting the first reading unit. Fixture-only
+    /// sessions remain available for legacy regression isolation.
+    /// The supplied fence must already be bound to this session's
+    /// immutable root/scope/generation/document epoch and runtime lane.
+    // The W3 module is intentionally not copied into the isolated W2
+    // branch; remove this allowance on the common reviewed integration.
+    #[allow(dead_code)]
+    pub(crate) fn attach_reading_document(
+        &self,
+        session: &ReadingSession,
+        fence: Arc<dyn ReadingDocumentFence>,
+    ) -> Result<(), ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if ledger.reading_document.is_some()
+            || ledger.reading_has_committed
+            || ledger.entries.iter().any(|entry|
+                matches!(&entry.origin.authority, Authority::Reading { session: id, .. } if *id == session.id))
+            || ledger.rendering.iter().flatten().any(|r| r.reading_session == Some(session.id))
+        {
+            return Err(ErrorCode::Busy);
+        }
+        if !fence.current(&self.0.admission)?
+            || !self.presentation_current(&ledger, &session.origin, Priority::Reading)?
+        {
+            return Err(ErrorCode::Stale);
+        }
+        ledger.reading_document = Some(BoundReadingDocument {
+            session: session.id,
+            fence,
+        });
+        Ok(())
     }
 
     /// The existing semantic producer supplies validated logical units,
@@ -2335,7 +2415,25 @@ impl OutputPort {
                 return Ok(false);
             }
             let current = self.0.admission.reading_session_authority(original)?;
-            return Ok(current && self.0.active_reading.load(Ordering::Acquire) == *session);
+            if !current {
+                return Ok(false);
+            }
+            if let Some(document) = &ledger.reading_document {
+                if document.session != *session {
+                    return Ok(false);
+                }
+                if !document.fence.current(&self.0.admission)? {
+                    // Revoke exact original reading even before the
+                    // independent transfer terminal watcher is polled.
+                    ReadingRevocation {
+                        owner: origin.owner.clone(),
+                        id: *session,
+                    }
+                    .cancel();
+                    return Ok(false);
+                }
+            }
+            return Ok(self.0.active_reading.load(Ordering::Acquire) == *session);
         }
         if Instant::now() >= origin.expires_at {
             return Ok(false);
@@ -2402,6 +2500,13 @@ impl OutputPort {
 
     fn reap_pending(&self, ledger: &mut Ledger) -> Result<(), ErrorCode> {
         ledger.reap_render(&self.0.render_owner);
+        if ledger
+            .reading_document
+            .as_ref()
+            .is_some_and(|doc| doc.session != self.0.active_reading.load(Ordering::Acquire))
+        {
+            ledger.reading_document = None;
+        }
         let mut index = 0;
         while let Some(entry) = ledger.entries.get(index) {
             let abandoned = entry.stage == Stage::Prepared
@@ -3188,6 +3293,9 @@ impl OutputPort {
         ledger.next_id = next;
         ledger.charged += charge;
         ledger.counts.committed = ledger.counts.committed.saturating_add(1);
+        if matches!(&origin.authority, Authority::Reading { .. }) {
+            ledger.reading_has_committed = true;
+        }
         ledger.entries.push(entry);
         let wake_cancel = if let Some(generation) = next_reading {
             self.0.admission.commit_reading_cut(generation);

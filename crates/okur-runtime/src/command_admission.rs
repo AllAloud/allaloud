@@ -4397,6 +4397,137 @@ mod tests {
     }
 
     #[test]
+    fn original_document_fence_retires_reading_without_revoking_independent_feedback(
+    ) -> Result<(), String> {
+        use crate::speech::output_port::{
+            CallbackDisposition, NativeEvent, NativeTerminal, Priority, ReadingDocumentFence,
+        };
+        use std::sync::atomic::{AtomicU8, Ordering};
+        struct Fence(AtomicU8);
+        impl ReadingDocumentFence for Fence {
+            fn current(&self, _: &CommandAdmission) -> Result<bool, ErrorCode> {
+                match self.0.load(Ordering::Acquire) {
+                    0 => Ok(true),
+                    1 => Err(ErrorCode::Busy),
+                    _ => Ok(false),
+                }
+            }
+        }
+        let (mut f, port) = reading_fixture()?;
+        let work = commit_reading(&mut f)?;
+        let command = work.output_origin();
+        let independent = port.command_origin(&command).checked()?;
+        let root = f.context.resolved.revision.checked()?;
+        let session = port.start_reading(&command, root, root.object).checked()?;
+        let revocation = session.revocation();
+        let fence = Arc::new(Fence(AtomicU8::new(0)));
+        port.attach_reading_document(&session, fence.clone())
+            .checked()?;
+        assert_eq!(
+            port.attach_reading_document(&session, fence.clone()),
+            Err(ErrorCode::Busy)
+        );
+        work.finish(TerminalOutcome::Completed).checked()?;
+        let mut cursor = semantic_reading_cursor();
+        let initial = cursor.offset;
+        let mut reading = port.bind_page_reading(session, &mut cursor).checked()?;
+        let tag = port.submit_next_page_line(&mut reading).checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        let mark = native.marks().first().checked()?.id;
+        assert_eq!(
+            port.callback(tag, NativeEvent::Started).checked()?,
+            CallbackDisposition::Current
+        );
+        let alert = port
+            .submit(&independent, Priority::Interactive, "independent feedback")
+            .checked()?;
+        let state = port.control().epoch();
+        fence.0.store(1, Ordering::Release);
+        assert_eq!(
+            port.commit_page_line_progress(&mut reading, tag, mark),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(reading.cursor_offset(), initial);
+        // Exact document retirement at final cursor commitment, not
+        // a refreshed epoch or a successful native marker alone.
+        assert_eq!(
+            port.commit_page_line_at_boundary(&mut reading, tag, mark, || {
+                fence.0.store(2, Ordering::Release);
+            })
+            .checked()?,
+            CallbackDisposition::Stale
+        );
+        assert_eq!(reading.cursor_offset(), initial);
+        assert!(port.control().cancellation_requested(tag));
+        assert!(!revocation.cancel());
+        assert_eq!(port.control().epoch(), state);
+        assert_eq!(
+            port.submit_next_page_line(&mut reading),
+            Err(ErrorCode::Stale)
+        );
+        let mut receipt = native.release(NativeTerminal::Cancelled);
+        assert_eq!(
+            receipt.acknowledge(&port).checked()?,
+            CallbackDisposition::StaleRetired
+        );
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        assert_eq!(prepared.tag(), alert);
+        let native = port.begin_native_call(&prepared).checked()?;
+        let mut receipt = native.release(NativeTerminal::Completed);
+        assert_eq!(
+            receipt.acknowledge(&port).checked()?,
+            CallbackDisposition::Current
+        );
+        drop(reading);
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        assert_eq!(Arc::strong_count(&fence), 1);
+        // A late original transfer notification cannot cancel a new
+        // independently committed reading session of the same root.
+        rearm(&mut f)?;
+        let replacement = commit_reading(&mut f)?;
+        let new = replacement.output_origin();
+        let new_session = port.start_reading(&new, root, root.object).checked()?;
+        replacement.finish(TerminalOutcome::Completed).checked()?;
+        assert!(!revocation.cancel());
+        assert!(port.reading_session_current(&new_session).checked()?);
+        port.submit_reading(&new_session, "new original unit", &[])
+            .checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        let mut receipt = native.release(NativeTerminal::Completed);
+        assert_eq!(
+            receipt.acknowledge(&port).checked()?,
+            CallbackDisposition::Current
+        );
+        let new_fence = Arc::new(Fence(AtomicU8::new(0)));
+        assert_eq!(
+            port.attach_reading_document(&new_session, new_fence),
+            Err(ErrorCode::Busy)
+        );
+        let tag = port
+            .submit_reading(&new_session, "next original unit", &[])
+            .checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        let handle = new_session.revocation();
+        f.sink
+            .with_live_write_held(|| {
+                assert!(handle.cancel());
+                assert!(port.control().cancellation_requested(tag));
+            })
+            .checked()?;
+        assert!(!port.reading_session_current(&new_session).checked()?);
+        let mut receipt = native.release(NativeTerminal::Cancelled);
+        assert_eq!(
+            receipt.acknowledge(&port).checked()?,
+            CallbackDisposition::StaleRetired
+        );
+        assert_eq!(port.accounting().checked()?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
     fn page_reading_continues_existing_cursor_only_on_exact_committed_marks() -> Result<(), String>
     {
         use crate::speech::output_port::{CallbackDisposition, NativeEvent};
