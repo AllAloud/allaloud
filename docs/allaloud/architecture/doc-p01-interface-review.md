@@ -200,3 +200,56 @@ timeout, inotify, actual provider matrix, C1 ownership and typed dispatch
 remain open. W3 current head cbe8b4e3 requires separate interface review;
 do not switch fixture pins without D0 coordination. W2 now published
 6afea046. Root free 7.1 GiB; no new checkout or heavy local build.
+
+## macOS exhaustive native capability acceptance and shared-credit review
+
+D0 independently queried runs, downloaded and archived original diagnostics
+with SHA-256 verification and ZIP integrity checks:
+- 47590244869 / b06fce087f7cced27278c14758fc06ce2d6bb7d9, failed,
+  artifact 15962596910, b917d8fb461f2b4fe4f76a8926aa253103c69d28b378c7eb4118c8289469a727.
+  Exhaustive probe returned Protected at 1.07 s, RSS 6684672 bytes;
+  not completed coverage. Preserve negative evidence; exact reason for
+  previous guard denial remains undetermined.
+- 47591757826 / 4105260a75f4ac3cec93e149f8c71b40a7674b0d, success,
+  artifact 15963441860, 6d87cb78d42c83592229777b82ed277079044831284745d17816da62e4712bc8.
+  Build metadata exact SHA, macOS 15.8.2 arm64; classifier 18 PASS,
+  physical keyboard/acoustics/application compatibility/VoiceOver NOT RUN.
+  Full structural oracle: 10000/157 pages/6631871 us/max119106 us;
+  25000/391/18059937/max117789 us; 100001/1563/166697178/max283994 us.
+  Identity/order/parent verified for all 135001 children, depth160,
+  max batch64, post-return cancellation passed. Process wall191.86s,
+  maximum RSS6881280 bytes (6.5625 MiB), not aggregate provider memory.
+  Text: 1100000 UTF16 units/1100005 UTF8 bytes/270 pages/735ms;
+  direct bytes 1766us, 8192 scratch/12288 destination, post-return denial.
+  Same-length changed-content fixture confirms extent/focus not revision
+  authority. Direct bytes explicitly shared_credit=false; full coverage
+  revision_pinned=false. No physical or live production acceptance.
+
+Accept exhaustive synthetic native structural, text and post-return
+cancellation capability assignment as completed. Keep sampled fast test
+and full independent oracle. Fixture lifecycle isolation/diagnostics
+reviewed; do not weaken native protection or foreground guards.
+Native performance: mean page ~42.2/46.2/106.7ms respectively, largest
+page 284ms; not a latency percentile or causal diagnosis. Do not eagerly
+walk all children before first usable content. W3 demand scheduling must
+measure time to first usable, requested anchor/range, cancellation and
+interactive service under native acquisition; retain complete logical
+coverage obligations without requiring eager residence/traversal.
+
+Shared review 0d519549350061f79c8a713348cdba18db54b586: git diff
+against 0321f2cc confirms byte-identical core/runtime trees. Approve
+fixture-only lab-boundary approach (narrow target-specific lab dependency
+subject to D0 final integration review). Real EventSource host obtains
+bounded sink, fixture-specific immutable revision journal/anchor checks,
+native direct UTF8 destination with real credit, original page retry.
+Not generic AX revision proof. CI 47592779397 exact review SHA:
+macOS native workspace failed at Isolated native AX shared-credit fixture;
+portable macOS/Linux, native Linux, RustSec, format/reference passed,
+Windows running at review. Do not call this integrated qualification
+until the failed fixture is resolved with exact-revision evidence.
+Latest native 47592825654 targets df2e6f5b83a7e90f4fb64c40fffe46d7d819a6c5,
+running at review; f6295a63 evidence-only local. Preserve useful runs.
+No production crate-layer/manifest changes or main merge approved.
+Continue actual shared native adapter and independent authority work;
+opaque AX/CF allocations, original provider registration, revision
+transitions, typed input/output, physical/acoustic gates still open.
