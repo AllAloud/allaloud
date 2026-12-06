@@ -3143,5 +3143,5 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "native-refetch-qualification"))]
 pub(crate) mod qualification;
