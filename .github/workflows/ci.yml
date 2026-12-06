@@ -29,7 +29,18 @@ jobs:
           test "$(uname -m)" = arm64
           cargo clippy --locked -p okur-lab --bin macos-production-review -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
           cargo test --locked -p okur-lab --bin macos-production-review
+      - name: New host window consumer shared-pressure and abandonment
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          cargo build --locked -p okur-lab --bin macos-production-review
+          ALLALOUD_MAC_PRODUCTION_REVIEW_MODE=window-install target/debug/macos-production-review 2>&1 | tee diagnostics/window-install.txt
+          grep -F '"status":"PASS","abandon":false' diagnostics/window-install.txt
+          ALLALOUD_MAC_PRODUCTION_REVIEW_MODE=window-abandon target/debug/macos-production-review 2>&1 | tee diagnostics/window-abandon.txt
+          grep -F '"status":"PASS","abandon":true' diagnostics/window-abandon.txt
       - name: New actual general registration and original authority retirement
+        if: always() && !cancelled()
         shell: bash
         run: |
           set -euo pipefail
@@ -48,5 +59,7 @@ jobs:
           name: macos-production-adapter-registration
           path: |
             diagnostics/registration.txt
+            diagnostics/window-install.txt
+            diagnostics/window-abandon.txt
             diagnostics/doc-p01-fixture-cleanup-blocked
           if-no-files-found: warn

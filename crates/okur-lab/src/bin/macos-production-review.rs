@@ -54,7 +54,277 @@ mod scenario {
             && file.read(&mut [0u8; 1]).is_ok_and(|n| n == 0)
     }
 
+    // New adapter consumer tests through the real host budget/transaction.
+    // Source records are explicitly synthetic: no repeated native acquisition,
+    // fake native end proof, cursor mutation or speech qualification.
+    fn window_install(sink: &EventSink, exit: &ExitSender, abandon: bool) -> Result<u8, ErrorCode> {
+        use super::document_port::{AdmittedWindowInstall, WindowProgress};
+        use okur_runtime::events::document_publication::*;
+        fn rejected(error: DocumentAdmissionError) -> ErrorCode {
+            eprintln!("Original window adapter review: {error:?}");
+            match error {
+                DocumentAdmissionError::WouldBlock => ErrorCode::Busy,
+                DocumentAdmissionError::Stale => ErrorCode::Stale,
+                DocumentAdmissionError::Protected => ErrorCode::Protected,
+                DocumentAdmissionError::Unsupported => ErrorCode::Unsupported,
+                DocumentAdmissionError::InvalidChunk => ErrorCode::InvalidBoundary,
+            }
+        }
+        fn enter(
+            object: ObjectRef,
+            parent: Option<ObjectRef>,
+            occurrence: u64,
+            ordinal: u64,
+            children: u64,
+        ) -> DocumentPageRecord {
+            DocumentPageRecord::Enter(DocumentNodeEnter {
+                position: DocumentNodePosition {
+                    object,
+                    parent,
+                    ordinal,
+                },
+                occurrence,
+                parent_occurrence: parent.map(|_| 0),
+                known_children: Some(children),
+                fields: DocumentFieldDeclarations {
+                    name: DocumentFieldPresence::Absent,
+                    text: if parent.is_some() {
+                        DocumentFieldPresence::Present
+                    } else {
+                        DocumentFieldPresence::Absent
+                    },
+                    value: DocumentFieldPresence::Absent,
+                },
+            })
+        }
+        let scope = Scope {
+            session: SessionId::FIRST,
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            root: Some(RootIncarnation::FIRST),
+            document: Some(DocumentGeneration::FIRST),
+            focus: Some(FocusGeneration::FIRST),
+        };
+        let root = ObjectRef {
+            scope: ObjectScope {
+                session: scope.session,
+                provider: ProviderInstanceId::FIRST,
+                process: ProcessIncarnation::FIRST,
+                window: WindowIncarnation::FIRST,
+                root: scope.root,
+                generation: ObjectGeneration::FIRST,
+            },
+            token: ObjectToken::FIRST,
+        };
+        let revision = RevisionRef {
+            object: root,
+            revision: Revision::FIRST,
+        };
+        let context = LiveContext {
+            resolved: ScopeState {
+                scope,
+                object: Some(root),
+                revision: Some(revision),
+                text_revision: None,
+            },
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable: Fact::Known(false),
+            health: ProviderHealth::Healthy,
+        };
+        let generation = sink
+            .publish_live_contexts(sink.live_generation().ok_or(ErrorCode::Stale)?, &[context])?;
+        let source = SourceRef {
+            session: scope.session,
+            provider: scope.provider,
+            source: SourceId::FIRST,
+        };
+        sink.register_live_source(generation, source)?;
+        let key = DocumentTransferKey {
+            source,
+            scope,
+            root: revision,
+            transfer: RequestId::FIRST,
+            source_sequence: SourceSequence::FIRST,
+        };
+        let mut t = sink
+            .begin_document_transfer(
+                DocumentBegin {
+                    key,
+                    snapshot: DocumentSnapshot::Full,
+                    known_nodes: Some(3),
+                },
+                None,
+                generation,
+                sink.document_epoch().current(),
+            )
+            .map_err(rejected)?;
+        let mut directory = t.reserve_directory(3).map_err(rejected)?;
+        let mut assembly = directory.reserve_closed_assembly(&t).map_err(rejected)?;
+        let mut storage = t.reserve_coverage_storage(3).map_err(rejected)?;
+        let mut consumer = storage.start_linked(&mut t).map_err(rejected)?;
+        let allowance = DocumentPageAllowance::new(3, 16 * 1024)?;
+        let credit = consumer
+            .reserve_page(allowance, 16 * 1024)
+            .map_err(rejected)?;
+        let request = credit.request();
+        let header = DocumentPageHeader {
+            key,
+            sequence: request.sequence,
+            requested: request.continuation,
+            next: None,
+        };
+        let mut bytes = credit.allocate_bytes(8).map_err(rejected)?;
+        bytes.bytes_mut().copy_from_slice(b"One.Two.");
+        bytes.set_reply_len(8).map_err(rejected)?;
+        let mut page = bytes.allocate_records(8).map_err(rejected)?;
+        page.reserve_aom_headers(3).map_err(rejected)?;
+        page.push(enter(root, None, 0, 0, 2)).map_err(rejected)?;
+        page.push_aom_header(DocumentAomHeader {
+            occurrence: 0,
+            object: root,
+            node: AomNode::new(0, Role::Document),
+        })
+        .map_err(rejected)?;
+        let mut token = root.token;
+        for (index, start) in [0usize, 4].into_iter().enumerate() {
+            token = token.checked_next().ok_or(ErrorCode::Fault)?;
+            let object = ObjectRef { token, ..root };
+            let occurrence = u64::try_from(index + 1).map_err(|_| ErrorCode::Fault)?;
+            page.push(enter(object, Some(root), occurrence, index as u64, 0))
+                .map_err(rejected)?;
+            page.push(DocumentPageRecord::Fragment {
+                object,
+                occurrence,
+                field: DocumentTextField::Text,
+                utf8_start: 0,
+                coordinate: FragmentCoordinate::Numeric {
+                    unit: OffsetUnit::Utf16,
+                    start: 0,
+                    end: 4,
+                },
+                page_start: start,
+                page_end: start + 4,
+                last: true,
+                native_continuity_attested: false,
+            })
+            .map_err(rejected)?;
+            page.push_aom_header(DocumentAomHeader {
+                occurrence,
+                object,
+                node: AomNode::new(index + 1, Role::Paragraph),
+            })
+            .map_err(rejected)?;
+            page.push(DocumentPageRecord::Leave { object, occurrence })
+                .map_err(rejected)?;
+        }
+        page.push(DocumentPageRecord::Leave {
+            object: root,
+            occurrence: 0,
+        })
+        .map_err(rejected)?;
+        if !matches!(consumer.stage(header, page), StructuredStage::Ready) {
+            return Err(ErrorCode::Fault);
+        }
+        let page = match consumer.accept_pending() {
+            StructuredAdmission::Accepted(page) => page,
+            _ => return Err(ErrorCode::Fault),
+        };
+        // Occupy the actual four shared build slots with existing credit
+        // objects, not a second ledger or simulated Busy result.
+        let tx = consumer.transaction();
+        let build = [
+            tx.reserve_segment_build(1024, 0).map_err(rejected)?,
+            tx.reserve_segment_build(1024, 0).map_err(rejected)?,
+            tx.reserve_segment_build(1024, 0).map_err(rejected)?,
+            tx.reserve_segment_build(1024, 0).map_err(rejected)?,
+        ];
+        let mut install = AdmittedWindowInstall::new(tx, &mut assembly, &mut directory, page);
+        if install.step() != WindowProgress::Progress
+            || install.step() != WindowProgress::Busy
+            || install.step() != WindowProgress::Busy
+            || tx.terminal().is_some()
+        {
+            return Err(ErrorCode::Fault);
+        }
+        drop(build);
+        if abandon {
+            drop(install);
+            if tx.terminal() != Some(DocumentTerminal::Cancelled) {
+                return Err(ErrorCode::Fault);
+            }
+        } else {
+            let mut drained = false;
+            for _ in 0..8 {
+                match install.step() {
+                    WindowProgress::Progress => {}
+                    WindowProgress::PageDrained => {
+                        drained = true;
+                        break;
+                    }
+                    _ => return Err(ErrorCode::Fault),
+                }
+            }
+            if !drained || install.step() != WindowProgress::Rejected(DocumentAdmissionError::Stale)
+            {
+                return Err(ErrorCode::Fault);
+            }
+            drop(install);
+            // Extra step on a drained page must not cancel this original
+            // transfer. Both shared semantic windows remain resident.
+            if tx.terminal().is_some() {
+                return Err(ErrorCode::Fault);
+            }
+            for (ordinal, expected) in [(0, "One."), (2, "Two.")] {
+                match directory.lookup(tx, ordinal).map_err(rejected)? {
+                    DocumentWindowLookup::Resident(pin) if pin.buffer().text.contains(expected) => {
+                    }
+                    _ => return Err(ErrorCode::Fault),
+                }
+            }
+            let coverage = assembly
+                .coverage(tx, consumer.accepted_coverage().map_err(rejected)?)
+                .map_err(rejected)?;
+            if coverage.nodes() != 3 || coverage.source_utf8_bytes() != 8 {
+                return Err(ErrorCode::Fault);
+            }
+        }
+        drop(consumer);
+        drop(storage);
+        drop(assembly);
+        drop(directory);
+        if abandon {
+            if t.terminal() != Some(DocumentTerminal::Cancelled)
+                || t.terminate(DocumentTerminal::Cancelled)
+            {
+                return Err(ErrorCode::Fault);
+            }
+        } else if t.terminate(DocumentTerminal::Complete)
+            || !t.terminate(DocumentTerminal::Cancelled)
+        {
+            return Err(ErrorCode::Fault);
+        }
+        drop(t);
+        if !sink.document_cache_usage().is_some_and(|u| u.0 == 0)
+            || !sink.ingress_bytes().is_some_and(|u| u.0 == 0)
+        {
+            return Err(ErrorCode::Fault);
+        }
+        println!(
+            r#"{{"event":"macos_production_window_install","status":"PASS","abandon":{abandon},"actual_build_pressure":true,"same_admitted_page":true,"cache_drained":true,"ingress_drained":true,"complete":false,"live_cursor":false,"native_acquired":false}}"#
+        );
+        exit.send(ExitReason::Interrupted);
+        Ok(1)
+    }
+
     fn run(sink: &EventSink, active: &AtomicBool, exit: &ExitSender) -> Result<u8, ErrorCode> {
+        match std::env::var("ALLALOUD_MAC_PRODUCTION_REVIEW_MODE").as_deref() {
+            Ok("window-install") => return window_install(sink, exit, false),
+            Ok("window-abandon") => return window_install(sink, exit, true),
+            _ => {}
+        }
+
         let pid = std::env::var("ALLALOUD_DOC_P01_FIXTURE_PID")
             .ok()
             .and_then(|v| v.parse::<i32>().ok())

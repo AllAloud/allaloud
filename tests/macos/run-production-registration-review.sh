@@ -4,7 +4,7 @@ set -euo pipefail
 test "$(uname -m)" = arm64
 mode=production-registration
 test "$#" -eq 0
-test "\${GITHUB_ACTIONS:-}" = true
+test "${GITHUB_ACTIONS:-}" = true
 cargo build --locked -p okur-lab --bin macos-production-review
 bash tests/macos/build-fixture.sh
 scratch="$(mktemp -d /tmp/allaloud-credit-fixture.XXXXXX)"
