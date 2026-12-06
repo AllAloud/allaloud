@@ -1,0 +1,561 @@
+//! One original nonresident closed plain line. The existing W3 reader
+//! owns input pins, the existing W2 worker owns bounded render scratch,
+//! and the existing ledger owns each native output. This is isolated
+//! single-unit qualification until the host supplies a semantic cursor
+//! mapping for field-local coordinates. No guessed global cursor.
+use super::*;
+use crate::events::document_publication::{
+    DocumentPlainFieldBuilder, PlainLogicalUnit, PlainPieceDescriptor, PlainUnitExtent,
+    PlainUnitInput, PlainUnitOpen, PlainUnitReader,
+};
+use okur_core::pronounce::WholeUnitBarrier;
+
+#[allow(clippy::large_enum_variant)]
+pub enum PlainReadingOpen<'a> {
+    Ready(BoundPlainUnitReading<'a>),
+    Demand(PlainPieceDescriptor),
+    Unknown,
+}
+
+// Preserve the original fixed W3 descriptor without a new allocation.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlainReadingStep {
+    Working,
+    Demand(PlainPieceDescriptor),
+    Unknown {
+        offset: u64,
+    },
+    Published(OutputTag),
+    AwaitingTerminal,
+    /// Genuine completion of this exact closed unit. Not a document
+    /// end, nor a global VirtualCursor coordinate.
+    Completed(PlainUnitExtent),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Phase {
+    Preflight,
+    Rewind,
+    Rendering,
+    Complete,
+    Failed,
+}
+
+struct PreparedPlainFragment {
+    binding: PlainFragmentBinding,
+    policy: AdmissionPolicy,
+    profile: NativePronunciation,
+    stage_limit: usize,
+    generation: Weak<AtomicU64>,
+    rendered: Option<Box<str>>,
+    permit: RenderPermit,
+}
+
+#[derive(Clone, Copy)]
+struct PendingPlainFragment {
+    binding: PlainFragmentBinding,
+    tag: OutputTag,
+}
+
+pub struct BoundPlainUnitReading<'a> {
+    owner: &'a mut BoundDocumentReading,
+    session: &'a ReadingSession,
+    reader: PlainUnitReader,
+    route: Route,
+    manager_revision: u64,
+    stage_limit: usize,
+    barrier: WholeUnitBarrier,
+    phase: Phase,
+    scan: u64,
+    completed: u64,
+    audible_count: u64,
+    audible_seen: u64,
+    next_mark: u64,
+    pending: Option<PendingPlainFragment>,
+    // These allocations live only inside the one existing render
+    // reservation. Destroy them before the worker/permit on Drop.
+    source: String,
+    selected: Option<Box<str>>,
+    prepared: Option<PreparedPlainFragment>,
+    worker: Option<DetachedRender>,
+}
+
+impl BoundDocumentReading {
+    /// Isolated qualification of the original plain field's closed
+    /// oversized line. The caller chooses its exact original line, not
+    /// a transport fragment. No second resident cursor or new command
+    /// route. Ordinary resident reading is unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_plain_line<'a>(
+        &'a mut self,
+        port: &OutputPort,
+        session: &'a ReadingSession,
+        transaction: &DocumentTransaction,
+        builder: &DocumentPlainFieldBuilder,
+        line: u64,
+        manager: &TtsManager,
+        route: Route,
+        stage_limit: usize,
+    ) -> Result<PlainReadingOpen<'a>, ErrorCode> {
+        self.check(port, session, transaction)?;
+        if self.plain_selected
+            || self.next_line.is_some()
+            || self.pending.is_some()
+            || self.whole.is_some()
+            || self.has_progress
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        let prep = manager.fenced_preparation(route, true, stage_limit)?;
+        if stage_limit > MAX_UTTERANCE_BYTES {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        let barrier = WholeUnitBarrier::new(prep.profile.processing, prep.dictionary, stage_limit)?;
+        let reader = match self
+            .binding
+            .open_plain_unit(
+                &port.0.admission,
+                transaction,
+                builder,
+                PlainLogicalUnit::Line(line),
+            )
+            .map_err(rejection)?
+        {
+            PlainUnitOpen::Ready(reader) => reader,
+            PlainUnitOpen::Demand(desc) => return Ok(PlainReadingOpen::Demand(desc)),
+            PlainUnitOpen::Unknown => return Ok(PlainReadingOpen::Unknown),
+        };
+        let extent = reader.extent();
+        // This seam is for whole-unit continuation, not a substitute
+        // for the ordinary start-mark cursor path.
+        if extent.end.saturating_sub(extent.start) <= stage_limit as u64 {
+            return Err(ErrorCode::Unsupported);
+        }
+        self.check(port, session, transaction)?;
+        self.plain_selected = true;
+        Ok(PlainReadingOpen::Ready(BoundPlainUnitReading {
+            owner: self,
+            session,
+            reader,
+            route,
+            manager_revision: prep.profile.manager_revision,
+            stage_limit,
+            barrier,
+            phase: Phase::Preflight,
+            scan: extent.start,
+            completed: extent.start,
+            audible_count: 0,
+            audible_seen: 0,
+            next_mark: 1,
+            pending: None,
+            source: String::new(),
+            selected: None,
+            prepared: None,
+            worker: None,
+        }))
+    }
+}
+
+// Same original fixed descriptor, not a heap-backed demand queue.
+#[allow(clippy::large_enum_variant)]
+enum InputStep {
+    Working,
+    Candidate,
+    Demand(PlainPieceDescriptor),
+    Unknown(u64),
+    Exhausted,
+}
+
+impl BoundPlainUnitReading<'_> {
+    pub fn extent(&self) -> PlainUnitExtent {
+        self.reader.extent()
+    }
+
+    /// Actual native terminal checkpoint, not input traversal position.
+    pub fn completed_through(&self) -> u64 {
+        self.completed
+    }
+
+    fn fail(&mut self) {
+        self.phase = Phase::Failed;
+        self.owner.revocation.cancel();
+        drop(std::mem::take(&mut self.source));
+        drop(self.selected.take());
+        drop(self.prepared.take());
+        drop(self.worker.take());
+    }
+
+    fn check_profile(
+        &self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        manager: &TtsManager,
+    ) -> Result<(), ErrorCode> {
+        self.owner.check(port, self.session, transaction)?;
+        let prep = manager.fenced_preparation(self.route, true, self.stage_limit)?;
+        if prep.profile.manager_revision != self.manager_revision {
+            return Err(ErrorCode::Stale);
+        }
+        self.reader.validate(transaction).map_err(rejection)
+    }
+
+    fn reserve_worker(&mut self, port: &OutputPort, manager: &TtsManager) -> Result<(), ErrorCode> {
+        if self.worker.is_some() {
+            return Ok(());
+        }
+        let prep = manager.fenced_preparation(self.route, true, self.stage_limit)?;
+        let marks = [SpeechMark {
+            id: self.next_mark,
+            byte_offset: 0,
+        }];
+        let worker = port.reserve_detached_bytes(
+            &self.session.origin,
+            Priority::Reading,
+            self.stage_limit,
+            &marks,
+            prep,
+            &manager.dictionary,
+            &manager.manager_revision,
+            AdmissionPolicy {
+                document_window: true,
+                completion_bound: true,
+                ..AdmissionPolicy::default()
+            },
+        )?;
+        self.worker = Some(worker);
+        self.source
+            .try_reserve_exact(self.stage_limit)
+            .map_err(|_| ErrorCode::InvalidBudget)?;
+        if self.source.capacity() > self.stage_limit {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        Ok(())
+    }
+
+    // Work on at most one input slice per step. The W3 reader retains
+    // its exact pending pin until whole-slice consumption wins. Our
+    // intra-slice offset is fixed metadata; Busy never duplicates bytes.
+    // A cut depends on actual left AND right source bytes, including
+    // when they lie in different transport pieces.
+    fn fill(
+        &mut self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        builder: &DocumentPlainFieldBuilder,
+    ) -> Result<InputStep, ErrorCode> {
+        let (start, end) = match self
+            .owner
+            .binding
+            .plain_input(&port.0.admission, transaction, builder, &mut self.reader)
+            .map_err(rejection)?
+        {
+            PlainUnitInput::Demand(desc) => return Ok(InputStep::Demand(desc)),
+            PlainUnitInput::Unknown { offset } => return Ok(InputStep::Unknown(offset)),
+            PlainUnitInput::Exhausted => {
+                if self.scan != self.extent().end {
+                    return Err(ErrorCode::Stale);
+                }
+                return Ok(if self.source.is_empty() {
+                    InputStep::Exhausted
+                } else {
+                    InputStep::Candidate
+                });
+            }
+            PlainUnitInput::Slice { text, start, end } => {
+                let relative = self
+                    .scan
+                    .checked_sub(start)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(ErrorCode::InvalidBoundary)?;
+                let tail = text.get(relative..).ok_or(ErrorCode::InvalidBoundary)?;
+                for ch in tail.chars() {
+                    let right = ch.is_ascii().then_some(ch as u8);
+                    if self.source.len() >= self.barrier.preferred_bytes()
+                        && self.source.ends_with(' ')
+                        && self
+                            .barrier
+                            .permits_space(self.source.bytes().rev().nth(1), right)
+                    {
+                        return Ok(InputStep::Candidate);
+                    }
+                    self.scan = self
+                        .scan
+                        .checked_add(ch.len_utf8() as u64)
+                        .ok_or(ErrorCode::InvalidBoundary)?;
+                    // Leading literal spaces are nonspoken and no
+                    // admitted dictionary rule consumes an edge space.
+                    if self.source.is_empty() && ch == ' ' {
+                        continue;
+                    }
+                    if self
+                        .source
+                        .len()
+                        .checked_add(ch.len_utf8())
+                        .is_none_or(|n| n > self.barrier.maximum_bytes())
+                    {
+                        return Err(ErrorCode::InvalidBudget);
+                    }
+                    self.source.push(ch);
+                }
+                (start, end)
+            }
+        };
+        if self.scan != end {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        self.owner
+            .binding
+            .consume_plain_input(&port.0.admission, transaction, &mut self.reader, start, end)
+            .map_err(rejection)?;
+        Ok(InputStep::Working)
+    }
+
+    fn render_candidate(&mut self) -> Result<Option<Box<str>>, ErrorCode> {
+        let worker = self.worker.as_ref().ok_or(ErrorCode::Fault)?;
+        let result = OutputPort::render_pronounced(
+            &[&self.source],
+            NativePreparation {
+                profile: worker.profile,
+                dictionary: &worker.dictionary,
+                stage_limit: worker.stage_limit,
+            },
+        );
+        self.source.clear();
+        match result {
+            Ok(text) => Ok(Some(text)),
+            Err(ErrorCode::Partial) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn freeze_fragment(&mut self, to: u64) -> Result<(), ErrorCode> {
+        let binding = PlainFragmentBinding {
+            extent: self.extent(),
+            from: self.completed,
+            to,
+            mark: self.next_mark,
+        };
+        if binding.from >= binding.to || binding.to > binding.extent.end {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        let rendered = self.selected.take().ok_or(ErrorCode::Fault)?;
+        drop(std::mem::take(&mut self.source));
+        let DetachedRender {
+            mut policy,
+            profile,
+            stage_limit,
+            generation,
+            dictionary,
+            permit,
+        } = self.worker.take().ok_or(ErrorCode::Fault)?;
+        drop(dictionary);
+        policy.plain_fragment = Some(binding);
+        self.prepared = Some(PreparedPlainFragment {
+            binding,
+            policy,
+            profile,
+            stage_limit,
+            generation,
+            rendered: Some(rendered),
+            permit,
+        });
+        Ok(())
+    }
+
+    fn publish_retained(&mut self, port: &OutputPort) -> Result<PlainReadingStep, ErrorCode> {
+        let prepared = self.prepared.as_mut().ok_or(ErrorCode::Fault)?;
+        let binding = prepared.binding;
+        let next = self.next_mark.checked_add(1).ok_or(ErrorCode::Fault)?;
+        let marks = [SpeechMark {
+            id: binding.mark,
+            byte_offset: 0,
+        }];
+        let ledger = port.ledger()?;
+        let tag = port.finish_payload_retained(
+            ledger,
+            &self.session.origin,
+            Priority::Reading,
+            prepared.stage_limit,
+            &marks,
+            prepared.policy,
+            Some(&prepared.permit),
+            &mut prepared.rendered,
+            Some((&prepared.generation, prepared.profile.manager_revision)),
+            || {},
+        )?;
+        self.prepared = None;
+        self.pending = Some(PendingPlainFragment { binding, tag });
+        self.next_mark = next;
+        Ok(PlainReadingStep::Published(tag))
+    }
+
+    /// Preflight every actual logical candidate, rewind the original
+    /// reader once, then publish audible candidates using the existing
+    /// scheduler. Busy retains the current bounded preparation, even at
+    /// final publication. Demand/Unknown do not synthesize or advance
+    /// input. No native operation happens here.
+    pub fn advance(
+        &mut self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        builder: &DocumentPlainFieldBuilder,
+        manager: &TtsManager,
+    ) -> Result<PlainReadingStep, ErrorCode> {
+        let result = self.advance_inner(port, transaction, builder, manager);
+        if result
+            .as_ref()
+            .is_err_and(|error| *error != ErrorCode::Busy)
+        {
+            self.fail();
+        }
+        result
+    }
+
+    fn advance_inner(
+        &mut self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+        builder: &DocumentPlainFieldBuilder,
+        manager: &TtsManager,
+    ) -> Result<PlainReadingStep, ErrorCode> {
+        self.check_profile(port, transaction, manager)?;
+        if self.phase == Phase::Complete {
+            return Ok(PlainReadingStep::Completed(self.extent()));
+        }
+        if self.phase == Phase::Failed {
+            return Err(ErrorCode::Stale);
+        }
+        if self.pending.is_some() {
+            return Ok(PlainReadingStep::AwaitingTerminal);
+        }
+        if self.prepared.is_some() {
+            return self.publish_retained(port);
+        }
+        self.reserve_worker(port, manager)?;
+        if self.phase == Phase::Rewind {
+            self.owner
+                .binding
+                .rewind_plain_unit(&port.0.admission, transaction, &mut self.reader)
+                .map_err(rejection)?;
+            self.scan = self.extent().start;
+            self.phase = Phase::Rendering;
+            return Ok(PlainReadingStep::Working);
+        }
+        match self.fill(port, transaction, builder)? {
+            InputStep::Working => Ok(PlainReadingStep::Working),
+            InputStep::Demand(desc) => Ok(PlainReadingStep::Demand(desc)),
+            InputStep::Unknown(offset) => Ok(PlainReadingStep::Unknown { offset }),
+            InputStep::Candidate => {
+                // Input consumption is not a new authorization.
+                self.owner.check(port, self.session, transaction)?;
+                let rendered = self.render_candidate()?;
+                if self.phase == Phase::Preflight {
+                    if rendered.is_some() {
+                        self.audible_count =
+                            self.audible_count.checked_add(1).ok_or(ErrorCode::Fault)?;
+                    }
+                } else if let Some(text) = rendered {
+                    if self.selected.is_some() {
+                        return Err(ErrorCode::Stale);
+                    }
+                    self.audible_seen = self.audible_seen.checked_add(1).ok_or(ErrorCode::Fault)?;
+                    if self.audible_seen > self.audible_count {
+                        return Err(ErrorCode::Stale);
+                    }
+                    self.selected = Some(text);
+                    if self.audible_seen < self.audible_count {
+                        self.freeze_fragment(self.scan)?;
+                        return self.publish_retained(port);
+                    }
+                    // Last audible fragment remains charged while the
+                    // exact silent suffix is consumed. No fake terminal.
+                }
+                Ok(PlainReadingStep::Working)
+            }
+            InputStep::Exhausted => {
+                if self.phase == Phase::Preflight {
+                    if self.audible_count == 0 {
+                        return Err(ErrorCode::Partial);
+                    }
+                    self.phase = Phase::Rewind;
+                    Ok(PlainReadingStep::Working)
+                } else {
+                    if self.audible_seen != self.audible_count || self.selected.is_none() {
+                        return Err(ErrorCode::Stale);
+                    }
+                    self.freeze_fragment(self.extent().end)?;
+                    self.publish_retained(port)
+                }
+            }
+        }
+    }
+}
+
+impl Drop for BoundPlainUnitReading<'_> {
+    fn drop(&mut self) {
+        if self.phase != Phase::Complete {
+            self.owner.revocation.cancel();
+        }
+    }
+}
+
+impl ReleasedNativeDispatch {
+    /// Exact terminal receipt for a closed nonresident line. This
+    /// commits source completion only; a host must not infer a global
+    /// cursor from the field-local extent. Wrong routing retains the
+    /// receipt, and the same native/backing drain gates apply.
+    pub fn acknowledge_plain_completion(
+        &mut self,
+        port: &OutputPort,
+        reading: &mut BoundPlainUnitReading<'_>,
+        transaction: &DocumentTransaction,
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        if self.acknowledged
+            || !self.owner.ptr_eq(&Arc::downgrade(&port.0))
+            || !reading
+                .owner
+                .revocation
+                .owner
+                .ptr_eq(&Arc::downgrade(&port.0))
+            || reading.owner.revocation.id != reading.session.id
+            || !reading.owner.binding.same_transfer(transaction)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let pending = reading.pending.ok_or(ErrorCode::Stale)?;
+        if pending.tag != self.tag {
+            return Err(ErrorCode::Stale);
+        }
+        let mut committed = false;
+        let disposition = port.callback_with_completion(
+            self.tag,
+            self.terminal.event(),
+            false,
+            || {},
+            |entry| {
+                if entry.plain_fragment.as_deref() != Some(&pending.binding)
+                    || !entry.completion_bound
+                    || reading.completed != pending.binding.from
+                    || reading.extent() != pending.binding.extent
+                {
+                    return Err(ErrorCode::Stale);
+                }
+                reading.completed = pending.binding.to;
+                if reading.completed == reading.extent().end {
+                    reading.phase = Phase::Complete;
+                }
+                committed = true;
+                Ok(())
+            },
+        )?;
+        if disposition != CallbackDisposition::InvalidOrder {
+            self.acknowledged = true;
+            reading.pending = None;
+            if !committed {
+                reading.fail();
+            }
+        }
+        Ok(disposition)
+    }
+}

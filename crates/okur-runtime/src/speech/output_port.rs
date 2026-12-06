@@ -2,7 +2,8 @@
 //! semantic reducer lives here. Native owners must drain/cancel independently.
 mod document_window;
 pub use document_window::{
-    BoundDocumentReading, DocumentWindowCursor, FencedWindowPreparation, WindowReadingStep,
+    BoundDocumentReading, BoundPlainUnitReading, DocumentWindowCursor, FencedWindowPreparation,
+    PlainReadingOpen, PlainReadingStep, WindowReadingStep,
 };
 
 use crate::command_admission::{
@@ -846,6 +847,16 @@ struct NativeSpeechPlan {
     manager_revision: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PlainFragmentBinding {
+    extent: crate::events::document_publication::PlainUnitExtent,
+    from: u64,
+    to: u64,
+    mark: u64,
+}
+
+const PLAIN_FRAGMENT_CHARGE: usize = std::mem::size_of::<PlainFragmentBinding>() + 32;
+
 struct Entry {
     tag: OutputTag,
     origin: OutputOrigin,
@@ -857,6 +868,7 @@ struct Entry {
     pending_control: Option<bool>,
     last_mark: Option<u64>,
     page_line: Option<PageLineBinding>,
+    plain_fragment: Option<Box<PlainFragmentBinding>>,
     // A fragmented whole unit commits its cursor only at actual
     // terminal completion through the original window reducer.
     completion_bound: bool,
@@ -871,8 +883,8 @@ struct Entry {
 // Additional adapter-owned operation backing is part of the same
 // entry charge. Once reserved, never reuse the slot for this tag.
 struct NativeBackingState {
-    manager_revision: u64,
-    bytes: usize,
+    manager_revision: std::num::NonZeroU64,
+    bytes: u32,
     drained: bool,
 }
 
@@ -918,8 +930,8 @@ impl NativeBackingReservation {
             .ok_or(ErrorCode::Stale)?;
         let backing = entry.backing.as_mut().ok_or(ErrorCode::Stale)?;
         if backing.drained
-            || backing.manager_revision != identity.manager_revision()
-            || backing.bytes != self.bytes
+            || backing.manager_revision.get() != identity.manager_revision()
+            || backing.bytes as usize != self.bytes
         {
             return Err(ErrorCode::Stale);
         }
@@ -1094,8 +1106,9 @@ impl NativeDispatch {
         }
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
         entry.backing = Some(NativeBackingState {
-            manager_revision,
-            bytes,
+            manager_revision: std::num::NonZeroU64::new(manager_revision)
+                .ok_or(ErrorCode::Stale)?,
+            bytes: u32::try_from(bytes).map_err(|_| ErrorCode::InvalidBudget)?,
             drained: false,
         });
         entry.charge = total;
@@ -1145,7 +1158,7 @@ impl NativeDispatch {
             }
             if entry.stage != Stage::Attempted
                 || entry.backing.as_ref().is_some_and(|backing| {
-                    backing.drained || backing.manager_revision != manager_revision
+                    backing.drained || backing.manager_revision.get() != manager_revision
                 })
                 || entry.preempted
                 || port.0.native_owner.load(Ordering::Acquire) != self.tag.id
@@ -2283,6 +2296,7 @@ struct AdmissionPolicy {
     history_generation: Option<u64>,
     interrupt_reading: bool,
     page_line: Option<PageLineBinding>,
+    plain_fragment: Option<PlainFragmentBinding>,
     document_window: bool,
     completion_bound: bool,
     native_plan: Option<NativeSpeechPlan>,
@@ -3183,7 +3197,7 @@ impl OutputPort {
     /// be skipped just because its queue inventory is released. Retire
     /// only the corresponding producer, never the entire output epoch.
     fn retire_page_session(&self, entry: &Entry) -> bool {
-        if entry.page_line.is_none() {
+        if entry.page_line.is_none() && entry.plain_fragment.is_none() {
             return false;
         }
         let Authority::Reading { session, .. } = &entry.origin.authority else {
@@ -3349,6 +3363,20 @@ impl OutputPort {
         chunks: &[&str],
         marks: &[SpeechMark],
         preparation: NativePreparation<'_>,
+        policy: AdmissionPolicy,
+    ) -> Result<AdmissionPolicy, ErrorCode> {
+        let source_bytes = chunks
+            .iter()
+            .try_fold(0usize, |sum, chunk| sum.checked_add(chunk.len()))
+            .ok_or(ErrorCode::InvalidBudget)?;
+        Self::pronounced_policy_for_bytes(origin, source_bytes, marks, preparation, policy)
+    }
+
+    fn pronounced_policy_for_bytes(
+        origin: &OutputOrigin,
+        source_bytes: usize,
+        marks: &[SpeechMark],
+        preparation: NativePreparation<'_>,
         mut policy: AdmissionPolicy,
     ) -> Result<AdmissionPolicy, ErrorCode> {
         let NativePreparation {
@@ -3362,10 +3390,6 @@ impl OutputPort {
         if profile.route != origin.route || profile.manager_revision == 0 {
             return Err(ErrorCode::Stale);
         }
-        let source_bytes = chunks
-            .iter()
-            .try_fold(0usize, |sum, chunk| sum.checked_add(chunk.len()))
-            .ok_or(ErrorCode::InvalidBudget)?;
         if source_bytes == 0 || source_bytes > stage_limit || stage_limit > MAX_UTTERANCE_BYTES {
             return Err(ErrorCode::InvalidBudget);
         }
@@ -3528,7 +3552,36 @@ impl OutputPort {
         generation: &Arc<AtomicU64>,
         policy: AdmissionPolicy,
     ) -> Result<DetachedRender, ErrorCode> {
-        let mut policy = Self::pronounced_policy(origin, chunks, marks, preparation, policy)?;
+        let source_bytes = chunks
+            .iter()
+            .try_fold(0usize, |sum, chunk| sum.checked_add(chunk.len()))
+            .ok_or(ErrorCode::InvalidBudget)?;
+        self.reserve_detached_bytes(
+            origin,
+            priority,
+            source_bytes,
+            marks,
+            preparation,
+            dictionary,
+            generation,
+            policy,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_detached_bytes(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        source_bytes: usize,
+        marks: &[SpeechMark],
+        preparation: NativePreparation<'_>,
+        dictionary: &Arc<[okur_core::dictionary::DictionaryEntry]>,
+        generation: &Arc<AtomicU64>,
+        policy: AdmissionPolicy,
+    ) -> Result<DetachedRender, ErrorCode> {
+        let mut policy =
+            Self::pronounced_policy_for_bytes(origin, source_bytes, marks, preparation, policy)?;
         let expected = preparation.profile.manager_revision;
         if generation.load(Ordering::Acquire) != expected {
             return Err(ErrorCode::Stale);
@@ -3770,6 +3823,13 @@ impl OutputPort {
         let reserved_charge = text_bytes
             .checked_add(ENTRY_CHARGE)
             .and_then(|bytes| bytes.checked_add(std::mem::size_of_val(marks)))
+            .and_then(|bytes| {
+                bytes.checked_add(if policy.completion_bound && policy.page_line.is_none() {
+                    PLAIN_FRAGMENT_CHARGE
+                } else {
+                    0
+                })
+            })
             .ok_or(ErrorCode::InvalidBudget)?;
         let peak_charge = reserved_charge
             .checked_add(policy.render_scratch)
@@ -3875,7 +3935,7 @@ impl OutputPort {
     #[allow(clippy::too_many_arguments)]
     fn finish_payload(
         &self,
-        mut ledger: MutexGuard<'_, Ledger>,
+        ledger: MutexGuard<'_, Ledger>,
         origin: &OutputOrigin,
         priority: Priority,
         text_bytes: usize,
@@ -3886,7 +3946,40 @@ impl OutputPort {
         manager_generation: Option<(&Weak<AtomicU64>, u64)>,
         before_commit: impl FnOnce(),
     ) -> Result<OutputTag, ErrorCode> {
-        if let Some(permit) = &permit {
+        let mut rendered = Some(rendered);
+        let result = self.finish_payload_retained(
+            ledger,
+            origin,
+            priority,
+            text_bytes,
+            marks,
+            policy,
+            permit.as_ref(),
+            &mut rendered,
+            manager_generation,
+            before_commit,
+        );
+        // Free any rejected text before releasing its original charge.
+        drop(rendered);
+        drop(permit);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_payload_retained(
+        &self,
+        mut ledger: MutexGuard<'_, Ledger>,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text_bytes: usize,
+        marks: &[SpeechMark],
+        policy: AdmissionPolicy,
+        permit: Option<&RenderPermit>,
+        rendered: &mut Option<Box<str>>,
+        manager_generation: Option<(&Weak<AtomicU64>, u64)>,
+        before_commit: impl FnOnce(),
+    ) -> Result<OutputTag, ErrorCode> {
+        if let Some(permit) = permit {
             if !ledger
                 .rendering
                 .get(permit.class)
@@ -3907,9 +4000,10 @@ impl OutputPort {
                 return Err(ErrorCode::Stale);
             }
         }
-        if rendered.is_empty()
-            || rendered.len() > text_bytes
-            || (policy.native_plan.is_none() && rendered.len() != text_bytes)
+        let rendered_len = rendered.as_ref().ok_or(ErrorCode::Fault)?.len();
+        if rendered_len == 0
+            || rendered_len > text_bytes
+            || (policy.native_plan.is_none() && rendered_len != text_bytes)
         {
             return Err(ErrorCode::Fault);
         }
@@ -3945,11 +4039,35 @@ impl OutputPort {
             },
             route: origin.route,
         };
+        if (policy.completion_bound && policy.page_line.is_none())
+            != policy.plain_fragment.is_some()
+        {
+            return Err(ErrorCode::Fault);
+        }
         let charge = text_bytes
             .checked_add(ENTRY_CHARGE)
             .and_then(|n| n.checked_add(std::mem::size_of_val(marks)))
+            .and_then(|n| {
+                n.checked_add(if policy.plain_fragment.is_some() {
+                    PLAIN_FRAGMENT_CHARGE
+                } else {
+                    0
+                })
+            })
             .ok_or(ErrorCode::InvalidBudget)?
-            - (text_bytes - rendered.len());
+            - (text_bytes - rendered_len);
+        before_commit();
+        if !self.presentation_current(&ledger, origin, priority)? {
+            return Err(ErrorCode::Stale);
+        }
+        if let Some((generation, expected)) = manager_generation {
+            if !generation
+                .upgrade()
+                .is_some_and(|current| current.load(Ordering::Acquire) == expected)
+            {
+                return Err(ErrorCode::Stale);
+            }
+        }
         let entry = Entry {
             tag,
             origin: origin.clone(),
@@ -3959,6 +4077,7 @@ impl OutputPort {
             pending_control: None,
             last_mark: None,
             page_line: policy.page_line,
+            plain_fragment: policy.plain_fragment.map(Box::new),
             completion_bound: policy.completion_bound,
             history_generation: if permit.is_some() {
                 policy.history_generation.filter(|generation| {
@@ -3972,20 +4091,8 @@ impl OutputPort {
             backing: None,
             marks: Arc::from(marks),
             charge,
-            text: Some(rendered),
+            text: rendered.take(),
         };
-        before_commit();
-        if !self.presentation_current(&ledger, origin, priority)? {
-            return Err(ErrorCode::Stale);
-        }
-        if let Some((generation, expected)) = manager_generation {
-            if !generation
-                .upgrade()
-                .is_some_and(|current| current.load(Ordering::Acquire) == expected)
-            {
-                return Err(ErrorCode::Stale);
-            }
-        }
         if let Some(plan) = policy.native_plan {
             ledger.native_manager_revision = Some(plan.manager_revision);
         }
@@ -3998,7 +4105,6 @@ impl OutputPort {
                 owner.store(0, Ordering::Release);
             }
             ledger.reap_render(&self.0.render_owner);
-            drop(permit);
         }
         ledger.next_id = next;
         ledger.charged += charge;
@@ -4233,12 +4339,14 @@ impl OutputPort {
             _ => return Ok(CallbackDisposition::InvalidOrder),
         };
         if event.terminal() {
+            let bound_mark = entry
+                .page_line
+                .map(|line| line.mark)
+                .or(entry.plain_fragment.as_ref().map(|plain| plain.mark));
             if entry.completion_bound
                 && current
                 && event == NativeEvent::Completed
-                && entry
-                    .page_line
-                    .is_some_and(|line| entry.last_mark == Some(line.mark))
+                && bound_mark.is_some_and(|mark| entry.last_mark == Some(mark))
             {
                 before_completion();
                 current = self.presentation_current(&ledger, &entry.origin, entry.priority)?
@@ -4247,8 +4355,8 @@ impl OutputPort {
                     complete(entry)?;
                 }
             }
-            let discontinuity = entry.page_line.is_some_and(|line| {
-                event != NativeEvent::Completed || entry.last_mark != Some(line.mark)
+            let discontinuity = bound_mark.is_some_and(|mark| {
+                event != NativeEvent::Completed || entry.last_mark != Some(mark)
             }) && self.retire_page_session(entry);
             if entry.stage == Stage::Prepared {
                 // An explicitly cancelled token may still be held by the
@@ -4370,7 +4478,7 @@ impl OutputPort {
                 .iter()
                 .filter_map(|entry| entry.backing.as_ref())
                 .filter(|backing| !backing.drained)
-                .map(|backing| backing.bytes)
+                .map(|backing| backing.bytes as usize)
                 .sum(),
             ..ledger.counts
         })

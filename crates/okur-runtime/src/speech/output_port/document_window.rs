@@ -2,6 +2,7 @@
 //! This attaches the actual original transfer binding, not a replacement
 //! document model. The existing host/reducer owns the semantic cursor.
 use super::*;
+mod plain_reading;
 use crate::events::document_publication::{
     ClosedEndReceipt, ClosedLineLookup, ClosedRefetchRequest, ClosedWindowDescriptor,
     DocumentDirectory, DocumentReadingBinding, DocumentReadingOrigin, DocumentTransaction,
@@ -11,6 +12,7 @@ use crate::speech::TtsManager;
 use okur_core::semantic_contract::{DocumentAdmissionError as Rejection, DocumentTerminal};
 use okur_core::settings::SayAllUnit;
 use okur_core::{VirtualBuffer, VirtualCursor};
+pub use plain_reading::{BoundPlainUnitReading, PlainReadingOpen, PlainReadingStep};
 use std::borrow::Borrow;
 
 fn rejection(error: Rejection) -> ErrorCode {
@@ -48,6 +50,7 @@ pub struct BoundDocumentReading {
     next_mark: u64,
     expected_cursor: Option<CursorBefore>,
     has_progress: bool,
+    plain_selected: bool,
     whole: Option<WholeUnitProgress>,
     pending: Option<PendingLine>,
 }
@@ -98,6 +101,7 @@ impl OutputPort {
             next_mark: 1,
             expected_cursor: None,
             has_progress: false,
+            plain_selected: false,
             whole: None,
             pending: None,
         })
@@ -491,7 +495,7 @@ impl BoundDocumentReading {
         unit: SayAllUnit,
         global_utf8: Option<u64>,
     ) -> Result<DocumentWindowCursor, ErrorCode> {
-        if self.next_line.is_some() {
+        if self.plain_selected || self.next_line.is_some() {
             return Err(ErrorCode::Busy);
         }
         let ClosedLineLookup::Resident {
