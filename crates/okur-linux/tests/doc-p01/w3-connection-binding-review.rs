@@ -1,12 +1,16 @@
-// Source-only integration candidate for W3's 0c4a876f interface.
-// Intentionally NOT included by the approved dc09f2af fixture runner.
-// A D0-approved successor shared pin and exact native compilation are
-// required before use. No production activation or provider registration.
+// D0-approved isolated native binding to W3 0c4a876f.
+// No production activation or provider registration.
 use super::*;
 use crate::events::document_publication::{
     NativeConnectionAllowance, NativeConnectionLease, NativeConnectionOwner, NativeConnectionPool,
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use zbus::{
+    blocking::{Connection, connection::Builder},
+    connection::socket::ReceiveStorageReservation,
+};
+include!("native-source-review.rs");
 
 // Retain a pre-acquired storage charge across actual native builder,
 // connection inner, executor driver, and each page backing allocation.
@@ -14,9 +18,11 @@ use std::sync::Mutex;
 const STORAGE_CAPACITY: usize = 112 * 1024;
 const CONTROL_CAPACITY: usize = 16 * 1024;
 const STORAGE_PAYLOAD: usize = 111 * 1024;
+const TEARDOWN_PAYLOAD: usize = 2048;
 
 struct StorageGuard {
     _lease: Arc<NativeConnectionLease>,
+    _teardown: Arc<NativeConnectionLease>,
 }
 impl std::fmt::Debug for StorageGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -47,6 +53,7 @@ struct Routing {
     page: Mutex<Option<DocumentScratchPool>>,
     pool: NativeConnectionPool,
     storage: Arc<StorageGuard>,
+    control_refused: std::sync::atomic::AtomicBool,
 }
 impl std::fmt::Debug for Routing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -85,10 +92,13 @@ impl ReceiveStorageReservation for Routing {
             .checked_add(zbus::Message::received_backing_layout_bytes())
             .and_then(|n| n.checked_add(std::mem::size_of::<ControlFrame>() + FRAME_WRAPPER))
             .ok_or(zbus::Error::ExcessData)?;
-        let lease = self
-            .pool
-            .try_reserve_control(charge)
-            .map_err(|_| zbus::Error::ExcessData)?;
+        let lease = self.pool.try_reserve_control(charge).map_err(|reason| {
+            if reason == Rejection::WouldBlock {
+                self.control_refused
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            zbus::Error::ExcessData
+        })?;
         lease.validate().map_err(|_| zbus::Error::ExcessData)?;
         Ok(Box::new(ControlFrame { _lease: lease }))
     }
@@ -103,6 +113,7 @@ struct SharedBinding {
     owner: NativeConnectionOwner,
     transfer: DocumentTransferKey,
     failed: bool,
+    observer: Option<std::thread::JoinHandle<()>>,
 }
 impl SharedBinding {
     fn open(
@@ -110,6 +121,15 @@ impl SharedBinding {
         generation: u64,
         epoch: u64,
         credit: &mut DocumentCredit,
+    ) -> Result<Self, FixtureError> {
+        Self::open_at(sink, generation, epoch, credit, None)
+    }
+    fn open_at(
+        sink: &EventSink,
+        generation: u64,
+        epoch: u64,
+        credit: &mut DocumentCredit,
+        address: Option<&str>,
     ) -> Result<Self, FixtureError> {
         if std::env::var("ALLALOUD_ISOLATED_ATSPI_TEST").as_deref() != Ok("1")
             || std::env::var_os("DISPLAY").is_some()
@@ -127,28 +147,37 @@ impl SharedBinding {
         // NativeConnectionLease adds its own charged lease metadata.
         // Capacity failure is propagated BEFORE actual native construction.
         let lease = pool.try_reserve_storage(STORAGE_PAYLOAD)?;
-        let storage = Arc::new(StorageGuard { _lease: lease });
+        let teardown = pool.try_reserve_control(TEARDOWN_PAYLOAD)?;
+        let storage = Arc::new(StorageGuard {
+            _lease: lease,
+            _teardown: teardown,
+        });
         let routing = Arc::new(Routing {
             page: Mutex::new(Some(credit.scratch_pool()?)),
             pool,
             storage: storage.clone(),
+            control_refused: std::sync::atomic::AtomicBool::new(false),
         });
-        let conn = Builder::session()
-            .and_then(|b| b.max_receive_frame_bytes(FRAME))
-            .and_then(|b| b.connection_lifetime_guard(storage))
-            .and_then(|b| b.receive_storage_reservation(routing.clone()))
-            .and_then(|b| {
-                b.max_queued(1)
-                    .method_timeout(Duration::from_secs(2))
-                    .build()
-            })
-            .map_err(|_| FixtureError::Oracle)?;
+        let conn = match address {
+            Some(address) => Builder::address(address),
+            None => Builder::session(),
+        }
+        .and_then(|b| b.max_receive_frame_bytes(FRAME))
+        .and_then(|b| b.connection_lifetime_guard(storage))
+        .and_then(|b| b.receive_storage_reservation(routing.clone()))
+        .and_then(|b| {
+            b.max_queued(1)
+                .method_timeout(Duration::from_secs(2))
+                .build()
+        })
+        .map_err(|_| FixtureError::Oracle)?;
         let binding = Self {
             conn: Some(conn),
             routing,
             owner,
             transfer,
             failed: false,
+            observer: None,
         };
         binding.owner.validate_page(credit)?;
         let conn = binding.conn.as_ref().ok_or(FixtureError::Oracle)?;
@@ -158,6 +187,42 @@ impl SharedBinding {
         Ok(binding)
     }
 
+    // Negative-only fixture observer. The existing native transport
+    // closes on delivery uncertainty; the original cancellation handle
+    // is independent of the live-state read lock. Teardown charge and
+    // existing worker are established BEFORE any retirement.
+    fn observe_boundary(
+        &mut self,
+        original: &str,
+        cancel: DocumentCancellation,
+    ) -> Result<(), FixtureError> {
+        let conn = self.conn.as_ref().ok_or(FixtureError::Oracle)?;
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(original)
+            .map_err(|_| FixtureError::Oracle)?
+            .interface("org.a11y.atspi.Event.Object")
+            .map_err(|_| FixtureError::Oracle)?
+            .build();
+        let mut stream = zbus::blocking::MessageIterator::for_match_rule(rule, conn, Some(1))
+            .map_err(|_| FixtureError::Oracle)?;
+        let close = conn.clone();
+        let storage = self.routing.storage.clone();
+        let observer = std::thread::Builder::new()
+            .name("fixture-shared-retirement".into())
+            .spawn(move || {
+                // Any boundary, stream error or end invalidates the
+                // original fixture transfer. No content or action grant.
+                let _ = stream.next();
+                cancel.cancel();
+                let _ = close.close();
+                drop(stream);
+                drop(storage);
+            })
+            .map_err(|_| FixtureError::Oracle)?;
+        self.observer = Some(observer);
+        Ok(())
+    }
     fn attach(&mut self, credit: &mut DocumentCredit) -> Result<(), FixtureError> {
         if self.failed || credit.request().key != self.transfer {
             return Err(Rejection::Stale.into());
@@ -199,6 +264,9 @@ impl SharedBinding {
         if let Some(conn) = self.conn.take() {
             let _ = conn.close();
         }
+        if let Some(observer) = self.observer.take() {
+            let _ = observer.join();
+        }
         if let Ok(mut page) = self.routing.page.lock() {
             page.take();
         }
@@ -220,6 +288,7 @@ struct SharedSource {
     epoch: u64,
     binding: std::cell::RefCell<Option<SharedBinding>>,
     retired: std::cell::Cell<bool>,
+    cancellation: Option<DocumentCancellation>,
 }
 impl FixtureSource for SharedSource {
     fn current(&self) -> Witness<'_> {
@@ -239,12 +308,11 @@ impl FixtureSource for SharedSource {
         if let Some(binding) = slot.as_mut() {
             binding.attach(credit)?;
         } else {
-            *slot = Some(SharedBinding::open(
-                &self.sink,
-                self.generation,
-                self.epoch,
-                credit,
-            )?);
+            let mut binding = SharedBinding::open(&self.sink, self.generation, self.epoch, credit)?;
+            if let Some(cancel) = &self.cancellation {
+                binding.observe_boundary(&self.native.owner, cancel.clone())?;
+            }
+            *slot = Some(binding);
         }
         Ok(())
     }
@@ -312,6 +380,7 @@ fn native_w3_shared_binding_persistent_pages() -> Result<(), ErrorCode> {
         epoch: sink.document_epoch().current(),
         binding: std::cell::RefCell::new(None),
         retired: std::cell::Cell::new(false),
+        cancellation: None,
     };
     let cancel = CancellationToken::new();
     let mut cursor = Cursor::new(&source, &cancel, key);
@@ -376,6 +445,188 @@ fn native_w3_shared_binding_persistent_pages() -> Result<(), ErrorCode> {
     final_drain(&sink)?;
     eprintln!(
         "PASS: actual W3 provider-wide owner and existing original cursor; two native pages, Busy exact retry, per-page drain, same connection and final shared release"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "exact W3 common owner, actual native setup and retained backing"]
+fn native_w3_shared_binding_pressure_and_retention() -> Result<(), ErrorCode> {
+    let source = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let epoch = sink.document_epoch().current();
+    let baseline = cache(&sink)?;
+    let mut credit = reserve(&t)?;
+    let charged = cache(&sink)?;
+    let pressure = CacheBudget::reserve(&t.state._lease.0, DOCUMENT_CACHE_BYTES - charged)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        SharedBinding::open(&sink, generation, epoch, &mut credit),
+        Err(FixtureError::Shared(Rejection::WouldBlock))
+    ));
+    drop(pressure);
+    assert_eq!(cache(&sink)?, charged);
+    let mut binding =
+        SharedBinding::open(&sink, generation, epoch, &mut credit).map_err(|_| ErrorCode::Fault)?;
+    let allowance = NativeConnectionAllowance::new(STORAGE_CAPACITY, CONTROL_CAPACITY)
+        .map_err(|_| ErrorCode::Fault)?;
+    let alias = SourceRef {
+        source: key.source.source.checked_next().ok_or(ErrorCode::Fault)?,
+        ..key.source
+    };
+    sink.register_live_source(generation, alias)?;
+    assert_eq!(
+        sink.reserve_native_connection(alias, generation, epoch, allowance)
+            .err(),
+        Some(Rejection::Stale)
+    );
+    let (foreign_sink, _foreign_rx, foreign_context, foreign_generation) = fixture()?;
+    let (foreign, foreign_key) = begin(
+        &foreign_sink,
+        foreign_context,
+        foreign_generation,
+        SourceId::FIRST,
+    )?;
+    assert_eq!(foreign_key, key);
+    let foreign_credit = reserve(&foreign)?;
+    assert_eq!(
+        binding.owner.validate_page(&foreign_credit),
+        Err(Rejection::Stale)
+    );
+    drop((foreign_credit, foreign));
+    let conn = binding.conn.as_ref().ok_or(ErrorCode::Fault)?;
+    source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
+    let msg = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
+    let held = msg.data().slice(..);
+    let clone = conn.clone();
+    drop(msg);
+    let total = cache(&sink)?;
+    let connection_charge = total - charged;
+    assert!(connection_charge >= STORAGE_CAPACITY + CONTROL_CAPACITY);
+    assert!(t.terminate(DocumentTerminal::Cancelled));
+    binding.retire();
+    drop(binding);
+    drop(credit);
+    assert_eq!(cache(&sink)?, baseline + connection_charge + SCRATCH);
+    drop(held);
+    wait_until(|| cache(&sink).ok() == Some(baseline + connection_charge))?;
+    drop(clone);
+    wait_until(|| cache(&sink).ok() == Some(baseline))?;
+    drop(t);
+    final_drain(&sink)?;
+    eprintln!(
+        "PASS: W3 common provider claim, pressure before builder, alias/foreign credit rejection; actual native retained backing and connection independent drain, charge={connection_charge}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "exact W3 common owner; actual builder failure consumes provider incarnation"]
+fn native_w3_shared_binding_setup_failure() -> Result<(), ErrorCode> {
+    let _source = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let epoch = sink.document_epoch().current();
+    let baseline = cache(&sink)?;
+    let mut credit = reserve(&t)?;
+    let charged = cache(&sink)?;
+    let lab = std::env::var("XDG_RUNTIME_DIR").map_err(|_| ErrorCode::Fault)?;
+    let address = format!("unix:path={lab}/nonexistent-w3-fixture.sock");
+    assert!(matches!(
+        SharedBinding::open_at(&sink, generation, epoch, &mut credit, Some(&address)),
+        Err(FixtureError::Oracle)
+    ));
+    wait_until(|| cache(&sink).ok() == Some(charged))?;
+    let allowance = NativeConnectionAllowance::new(STORAGE_CAPACITY, CONTROL_CAPACITY)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(
+        sink.reserve_native_connection(key.source, generation, epoch, allowance)
+            .err(),
+        Some(Rejection::Stale)
+    );
+    assert!(t.terminate(DocumentTerminal::Cancelled));
+    drop(credit);
+    wait_until(|| cache(&sink).ok() == Some(baseline))?;
+    drop(t);
+    final_drain(&sink)?;
+    eprintln!(
+        "PASS: W3 actual failed builder releases original storage/control, provider incarnation cannot retry"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "exact W3 common owner; fail-closed native delivery while publication Busy"]
+fn native_w3_shared_binding_busy_control_refusal() -> Result<(), ErrorCode> {
+    let native = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let source = SharedSource {
+        native,
+        sink: sink.clone(),
+        generation,
+        epoch: sink.document_epoch().current(),
+        binding: std::cell::RefCell::new(None),
+        retired: std::cell::Cell::new(false),
+        cancellation: Some(t.cancellation()),
+    };
+    let cancel = CancellationToken::new();
+    let mut cursor = Cursor::new(&source, &cancel, key);
+    let pending = acquire(&cursor, reserve(&t)?).map_err(|_| ErrorCode::Fault)?;
+    let controller = Builder::session()
+        .and_then(|b| b.method_timeout(Duration::from_secs(2)).build())
+        .map_err(|_| ErrorCode::Fault)?;
+    let lock = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    let pending = match accept(&mut t, &mut cursor, pending) {
+        Acceptance::Retry(pending) => pending,
+        _ => return Err(ErrorCode::Fault),
+    };
+    let routing = source
+        .binding
+        .borrow()
+        .as_ref()
+        .ok_or(ErrorCode::Fault)?
+        .routing
+        .clone();
+    assert!(routing.page.lock().map_err(|_| ErrorCode::Fault)?.is_none());
+    // Existing control reservation is not exhausted; actual live writer
+    // contention must result in terminal transport delivery uncertainty.
+    assert!(routing.pool.usage().1.0 < routing.pool.usage().1.1);
+    controller
+        .call_method(
+            Some(source.native.owner.as_str()),
+            PATH,
+            Some(CONTROL),
+            "EmitOneBoundary",
+            &(),
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    wait_until(|| t.terminal() == Some(DocumentTerminal::Cancelled))?;
+    assert!(
+        routing
+            .control_refused
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    drop(lock);
+    assert!(matches!(
+        accept(&mut t, &mut cursor, pending),
+        Acceptance::Rejected(FixtureError::Shared(Rejection::Stale))
+    ));
+    assert_eq!(cursor.offset, 0);
+    assert_eq!(source.native.calls.get(), 1);
+    source.abort_acquisition();
+    assert!(t.reserve_page_with_scratch(allowance()?, SCRATCH).is_err());
+    drop(routing);
+    drop(cursor);
+    drop(source);
+    wait_until(|| cache(&sink).ok() == Some(baseline))?;
+    drop(t);
+    final_drain(&sink)?;
+    controller.close().map_err(|_| ErrorCode::Fault)?;
+    eprintln!(
+        "PASS: actual control receive refusal during held live writer, original pre-reserved teardown observer independently cancels before lock release; retained Busy page rejected, final drain"
     );
     Ok(())
 }

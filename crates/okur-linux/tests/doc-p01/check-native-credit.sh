@@ -30,6 +30,9 @@ fi
 if test "${ALLALOUD_PERSISTENT_INFLIGHT_ONLY:-0}" = 1; then
     cases=(native_shared_persistent_inflight_revocation)
 fi
+if test "${ALLALOUD_W3_BINDING_REVIEW:-0}" = 1; then
+    cases=(native_w3_shared_binding_persistent_pages native_w3_shared_binding_pressure_and_retention native_w3_shared_binding_setup_failure native_w3_shared_binding_busy_control_refusal)
+fi
 for case in "${cases[@]}"; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"
     env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \

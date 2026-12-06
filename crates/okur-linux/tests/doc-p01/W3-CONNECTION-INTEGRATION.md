@@ -84,3 +84,31 @@ ledger zero. Existing native fixture results at dc09f2af remain
 valid and are not repeated just for a status report. Then review
 native lifecycle/teardown allocation accounting and exact provider
 registration with D0/W3/C1. No production adoption or main merge.
+
+## Approved implementation successor
+
+D0 b46d5ab3 approved exact 0c4a876f. The existing runner now
+selects the common adapter only for that exact approved pin;
+the temporary local ControlLease module and SourceOrder injection
+are excluded. Historical fixture pins remain unchanged in purpose;
+shared native source helpers are extracted rather than duplicated.
+The new four-case targeted run covers actual two-page Busy handoff,
+pressure before builder, alias and foreign-runtime credit denial,
+native retained Data and Connection through separate drain,
+missing private socket setup failure and no provider-incarnation
+retry, and live-writer contention during actual control delivery.
+A 2048-byte payload child of existing W3 control capacity is
+pre-reserved before construction and held by actual storage/driver/
+observer wrappers; its overhead is charged by W3. This is a
+provisional teardown allowance, not a bound on native thread stack,
+allocator or close path. When control admission fails under the
+live writer, bounded transport closes; the existing matched test
+observer uses original DocumentCancellation to retire the original
+transfer without acquiring the live-state lock or a new control
+lease. This is fail-closed negative authority, not successful
+signal delivery under contention. Existing production/shared code
+not modified. W3/C1 coordination comment 7452949936 asks for the
+monotonic provider-level negative retirement interface and actual
+teardown ownership review. No additional scheduler or transport;
+test-only observer worker follows earlier isolated pattern.
+Exact hosted compilation/execution required; no production adoption.

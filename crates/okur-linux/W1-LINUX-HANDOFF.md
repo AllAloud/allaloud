@@ -745,3 +745,20 @@ Retirement closes both partitions, reserve actual teardown storage
 before construction; revocation not drain. Need D0 exact shared
 pin, W3/C1 review and native qualification, not duplicate local
 provider registry. Previous Busy/in-flight CI still running.
+
+D0 b46d5ab3 approved exact W3 0c4a876f for isolated native binding.
+Prior Busy a384d591 native145978364166 and in-flight ee711b89
+native145977517746 passed, original peer pending0 verified.
+Runner now selects W3 common owner/pool/lease only at approved
+pin; no temporary local provider registry injection. Existing
+cursor, original exact credit and shared ledger preserved. Native
+source/drain helpers shared with historical fixture. Four targeted
+cases: two-page Busy, actual pressure/alias/foreign/retained Data
+and Connection, native setup failure/no retry, actual control
+refusal during held live writer independently cancels original
+Busy transfer before lock release. Pre-reserved 2048B control
+child in existing 16KiB control partition, held by storage and
+observer through teardown; provisional, not full accounting.
+W3/C1 negative retirement/teardown coordination requested.
+Exact hosted compile/run pending; no heavy local build or
+production adoption.

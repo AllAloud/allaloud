@@ -7,9 +7,14 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 pin=${ALLALOUD_FIXTURE_PIN:-dc09f2af5f0670b5d8563754414ea9f21badbe7a}
 case "$pin" in
-    62065fc8cff060c7174cc7310ab471265203ae24|dc09f2af5f0670b5d8563754414ea9f21badbe7a) ;;
+    62065fc8cff060c7174cc7310ab471265203ae24|dc09f2af5f0670b5d8563754414ea9f21badbe7a|0c4a876f1c89ae70627c7281a311a0748080d03b) ;;
     *) echo "Unapproved shared fixture pin" >&2; exit 2 ;;
 esac
+if test "$pin" = 0c4a876f1c89ae70627c7281a311a0748080d03b; then
+    test "${ALLALOUD_W3_BINDING_REVIEW:-0}" = 1
+else
+    test "${ALLALOUD_W3_BINDING_REVIEW:-0}" = 0
+fi
 target=${CARGO_TARGET_DIR:-"$repo/target"}
 mkdir -p "$target"
 test "$(df -Pk "$target" | awk 'NR==2{print $4}')" -ge 6291456
@@ -45,9 +50,13 @@ patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/control-zbus.patch"
 patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/queue-zbus.patch"
 (cd "$lab/zbus"; sha256sum -c "$p/signal-zbus-source.sha256")
 patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/signal-zbus.patch"
-cp "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$lab/crates/okur-runtime/src/events/"
+cp "$here/shared-credit-review.rs" "$here/native-source-review.rs" "$lab/crates/okur-runtime/src/events/"
+if test "$pin" = 0c4a876f1c89ae70627c7281a311a0748080d03b; then
+    cp "$here/w3-connection-binding-review.rs" "$lab/crates/okur-runtime/src/events/"
+else
+    cp "$here/native-credit-review.rs" "$here/connection-control-review.rs" "$lab/crates/okur-runtime/src/events/"
+fi
 cp "$here/native-command-review.rs" "$lab/crates/okur-runtime/src/"
-cp "$here/connection-control-review.rs" "$lab/crates/okur-runtime/src/events/"
 # Only the temporary exact-pin archive receives the experimental field
 # and module. No tracked shared source or public interface is modified.
 
@@ -62,45 +71,57 @@ mod linux_fixture_heap {
 }
 RS
 
-cat >> "$lab/crates/okur-runtime/src/events/shared-credit-review.rs" <<'RS'
+if test "$pin" = 0c4a876f1c89ae70627c7281a311a0748080d03b; then
+    cat >> "$lab/crates/okur-runtime/src/events/shared-credit-review.rs" <<'RS'
+
+mod native {
+    include!("w3-connection-binding-review.rs");
+}
+RS
+else
+    cat >> "$lab/crates/okur-runtime/src/events/shared-credit-review.rs" <<'RS'
 
 mod native {
     include!("native-credit-review.rs");
 }
 RS
-python3 - "$lab" <<'PY'
+fi
+python3 - "$lab" "$pin" <<'PY'
 from pathlib import Path
 import sys
 root=Path(sys.argv[1])
-p=root/"crates/okur-runtime/src/live_state.rs"
-s=p.read_text()
-needle="pub(crate) struct SourceOrder {\n"
-assert s.count(needle)==1
-s=s.replace(needle,needle+"    #[cfg(test)]\n    pub(crate) fixture_connection_state: Arc<std::sync::atomic::AtomicUsize>,\n")
-needle="            publication: Mutex::new(()),\n"
-assert s.count(needle)==1
-s=s.replace(needle,needle+"            #[cfg(test)]\n            fixture_connection_state: Arc::new(std::sync::atomic::AtomicUsize::new(0)),\n")
-needle="        self.sources.push(Arc::new(SourceOrder::new(source)));"
-assert s.count(needle)==1
-s=s.replace(needle,'''
-        // Lab-only: use the original provider's existing source records.
-        // Multiple source IDs of the SAME registered incarnation must
-        // share the same exclusive connection ownership flag.
-        #[cfg(test)]
-        let order = {
-            let mut order = SourceOrder::new(source);
-            if let Some(existing) = self.sources.iter().find(|o| o.source.provider == source.provider) {
-                order.fixture_connection_state = existing.fixture_connection_state.clone();
-            }
-            order
-        };
-        #[cfg(not(test))]
-        let order = SourceOrder::new(source);
-        self.sources.push(Arc::new(order));''')
-p.write_text(s)
+common=sys.argv[2]=="0c4a876f1c89ae70627c7281a311a0748080d03b"
+if not common:
+    p=root/"crates/okur-runtime/src/live_state.rs"
+    s=p.read_text()
+    needle="pub(crate) struct SourceOrder {\n"
+    assert s.count(needle)==1
+    s=s.replace(needle,needle+"    #[cfg(test)]\n    pub(crate) fixture_connection_state: Arc<std::sync::atomic::AtomicUsize>,\n")
+    needle="            publication: Mutex::new(()),\n"
+    assert s.count(needle)==1
+    s=s.replace(needle,needle+"            #[cfg(test)]\n            fixture_connection_state: Arc::new(std::sync::atomic::AtomicUsize::new(0)),\n")
+    needle="        self.sources.push(Arc::new(SourceOrder::new(source)));"
+    assert s.count(needle)==1
+    s=s.replace(needle,'''
+            // Lab-only: use the original provider's existing source records.
+            // Multiple source IDs of the SAME registered incarnation must
+            // share the same exclusive connection ownership flag.
+            #[cfg(test)]
+            let order = {
+                let mut order = SourceOrder::new(source);
+                if let Some(existing) = self.sources.iter().find(|o| o.source.provider == source.provider) {
+                    order.fixture_connection_state = existing.fixture_connection_state.clone();
+                }
+                order
+            };
+            #[cfg(not(test))]
+            let order = SourceOrder::new(source);
+            self.sources.push(Arc::new(order));''')
+    p.write_text(s)
 p=root/"crates/okur-runtime/src/events/document_publication.rs"
 s=p.read_text()
-s=s.replace("mod scratch;\n","mod scratch;\n#[cfg(test)]\nmod connection_control_review { include!(\"connection-control-review.rs\"); }\n",1)
+if not common:
+    s=s.replace("mod scratch;\n","mod scratch;\n#[cfg(test)]\nmod connection_control_review { include!(\"connection-control-review.rs\"); }\n",1)
 needle="    use okur_core::semantic_contract::*;\n"
 assert s.count(needle)==1
 p.write_text(s.replace(needle,needle+'''
@@ -108,15 +129,16 @@ p.write_text(s.replace(needle,needle+'''
         include!("shared-credit-review.rs");
     }
 '''))
-p=root/"crates/okur-runtime/src/command_admission.rs"
-s=p.read_text()
-needle="mod tests {\n    use super::*;\n"
-assert s.count(needle)==1
-p.write_text(s.replace(needle,needle+"""
-    mod linux_native_command_review {
-        include!("native-command-review.rs");
-    }
-"""))
+if not common:
+    p=root/"crates/okur-runtime/src/command_admission.rs"
+    s=p.read_text()
+    needle="mod tests {\n    use super::*;\n"
+    assert s.count(needle)==1
+    p.write_text(s.replace(needle,needle+"""
+        mod linux_native_command_review {
+            include!("native-command-review.rs");
+        }
+    """))
 p=root/"Cargo.toml"
 s=p.read_text()
 assert "[patch.crates-io]" not in s
@@ -134,7 +156,7 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io", 
 ''')
 PY
 printf 'Shared pin: %s\n' "$pin"
-sha256sum "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$here/native-command-review.rs" "$p/"*.patch
+sha256sum "$here/shared-credit-review.rs" "$here/native-source-review.rs" "$here/native-credit-review.rs" "$here/native-command-review.rs" "$here/w3-connection-binding-review.rs" "$p/"*.patch
 export CARGO_TARGET_DIR="$target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 # Only this temporary lockfile resolves the exact source-verified patches.
 cargo test --offline --manifest-path "$lab/Cargo.toml" -p okur-runtime --lib -j 1 --no-run --message-format=json > "$lab/build.json"
