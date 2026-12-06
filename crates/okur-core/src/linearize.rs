@@ -13,10 +13,12 @@
 mod bounded_lines;
 mod closed_block;
 mod streamed_list;
+mod streamed_region;
 mod streamed_table;
 pub use bounded_lines::{PlainLineProgress, PlainParagraphStream};
 pub use closed_block::*;
 pub use streamed_list::*;
+pub use streamed_region::*;
 pub use streamed_table::*;
 
 use crate::aom::{AomNode, Role};
@@ -1020,19 +1022,7 @@ impl<'a> Builder<'a> {
             }
             Class::Container { start, end } => {
                 self.flush();
-                let start_offset = self.emit_boundary(node.id, node.role.clone(), &start);
-                match &node.role {
-                    Role::Landmark { landmark_type } => {
-                        self.buffer.landmarks.push(start_offset);
-                        if landmark_type == "main" && self.buffer.main_region.is_none() {
-                            self.buffer.main_region = Some(start_offset);
-                        }
-                    }
-                    Role::Group if attr(node, "aria_role") == Some("article") => {
-                        self.buffer.articles.push(start_offset);
-                    }
-                    _ => {}
-                }
+                let start_offset = self.emit_container_start(node, &start);
                 let legend = node.name.as_deref().map(squash);
                 let is_group = node.role == Role::Group;
                 if is_group {
@@ -1949,6 +1939,23 @@ impl<'a> Builder<'a> {
                 cell.row_header = row_header.clone();
             }
         }
+    }
+
+    fn emit_container_start(&mut self, node: &AomNode, start: &str) -> usize {
+        let start_offset = self.emit_boundary(node.id, node.role.clone(), start);
+        match &node.role {
+            Role::Landmark { landmark_type } => {
+                self.buffer.landmarks.push(start_offset);
+                if landmark_type == "main" && self.buffer.main_region.is_none() {
+                    self.buffer.main_region = Some(start_offset);
+                }
+            }
+            Role::Group if attr(node, "aria_role") == Some("article") => {
+                self.buffer.articles.push(start_offset);
+            }
+            _ => {}
+        }
+        start_offset
     }
 
     /// Records a container span (and dialog range) from its start line to the current end.

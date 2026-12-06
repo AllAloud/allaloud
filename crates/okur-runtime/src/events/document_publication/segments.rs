@@ -195,6 +195,8 @@ impl DocumentBuildCredit {
                 list_closed: None,
                 table_request: None,
                 table_closed: None,
+                region_request: None,
+                region_closed: None,
                 table_row: row,
                 _lease: lease,
             }),
@@ -217,6 +219,8 @@ pub struct PublishedDocumentSegment {
     list_closed: Option<okur_core::linearize::ClosedListExtent>,
     table_request: Option<okur_core::linearize::TableWindowRequest>,
     table_closed: Option<okur_core::linearize::ClosedTableExtent>,
+    region_request: Option<okur_core::linearize::RegionWindowRequest>,
+    region_closed: Option<okur_core::linearize::ClosedRegionExtent>,
     table_row: Option<PublishedTableRow>,
     _lease: CacheLease,
 }
@@ -243,6 +247,9 @@ impl PublishedDocumentSegment {
     }
     pub fn table_row(&self) -> Option<&PublishedTableRow> {
         self.table_row.as_ref()
+    }
+    pub fn closed_region(&self) -> Option<okur_core::linearize::ClosedRegionExtent> {
+        self.region_closed
     }
     pub fn closed_table(&self) -> Option<okur_core::linearize::ClosedTableExtent> {
         self.table_closed

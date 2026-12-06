@@ -663,3 +663,20 @@ tests), unchanged core 800 passed / 3 ignored, exact catalog 7/7,
 strict scoped Clippy, fmt/diff and OpenSpec 29/29. Local compilation
 required removing one obsolete 137 MiB test executable in this
 worktree; no other lane artifacts were touched. Hosted CI requested.
+
+## Announced wide landmark and quotation windows — 2026-12-06
+
+The original classifier and container-entry renderer now serve bounded
+landmark and quotation windows through the existing admitted-record
+assembly and directory. Opening and closing occur only at original
+boundaries, with a global closed-region extent. Eviction descriptors
+preserve the original request/extent; refetch reuses the existing
+revision and digest checks. No new native interface or resource ceiling.
+The supported subset requires announced top-level containers with known
+direct child count and bounded closed block children. Open inline runs,
+empty children, suppressed announcements and arbitrary oversized nested
+units remain unsupported. Added 2,000-child full-reference fixtures,
+invalid-boundary checks and a split-page runtime regression with actual
+eviction and refetch. Production cargo check, formatting/diff and OpenSpec
+29/29 passed. Local test compilation previously timed out and disk
+preflight subsequently blocked retry. Test results remain pending.

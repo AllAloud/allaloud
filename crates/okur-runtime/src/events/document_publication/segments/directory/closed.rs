@@ -7,9 +7,9 @@
 //! refetch and production allocation proof remain open.
 use super::*;
 use okur_core::linearize::{
-    ClosedBlockPosition, ListWindowProgress, TableWindowProgress, CLOSED_BLOCK_MAX_FIELD,
-    CLOSED_BLOCK_MAX_NODES, CLOSED_BLOCK_MAX_STRINGS, CLOSED_BLOCK_RETAINED_RESERVATION,
-    CLOSED_BLOCK_SCRATCH_RESERVATION,
+    ClosedBlockPosition, ListWindowProgress, RegionWindowProgress, TableWindowProgress,
+    CLOSED_BLOCK_MAX_FIELD, CLOSED_BLOCK_MAX_NODES, CLOSED_BLOCK_MAX_STRINGS,
+    CLOSED_BLOCK_RETAINED_RESERVATION, CLOSED_BLOCK_SCRATCH_RESERVATION,
 };
 use okur_core::semantic_contract::DocumentTextField;
 use okur_core::AomNode;
@@ -158,17 +158,28 @@ struct OpenContainer {
 enum ContainerProgress {
     List(ListWindowProgress),
     Table(TableWindowProgress),
+    Region(RegionWindowProgress),
 }
 impl OpenContainer {
-    fn child_role(&self) -> okur_core::Role {
+    fn accepts_child(&self, role: &okur_core::Role) -> bool {
+        use okur_core::Role;
         match &self.progress {
-            ContainerProgress::List(_) => okur_core::Role::ListItem,
-            ContainerProgress::Table(_) => okur_core::Role::TableRow,
+            ContainerProgress::List(_) => *role == Role::ListItem,
+            ContainerProgress::Table(_) => *role == Role::TableRow,
+            ContainerProgress::Region(_) => matches!(
+                role,
+                Role::Paragraph
+                    | Role::Heading { .. }
+                    | Role::List
+                    | Role::Table
+                    | Role::BlockQuote
+                    | Role::Landmark { .. }
+            ),
         }
     }
     fn context_bytes(&self) -> Option<usize> {
         match &self.progress {
-            ContainerProgress::List(_) => Some(0),
+            ContainerProgress::List(_) | ContainerProgress::Region(_) => Some(0),
             ContainerProgress::Table(table) => table.context().retained_heap_bytes(),
         }
     }
@@ -292,7 +303,7 @@ impl StagedUnit {
                                 || enter.parent_occurrence != Some(list.occurrence)
                                 || enter.position.parent != Some(list.object)
                                 || enter.position.ordinal != list.ordinal as u64
-                                || node.role != list.child_role()
+                                || !list.accepts_child(&node.role)
                             {
                                 return Err(Rejection::Unsupported);
                             }
@@ -308,10 +319,15 @@ impl StagedUnit {
                             self.first_object = Some(enter.position.object);
                             // Only attested large top-level containers use
                             // the streamed path. Keep small closed units intact.
-                            if matches!(node.role, okur_core::Role::List | okur_core::Role::Table)
-                                && enter
-                                    .known_children
-                                    .is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
+                            if matches!(
+                                node.role,
+                                okur_core::Role::List
+                                    | okur_core::Role::Table
+                                    | okur_core::Role::BlockQuote
+                                    | okur_core::Role::Landmark { .. }
+                            ) && enter
+                                .known_children
+                                .is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
                             {
                                 let total = usize::try_from(
                                     enter.known_children.ok_or(Rejection::InvalidChunk)?,
@@ -328,7 +344,7 @@ impl StagedUnit {
                                     ContainerProgress::List(ListWindowProgress::new(
                                         node.id, total, position,
                                     ))
-                                } else {
+                                } else if node.role == okur_core::Role::Table {
                                     let (rows, context) = page
                                         .attested_wide_table(
                                             enter.occurrence,
@@ -348,6 +364,10 @@ impl StagedUnit {
                                         )
                                         .map_err(|_| Rejection::Unsupported)?,
                                     )
+                                } else {
+                                    ContainerProgress::Region(RegionWindowProgress::new(
+                                        node.id, total, position,
+                                    ))
                                 };
                                 self.list = Some(OpenContainer {
                                     progress,
@@ -682,6 +702,8 @@ impl ClosedDocumentAssembly {
             let mut list_closed = None;
             let mut table_request = None;
             let mut table_closed = None;
+            let mut region_request = None;
+            let mut region_closed = None;
             let mut position = self.position;
             let (mut segment, start, digest) = if let Some(list) = &stage.list {
                 let mut list = list.clone();
@@ -712,6 +734,24 @@ impl ClosedDocumentAssembly {
                             placement.start,
                             digest,
                             placement.closed.is_some(),
+                        )
+                    }
+                    ContainerProgress::Region(progress) => {
+                        let digest = super::refetch::closed_digest(&root)?;
+                        let piece = progress.request(first).ok_or(Rejection::InvalidChunk)?;
+                        let window = okur_core::linearize::build_region_window(root, piece)
+                            .map_err(|_| Rejection::Unsupported)?;
+                        let (start, end, closed) = progress
+                            .installed(piece, &window)
+                            .map_err(|_| Rejection::InvalidChunk)?;
+                        position = end;
+                        region_request = Some(piece);
+                        region_closed = closed;
+                        (
+                            build.finish(window.buffer)?,
+                            start,
+                            digest,
+                            closed.is_some(),
                         )
                     }
                     ContainerProgress::Table(progress) => {
@@ -780,6 +820,8 @@ impl ClosedDocumentAssembly {
             sealed.list_closed = list_closed;
             sealed.table_request = table_request;
             sealed.table_closed = table_closed;
+            sealed.region_request = region_request;
+            sealed.region_closed = region_closed;
             sealed.closed_sequence = Some(header.sequence);
             sealed.closed_extent = Some(ClosedWindowExtent {
                 first: stage.first_header,
@@ -858,7 +900,7 @@ impl ClosedDocumentAssembly {
             let streamed = page.records().iter().any(|record| matches!(record,
                 DocumentPageRecord::Enter(enter) if enter.parent_occurrence == Some(0)
                 && enter.known_children.is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
-                && page.aom_headers().iter().any(|header| header.occurrence == enter.occurrence && matches!(header.node.role, okur_core::Role::List | okur_core::Role::Table))));
+                && page.aom_headers().iter().any(|header| header.occurrence == enter.occurrence && matches!(header.node.role, okur_core::Role::List | okur_core::Role::Table | okur_core::Role::BlockQuote | okur_core::Role::Landmark { .. }))));
             if !complete || units != 1 || streamed {
                 return Err(Rejection::Unsupported);
             }
