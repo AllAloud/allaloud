@@ -79,11 +79,20 @@ $board.Add_Click({
 })
 $board.Add_PreviewKeyDown({
     param($sender,$event)
-    if ($event.KeyCode -in @('Up','Down')) {$event.IsInputKey=$true}
+    if ($event.KeyCode -in @('Up','Down','Home')) {$event.IsInputKey=$true}
 })
 $form.Add_KeyDown({
     param($sender,$event)
-    if ($board.Focused -and $event.KeyCode -in @('Up','Down')) {
+    if ($board.Focused -and $event.KeyCode -eq 'Home') {
+        # Explicit rewind; retain moveNumber as a monotonic action identity.
+        $script:piece='e2'
+        $script:cursor='e2'
+        $script:selected=$false
+        if (!$HideNotation) {$notation.Items.Clear()}
+        Update-Board
+        Write-FixtureEvent 'rewind' 'board' 'e2'
+        $event.SuppressKeyPress=$true
+    } elseif ($board.Focused -and $event.KeyCode -in @('Up','Down')) {
         $script:cursor=if ($event.KeyCode -eq 'Up') {'e4'} else {'e2'}
         Update-Board
         $event.SuppressKeyPress=$true

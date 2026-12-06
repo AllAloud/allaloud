@@ -1,0 +1,124 @@
+# Isolated W3-APP targeted qualification, not a release or main activation.
+name: W3-APP independent notification diagnostics
+on:
+  push:
+    branches: ["review/w3-app-notification-receipts"]
+    paths:
+      - ".github/workflows/w3-app-notification-diagnostics.yml"
+      - "tests/windows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: w3-app-notification-diagnostics-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  native:
+    name: Notification receipts (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            machine: 34404
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            machine: 43620
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse fixture and harness
+        shell: pwsh
+        run: |
+          foreach ($file in @('tests/windows/notification-fixture.ps1','tests/windows/chess-fixture.ps1','tests/windows/live-smoke.ps1')) {
+            $tokens=$null
+            $errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { $errors | Format-List; throw 'PowerShell parse errors' }
+          }
+      - name: Native Rust toolchain
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw 'Unexpected Rust host' }
+      - name: Locked native release build
+        run: cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked --release --bin okur --bin okur-ui --bin okur-lab
+      - name: Seal and verify exact native binaries
+        id: verify
+        run: |
+          ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Create
+          ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
+      - name: Independent notification repetition
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Notification
+      - name: Chess action with notation
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite Chess
+      - name: Chess action without notation
+        if: steps.verify.outcome == 'success' && !cancelled()
+        run: ./tests/windows/live-smoke.ps1 -Suite ChessHidden
+      - name: Inspect original receipt ordinals and compatibility decisions
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        shell: pwsh
+        run: |
+          $summary = @()
+          foreach ($suite in @('Notification','Chess','ChessHidden')) {
+            $log = "diagnostics/$suite/reader-debug.txt"
+            if (!(Test-Path $log)) { throw "Missing native diagnostic log for $suite" }
+            $records = @(Get-Content $log | Where-Object { $_ -match 'native notification receipt' })
+            $ordinals = @($records | ForEach-Object {
+              if ($_ -notmatch 'ordinal=(\d+)') { throw 'Receipt ordinal missing' }
+              [long]$Matches[1]
+            })
+            $published = @($records | Where-Object { $_ -match 'compatibility=Some\(Publish\)' }).Count
+            $suppressed = @($records | Where-Object { $_ -match 'compatibility=Some\(EqualTextWithinCompatibilityWindow\)' }).Count
+            $ordered = $true
+            for ($i=1; $i -lt $ordinals.Count; $i++) {
+              if ($ordinals[$i] -le $ordinals[$i-1]) { $ordered=$false }
+            }
+            $expected = if ($suite -eq 'Chess') {4} else {2}
+            $summary += [ordered]@{
+              suite=$suite; expected_fixture_receipts=$expected
+              observed_receipts=$records.Count; ordinals=$ordinals
+              strictly_increasing=$ordered; compatibility_publish=$published
+              compatibility_suppress=$suppressed
+              unclassified=$records.Count-$published-$suppressed
+              windows_publications=@(Get-Content $log | Where-Object { $_ -match 'event kind="application notification"' }).Count
+              limitation='Registration-local receipt counts and historical converter decisions, not semantic causal identity.'
+            }
+          }
+          $summary | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 diagnostics/notification-receipt-summary.json
+          $summary | ConvertTo-Json -Depth 5
+          if (@($summary | Where-Object {
+            !$_.strictly_increasing -or $_.observed_receipts -ne $_.expected_fixture_receipts -or $_.unclassified -ne 0 -or $_.compatibility_publish -ne $_.windows_publications
+          }).Count -gt 0) {throw 'Receipt observation incomplete or inconsistent; inspect exact artifacts'}
+      - name: Seal current-attempt diagnostic evidence
+        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: notification-receipts-${{ matrix.arch }}
+          path: diagnostics/
+          if-no-files-found: error
+          retention-days: 14

@@ -664,6 +664,23 @@ public static class AllAloudTextReviewClipboard {
             Record $phase 'failed' 'Expected one move announcement in bounded observation' @{matching_entries=$matches.Count}
             $failed=$true
         } else {Record $phase 'passed' 'One matching speech-history utterance for the fixture move; not acoustic or proof of runtime correlation'}
+        $phase='chess-rewind-effect'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Home'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'rewind' -and $_.value -eq 'e2' }).Count -eq 1 } 'explicit rewind'
+        Record $phase 'passed' 'Independent fixture restored e2 without creating a move'
+        $phase='chess-repeat-delivered'
+        $speechBefore=@(Read-Speech).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Space' 'Up' 'Space'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'move' -and $_.value -eq '2:e2e4' }).Count -eq 1 } 'second distinct move e2e4'
+        Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'move-notification' -and $_.value -eq '2:True' }).Count -eq $expectedSources } 'second move native notifications'
+        Record $phase 'passed' 'Independent fixture observed second distinct action with equal speech text'
+        $phase='chess-repeat-announced'
+        Start-Sleep -Milliseconds 1200
+        $matches=@(Read-Speech | Select-Object -Skip $speechBefore | Where-Object { $_.text -match 'White\s+pawn\s+e2\s+to\s+e4' })
+        if ($matches.Count -ne 1) {
+            Record $phase 'failed' 'Expected exactly one fresh utterance for repeated legitimate move' @{matching_entries=$matches.Count}
+            $failed=$true
+        } else {Record $phase 'passed' 'Distinct repeated move announced once; not acoustic or runtime-causality proof'}
         $phase='chess-pane-navigation'
         Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
         $nextPane=if ($Suite -eq 'ChessHidden') {'explorer'} else {'notation'}

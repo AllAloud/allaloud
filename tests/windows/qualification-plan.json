@@ -354,6 +354,9 @@
     "chess-move-delivered",
     "chess-notification-sources",
     "chess-move-announcement",
+    "chess-rewind-effect",
+    "chess-repeat-delivered",
+    "chess-repeat-announced",
     "chess-pane-navigation"
   ],
   "ChessHidden": [
@@ -365,6 +368,9 @@
     "chess-move-delivered",
     "chess-notification-sources",
     "chess-move-announcement",
+    "chess-rewind-effect",
+    "chess-repeat-delivered",
+    "chess-repeat-announced",
     "chess-pane-navigation"
   ],
   "Emergency": [
