@@ -1253,27 +1253,34 @@ try {
             Record 'forms-input-delivered' 'passed' 'DOM input handler updated synthetic window title'
             Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Escape' 'Ctrl+Home'
             Assert-Announcement 'browse-mode-restored' 'Orchard\s+heading|Meadow\s+heading' { Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'h' }
-            $phase = 'web-task-link-effect'
-            Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home' 'u' 'Enter'
-            Wait-Condition {
-                $f=Get-LabForeground
-                $f.process -eq $browserName -and $f.title -match '^AllAloud Web CI linked meadow(?:\s+[-—].*)?$'
-            } 'local link activation independently observed by DOM title'
-            Record $phase 'passed' 'Actual local link action triggered its DOM handler'
-            $phase = 'web-task-checkbox-effect'
-            Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home' 'x' 'Space'
-            Wait-Condition {
-                $f=Get-LabForeground
-                $f.process -eq $browserName -and $f.title -match '^AllAloud Web CI checked true(?:\s+[-—].*)?$'
-            } 'actual checked DOM state'
-            Record $phase 'passed' 'DOM checkbox changed to true'
-            $phase = 'web-task-submit-effect'
-            Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home' 'b' 'Enter'
-            Wait-Condition {
-                $f=Get-LabForeground
-                $f.process -eq $browserName -and $f.title -match '^AllAloud Web CI submitted q true(?:\s+[-—].*)?$'
-            } 'local action with actual input and checked state'
-            Record $phase 'passed' 'Independent DOM handler confirmed exact input q and true checkbox, no network submission'
+            # Independent effects: retain a failed link result and continue.
+            foreach ($task in @(
+                @{phase='web-task-link-effect'; nav='u'; name='Silver\s+link'; action='Enter'; expected='linked meadow'},
+                @{phase='web-task-checkbox-effect'; nav='x'; name='Ruby\s+checkbox'; action='Space'; expected='checked true'},
+                @{phase='web-task-submit-effect'; nav='b'; name='Amber\s+button'; action='Enter'; expected='submitted q true'}
+            )) {
+                $phase=$task.phase
+                try {
+                    Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' 'Ctrl+Home'
+                    $before=@(Read-Speech).Count
+                    Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' $task.nav
+                    Wait-Condition {
+                        @(Read-Speech | Select-Object -Skip $before | Where-Object { $_.text -match $task.name }).Count -gt 0
+                    } "fresh virtual navigation to $($task.name)"
+                    $beforeAction=Get-LabForeground
+                    if ($beforeAction.process -ne $browserName) {throw 'Unexpected browser foreground before action'}
+                    Invoke-Lab keys --allow $browserName --title 'AllAloud Web CI' $task.action
+                    $expectedTitle='^AllAloud Web CI ' + [regex]::Escape($task.expected) + '(?:\s+[-—].*)?$'
+                    Wait-Condition {
+                        $f=Get-LabForeground
+                        $f.process -eq $browserName -and $f.handle -eq $beforeAction.handle -and $f.title -match $expectedTitle
+                    } "independent local DOM effect $($task.expected)"
+                    Record $phase 'passed' "Independent DOM effect: $($task.expected)"
+                } catch {
+                    Record $phase 'failed' $_.Exception.Message @{foreground=(Get-LabForeground)}
+                    $failed=$true
+                }
+            }
         } else {
         $phase = 'web-snapshot'
         Invoke-Lab snapshot --api ia2 --out (Join-Path $diag 'synthetic-page.ia2.json') --fixture $html
