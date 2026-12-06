@@ -426,3 +426,33 @@ allocation claim. Actual isolated native execution remains pending:
 47592779397. W1 successor df2e6f5b native run 47592825654 queued.
 No physical acceptance, shared merge, budget change, new scheduler
 or production activation. D0/W3 review remains required for integration.
+
+## Checkpoint 11 — isolate shared-credit native guard failure
+
+Exact isolated 0d519549 run 47592779397: macOS workspace compilation,
+Windows source and crate-layer gates, portable macOS/Linux tests,
+Linux workspace, format/reference and advisory checks passed.
+Actual macOS lab binary built and ran but returned Protected, host
+RuntimeFault. Inspected doc-p01-macos-credit-fixture artifact; no
+native shared-credit pass. Windows strict/test job still in progress
+at observation. Root cause not established by the first diagnostic.
+
+1f998115 (isolated review 665257088ad00daa9a46be77882f240ea3e3ab05)
+adds content-free first-denial classification with page count and
+elapsed time, latches any post-anchor guard failure, preserves native
+privacy checks at internal call boundaries and full native root
+attestation before/after acquisition and acceptance. Avoid redundant
+full root acquisition at every internal policy check. Original
+document epoch captured once, not refreshed at subsequent begin.
+Additional actual shared terminal regression: retire a transfer while
+the acquired native page retains its page/scratch credit, require the
+real ingress/cache charge remain until the late page is rejected,
+then require full drain, no end advancement. Shared terminal and
+independent local guard revocation are separate cases. No OS-level
+preemption, general native revision proof or opacity accounting claim.
+Exact review run 47593461624 pending. Pinned shared core/runtime
+trees remain byte-identical. No new local build, no gate relaxation.
+Native 47592825654 at df2e6f5b passed strict lint and adapter/CLI
+tests, executable build in progress; prior 4105260a native result
+remains qualified. Keep evidence/source commits local until useful
+native verification completes.
