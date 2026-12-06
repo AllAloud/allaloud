@@ -204,3 +204,69 @@ Root free approximately 11 GiB at recovery; existing local generated
 budgets unchanged, all new lane heavy verification on hosted CI.
 No new agent sessions launched; assignments are published coordination,
 not proof of subsequent execution or acknowledgment.
+
+## D0 coordinated delivery checkpoint — third integration (2026-12-06)
+
+Binding owner directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7462536431
+
+Second common f5276bf2 exact CI 47678222935 eight enabled jobs passed,
+extended ingress soak skipped. Prior 88d6ac58 nine-job qualification
+remains preserved. W5 receipt 18b1fb65 accepted for exact scoped evidence.
+
+Third isolated reference 5979e6d732d5881b7639b7299bd0623e4e9689b9,
+integration/review-developer-preview-3, merges:
+- W1-HOST fa491321: exact CI 47683042176 passed; opt-in actual sole
+  runtime reducer route and issued-demand validation. Not yet wired to
+  real native executable owners or qualified as a product.
+- W3-WEB f5136253: exact CI 47682568017 passed; original retained pin
+  mapping, forms, bounded compact recovery. Earlier no-panic violation
+  corrected at ed9b0b0b. Original transfer and authority fences retained.
+- W3-TEXT d0eee05f: exact CI 47683229690, OpenSpec 47683233262,
+  native focused Windows x64 and ARM64 47683230277 passed. D0 reviewed
+  and permits exact unicode-segmentation 1.13.3 and single lock entry
+  for isolated review. Native C0 receipt/IME and acoustic coverage open.
+- W2 b27019d6 remains in ancestry; 0bdcb2a5 merges earlier common ref.
+
+No conflicts, pinned fmt and diff checks passed. OpenSpec 47685493148
+passed; combined CI 47685484847 and focused native editing 47685500261
+requested at exact third reference. Isolated compatible development
+allowed; no mandatory native repin until exact combined qualification.
+
+Critical dependencies:
+1. W2 owns exact original_tag_pending inventory with port/session identity,
+   Busy distinct from absence, ordinary policy reaping and no forced
+   native release. W1-HOST owns exact withdrawn-tag reconciliation.
+2. W3 owns advisory original unclaimed request check and pinned cursor
+   mapping. W2 commits global progress only with actual current original
+   native terminal/reducer evidence. W1-HOST integrates one owner, no
+   duplicate cursor/scheduler or oversized legacy fallback.
+3. Windows staged 5a138ab0 handoff; targeted exact ba43e114 47683504683
+   and common 89f4a507 47683522064 passed both architecture jobs.
+   Integrate platform-source-only delta against third ref with actual
+   existing executable and original authority. No wholesale old branch
+   merge. LAB-P02, startup/focus and browser prerequisites remain open.
+4. Mac ee9380d4 stages real shared owner use, no native execution.
+   fa491321 already supplies native demand validation. W2/W3 own
+   narrow queries, host owns withdrawal reconciliation; do not apply
+   superseded full patch. Authorized CI only, report publication block.
+5. W3-APP 4f10bb34 run 47681546648: applications jobs green, expanded
+   chess and ChromeModes/EdgeModes failed both architectures. Retain
+   independent oracles; reconcile fixture changes with W3-TEXT lab files,
+   diagnose exact failures. Real BlindBase separate private/manual.
+6. W5 verifies per-case native text and handoff receipts, app failures,
+   exact third candidate and upcoming opt-in native executable slice.
+   No pass transfer across refs; no redundant unchanged legacy matrix.
+7. Linux b6502bf8 unchanged; request current status and native host
+   integration, X11 capability gated, Wayland not activated.
+
+Updated issues:
+#2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7462540713
+#3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7462541969
+#4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7462542965
+#5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7462544005
+
+Recovery free space 6.9 GiB. Existing sparse allocations and no new heavy
+local builds; preserve 5 GiB floor, hosted CI. Assignments posted, not
+claimed as acknowledged or executed after this checkpoint. HOLD product
+release; no main merge, production activation, policy bypass, or new
+publication. Windows first; Mac/Linux independent.
