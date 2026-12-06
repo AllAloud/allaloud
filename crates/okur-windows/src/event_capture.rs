@@ -1712,6 +1712,23 @@ struct MtaElement(IUIAutomationElement);
 // called from any thread.
 unsafe impl Send for MtaElement {}
 
+/// Preserve the window observed by the existing focus callback.
+struct QueuedUiaFocus {
+    element: MtaElement,
+    original_foreground: isize,
+    received_at: u128,
+}
+
+fn same_focus_window(original: isize, observed: isize) -> bool {
+    original != 0 && original == observed
+}
+
+fn focus_window_current(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: read-only native window identity query.
+    same_focus_window(hwnd.0 as isize, unsafe { GetForegroundWindow() }.0 as isize)
+}
+
 /// Focus changes kept for the tracer thread at most (Tab held down repeats fast).
 const MAX_UIA_FOCUSED: usize = 8;
 
@@ -1793,7 +1810,7 @@ struct UiaQueues {
     /// `GetFocusedElement` answers with the switcher's input pane (seen live on the dev box,
     /// 2026-10-15). Each is recorded: keeping only the latest lost the first item to the
     /// switcher window's own focus right after it.
-    focused: Arc<UiaQueue<MtaElement>>,
+    focused: Arc<UiaQueue<QueuedUiaFocus>>,
     selected: Arc<UiaQueue<MtaElement>>,
     notifications: Arc<UiaQueue<NativeNotificationCapture>>,
     live_regions: Arc<UiaQueue<MtaElement>>,
@@ -1897,7 +1914,7 @@ fn wake_uia(thread: u32, message: u32, health: Option<&okur_runtime::EventSink>)
 #[implement(IUIAutomationFocusChangedEventHandler)]
 struct UiaFocusHandler {
     thread: u32,
-    queue: Arc<UiaQueue<MtaElement>>,
+    queue: Arc<UiaQueue<QueuedUiaFocus>>,
     health: Option<okur_runtime::EventSink>,
     observation: Option<NativeObservationLifetime>,
 }
@@ -1925,13 +1942,19 @@ impl IUIAutomationFocusChangedEventHandler_Impl for UiaFocusHandler_Impl {
             // SAFETY: plain Win32 queries with a valid buffer; the post targets a thread
             // that pumps messages until the handler is removed.
             unsafe {
-                let length = GetClassNameW(GetForegroundWindow(), &mut class);
+                let original_foreground = GetForegroundWindow();
+                let received_at = now_ms();
+                let length = GetClassNameW(original_foreground, &mut class);
                 let class = String::from_utf16_lossy(class.get(..length as usize).unwrap_or(&[]));
                 if UIA_FOCUS_WINDOWS.contains(&class.as_str()) {
                     if let Some(element) = sender.as_ref() {
                         if enqueue_uia(
                             &self.queue,
-                            MtaElement(element.clone()),
+                            QueuedUiaFocus {
+                                element: MtaElement(element.clone()),
+                                original_foreground: original_foreground.0 as isize,
+                                received_at,
+                            },
                             self.health.as_ref(),
                             "UIA focus",
                         ) {
@@ -2028,22 +2051,33 @@ fn is_spin_buddy(hwnd: HWND) -> bool {
 }
 
 /// Records the focus UIA reported last, on the tracer thread.
-fn record_uia_focus(queue: &UiaQueue<MtaElement>) {
+fn record_uia_focus(queue: &UiaQueue<QueuedUiaFocus>) {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    let elements: Vec<MtaElement> = queue.drain();
-    // SAFETY: plain Win32 call with no preconditions.
-    let foreground = unsafe { GetForegroundWindow() };
-    for element in &elements {
+    let elements = queue.drain();
+    let live = queue.stop.is_some();
+    for capture in &elements {
         if queue.stopped() || live_failed() {
             break;
         }
-        record(
+        // SAFETY: read-only foreground query.
+        let foreground = unsafe { GetForegroundWindow() };
+        if live && !same_focus_window(capture.original_foreground, foreground.0 as isize) {
+            tracing::debug!("retired foreground UIA focus discarded before native read");
+            continue;
+        }
+        let original = if live {
+            HWND(capture.original_foreground as *mut core::ffi::c_void)
+        } else {
+            foreground
+        };
+        record_at(
+            if live { capture.received_at } else { now_ms() },
             "uia_focus",
             UIA_FOCUS_CHANGED,
-            foreground,
+            original,
             0,
             0,
-            Some(&element.0),
+            Some(&capture.element.0),
         );
     }
 }
@@ -2788,6 +2822,9 @@ fn record_at(
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         let Some(state) = state.as_mut() else { return };
+        if state.live && name == "uia_focus" && !focus_window_current(hwnd) {
+            return;
+        }
         // A change to the focused control (check box toggled, tree item expanded, combo
         // box value) is spoken with the same context as a focus landing on it.
         let focused = matches!(name, "focus" | "uia_focus");
@@ -3536,6 +3573,9 @@ fn record_at(
             netui_control: netui.control,
             modal_dialog,
         };
+        if state.live && name == "uia_focus" && !focus_window_current(hwnd) {
+            return;
+        }
         if state.live && focused {
             use windows::Win32::UI::WindowsAndMessaging::{
                 GetAncestor, GetForegroundWindow, GA_ROOT,
@@ -3579,7 +3619,7 @@ fn record_at(
                     .miss(target, std::time::Instant::now());
             }
         }
-        if live_failed() {
+        if live_failed() || (state.live && name == "uia_focus" && !focus_window_current(hwnd)) {
             return;
         }
         (state.sink)(event, None);
@@ -4167,6 +4207,14 @@ fn run_hooks(
 #[cfg(test)]
 mod live_queue_tests {
     use super::*;
+
+    #[test]
+    fn delayed_focus_cannot_acquire_replacement_foreground() {
+        assert!(same_focus_window(1, 1));
+        assert!(!same_focus_window(1, 2));
+        assert!(!same_focus_window(1, 0));
+        assert!(!same_focus_window(0, 0));
+    }
 
     #[test]
     fn independent_equal_text_notification_receipts_keep_mailbox_order() {

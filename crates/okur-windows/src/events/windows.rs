@@ -664,6 +664,10 @@ fn deliver(
     pages: &PageRequests,
 ) {
     let window = ForegroundWindow::now();
+    // Reject a retired callback before mutating the compatibility converter.
+    if event.event == "uia_focus" && event_root(event) != Some(window) {
+        return;
+    }
     pages.observe_window(window);
     if page
         .as_ref()
