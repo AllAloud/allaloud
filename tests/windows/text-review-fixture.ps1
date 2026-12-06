@@ -24,6 +24,14 @@ $readonly.ReadOnly=$true
 $readonly.Location=[Drawing.Point]::new(20,250)
 $readonly.Size=[Drawing.Size]::new(500,30)
 $readonly.TabIndex=1
+$plain=[Windows.Forms.TextBox]::new()
+$plain.AccessibleName='Synthetic ordinary editor'
+$plain.Text='A😀é x'
+$plain.Location=[Drawing.Point]::new(20,295)
+$plain.Size=[Drawing.Size]::new(500,30)
+$plain.TabIndex=2
+$plain.ClearUndo()
+$plain.Add_GotFocus({Write-FixtureEvent 'focus' 'plain'})
 $edit.Add_GotFocus({Write-FixtureEvent 'focus' 'edit'})
 $readonly.Add_GotFocus({Write-FixtureEvent 'focus' 'readonly'})
 $readonly.Add_TextChanged({Write-FixtureEvent 'unexpected-change' 'readonly'})
@@ -33,12 +41,12 @@ $form.Add_KeyDown({
     param($sender,$event)
     if ($event.KeyCode -eq 'F8') {
         $event.SuppressKeyPress=$true
-        $control=if ($edit.Focused) {$edit} elseif ($readonly.Focused) {$readonly} else {$null}
+        $control=if ($edit.Focused) {$edit} elseif ($readonly.Focused) {$readonly} elseif ($plain.Focused) {$plain} else {$null}
         if (!$control) {
             Write-FixtureEvent 'snapshot' 'unknown'
             return
         }
-        $name=if ($edit.Focused) {'edit'} else {'readonly'}
+        $name=if ($edit.Focused) {'edit'} elseif ($readonly.Focused) {'readonly'} else {'plain'}
         $state=@{text=$control.Text; start_utf16=$control.SelectionStart;
             length_utf16=$control.SelectionLength; selected=$control.SelectedText}
         Write-FixtureEvent 'snapshot' $name ($state | ConvertTo-Json -Compress)
@@ -58,7 +66,19 @@ $form.Add_KeyUp({
         Write-FixtureEvent 'clipboard-key-up' 'edit' ([string]$event.KeyCode)
     }
 })
-$form.Controls.AddRange(@($edit,$readonly))
+# Known test chords only, independently observed in the two native Edit controls.
+$form.Add_KeyDown({
+    param($sender,$event)
+    if (!$readonly.Focused -and !$plain.Focused) {return}
+    $name=if($readonly.Focused){'readonly'}else{'plain'}
+    $chord=if (!$event.Control -and !$event.Alt -and !$event.Shift -and $event.KeyCode -in @('Back','Delete')) {
+        [string]$event.KeyCode
+    } elseif ($event.Control -and !$event.Alt -and !$event.Shift -and $event.KeyCode -in @('V','Z')) {
+        "Ctrl+$($event.KeyCode)"
+    }
+    if($chord){Write-FixtureEvent 'ordinary-edit-key' $name $chord}
+})
+$form.Controls.AddRange(@($edit,$readonly,$plain))
 $form.Add_Shown({
     $form.Activate()
     [void]$edit.Focus()

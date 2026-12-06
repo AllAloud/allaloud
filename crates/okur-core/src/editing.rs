@@ -975,6 +975,48 @@ pub(crate) fn selected_removal_observed(before: &TextContext, after: &TextContex
         .is_some_and(|(start, end)| deleted_selection(before, after, start, end).is_some())
 }
 
+/// Strict legacy ordinary-control removal witness. No typed native receipt is
+/// inferred. Unlike console row padding, an ordinary native field must exhibit
+/// the exact contiguous removal and collapsed caret, with unchanged prefix and
+/// suffix. The selected range takes precedence over keyboard direction.
+pub(crate) fn ordinary_removal_observed(
+    before: &TextContext,
+    after: &TextContext,
+    backward: bool,
+) -> bool {
+    if !valid_text_positions(before) || !valid_text_positions(after) {
+        return false;
+    }
+    if let Some((start, end)) = before.selection {
+        if start != end {
+            return deleted_selection(before, after, start, end).is_some();
+        }
+        if start != before.caret {
+            return false;
+        }
+    }
+    let (start, end) = if backward {
+        (after.caret, before.caret)
+    } else {
+        if after.caret != before.caret {
+            return false;
+        }
+        let Some(removed) = before
+            .text
+            .chars()
+            .count()
+            .checked_sub(after.text.chars().count())
+        else {
+            return false;
+        };
+        let Some(end) = before.caret.checked_add(removed) else {
+            return false;
+        };
+        (before.caret, end)
+    };
+    deleted_selection(before, after, start, end).is_some()
+}
+
 /// Verify removal using legacy scalar snapshots, not a native action receipt.
 fn deleted_selection(
     before: &TextContext,
@@ -1335,6 +1377,89 @@ mod tests {
             misspelled: Vec::new(),
             structure: None,
             line: None,
+        }
+    }
+
+    #[test]
+    fn ordinary_removal_requires_exact_contiguous_native_change() {
+        for (before, after, backward, expected) in [
+            (
+                ctx("A😀e\u{301}Z", 4, None),
+                ctx("A😀Z", 2, None),
+                true,
+                true,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 2, None),
+                ctx("A😀Z", 2, None),
+                false,
+                true,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 1, Some((1, 4))),
+                ctx("AZ", 1, None),
+                true,
+                true,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 4, Some((1, 4))),
+                ctx("AZ", 1, None),
+                false,
+                true,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 4, None),
+                ctx("A😀e\u{301}Z", 2, None),
+                true,
+                false,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 4, None),
+                ctx("B😀Z", 2, None),
+                true,
+                false,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 4, None),
+                ctx("A😀X", 2, None),
+                true,
+                false,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 2, None),
+                ctx("A😀e\u{301}Z", 2, None),
+                false,
+                false,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 2, None),
+                ctx("A😀Z", 1, None),
+                false,
+                false,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 4, Some((2, 2))),
+                ctx("A😀Z", 2, None),
+                true,
+                false,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 4, None),
+                ctx("A😀Z", 2, Some((1, 2))),
+                true,
+                false,
+            ),
+            (
+                ctx("A😀e\u{301}Z", 6, None),
+                ctx("A😀Z", 2, None),
+                true,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                ordinary_removal_observed(&before, &after, backward),
+                expected
+            );
         }
     }
 

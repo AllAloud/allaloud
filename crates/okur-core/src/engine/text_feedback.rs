@@ -562,6 +562,61 @@ impl ScreenReaderEngine {
             None if from_list => crate::editing::EditKey::Line,
             None => return None,
         };
+        // The native provider has explicitly classified this control as an
+        // ordinary Win32 edit. A correlated key read still needs an actual
+        // effect before announcing removal or text mutation. Keep legacy
+        // replay, structured documents, web fields and padded terminal
+        // behavior outside this narrow qualification.
+        if self.app_mode != super::AppMode::VirtualBuffer
+            && self
+                .actions
+                .as_ref()
+                .is_some_and(|actions| actions.correlates_text_reads())
+            && self.last_native_focus.as_ref().is_some_and(|focus| {
+                matches!(
+                    focus.role,
+                    crate::aom::Role::Edit | crate::aom::Role::Document
+                ) && (focus.plain_edit || focus.rich_edit)
+            })
+            && context.structure.is_none()
+            && matches!(
+                key,
+                crate::editing::EditKey::DeleteBackward
+                    | crate::editing::EditKey::DeleteWordBackward
+                    | crate::editing::EditKey::DeleteForward
+                    | crate::editing::EditKey::Paste
+                    | crate::editing::EditKey::Undo
+            )
+        {
+            let observed = before.as_ref().is_some_and(|old| {
+                old.structure.is_none()
+                    && match key {
+                        crate::editing::EditKey::DeleteBackward
+                        | crate::editing::EditKey::DeleteWordBackward => {
+                            crate::editing::ordinary_removal_observed(old, context, true)
+                        }
+                        crate::editing::EditKey::DeleteForward => {
+                            crate::editing::ordinary_removal_observed(old, context, false)
+                        }
+                        // A text snapshot cannot establish a successful
+                        // no-op paste or formatting-only undo. Do not claim
+                        // success from the key alone.
+                        crate::editing::EditKey::Paste | crate::editing::EditKey::Undo => {
+                            crate::editing::valid_text_positions(old) && old.text != context.text
+                        }
+                        _ => false,
+                    }
+            });
+            if !observed {
+                tracing::debug!(
+                    ?key,
+                    reason = "ordinary-edit-effect-unobserved",
+                    "edit feedback refused"
+                );
+                self.pending_clipboard_stamp = None;
+                return None;
+            }
+        }
         // What Ctrl+C or Ctrl+X took from the field is the clipboard's now (a replay keeps it,
         // for the clipboard keys [obs, 825/s3]).
         let copied = match key {
