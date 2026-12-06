@@ -913,3 +913,64 @@ on actual complete allocation accounting, compatibility/provenance,
 native correlation and recovery. General foreground authority and
 GTK upstream failure remain open. Root ~13GiB; no new checkout,
 heavy build, main merge, production activation or budget increase.
+
+## Windows large native forward publication/refetch and LAB-P02 pin
+
+D0 independently inspected exact 8d2824c8628986fd34f26936d651d4e6acc23931
+run47616490572 native workspace logs145979051373 ARM64 and
+145979051649 x64: chromium_ia2_large_forward_semantic_coverage
+passed both. Native compilation both green; both workspaces
+100 pass/1 fail/9 ignored, Firefox exact range field not found.
+Do not describe whole native workflow as green. Tracked core/runtime
+exact259aaee0, as is latest isolated 5bb859f4. Reviewed 5d15f348:
+actual 5000 native paragraphs forward, original first root/paragraph/
+optional leaf identity, exact role/title/shape/extent/native text
+against independent oracle, original ClosedRefetchCredit and
+descriptor, fresh bounded acquisition rather than replay old
+continuation. Native references dropped before seal, exact digest
+and logical position validated by refetch finish/install; forgotten
+ranges remain Unknown. Accept restricted first-window native refetch
+and large forward semantic coverage on both architectures.
+Fixture health renewal and synthetic revision witness are NOT general
+provider authority. Not arbitrary rich tree refetch, live host
+installation, aggregate COM memory or Complete. No equivalent
+standalone reruns merely for more status evidence.
+
+Reviewed 7fc331568b166cb5150f499f680c9e660fc8b1b3: establish original
+Firefox root only after independent exact fixture title, reject
+replacement after pin, unchanged deadline. Latest native run
+47618088730 actually 5bb859f4, ARM64 job145982740316 already failed:
+owned_window=true, root_seen=false, expected_utf16=29, zero nodes
+probed, Unsupported after 30s; 98 pass/1 fail/9 ignored. Not evidence
+title correction solved readiness. Diagnose actual native document/
+title/provider readiness without relaxing original authority or
+deadline. x64 and other laboratory jobs pending at review.
+
+APPROVE exact common W2 84f381976f8bc412bb698ddd001b5ac0aa9609b5
+for isolated Windows LAB-P02 native integration; CI47615914907 eight
+enabled jobs green, OpenSpec47615917552 green. Descends f31285d8,
+actual notification_output::IsolatedNotificationReduction uses
+one fresh C1 bounded sink/sole receiver, original observation tickets
+and positive correlation, existing W2 fenced preparation/manager.
+Independent equal-text reports separate; attested pair only. Raw
+notification fixture, not production presentation/history or native
+audio qualification. Preserve exact native registration-local identity,
+capture before acquisition, no post-dequeue reconstruction; actual
+native two emissions and duplicate/pair controls, final tagged
+invoke/terminal and drain. Review Busy at bind (consumes receipt);
+must not silently lose essential event or fabricate/reacquire ticket;
+explicit fail-closed outcome or coordinated retention correction.
+No unconditional global dedup deletion. Newer43e7d488 history/routing
+revision CI47616742696 macOS neutral tests failed; not approved pin.
+Do not repin existing document fixtures unnecessarily.
+
+Authorize narrow staged Windows production adapter proposal against
+common runtime (not wholesale native lab branch merge): original
+provider/context binding, shared bounded document host installation/
+demand/refetch, existing cursor/reducer/output, legacy bulk replacement
+only where qualified. Keep fail-open recovery, native input off,
+original budgets and all laboratory assertions. D0 reviews exact
+production source/manifest/CI deltas before adoption. Firefox,
+LAB-P02, actual startup/restart reliability, positive C1 authority,
+native accounting and physical acceptance remain open. Root8.8GiB
+at review; no heavy build/new checkout, main merge or activation.
