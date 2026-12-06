@@ -155,3 +155,35 @@ temporary cleanup. Diagnostic extraction tested independently;
 no previous accepted native milestone rerun. Existing successor
 was dispatched before this runner correction; retain its exact
 evidence and use the improved diagnostics in subsequent runs.
+
+## Common binding qualification and next retirement seam
+
+Corrected exact bcc5aecb / 47618778155 passed all eight applicable
+hosted jobs; native145986644880 passed all four targeted actual
+W3 binding tests, including original two-page Busy handoff, pressure
+and provider alias/foreign credit denial, actual retained Data and
+Connection independent drain (charge131416 B), failed construction
+and original registration nonreuse, actual control refusal while a
+live writer is held and cancellation before release. The earlier
+6706d1b5 compiler failure is retained, not treated as a passing run.
+No equivalent reruns required. D0 evidence/approval request
+7453426477.
+
+W3 d9f4da66 all seven standard jobs passed (47618361506).
+w3-retirement-binding.patch is a source-verified, zero-fuzz
+reapplied successor to the existing common binding. It reserves the
+exact NativeConnectionRetirement from the original credit BEFORE
+Builder, passes that actual noncloneable capability to the existing
+negative observer, signals ProviderLost and common partition
+retirement before close/join, retains existing teardown charge.
+It replaces cancellation-only notification rather than adding
+another registry, transport or worker. Two targeted cases cover
+actual native control refusal during live writer contention with
+remaining control capacity and with BOTH shared partitions full,
+original Busy page rejected, no reread/advance/new credit, retained
+child charges until actual release and final drain. Full case uses
+the existing exact W3 lease overhead oracle. The charged pressure
+fill is not a claim of physical heap allocation. This is a
+source-only delta, not compiled/installed; apply only in an isolated
+review against D0-approved successor pin. The current runner still
+rejects unapproved pins; do not change that gate before approval.

@@ -778,3 +778,18 @@ fixed scalar revision receipt without generic OwnedValue decode.
 Original serial correlation remains dependency-owned; no general
 delivery continuity or allocator bound. Corrected native review
 submitted; do not claim previous pending compile passed.
+
+Corrected bcc5aecb common 0c4a876f native review all8 jobs green.
+Exact native145986644880 logs inspected: four cases passed, actual
+shared connection charge131416 B, independent retained Data/Connection
+drain, original cursor/Busy two-page handoff, setup nonreuse and
+control refusal under live writer with original cancellation.
+Prior compiler failure preserved. W3 d9f4da66 all7 hosted jobs green.
+D0 approval requested (7453426477) for exact successor. Prepared
+source-verified w3-retirement-binding.patch replacing cancellation
+with actual pre-reserved NativeConnectionRetirement, negative
+ProviderLost and original connection partition closure before
+close/join. Two targeted cases include live writer with both actual
+shared partitions charged full; no new budget or worker. Exact
+hash/reapply passed, not compiled until D0-approved successor.
+No repeated equivalent native cases or production adoption.
