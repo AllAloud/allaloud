@@ -4,9 +4,9 @@
 use super::*;
 mod plain_reading;
 use crate::events::document_publication::{
-    ClosedEndReceipt, ClosedLineLookup, ClosedRefetchRequest, ClosedWindowDescriptor,
-    DocumentDirectory, DocumentReadingBinding, DocumentReadingOrigin, DocumentTransaction,
-    PublishedDocumentSegment,
+    ClosedCursorAnchor, ClosedEndReceipt, ClosedLineLookup, ClosedRefetchRequest,
+    ClosedWindowDescriptor, DocumentDirectory, DocumentReadingBinding, DocumentReadingOrigin,
+    DocumentTransaction, PublishedDocumentSegment,
 };
 use crate::speech::TtsManager;
 use okur_core::semantic_contract::{DocumentAdmissionError as Rejection, DocumentTerminal};
@@ -52,6 +52,7 @@ pub struct BoundDocumentReading {
     next_mark: u64,
     expected_cursor: Option<CursorBefore>,
     has_progress: bool,
+    completed_window: Option<(OutputTag, ClosedCursorAnchor)>,
     plain_selected: bool,
     whole: Option<WholeUnitProgress>,
     pending: Option<PendingLine>,
@@ -103,6 +104,7 @@ impl OutputPort {
             next_mark: 1,
             expected_cursor: None,
             has_progress: false,
+            completed_window: None,
             plain_selected: false,
             whole: None,
             pending: None,
@@ -127,6 +129,25 @@ impl BoundDocumentReading {
         self.binding
             .validate_transaction(&port.0.admission, transaction)
             .map_err(rejection)
+    }
+
+    /// Observe the most recent exact completed resident unit's original
+    /// global coordinate. The host keeps its sole existing cursor. No
+    /// position may be supplied by the caller, and a start mark alone,
+    /// partial fragment, cancelled session or another tag cannot mint
+    /// this evidence. The coordinate is not a renewed action authority.
+    pub fn completed_window_anchor(
+        &self,
+        port: &OutputPort,
+        session: &ReadingSession,
+        transaction: &DocumentTransaction,
+        tag: OutputTag,
+    ) -> Result<Option<ClosedCursorAnchor>, ErrorCode> {
+        self.check(port, session, transaction)?;
+        Ok(self
+            .completed_window
+            .filter(|(original, _)| *original == tag)
+            .map(|(_, anchor)| anchor))
     }
 
     /// Borrow only the exact already committed W3 line pin. Demand and
@@ -350,6 +371,7 @@ impl FencedWindowPreparation<'_> {
             self.reader.next_sentence = self.next_sentence;
         }
         self.reader.next_mark = self.next_mark;
+        self.reader.completed_window = None;
         self.reader.pending = Some(PendingLine {
             tag,
             target: self.target,
@@ -923,17 +945,51 @@ impl ReleasedNativeDispatch {
         if pending.tag != self.tag || pending.completed {
             return Err(ErrorCode::Stale);
         }
-        if pending.fragment.is_none() {
-            return self.acknowledge(port);
-        }
-        if !reader.cursor_current(cursor) || !pending.before.matches(cursor) {
+        let ordinary = pending.fragment.is_none();
+        if !reader.cursor_current(cursor)
+            || if ordinary {
+                !reader
+                    .expected_cursor
+                    .as_ref()
+                    .is_some_and(|expected| expected.matches(cursor))
+            } else {
+                !pending.before.matches(cursor)
+            }
+        {
             reader.revocation.cancel();
+        }
+        if ordinary {
+            let disposition = port.callback_with_completion(
+                self.tag,
+                self.terminal.event(),
+                false,
+                true,
+                before_commit,
+                |entry| {
+                    let pending = reader.pending.as_ref().ok_or(ErrorCode::Stale)?;
+                    if !pending.progressed || entry.page_line != Some(pending.target) {
+                        return Err(ErrorCode::Stale);
+                    }
+                    let anchor = mapped_window_anchor(
+                        &reader.binding,
+                        port,
+                        transaction,
+                        &cursor.buffer.segment,
+                        cursor.offset,
+                    )?;
+                    reader.completed_window = anchor.map(|anchor| (self.tag, anchor));
+                    Ok(())
+                },
+            )?;
+            self.acknowledged = disposition != CallbackDisposition::InvalidOrder;
+            return Ok(disposition);
         }
         let mut old_cursor = None;
         let mut old_whole = None;
         let disposition = port.callback_with_completion(
             self.tag,
             self.terminal.event(),
+            false,
             false,
             before_commit,
             |entry| {
@@ -953,6 +1009,13 @@ impl ReleasedNativeDispatch {
                     return Err(ErrorCode::Stale);
                 }
                 if fragment.next == fragment.source_len {
+                    let anchor = mapped_window_anchor(
+                        &reader.binding,
+                        port,
+                        transaction,
+                        &pending.segment,
+                        pending.target.offset,
+                    )?;
                     old_cursor = Some(install_progress_cursor(
                         reader.unit,
                         &reader.binding,
@@ -961,6 +1024,7 @@ impl ReleasedNativeDispatch {
                     ));
                     reader.expected_cursor = Some(CursorBefore::capture(cursor));
                     reader.has_progress = true;
+                    reader.completed_window = anchor.map(|anchor| (self.tag, anchor));
                     reader.next_line = Some(pending.next_line);
                     reader.next_sentence = pending.next_sentence;
                     old_whole = reader.whole.take();
@@ -976,5 +1040,21 @@ impl ReleasedNativeDispatch {
         drop(old_whole);
         self.acknowledged = disposition != CallbackDisposition::InvalidOrder;
         Ok(disposition)
+    }
+}
+
+// An independently admitted original mapping is optional for older
+// resident providers. Unsupported stays absent, never guessed.
+fn mapped_window_anchor(
+    binding: &DocumentReadingBinding,
+    port: &OutputPort,
+    transaction: &DocumentTransaction,
+    segment: &PublishedDocumentSegment,
+    offset: usize,
+) -> Result<Option<ClosedCursorAnchor>, ErrorCode> {
+    match binding.pinned_cursor_anchor(&port.0.admission, transaction, segment, offset) {
+        Ok(anchor) => Ok(Some(anchor)),
+        Err(Rejection::Unsupported) => Ok(None),
+        Err(error) => Err(rejection(error)),
     }
 }

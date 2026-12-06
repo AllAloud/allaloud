@@ -354,6 +354,7 @@ fn run_case(case: Case) -> Result<(), String> {
         _ => return Err("no closed line".into()),
     };
     let extent = reading.extent();
+    assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
     assert_eq!(extent.end - extent.start, text.len() as u64);
     let expected = okur_core::pronounce::spoken_in(
         &text,
@@ -387,6 +388,9 @@ fn run_case(case: Case) -> Result<(), String> {
             rewind_eviction = true;
         }
         let prior = reading.completed_through();
+        if prior != extent.end {
+            assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
+        }
         if reading.prepared.is_some() {
             let before = port.accounting().map_err(error)?;
             f.sink
@@ -547,6 +551,7 @@ fn run_case(case: Case) -> Result<(), String> {
                     .map_err(error)?;
                 assert_eq!(mark.acknowledge(&port), Ok(CallbackDisposition::Current));
                 assert_eq!(reading.completed_through(), prior);
+                assert_eq!(reading.completed_global_unit(&port, tx), Ok(None));
                 if case == Case::RetireTerminal {
                     assert!(session.revocation().cancel());
                     manager
@@ -568,6 +573,10 @@ fn run_case(case: Case) -> Result<(), String> {
                         Ok(CallbackDisposition::StaleRetired)
                     );
                     assert_eq!(reading.completed_through(), prior);
+                    assert_eq!(
+                        reading.completed_global_unit(&port, tx),
+                        Err(ErrorCode::Stale)
+                    );
                     assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
                     retired = true;
                     break;
@@ -604,6 +613,27 @@ fn run_case(case: Case) -> Result<(), String> {
             PlainReadingStep::Completed(done) => {
                 assert_eq!(done, extent);
                 assert_eq!(reading.completed_through(), extent.end);
+                let global = reading
+                    .completed_global_unit(&port, tx)
+                    .map_err(error)?
+                    .ok_or("exact completed global unit")?;
+                assert_eq!(global.key, key);
+                assert_eq!(
+                    (global.object, global.occurrence, global.unit, global.line),
+                    (child, 1, PlainLogicalUnit::Line(0), 0)
+                );
+                let reference = okur_core::VirtualBuffer::from_aom_owned(
+                    AomNode::new(0, Role::Document).with_children(vec![AomNode::new(
+                        1,
+                        Role::Paragraph,
+                    )
+                    .with_text(&text)]),
+                );
+                let original = reference.lines.first().ok_or("original line")?;
+                assert_eq!(
+                    (global.start, global.end),
+                    (original.start_offset as u64, original.end_offset as u64)
+                );
                 final_seen = true;
                 break;
             }

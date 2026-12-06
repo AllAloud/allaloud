@@ -4308,7 +4308,14 @@ impl OutputPort {
         event: NativeEvent,
         retained: bool,
     ) -> Result<CallbackDisposition, ErrorCode> {
-        self.callback_with_completion(tag, event, retained, || {}, |_| Err(ErrorCode::Unsupported))
+        self.callback_with_completion(
+            tag,
+            event,
+            retained,
+            false,
+            || {},
+            |_| Err(ErrorCode::Unsupported),
+        )
     }
 
     // Fragment completion and the original semantic cursor mutate
@@ -4319,6 +4326,7 @@ impl OutputPort {
         tag: OutputTag,
         event: NativeEvent,
         retained: bool,
+        observe_window_completion: bool,
         before_completion: impl FnOnce(),
         complete: impl FnOnce(&Entry) -> Result<(), ErrorCode>,
     ) -> Result<CallbackDisposition, ErrorCode> {
@@ -4406,7 +4414,7 @@ impl OutputPort {
                 .page_line
                 .map(|line| line.mark)
                 .or(entry.plain_fragment.as_ref().map(|plain| plain.mark));
-            if entry.completion_bound
+            if (entry.completion_bound || (observe_window_completion && entry.page_line.is_some()))
                 && current
                 && event == NativeEvent::Completed
                 && bound_mark.is_some_and(|mark| entry.last_mark == Some(mark))

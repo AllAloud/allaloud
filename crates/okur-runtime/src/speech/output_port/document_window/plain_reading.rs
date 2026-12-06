@@ -5,9 +5,9 @@
 //! mapping for field-local coordinates. No guessed global cursor.
 use super::*;
 use crate::events::document_publication::{
-    DocumentCredit, DocumentPlainFieldBuilder, PendingPlainRefetch, PlainLogicalUnit,
-    PlainPieceDescriptor, PlainRefetchCredit, PlainRefetchObservation, PlainRefetchRequest,
-    PlainUnitExtent, PlainUnitInput, PlainUnitOpen, PlainUnitReader,
+    DocumentCredit, DocumentPlainFieldBuilder, PendingPlainRefetch, PlainGlobalUnit,
+    PlainLogicalUnit, PlainPieceDescriptor, PlainRefetchCredit, PlainRefetchObservation,
+    PlainRefetchRequest, PlainUnitExtent, PlainUnitInput, PlainUnitOpen, PlainUnitReader,
 };
 use okur_core::pronounce::WholeUnitBarrier;
 use okur_core::semantic_contract::DocumentPageAllowance;
@@ -71,6 +71,7 @@ pub struct BoundPlainUnitReading<'a> {
     phase: Phase,
     scan: u64,
     completed: u64,
+    completed_global: Option<PlainGlobalUnit>,
     audible_count: u64,
     audible_seen: u64,
     next_mark: u64,
@@ -147,6 +148,7 @@ impl BoundDocumentReading {
             phase: Phase::Preflight,
             scan: extent.start,
             completed: extent.start,
+            completed_global: None,
             audible_count: 0,
             audible_seen: 0,
             next_mark: 1,
@@ -177,6 +179,17 @@ impl BoundPlainUnitReading<'_> {
     /// Actual native terminal checkpoint, not input traversal position.
     pub fn completed_through(&self) -> u64 {
         self.completed
+    }
+
+    /// Exact original global unit only after the final genuine native
+    /// completion. Never infer coordinates from transport progress.
+    pub fn completed_global_unit(
+        &self,
+        port: &OutputPort,
+        transaction: &DocumentTransaction,
+    ) -> Result<Option<PlainGlobalUnit>, ErrorCode> {
+        self.owner.check(port, self.session, transaction)?;
+        Ok(self.completed_global)
     }
 
     fn fail(&mut self) {
@@ -781,8 +794,8 @@ impl Drop for BoundPlainUnitReading<'_> {
 
 impl ReleasedNativeDispatch {
     /// Exact terminal receipt for a closed nonresident line. This
-    /// commits source completion only; a host must not infer a global
-    /// cursor from the field-local extent. Wrong routing retains the
+    /// commits source completion and exact W3 global extent at the final
+    /// terminal; a host must not infer its cursor from transport offsets. Wrong routing retains the
     /// receipt, and the same native/backing drain gates apply.
     pub fn acknowledge_plain_completion(
         &mut self,
@@ -811,6 +824,7 @@ impl ReleasedNativeDispatch {
             self.tag,
             self.terminal.event(),
             false,
+            false,
             || {},
             |entry| {
                 if entry.plain_fragment.as_deref() != Some(&pending.binding)
@@ -820,10 +834,16 @@ impl ReleasedNativeDispatch {
                 {
                     return Err(ErrorCode::Stale);
                 }
-                reading.completed = pending.binding.to;
-                if reading.completed == reading.extent().end {
+                if pending.binding.to == reading.extent().end {
+                    let global = reading
+                        .owner
+                        .binding
+                        .plain_global_unit(&port.0.admission, transaction, &reading.reader)
+                        .map_err(rejection)?;
+                    reading.completed_global = Some(global);
                     reading.phase = Phase::Complete;
                 }
+                reading.completed = pending.binding.to;
                 committed = true;
                 Ok(())
             },
