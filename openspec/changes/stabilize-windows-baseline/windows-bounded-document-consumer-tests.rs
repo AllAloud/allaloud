@@ -42,19 +42,15 @@ impl NativeTraversalCommit for Producer<'_> {
 
 impl Drop for Producer<'_> {
     fn drop(&mut self) {
-        let actual = self
-            .sink
-            .document_cache_usage()
-            .expect("fixture cache ledger")
-            .0;
+        let actual = self.sink.document_cache_usage().map(|(bytes, _)| bytes);
         assert!(
-            actual >= self.floor,
-            "owner dropped with cache {actual} below original persistent floor {}",
+            actual.is_some_and(|bytes| bytes >= self.floor),
+            "owner dropped with cache {actual:?} below original persistent floor {}",
             self.floor
         );
         if let Some(expected) = self.drop_charge.get() {
             assert_eq!(
-                actual, expected,
+                actual, Some(expected),
                 "traversal credit was released before native Drop"
             );
         }
