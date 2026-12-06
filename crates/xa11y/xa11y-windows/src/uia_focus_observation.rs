@@ -81,9 +81,37 @@ impl FocusMetadataClient {
         native_focus: HWND,
         started: Instant,
         limit: Duration,
+        verify_process: impl FnMut(u32) -> Result<(), FocusMetadataError>,
+    ) -> Result<FocusMetadata, FocusMetadataError> {
+        self.observe_current(
+            window,
+            native_focus,
+            started,
+            limit,
+            &|| true,
+            verify_process,
+        )
+    }
+
+    /// The independent original-owner fence is checked between native
+    /// acquisitions, not merely after a complete multi-call sample. An
+    /// already executing COM call may still block; its result is rejected
+    /// and no subsequent provider call begins after observed retirement.
+    pub fn observe_current(
+        &self,
+        window: HWND,
+        native_focus: HWND,
+        started: Instant,
+        limit: Duration,
+        original_current: &dyn Fn() -> bool,
         mut verify_process: impl FnMut(u32) -> Result<(), FocusMetadataError>,
     ) -> Result<FocusMetadata, FocusMetadataError> {
-        within_sample(started, limit)?;
+        let fence = ObservationFence {
+            started,
+            limit,
+            original_current,
+        };
+        fence.check()?;
         if window.is_invalid() || native_focus.is_invalid() {
             return Err(FocusMetadataError::Stale);
         }
@@ -93,15 +121,16 @@ impl FocusMetadataClient {
             let element = uia
                 .GetFocusedElement()
                 .map_err(|_| FocusMetadataError::Stale)?;
-            within_sample(started, limit)?;
+            fence.check()?;
             let pid = u32::try_from(
                 element
                     .CurrentProcessId()
                     .map_err(|_| FocusMetadataError::NativeFailure)?,
             )
             .map_err(|_| FocusMetadataError::Stale)?;
+            fence.check()?;
             verify_process(pid)?;
-            within_sample(started, limit)?;
+            fence.check()?;
             if !element
                 .CurrentHasKeyboardFocus()
                 .map_err(|_| FocusMetadataError::Stale)?
@@ -109,7 +138,7 @@ impl FocusMetadataClient {
             {
                 return Err(FocusMetadataError::Stale);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
             let password = element
                 .GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
                 .ok()
@@ -117,33 +146,33 @@ impl FocusMetadataClient {
             if password != Some(false) {
                 return Err(FocusMetadataError::Protected);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
             let read_only = element
                 .GetCurrentPropertyValueEx(UIA_ValueIsReadOnlyPropertyId, true)
                 .ok()
                 .and_then(|value| bool::try_from(&value).ok());
-            within_sample(started, limit)?;
+            fence.check()?;
             let root_element = uia
                 .ElementFromHandle(window)
                 .map_err(|_| FocusMetadataError::Stale)?;
-            within_sample(started, limit)?;
+            fence.check()?;
             let root =
                 crate::uia_element::runtime_id(&root_element).ok_or(FocusMetadataError::Stale)?;
-            within_sample(started, limit)?;
+            fence.check()?;
             let focus =
                 crate::uia_element::runtime_id(&element).ok_or(FocusMetadataError::Stale)?;
-            within_sample(started, limit)?;
+            fence.check()?;
             let control_type = element
                 .CurrentControlType()
                 .map_err(|_| FocusMetadataError::Stale)?
                 .0;
-            let document = root_and_document(uia, &element, &root_element, started, limit)?;
-            let msaa = exact_msaa_evidence(uia, &element, native_focus, started, limit)?;
-            within_sample(started, limit)?;
+            let document = root_and_document(uia, &element, &root_element, &fence)?;
+            let msaa = exact_msaa_evidence(uia, &element, native_focus, &fence)?;
+            fence.check()?;
             let current = uia
                 .GetFocusedElement()
                 .map_err(|_| FocusMetadataError::Stale)?;
-            within_sample(started, limit)?;
+            fence.check()?;
             if !uia
                 .CompareElements(&element, &current)
                 .map_err(|_| FocusMetadataError::Stale)?
@@ -151,11 +180,11 @@ impl FocusMetadataClient {
             {
                 return Err(FocusMetadataError::Stale);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
             if crate::uia_element::runtime_id(&current).as_ref() != Some(&focus) {
                 return Err(FocusMetadataError::Stale);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
             let after_pid = u32::try_from(
                 current
                     .CurrentProcessId()
@@ -165,8 +194,9 @@ impl FocusMetadataClient {
             if after_pid != pid {
                 return Err(FocusMetadataError::Stale);
             }
+            fence.check()?;
             verify_process(after_pid)?;
-            within_sample(started, limit)?;
+            fence.check()?;
             if !current
                 .CurrentHasKeyboardFocus()
                 .map_err(|_| FocusMetadataError::Stale)?
@@ -174,7 +204,7 @@ impl FocusMetadataClient {
             {
                 return Err(FocusMetadataError::Stale);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
             if current
                 .GetCurrentPropertyValueEx(UIA_ValueIsReadOnlyPropertyId, true)
                 .ok()
@@ -183,7 +213,7 @@ impl FocusMetadataClient {
             {
                 return Err(FocusMetadataError::Stale);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
             if current
                 .GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
                 .ok()
@@ -192,11 +222,11 @@ impl FocusMetadataClient {
             {
                 return Err(FocusMetadataError::Protected);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
             let after_root = uia
                 .ElementFromHandle(window)
                 .map_err(|_| FocusMetadataError::Stale)?;
-            within_sample(started, limit)?;
+            fence.check()?;
             if !uia
                 .CompareElements(&root_element, &after_root)
                 .map_err(|_| FocusMetadataError::Stale)?
@@ -204,23 +234,28 @@ impl FocusMetadataClient {
             {
                 return Err(FocusMetadataError::Stale);
             }
-            within_sample(started, limit)?;
-            if crate::uia_element::runtime_id(&after_root).as_ref() != Some(&root)
-                || root_and_document(uia, &current, &after_root, started, limit)? != document
-            {
+            fence.check()?;
+            if crate::uia_element::runtime_id(&after_root).as_ref() != Some(&root) {
                 return Err(FocusMetadataError::Stale);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
+            if root_and_document(uia, &current, &after_root, &fence)? != document {
+                return Err(FocusMetadataError::Stale);
+            }
+            fence.check()?;
             if current
                 .CurrentControlType()
                 .map_err(|_| FocusMetadataError::Stale)?
                 .0
                 != control_type
-                || exact_msaa_evidence(uia, &current, native_focus, started, limit)? != msaa
             {
                 return Err(FocusMetadataError::Stale);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
+            if exact_msaa_evidence(uia, &current, native_focus, &fence)? != msaa {
+                return Err(FocusMetadataError::Stale);
+            }
+            fence.check()?;
             Ok(FocusMetadata {
                 provider_pid: pid,
                 root,
@@ -234,10 +269,20 @@ impl FocusMetadataClient {
     }
 }
 
-fn within_sample(started: Instant, limit: Duration) -> Result<(), FocusMetadataError> {
-    if started.elapsed() >= limit {
-        Err(FocusMetadataError::Deadline)
-    } else {
+struct ObservationFence<'a> {
+    started: Instant,
+    limit: Duration,
+    original_current: &'a dyn Fn() -> bool,
+}
+
+impl ObservationFence<'_> {
+    fn check(&self) -> Result<(), FocusMetadataError> {
+        if !(self.original_current)() {
+            return Err(FocusMetadataError::Stale);
+        }
+        if self.started.elapsed() >= self.limit {
+            return Err(FocusMetadataError::Deadline);
+        }
         Ok(())
     }
 }
@@ -254,11 +299,10 @@ fn exact_msaa_evidence(
     uia: &IUIAutomation,
     element: &IUIAutomationElement,
     focus: HWND,
-    started: Instant,
-    limit: Duration,
+    fence: &ObservationFence<'_>,
 ) -> Result<Option<MsaaEvidence>, FocusMetadataError> {
     use crate::ia2::msaa_states as states;
-    within_sample(started, limit)?;
+    fence.check()?;
     // Only a native object independently corroborated by the exact
     // focused HWND, not a guessed descendant or a window's arbitrary child.
     // SAFETY: read-only queries on valid native/UIA references.
@@ -266,18 +310,18 @@ fn exact_msaa_evidence(
         if element.CurrentNativeWindowHandle().ok() != Some(focus) {
             return Ok(None);
         }
-        within_sample(started, limit)?;
+        fence.check()?;
         let Ok(own) = uia.ElementFromHandle(focus) else {
             return Ok(None);
         };
-        within_sample(started, limit)?;
+        fence.check()?;
         if !uia
             .CompareElements(element, &own)
             .is_ok_and(|same| same.as_bool())
         {
             return Ok(None);
         }
-        within_sample(started, limit)?;
+        fence.check()?;
         const OBJID_CLIENT: u32 = 0xffff_fffc;
         let mut raw = std::ptr::null_mut();
         if AccessibleObjectFromWindow(focus, OBJID_CLIENT, &IAccessible::IID, &mut raw).is_err()
@@ -286,12 +330,12 @@ fn exact_msaa_evidence(
             return Ok(None);
         }
         let acc = IAccessible::from_raw(raw);
-        within_sample(started, limit)?;
+        fence.check()?;
         let mut hwnd = HWND::default();
         if WindowFromAccessibleObject(&acc, Some(&mut hwnd)).is_err() || hwnd != focus {
             return Ok(None);
         }
-        within_sample(started, limit)?;
+        fence.check()?;
         let child = VARIANT::from(0i32);
         let Some(state) = acc
             .get_accState(&child)
@@ -304,7 +348,7 @@ fn exact_msaa_evidence(
         if state & states::STATE_SYSTEM_PROTECTED != 0 {
             return Err(FocusMetadataError::Protected);
         }
-        within_sample(started, limit)?;
+        fence.check()?;
         if state & states::STATE_SYSTEM_FOCUSED == 0
             || state & states::STATE_SYSTEM_UNAVAILABLE != 0
         {
@@ -317,7 +361,7 @@ fn exact_msaa_evidence(
         else {
             return Ok(None);
         };
-        within_sample(started, limit)?;
+        fence.check()?;
         if role <= 0 {
             return Ok(None);
         }
@@ -338,10 +382,9 @@ fn root_and_document(
     uia: &IUIAutomation,
     focus: &IUIAutomationElement,
     root: &IUIAutomationElement,
-    started: Instant,
-    limit: Duration,
+    fence: &ObservationFence<'_>,
 ) -> Result<Option<Vec<i32>>, FocusMetadataError> {
-    within_sample(started, limit)?;
+    fence.check()?;
     // SAFETY: metadata-only walk over native references, no content reads.
     unsafe {
         let walker = uia
@@ -350,31 +393,56 @@ fn root_and_document(
         let mut node = focus.clone();
         let mut document = None;
         for _ in 0..40 {
-            within_sample(started, limit)?;
+            fence.check()?;
             if document.is_none()
                 && node
                     .CurrentControlType()
                     .map_err(|_| FocusMetadataError::Stale)?
                     == UIA_DocumentControlTypeId
             {
-                within_sample(started, limit)?;
+                fence.check()?;
                 document =
                     Some(crate::uia_element::runtime_id(&node).ok_or(FocusMetadataError::Stale)?);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
             if uia
                 .CompareElements(&node, root)
                 .map_err(|_| FocusMetadataError::Stale)?
                 .as_bool()
             {
-                within_sample(started, limit)?;
+                fence.check()?;
                 return Ok(document);
             }
-            within_sample(started, limit)?;
+            fence.check()?;
             node = walker
                 .GetParentElement(&node)
                 .map_err(|_| FocusMetadataError::Stale)?;
         }
     }
     Err(FocusMetadataError::Stale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn original_observation_fence_rejects_subsequent_acquisition_after_retirement() {
+        let current = Cell::new(true);
+        let fence = ObservationFence {
+            started: Instant::now(),
+            limit: Duration::from_secs(1),
+            original_current: &|| current.get(),
+        };
+        assert_eq!(fence.check(), Ok(()));
+        current.set(false);
+        assert_eq!(fence.check(), Err(FocusMetadataError::Stale));
+        let expired = ObservationFence {
+            started: Instant::now(),
+            limit: Duration::ZERO,
+            original_current: &|| true,
+        };
+        assert_eq!(expired.check(), Err(FocusMetadataError::Deadline));
+    }
 }

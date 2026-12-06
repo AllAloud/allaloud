@@ -34,7 +34,15 @@ fn error(value: impl std::fmt::Debug) -> String {
     format!("{value:?}")
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Scenario {
+    Complete,
+    RevokeBeforeName,
+}
+
 struct State {
+    scenario: Scenario,
+    revoked: AtomicBool,
     stop: AtomicBool,
     armed: AtomicBool,
     terminal_seen: AtomicBool,
@@ -47,8 +55,10 @@ struct State {
     exit: ExitSender,
 }
 impl State {
-    fn new(exit: ExitSender) -> Self {
+    fn new(exit: ExitSender, scenario: Scenario) -> Self {
         Self {
+            scenario,
+            revoked: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             armed: AtomicBool::new(false),
             terminal_seen: AtomicBool::new(false),
@@ -181,6 +191,23 @@ impl OwnerService<'_> {
         {
             return Err("original typed fixture request not current".into());
         }
+        // The original role has actually reached the existing reducer and
+        // the second request is now pending. Revoke while the owner still
+        // holds the original native object, before any second COM call.
+        if state.scenario == Scenario::RevokeBeforeName && meta.capability == Capability::Name {
+            if state.calls.load(Ordering::Acquire) != 1
+                || state.revoked.swap(true, Ordering::AcqRel)
+            {
+                return Err("unexpected native dispatch after revocation".into());
+            }
+            self.sink
+                .command_admission()
+                .ok_or("fixture admission missing")?
+                .disarm();
+            // Existing broker reconciliation owns cancellation and terminal
+            // delivery. Do not synthesize a terminal or invoke the Name query.
+            return Ok(true);
+        }
         self.owner
             .query_command(
                 meta.id,
@@ -281,20 +308,32 @@ fn native_owner_loop(
             let count = terminal_state.terminals.fetch_add(1, Ordering::AcqRel);
             let role = record.scalar_queries.first().copied().flatten();
             let name = record.scalar_queries.get(1).copied().flatten();
-            if count != 0
-                || record.outcome != TerminalOutcome::Completed
-                || !role.is_some_and(|step| {
-                    step.capability == Capability::Role
-                        && step.source == Some(source)
-                        && step.outcome == ScalarQueryOutcome::Complete
-                })
-                || !name.is_some_and(|step| {
-                    step.capability == Capability::Name
-                        && step.source == Some(source)
-                        && step.outcome == ScalarQueryOutcome::Complete
-                })
-                || terminal_state.output.load(Ordering::Acquire) != 1
-            {
+            let role_complete = role.is_some_and(|step| {
+                step.capability == Capability::Role
+                    && step.source == Some(source)
+                    && step.outcome == ScalarQueryOutcome::Complete
+            });
+            let expected = match terminal_state.scenario {
+                Scenario::Complete => {
+                    record.outcome == TerminalOutcome::Completed
+                        && name.is_some_and(|step| {
+                            step.capability == Capability::Name
+                                && step.source == Some(source)
+                                && step.outcome == ScalarQueryOutcome::Complete
+                        })
+                        && terminal_state.output.load(Ordering::Acquire) == 1
+                }
+                Scenario::RevokeBeforeName => {
+                    terminal_state.revoked.load(Ordering::Acquire)
+                        && record.outcome == TerminalOutcome::CancelledStale
+                        && name.is_some_and(|step| {
+                            step.capability == Capability::Name
+                                && step.outcome == ScalarQueryOutcome::CancelledBeforeDispatch
+                        })
+                        && terminal_state.output.load(Ordering::Acquire) == 0
+                }
+            };
+            if count != 0 || !role_complete || !expected {
                 terminal_state.fail();
             }
             // Publish terminal completion only after the structural evidence
@@ -416,8 +455,20 @@ fn native_owner_loop(
             thread::park_timeout(Duration::from_millis(1));
         }
     }
+    let expected_calls = if state.scenario == Scenario::Complete {
+        2
+    } else {
+        1
+    };
+    let accounting = admission.accounting();
     if state.failed.load(Ordering::Acquire)
-        || state.calls.load(Ordering::Acquire) != 2
+        || state.calls.load(Ordering::Acquire) != expected_calls
+        || !accounting.balanced()
+        || accounting.committed != 1
+        || accounting.drained != 1
+        || accounting.ready != 0
+        || accounting.running != 0
+        || accounting.terminal != 0
         || service
             .broker
             .outstanding(ProviderInstanceId::FIRST)
@@ -643,11 +694,21 @@ impl UiSpawner for NoUi {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "isolated owned Chromium typed command fixture, no OS hook"]
 async fn native_chromium_typed_role_name_through_host() -> Result<(), String> {
+    run_fixture(Scenario::Complete).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "isolated owned Chromium typed command fixture, no OS hook"]
+async fn native_chromium_revoked_before_name_dispatch() -> Result<(), String> {
+    run_fixture(Scenario::RevokeBeforeName).await
+}
+
+async fn run_fixture(scenario: Scenario) -> Result<(), String> {
     use okur_core::settings::{Settings, Synthesizer};
     use okur_core::settings_layers::SettingsLayers;
     use okur_core::{AomNode, Role, VirtualBuffer};
     let exits = Exits::new();
-    let state = Arc::new(State::new(exits.sender()));
+    let state = Arc::new(State::new(exits.sender(), scenario));
     let mut settings = Settings::default();
     settings.voice.synthesizer = Synthesizer::NoSpeech;
     let platform = Platform {
@@ -691,8 +752,13 @@ async fn native_chromium_typed_role_name_through_host() -> Result<(), String> {
         "native provider cleanup not verified"
     );
     assert!(state.paired.load(Ordering::Acquire));
-    assert_eq!(state.calls.load(Ordering::Acquire), 2);
-    assert_eq!(state.output.load(Ordering::Acquire), 1);
+    let completed = scenario == Scenario::Complete;
+    assert_eq!(state.revoked.load(Ordering::Acquire), !completed);
+    assert_eq!(
+        state.calls.load(Ordering::Acquire),
+        if completed { 2 } else { 1 }
+    );
+    assert_eq!(state.output.load(Ordering::Acquire), usize::from(completed));
     assert_eq!(state.terminals.load(Ordering::Acquire), 1);
     Ok(())
 }

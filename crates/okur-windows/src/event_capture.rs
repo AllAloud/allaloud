@@ -3587,6 +3587,7 @@ pub fn run_recording(
         None,
         keep_running,
     )
+    .count
 }
 
 /// Delivers accessibility events to `sink` as they happen, with the same capture as
@@ -3600,7 +3601,7 @@ pub(crate) fn run_live(
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
     health: okur_runtime::EventSink,
     observation: NativeObservationLifetime,
-) -> usize {
+) -> CaptureExit {
     NATIVE_OBSERVATION.with(|state| *state.borrow_mut() = Some(observation.clone()));
     let _registration = ObservationRegistration(observation);
     run_hooks(
@@ -3614,6 +3615,13 @@ pub(crate) fn run_live(
     )
 }
 
+/// The live owner must distinguish a stopped pump from proven native
+/// unregistration. Failed removal cannot authorize an in-process restart.
+pub(crate) struct CaptureExit {
+    pub count: usize,
+    pub cleanup_ok: bool,
+}
+
 /// Installs the WinEvent hooks on this thread, pumps messages while `keep_running`,
 /// and returns the number of events delivered. Live (with `page_changed`), page changes
 /// are hooked too.
@@ -3625,7 +3633,7 @@ fn run_hooks(
     health: Option<okur_runtime::EventSink>,
     stop: Option<Arc<AtomicBool>>,
     keep_running: impl Fn() -> bool,
-) -> usize {
+) -> CaptureExit {
     let live = page_changed.is_some();
     let queues = UiaQueues::new(stop);
     let registration_started = std::time::Instant::now();
@@ -3653,7 +3661,10 @@ fn run_hooks(
             if let Some(ready) = ready {
                 let _ = ready.send(Err(error.to_string()));
             }
-            return 0;
+            return CaptureExit {
+                count: 0,
+                cleanup_ok: true,
+            };
         }
     };
     LIVE_HEALTH.with(|current| *current.borrow_mut() = health.clone());
@@ -3667,7 +3678,10 @@ fn run_hooks(
     let can_register = || !live || (keep_running() && !live_failed());
     if !can_register() {
         LIVE_HEALTH.with(|current| *current.borrow_mut() = None);
-        return 0;
+        return CaptureExit {
+            count: 0,
+            cleanup_ok: true,
+        };
     }
     STATE.with(|s| {
         *s.borrow_mut() = Some(TraceState {
@@ -3692,7 +3706,10 @@ fn run_hooks(
     if !can_register() {
         queues.close();
         LIVE_HEALTH.with(|current| *current.borrow_mut() = None);
-        return STATE.with(|s| s.borrow_mut().take().map(|s| s.count).unwrap_or(0));
+        return CaptureExit {
+            count: STATE.with(|s| s.borrow_mut().take().map(|s| s.count).unwrap_or(0)),
+            cleanup_ok: true,
+        };
     }
     stage("WinEvent hooks");
     let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
@@ -4037,49 +4054,69 @@ fn run_hooks(
         lifetime.retire();
     }
     queues.close();
+    let mut cleanup_ok = true;
+    for hook in hooks {
+        if !hook.is_invalid() {
+            // SAFETY: removal on the original installing thread.
+            if !unsafe { UnhookWinEvent(hook) }.as_bool() {
+                cleanup_ok = false;
+                tracing::error!("native WinEvent unregistration failed");
+            }
+        }
+    }
     if let (Some(uia), Some(root), true) = (uia.as_ref(), root.as_ref(), uia_window_opened_added) {
         // SAFETY: removes the handler added above.
-        let _ = unsafe {
+        cleanup_ok &= unsafe {
             uia.RemoveAutomationEventHandler(
                 UIA_Window_WindowOpenedEventId,
                 root,
                 &uia_window_opened,
             )
-        };
+        }
+        .inspect_err(|_| tracing::error!("UIA window-opened unregistration failed"))
+        .is_ok();
     }
     if let (Some(uia), Some(root), true) = (uia.as_ref(), root.as_ref(), uia_live_region_added) {
         // SAFETY: removes the handler added above.
-        let _ = unsafe {
+        cleanup_ok &= unsafe {
             uia.RemoveAutomationEventHandler(UIA_LiveRegionChangedEventId, root, &uia_live_region)
-        };
+        }
+        .inspect_err(|_| tracing::error!("UIA live-region unregistration failed"))
+        .is_ok();
     }
     if let (Some(uia5), Some(root), true) = (uia5.as_ref(), root.as_ref(), uia_notification_added) {
         // SAFETY: removes the handler added above.
-        let _ = unsafe { uia5.RemoveNotificationEventHandler(root, &uia_notification) };
+        cleanup_ok &= unsafe { uia5.RemoveNotificationEventHandler(root, &uia_notification) }
+            .inspect_err(|_| tracing::error!("UIA notification unregistration failed"))
+            .is_ok();
     }
     if let (Some(uia), Some(root), true) = (uia.as_ref(), root.as_ref(), uia_selected_added) {
         // SAFETY: removes the handler added above.
-        let _ = unsafe {
+        cleanup_ok &= unsafe {
             uia.RemoveAutomationEventHandler(
                 UIA_SelectionItem_ElementSelectedEventId,
                 root,
                 &uia_selected,
             )
-        };
+        }
+        .inspect_err(|_| tracing::error!("UIA selection unregistration failed"))
+        .is_ok();
     }
 
     if let (Some(uia), true) = (uia.as_ref(), uia_focus_added) {
         // SAFETY: removes the handler added above.
-        let _ = unsafe { uia.RemoveFocusChangedEventHandler(&uia_focus) };
+        cleanup_ok &= unsafe { uia.RemoveFocusChangedEventHandler(&uia_focus) }
+            .inspect_err(|_| tracing::error!("UIA focus unregistration failed"))
+            .is_ok();
     }
-    for hook in hooks {
-        if !hook.is_invalid() {
-            // SAFETY: hooks installed above.
-            let _ = unsafe { UnhookWinEvent(hook) };
-        }
+    if live && !cleanup_ok {
+        fault_live("Windows native unregistration incomplete");
     }
     LIVE_HEALTH.with(|current| *current.borrow_mut() = None);
-    STATE.with(|s| s.borrow_mut().take().map(|s| s.count).unwrap_or(0))
+    CaptureExit {
+        count: STATE.with(|s| s.borrow_mut().take().map(|s| s.count).unwrap_or(0)),
+        cleanup_ok,
+    }
 }
 
 #[cfg(test)]

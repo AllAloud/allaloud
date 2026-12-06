@@ -422,7 +422,7 @@ impl NativeFocusSampler {
     }
 
     pub fn sample(&self) -> Result<NativeFocusObservation, ErrorCode> {
-        sample_foreground_focus(&self.provider, Instant::now())
+        sample_foreground_focus(&self.provider, Instant::now(), &|| true)
     }
 
     /// Capture the original receipt ticket BEFORE the provider call.
@@ -433,8 +433,11 @@ impl NativeFocusSampler {
         lifetime: &NativeObservationLifetime,
     ) -> Result<OriginalNativeFocus, ErrorCode> {
         let ticket = lifetime.ticket()?;
-        let observation = self.sample()?;
+        let observation = sample_foreground_focus(&self.provider, Instant::now(), &|| {
+            ticket.validate().is_ok()
+        });
         ticket.validate()?;
+        let observation = observation?;
         Ok(OriginalNativeFocus {
             observation,
             ticket,
@@ -447,8 +450,14 @@ impl NativeFocusSampler {
         original: &OriginalNativeFocus,
     ) -> Result<NativeFocusObservation, ErrorCode> {
         original.ticket.validate()?;
-        let observed = self.revalidate_original(&original.observation)?;
+        let observed = sample_foreground_focus(&self.provider, Instant::now(), &|| {
+            original.ticket.validate().is_ok()
+        });
         original.ticket.validate()?;
+        let observed = observed?;
+        if !original.observation.same_native_target(&observed) {
+            return Err(ErrorCode::Stale);
+        }
         Ok(observed)
     }
 
@@ -478,44 +487,64 @@ pub fn observe_foreground_focus() -> Result<NativeFocusObservation, ErrorCode> {
     // The compatibility entry point retains the original acceptance
     // deadline, including client creation. Reusing an owner-local client
     // must not renew any previously acquired authority.
-    sample_foreground_focus(&sampler.provider, started)
+    sample_foreground_focus(&sampler.provider, started, &|| true)
 }
 
 fn sample_foreground_focus(
     provider: &FocusMetadataClient,
     started: Instant,
+    original_current: &dyn Fn() -> bool,
 ) -> Result<NativeFocusObservation, ErrorCode> {
+    if !original_current() {
+        return Err(ErrorCode::Stale);
+    }
     within_sample(started)?;
     let before = foreground_stamp()?;
+    if !original_current() {
+        return Err(ErrorCode::Stale);
+    }
     if crate::text_context::native_password_focus() {
         return Err(ErrorCode::Protected);
     }
     within_sample(started)?;
     let mut provider_process = None;
     let metadata = provider
-        .observe(before.window, before.focus, started, SAMPLE_LIMIT, |pid| {
-            let observed = process_stamp(pid).map_err(|error| match error {
-                ErrorCode::PermissionDenied => FocusMetadataError::PermissionDenied,
-                ErrorCode::Stale => FocusMetadataError::Stale,
-                _ => FocusMetadataError::NativeFailure,
-            })?;
-            if observed.session != before.session {
-                return Err(FocusMetadataError::PermissionDenied);
-            }
-            if observed != before.process && observed != before.focus_process {
-                // Cross-process provider correlation still requires qualification.
-                return Err(FocusMetadataError::Unsupported);
-            }
-            if provider_process.is_some_and(|original| original != observed) {
-                return Err(FocusMetadataError::Stale);
-            }
-            provider_process = Some(observed);
-            Ok(())
-        })
+        .observe_current(
+            before.window,
+            before.focus,
+            started,
+            SAMPLE_LIMIT,
+            original_current,
+            |pid| {
+                let observed = process_stamp(pid).map_err(|error| match error {
+                    ErrorCode::PermissionDenied => FocusMetadataError::PermissionDenied,
+                    ErrorCode::Stale => FocusMetadataError::Stale,
+                    _ => FocusMetadataError::NativeFailure,
+                })?;
+                if observed.session != before.session {
+                    return Err(FocusMetadataError::PermissionDenied);
+                }
+                if observed != before.process && observed != before.focus_process {
+                    // Cross-process provider correlation still requires qualification.
+                    return Err(FocusMetadataError::Unsupported);
+                }
+                if provider_process.is_some_and(|original| original != observed) {
+                    return Err(FocusMetadataError::Stale);
+                }
+                provider_process = Some(observed);
+                Ok(())
+            },
+        )
         .map_err(provider_error)?;
     let provider_process = provider_process.ok_or(ErrorCode::Stale)?;
     let (sensitivity, editable) = classifications(Some(false), false, metadata.read_only);
+    if !original_current() {
+        return Err(ErrorCode::Stale);
+    }
     let after = foreground_stamp()?;
+    if !original_current() {
+        return Err(ErrorCode::Stale);
+    }
     if before != after || crate::text_context::native_password_focus() {
         return Err(ErrorCode::Stale);
     }

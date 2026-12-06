@@ -173,6 +173,9 @@ struct PageRequests {
     ready: Condvar,
     document: okur_runtime::events::DocumentEpoch,
     changed: Mutex<ChangedParts>,
+    // Sticky failure of actual owner cleanup. The closed process slot
+    // is deliberately retained; retrying stop cannot erase this fact.
+    cleanup_failed: AtomicBool,
 }
 
 impl PageRequests {
@@ -480,6 +483,7 @@ impl EventSource for WindowsAccessibilityEventListener {
                         }
                     }
                 };
+                let cleanup_pages = pages.clone();
                 let sink = move |event: TraceEvent,
                                  receipt: Option<
                     crate::event_capture::NativeNotificationEvidence,
@@ -510,7 +514,7 @@ impl EventSource for WindowsAccessibilityEventListener {
                         deliver(&event, &mut converter, &mut page, &sender, &pages);
                     }
                 };
-                let count = run_live(
+                let report = run_live(
                     Box::new(sink),
                     Box::new(page_changed),
                     &stop,
@@ -518,7 +522,14 @@ impl EventSource for WindowsAccessibilityEventListener {
                     health,
                     observation,
                 );
-                tracing::debug!(count, "WinEvent listener stopped");
+                if !report.cleanup_ok {
+                    cleanup_pages.cleanup_failed.store(true, Ordering::Release);
+                }
+                tracing::debug!(
+                    count = report.count,
+                    cleanup_ok = report.cleanup_ok,
+                    "WinEvent listener stopped"
+                );
             })
             .map_err(|e| RuntimeError::EventSource(e.to_string()));
         let thread = match thread {
@@ -557,9 +568,25 @@ impl EventSource for WindowsAccessibilityEventListener {
         let deadline = Instant::now() + Duration::from_secs(2);
         let capture_stopped = finish_worker(&mut self.thread, deadline);
         let pages_stopped = finish_worker(&mut self.page_thread, deadline);
-        if !capture_stopped || !pages_stopped {
+        if let Some(pages) = &self.pages {
+            if matches!(capture_stopped, WorkerFinish::Panicked)
+                || matches!(pages_stopped, WorkerFinish::Panicked)
+            {
+                pages.cleanup_failed.store(true, Ordering::Release);
+            }
+        }
+        if capture_stopped != WorkerFinish::Drained || pages_stopped != WorkerFinish::Drained {
             return Err(RuntimeError::EventSource(
                 "Windows native provider teardown incomplete".into(),
+            ));
+        }
+        if self
+            .pages
+            .as_ref()
+            .is_some_and(|pages| pages.cleanup_failed.load(Ordering::Acquire))
+        {
+            return Err(RuntimeError::EventSource(
+                "Windows native registration cleanup failed; restart the reader process".into(),
             ));
         }
         if let Some(pages) = self.pages.take() {
@@ -590,15 +617,34 @@ impl EventSource for WindowsAccessibilityEventListener {
 
 /// Keep a timed-out worker's handle for a later stop. A caller may never
 /// interpret a detached, still-running native worker as successful teardown.
-fn finish_worker(worker: &mut Option<std::thread::JoinHandle<()>>, deadline: Instant) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WorkerFinish {
+    Drained,
+    Pending,
+    Panicked,
+}
+
+fn finish_worker(
+    worker: &mut Option<std::thread::JoinHandle<()>>,
+    deadline: Instant,
+) -> WorkerFinish {
     while worker.as_ref().is_some_and(|thread| !thread.is_finished()) {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return false;
+            return WorkerFinish::Pending;
         }
         std::thread::sleep(remaining.min(Duration::from_millis(10)));
     }
-    worker.take().is_none_or(|thread| thread.join().is_ok())
+    match worker.take() {
+        Some(thread) => {
+            if thread.join().is_ok() {
+                WorkerFinish::Drained
+            } else {
+                WorkerFinish::Panicked
+            }
+        }
+        None => WorkerFinish::Drained,
+    }
 }
 
 impl Drop for WindowsAccessibilityEventListener {
@@ -1087,14 +1133,31 @@ mod tests {
         let mut worker = Some(std::thread::spawn(move || {
             let _ = rx.recv();
         }));
-        assert!(!finish_worker(&mut worker, Instant::now()));
+        assert_eq!(
+            finish_worker(&mut worker, Instant::now()),
+            WorkerFinish::Pending
+        );
         assert!(worker.is_some());
         drop(tx);
-        assert!(finish_worker(
-            &mut worker,
-            Instant::now() + Duration::from_secs(2)
-        ));
+        assert_eq!(
+            finish_worker(&mut worker, Instant::now() + Duration::from_secs(2)),
+            WorkerFinish::Drained
+        );
         assert!(worker.is_none());
+    }
+
+    #[test]
+    fn panicked_owner_does_not_erase_cleanup_failure_on_second_stop() {
+        let pages = Arc::new(PageRequests::default());
+        let mut listener = WindowsAccessibilityEventListener::new();
+        listener.pages = Some(pages.clone());
+        listener.thread = Some(std::thread::spawn(|| panic!("synthetic owner panic")));
+        assert!(listener.stop().is_err());
+        assert!(pages.cleanup_failed.load(Ordering::Acquire));
+        assert!(listener.thread.is_none());
+        assert!(listener.stop().is_err());
+        assert!(listener.pages.is_some());
+        assert!(!listener.is_active());
     }
 
     #[test]
