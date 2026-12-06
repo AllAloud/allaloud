@@ -109,10 +109,10 @@ pub fn callback(
     port.callback(tag, event)
 }
 
-/// Independent owner compares the epoch with the one attached to the
-/// actual native utterance and invokes the backend-specific stop. Return
-/// means only request, not physical silence. Register the waker again
-/// before checking epoch to avoid lost wakes.
+/// Independent owner checks both epoch and exact selective cancellation
+/// for the actual native utterance. Serialize stop against the native
+/// handle lifecycle; never stop a replacement based on an old tag.
+/// Return means request only, not physical silence. Register then check.
 pub fn cancel_if_obsolete(
     control: &OutputControl,
     active: OutputTag,
@@ -120,7 +120,7 @@ pub fn cancel_if_obsolete(
     request_native_stop: impl FnOnce(),
 ) {
     control.register_cancel_waker(waker);
-    if control.epoch() != active.epoch() {
+    if control.cancellation_requested(active) {
         request_native_stop();
     }
 }
@@ -151,6 +151,17 @@ pub fn history_eligible(
 /// recursive speech or implicit clipboard mutation.
 pub fn selected_history_text(port: &OutputPort, tag: OutputTag) -> Result<HistoryText, ErrorCode> {
     port.history_item_text(tag)
+}
+
+/// Only when the existing semantic presentation policy explicitly
+/// requests a reading interruption, not for every notification.
+pub fn interrupt_reading_for_feedback(
+    port: &OutputPort,
+    origin: &OutputOrigin,
+    priority: Priority,
+    rendered: &str,
+) -> Result<OutputTag, ErrorCode> {
+    port.submit_interrupting_reading(origin, priority, rendered)
 }
 
 fn main() {}

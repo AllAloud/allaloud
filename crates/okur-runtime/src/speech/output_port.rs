@@ -305,6 +305,7 @@ struct Entry {
     origin: OutputOrigin,
     priority: Priority,
     stage: Stage,
+    preempted: bool,
     last_mark: Option<u64>,
     history_generation: Option<u64>,
     marks: Arc<[SpeechMark]>,
@@ -585,6 +586,9 @@ struct Inner {
     prepared_owner: AtomicU64,
     // Exact attempted native inventory, not a claim of audible playback.
     native_owner: AtomicU64,
+    // Selective reading interruption, never a replacement output epoch.
+    preempted_native: AtomicU64,
+    selective_cancel: AtomicWaker,
     work: AtomicWaker,
 }
 
@@ -605,7 +609,21 @@ impl OutputControl {
     }
     pub fn register_cancel_waker(&self, waker: &Waker) {
         self.0.admission.register_output_cancel_waker(waker);
+        self.0.selective_cancel.register(waker);
     }
+
+    /// Query the exact attempted native handle for global epoch retirement
+    /// or a committed selective reading interruption. Register then check
+    /// again on the native cancellation owner; never stop a different handle.
+    /// A true result is a cancellation request, not terminal evidence.
+    pub fn cancellation_requested(&self, tag: OutputTag) -> bool {
+        tag.port == self.0.incarnation
+            && tag.session == self.0.session
+            && self.0.native_owner.load(Ordering::Acquire) == tag.id
+            && (self.epoch() != tag.epoch
+                || self.0.preempted_native.load(Ordering::Acquire) == tag.id)
+    }
+
     pub fn interrupt(&self) -> Result<u64, ErrorCode> {
         self.revoke(OutputAvailability::Unknown)
     }
@@ -675,6 +693,12 @@ impl OutputControl {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct AdmissionPolicy {
+    history_eligible: bool,
+    interrupt_reading: bool,
+}
+
 impl OutputPort {
     pub fn new(
         admission: CommandAdmission,
@@ -708,6 +732,8 @@ impl OutputPort {
             }),
             prepared_owner: AtomicU64::new(0),
             native_owner: AtomicU64::new(0),
+            preempted_native: AtomicU64::new(0),
+            selective_cancel: AtomicWaker::new(),
             work: AtomicWaker::new(),
         }));
         port.control().interrupt()?;
@@ -990,7 +1016,14 @@ impl OutputPort {
         text: &str,
         marks: &[SpeechMark],
     ) -> Result<OutputTag, ErrorCode> {
-        self.submit_marked_at_boundary(origin, priority, text, marks, false, || {})
+        self.submit_marked_at_boundary(
+            origin,
+            priority,
+            text,
+            marks,
+            AdmissionPolicy::default(),
+            || {},
+        )
     }
 
     /// Explicit user-history eligibility, from the trusted presentation
@@ -1004,7 +1037,69 @@ impl OutputPort {
         text: &str,
         marks: &[SpeechMark],
     ) -> Result<OutputTag, ErrorCode> {
-        self.submit_marked_at_boundary(origin, priority, text, marks, true, || {})
+        self.submit_marked_at_boundary(
+            origin,
+            priority,
+            text,
+            marks,
+            AdmissionPolicy {
+                history_eligible: true,
+                ..AdmissionPolicy::default()
+            },
+            || {},
+        )
+    }
+
+    /// Explicit presentation policy: a current interactive or critical
+    /// output may interrupt continuous reading. Never infer this policy
+    /// from matching strings, alert timing, or provider-local IDs.
+    /// The new output must win admission before any reading is retired.
+    /// Global Stop remains the independent shared epoch operation.
+    pub fn submit_interrupting_reading(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_marked_at_boundary(
+            origin,
+            priority,
+            text,
+            &[],
+            AdmissionPolicy {
+                interrupt_reading: true,
+                ..AdmissionPolicy::default()
+            },
+            || {},
+        )
+    }
+
+    /// Called only after the new output has passed final commitment.
+    /// Pending reading has no external owner and releases immediately.
+    /// Prepared/attempted reading retains its existing ownership until
+    /// abandonment/terminal; its progress can never continue reading.
+    fn preempt_reading(&self, ledger: &mut Ledger) -> bool {
+        let mut wake_cancel = false;
+        let mut index = 0;
+        while let Some(entry) = ledger.entries.get_mut(index) {
+            if entry.priority != Priority::Reading {
+                index += 1;
+                continue;
+            }
+            if entry.stage == Stage::Pending {
+                ledger.retire(index, NativeEvent::Cancelled);
+                continue;
+            }
+            entry.preempted = true;
+            if entry.stage != Stage::Prepared {
+                self.0
+                    .preempted_native
+                    .store(entry.tag.id, Ordering::Release);
+                wake_cancel = true;
+            }
+            index += 1;
+        }
+        wake_cancel
     }
 
     fn submit_at_boundary(
@@ -1014,7 +1109,14 @@ impl OutputPort {
         text: &str,
         before_commit: impl FnOnce(),
     ) -> Result<OutputTag, ErrorCode> {
-        self.submit_marked_at_boundary(origin, priority, text, &[], false, before_commit)
+        self.submit_marked_at_boundary(
+            origin,
+            priority,
+            text,
+            &[],
+            AdmissionPolicy::default(),
+            before_commit,
+        )
     }
 
     fn submit_marked_at_boundary(
@@ -1023,11 +1125,16 @@ impl OutputPort {
         priority: Priority,
         text: &str,
         marks: &[SpeechMark],
-        history_eligible: bool,
+        policy: AdmissionPolicy,
         before_commit: impl FnOnce(),
     ) -> Result<OutputTag, ErrorCode> {
         if origin.identity.sensitivity != Sensitivity::Ordinary {
             return Err(ErrorCode::Protected);
+        }
+        if policy.interrupt_reading
+            && !matches!(priority, Priority::Interactive | Priority::Critical)
+        {
+            return Err(ErrorCode::Unsupported);
         }
         if text.is_empty() || text.len() > MAX_UTTERANCE_BYTES || !valid_marks(text, marks) {
             return Err(ErrorCode::InvalidBudget);
@@ -1083,8 +1190,9 @@ impl OutputPort {
             origin: origin.clone(),
             priority,
             stage: Stage::Pending,
+            preempted: false,
             last_mark: None,
-            history_generation: (history_eligible && ledger.history.enabled)
+            history_generation: (policy.history_eligible && ledger.history.enabled)
                 .then_some(ledger.history.generation),
             marks: Arc::from(marks),
             charge,
@@ -1098,7 +1206,11 @@ impl OutputPort {
         ledger.charged += charge;
         ledger.counts.committed = ledger.counts.committed.saturating_add(1);
         ledger.entries.push(entry);
+        let wake_cancel = policy.interrupt_reading && self.preempt_reading(&mut ledger);
         drop(ledger);
+        if wake_cancel {
+            self.0.selective_cancel.wake();
+        }
         self.0.work.wake();
         Ok(tag)
     }
@@ -1113,7 +1225,7 @@ impl OutputPort {
         }
         // Once a bounded urgent burst has been dispatched, service an
         // admitted intentional command before the next urgent item.
-        // No preemption of native resources or text-based coalescing.
+        // No premature release of native resources or text-based coalescing.
         let interactive_due = ledger.critical_burst >= MAX_CRITICAL_BURST;
         let rank = |p| match p {
             Priority::Background => 0,
@@ -1160,13 +1272,14 @@ impl OutputPort {
         if entry.stage != Stage::Prepared {
             return Err(ErrorCode::Stale);
         }
-        if !self.authority(&ledger, &entry.origin) {
+        if entry.preempted || !self.authority(&ledger, &entry.origin) {
             return Err(ErrorCode::CancelledBeforeDispatch);
         }
         let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
         let text = entry.text.take().ok_or(ErrorCode::Fault)?;
         entry.stage = Stage::Attempted;
         self.0.prepared_owner.store(0, Ordering::Release);
+        self.0.preempted_native.store(0, Ordering::Release);
         self.0.native_owner.store(entry.tag.id, Ordering::Release);
         let dispatch = NativeDispatch {
             tag: entry.tag,
@@ -1201,7 +1314,7 @@ impl OutputPort {
             return Ok(CallbackDisposition::Stale);
         };
         let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
-        let current = self.authority(&ledger, &entry.origin);
+        let current = !entry.preempted && self.authority(&ledger, &entry.origin);
         // Non-terminal stale callbacks have no semantic effect, regardless
         // of their marker or state. Terminal inventory still drains below.
         if !current && !event.terminal() {
@@ -3176,6 +3289,241 @@ mod tests {
             .items
             .iter()
             .all(|item| item.summary.truncated && !item.text.contains("PRIVATE_CANARY")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn explicit_interrupt_retires_reading_but_preserves_independent_alerts(
+    ) -> Result<(), String> {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let mut f = Fixture::new()?;
+        let reading = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let active = f
+            .port
+            .submit_marked(
+                &reading,
+                Priority::Reading,
+                "read active",
+                &[SpeechMark {
+                    id: 1,
+                    byte_offset: 0,
+                }],
+            )
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(active, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        let queued = f
+            .port
+            .submit(&reading, Priority::Reading, "read queued")
+            .map_err(|e| e.to_string())?;
+        let s2 = SourceSequence::FIRST.checked_next().ok_or("sequence")?;
+        let s3 = s2.checked_next().ok_or("sequence")?;
+        let s4 = s3.checked_next().ok_or("sequence")?;
+        let a = f.origin(s2).await.map_err(|e| e.to_string())?;
+        let b = f.origin(s3).await.map_err(|e| e.to_string())?;
+        let focus = f.origin(s4).await.map_err(|e| e.to_string())?;
+        let one = f
+            .port
+            .submit(&a, Priority::Critical, "identical alert")
+            .map_err(|e| e.to_string())?;
+        let two = f
+            .port
+            .submit(&b, Priority::Critical, "identical alert")
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        control.register_cancel_waker(&waker);
+        let epoch = control.epoch();
+        let next = f
+            .port
+            .submit_interrupting_reading(&focus, Priority::Interactive, "focus")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(control.epoch(), epoch);
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        {
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            assert!(control.cancellation_requested(active));
+            assert!(!control.cancellation_requested(one));
+            assert!(!held.entries.iter().any(|e| e.tag == queued));
+            assert_eq!(held.entries.len(), 4);
+        }
+        assert_eq!(
+            f.port.callback(active, NativeEvent::Mark(1)),
+            Ok(CallbackDisposition::Stale)
+        );
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        drop(native);
+        assert_eq!(
+            f.port.callback(active, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert!(!control.cancellation_requested(active));
+        for tag in [one, two, next] {
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            assert_eq!(prepared.tag(), tag);
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            assert!(!control.cancellation_requested(active));
+            assert!(!control.cancellation_requested(tag));
+            drop(native);
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+        }
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(
+            (
+                end.committed,
+                end.retired,
+                end.completed,
+                end.interrupted,
+                end.cancelled_before_dispatch
+            ),
+            (5, 5, 3, 1, 1)
+        );
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejected_interrupt_has_no_effect_and_prepared_reading_cannot_dispatch(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let reading = f
+            .port
+            .submit(&origin, Priority::Reading, "read")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let mut expired = origin.clone();
+        expired.expires_at = Instant::now();
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&expired, Priority::Interactive, "stale"),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&origin, Priority::Reading, "invalid policy"),
+            Err(ErrorCode::Unsupported)
+        );
+        {
+            let ledger = f.port.ledger().map_err(|e| e.to_string())?;
+            assert!(!ledger.entries.first().ok_or("entry")?.preempted);
+        }
+        let alert = f
+            .port
+            .submit_interrupting_reading(&origin, Priority::Critical, "urgent")
+            .map_err(|e| e.to_string())?;
+        assert!(matches!(
+            f.port.begin_native_call(&prepared),
+            Err(ErrorCode::CancelledBeforeDispatch)
+        ));
+        assert_eq!(
+            f.port.callback(reading, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        let next = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(next.tag(), alert);
+        let native = f.port.begin_native_call(&next).map_err(|e| e.to_string())?;
+        drop(native);
+        assert_eq!(
+            f.port.callback(alert, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saturated_interrupt_admission_does_not_cancel_unrelated_output() -> Result<(), String>
+    {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let reading = f
+            .port
+            .submit(&origin, Priority::Reading, "active")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        for _ in 0..(MAX_OUTPUTS - INTERACTIVE_RESERVED_SLOTS - 1) {
+            f.port
+                .submit(&origin, Priority::Critical, "independent")
+                .map_err(|e| e.to_string())?;
+        }
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Interactive, "intentional")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&origin, Priority::Critical, "full"),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&origin, Priority::Interactive, "full"),
+            Err(ErrorCode::Busy)
+        );
+        assert!(!control.cancellation_requested(reading));
+        assert_eq!(
+            f.port.accounting().map_err(|e| e.to_string())?.entries,
+            MAX_OUTPUTS
+        );
+        assert_eq!(
+            f.port.callback(reading, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        control.interrupt().map_err(|e| e.to_string())?;
+        assert!(control.cancellation_requested(reading));
+        drop(native);
+        assert_eq!(
+            f.port.callback(reading, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.committed, MAX_OUTPUTS as u64);
+        assert_eq!(end.retired, end.committed);
+        assert_eq!(end.charged_bytes, 0);
         Ok(())
     }
 
