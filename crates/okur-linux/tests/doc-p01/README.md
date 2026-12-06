@@ -593,3 +593,19 @@ dependency. The existing bounded-receive proposal must be qualified
 and adopted by D0 before production authority; strict callback must
 remain nonblocking. No new scheduler, transport stack, budget, hook,
 shared-runtime edit or main merge.
+
+## Atomic scratch correction follow-up
+
+D0 66ad1450 accepts the 75666f82 native and C1 qualification (all eight
+applicable hosted jobs passed) and approves isolated dc09f2af5f0670b5d8563754414ea9f21badbe7a.
+The exact-pin runner defaults to the corrected shared revision and
+explicitly allows only that revision and the previously approved
+62065fc8. Historical branches and evidence unchanged. The atomic
+follow-up runs only retained backing/pressure, parent-close/native
+backing race (16 independently registered rounds), and cancellation
+with remote pending/drain; unrelated already accepted Unicode/C1
+milestones are not repeated. This exercises actual native storage with
+the shared corrected atomic reservation/close word. Observed post-close
+denial and pre-close ownership are required; not an atomic effect fence
+for opaque foreign calls. No shared source changes on this lane.
+New exact qualification pending.

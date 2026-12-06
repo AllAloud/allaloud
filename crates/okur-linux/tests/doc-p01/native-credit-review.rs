@@ -460,6 +460,21 @@ fn native_shared_retained_cancel_pressure() -> Result<(), ErrorCode> {
 #[test]
 #[ignore = "requires independently supervised private D-Bus range peer"]
 fn native_shared_parent_close_race() -> Result<(), ErrorCode> {
+    // The corrected atomic shared close/reserve word warrants targeted
+    // repetition with actual native backing held across every race.
+    let rounds = if std::env::var("ALLALOUD_ATOMIC_SCRATCH_ONLY").as_deref() == Ok("1") {
+        16
+    } else {
+        1
+    };
+    for _ in 0..rounds {
+        parent_close_race_once()?;
+    }
+    eprintln!("PASS: {rounds} independent parent-close/native backing races");
+    Ok(())
+}
+
+fn parent_close_race_once() -> Result<(), ErrorCode> {
     let source = NativeSource::isolated(false)?;
     let (sink, _rx, context, generation) = fixture()?;
     let (mut transaction, _) = begin(&sink, context, generation, SourceId::FIRST)?;

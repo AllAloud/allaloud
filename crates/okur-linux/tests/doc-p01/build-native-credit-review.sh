@@ -5,7 +5,11 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
-pin=62065fc8cff060c7174cc7310ab471265203ae24
+pin=${ALLALOUD_FIXTURE_PIN:-dc09f2af5f0670b5d8563754414ea9f21badbe7a}
+case "$pin" in
+    62065fc8cff060c7174cc7310ab471265203ae24|dc09f2af5f0670b5d8563754414ea9f21badbe7a) ;;
+    *) echo "Unapproved shared fixture pin" >&2; exit 2 ;;
+esac
 target=${CARGO_TARGET_DIR:-"$repo/target"}
 mkdir -p "$target"
 test "$(df -Pk "$target" | awk 'NR==2{print $4}')" -ge 6291456
@@ -95,5 +99,7 @@ test -x "$binary"
 if test "$target" = "$repo/target"; then
     test "$(du -sk "$target" | awk '{print $1}')" -le 1572864
 fi
-"$binary" linux_fixture_ --nocapture
+if test "${ALLALOUD_ATOMIC_SCRATCH_ONLY:-0}" != 1; then
+    "$binary" linux_fixture_ --nocapture
+fi
 bash "$here/check-native-credit.sh" "$binary"
