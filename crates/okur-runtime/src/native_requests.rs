@@ -66,7 +66,10 @@ impl NativeOperation {
             }
             Self::TextAction => {
                 matches!(meta.capability, Capability::Edit | Capability::Select)
-                    && meta.text_revision.is_some()
+                    && meta.scope.focus.is_some()
+                    && meta.text_revision.is_some_and(|revision| {
+                        meta.target == RequestTarget::Object(revision.object)
+                    })
             }
         }
     }
@@ -1219,6 +1222,9 @@ impl NativeOwner {
                     if composition != Composition::Idle {
                         return Err(ErrorCode::Unsupported);
                     }
+                    if meta.scope.focus != current.resolved.scope.focus {
+                        return Err(ErrorCode::Stale);
+                    }
                     if current.sensitivity != Sensitivity::Ordinary {
                         return Err(ErrorCode::Protected);
                     }
@@ -2041,6 +2047,37 @@ mod tests {
     }
 
     #[test]
+    fn text_action_requires_original_focus_and_exact_object_before_dispatch(
+    ) -> Result<(), ErrorCode> {
+        let (sink, _receiver) = EventSink::bounded(8, || {});
+        let before = editable_context();
+        let generation = sink.publish_live_contexts(0, &[before])?;
+        let broker = sink.native_broker();
+        let provider = ProviderInstanceId::FIRST;
+        let _owner = broker.register_owner(provider)?;
+        let mut request = meta(&broker, before, RequestId::FIRST)?;
+        let revision = before.resolved.text_revision.ok_or(ErrorCode::Fault)?;
+        request.capability = Capability::Edit;
+        request.target = RequestTarget::Object(revision.object);
+        request.required_match = ScopeMatch::Window;
+        request.text_revision = Some(revision);
+        assert!(NativeOperation::TextAction.permits(&request));
+        request.scope.focus = None;
+        assert!(!NativeOperation::TextAction.permits(&request));
+        assert!(broker
+            .submit(generation, request.clone(), NativeOperation::TextAction)
+            .is_err());
+        request.scope.focus = before.resolved.scope.focus;
+        request.target = RequestTarget::Window;
+        assert!(!NativeOperation::TextAction.permits(&request));
+        assert!(broker
+            .submit(generation, request, NativeOperation::TextAction)
+            .is_err());
+        assert_eq!(broker.outstanding(provider)?, 0);
+        Ok(())
+    }
+
+    #[test]
     fn text_action_rejects_metadata_only_and_unowned_composition() -> Result<(), ErrorCode> {
         for (scenario, composition) in [
             (0, Composition::Idle),
@@ -2056,6 +2093,14 @@ mod tests {
             }
             if scenario == 4 {
                 before.sensitivity = Sensitivity::Protected;
+                // Protected content is ineligible at the earlier C1 lease
+                // publication boundary, before a native owner can dispatch.
+                assert_eq!(
+                    sink.publish_live_contexts(0, &[before]),
+                    Err(ErrorCode::Protected)
+                );
+                assert!(sink.live_lease(ProviderInstanceId::FIRST).is_none());
+                continue;
             }
             let generation = sink.publish_live_contexts(0, &[before])?;
             let broker = sink.native_broker();
@@ -2070,7 +2115,7 @@ mod tests {
             request.text_revision = before.resolved.text_revision;
             // Protected/read-only may be rejected already by the submit fence.
             let submitted = broker.submit(generation, request, NativeOperation::TextAction);
-            if matches!(scenario, 3 | 4) && submitted.is_err() {
+            if scenario == 3 && submitted.is_err() {
                 assert_eq!(broker.outstanding(provider)?, 0);
                 continue;
             }
@@ -2112,7 +2157,7 @@ mod tests {
                     assert!(!invoked);
                     assert_eq!(result, Err(ErrorCode::Unsupported));
                 }
-                3 | 4 => {
+                3 => {
                     assert!(!invoked);
                     assert!(result.is_err());
                 }
@@ -2211,7 +2256,9 @@ mod tests {
                 scenario == 0
             );
             assert_eq!(broker.take_terminal(provider, id)?, Some(terminal));
-            assert_eq!(broker.take_terminal(provider, id)?, None);
+            // Consuming the terminal removes the completed ledger entry;
+            // a second read of its original ID must be stale, not a receipt.
+            assert_eq!(broker.take_terminal(provider, id), Err(ErrorCode::Stale));
             assert_eq!(broker.outstanding(provider)?, 0);
         }
         Ok(())
