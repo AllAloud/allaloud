@@ -132,6 +132,10 @@ impl<'a> DocumentCoverageVerifier<'a> {
             .and_then(|frame| frame.0.as_mut())
     }
 
+    pub fn active_occurrence(&self) -> Option<u64> {
+        self.top().map(|frame| frame.occurrence)
+    }
+
     pub fn enter(&mut self, node: DocumentNodeEnter) -> Result<(), ErrorCode> {
         let object = node.position.object;
         if !object.belongs_to(self.begin.key.scope) {

@@ -1,5 +1,14 @@
 //! Bounded resident-window directory for the existing document scheduler.
 //! No task, queue, independent credit ledger, or implicit provider refetch.
+mod closed;
+mod end;
+pub use end::*;
+mod navigation;
+mod refetch;
+pub use closed::*;
+pub use navigation::*;
+pub use refetch::*;
+
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,6 +43,14 @@ impl DocumentWindowRequest {
 
 struct Entry {
     anchor: DocumentWindowAnchor,
+    closed_extent: Option<ClosedWindowExtent>,
+    closed_position: Option<okur_core::linearize::ClosedBlockPosition>,
+    closed_end: Option<okur_core::linearize::ClosedBlockPosition>,
+    closed_digest: Option<[u8; 32]>,
+    list_request: Option<okur_core::linearize::ListWindowRequest>,
+    list_closed: Option<okur_core::linearize::ClosedListExtent>,
+    table_request: Option<okur_core::linearize::TableWindowRequest>,
+    table_closed: Option<okur_core::linearize::ClosedTableExtent>,
     resident: Option<Arc<PublishedDocumentSegment>>,
 }
 
@@ -48,6 +65,7 @@ pub struct DocumentDirectory {
     prefetch: Option<DocumentWindowRequest>,
     demand_claimed: bool,
     prefetch_claimed: bool,
+    closed_mode: bool,
     _lease: CacheLease,
 }
 
@@ -84,6 +102,7 @@ impl DocumentTransaction {
             prefetch: None,
             demand_claimed: false,
             prefetch_claimed: false,
+            closed_mode: false,
             _lease: lease,
         })
     }
@@ -103,13 +122,26 @@ impl DocumentDirectory {
         anchor: DocumentWindowAnchor,
         priority: DocumentWindowPriority,
     ) -> Result<DocumentWindowRequest, Rejection> {
+        self.request_inner(transaction, anchor, priority, false)
+    }
+
+    fn request_inner(
+        &mut self,
+        transaction: &DocumentTransaction,
+        anchor: DocumentWindowAnchor,
+        priority: DocumentWindowPriority,
+        closed: bool,
+    ) -> Result<DocumentWindowRequest, Rejection> {
         self.validate(transaction)?;
+        if self.closed_mode != closed {
+            return Err(Rejection::Unsupported);
+        }
         if anchor.range.logical_start >= anchor.range.logical_end
             || !anchor.range.first.belongs_to(self.state.key.scope)
             || anchor
                 .continuation
                 .is_some_and(|token| token.key != self.state.key)
-            || (anchor.range.logical_start != 0 && anchor.continuation.is_none())
+            || (!closed && anchor.range.logical_start != 0 && anchor.continuation.is_none())
         {
             return Err(Rejection::InvalidChunk);
         }
@@ -156,7 +188,21 @@ impl DocumentDirectory {
         retained_bytes: usize,
         scratch_bytes: usize,
     ) -> Result<RequestedDocumentBuild, Rejection> {
+        self.reserve_build_inner(transaction, request, retained_bytes, scratch_bytes, false)
+    }
+
+    fn reserve_build_inner(
+        &mut self,
+        transaction: &DocumentTransaction,
+        request: DocumentWindowRequest,
+        retained_bytes: usize,
+        scratch_bytes: usize,
+        closed: bool,
+    ) -> Result<RequestedDocumentBuild, Rejection> {
         self.validate(transaction)?;
+        if self.closed_mode != closed {
+            return Err(Rejection::Unsupported);
+        }
         if self.next_request() != Some(request) {
             return Err(Rejection::Stale);
         }
@@ -206,6 +252,24 @@ impl DocumentDirectory {
         })
     }
 
+    /// Retrieve the original admitted source extent even after eviction.
+    /// This is not a reusable provider token or permission to reacquire.
+    pub fn closed_extent(
+        &self,
+        transaction: &DocumentTransaction,
+        offset: u64,
+    ) -> Result<Option<ClosedWindowExtent>, Rejection> {
+        self.validate(transaction)?;
+        Ok(self
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.anchor.range.logical_start <= offset
+                    && offset < entry.anchor.range.logical_end
+            })
+            .and_then(|entry| entry.closed_extent))
+    }
+
     /// Return old ownership for off-engine release. Retain exact refetch
     /// descriptor; caller must verify the original native revision on use.
     pub fn evict(&mut self, range: DocumentSegmentRange) -> Option<Arc<PublishedDocumentSegment>> {
@@ -233,6 +297,18 @@ impl DocumentDirectory {
         transaction: &DocumentTransaction,
         pending: RequestedDocumentSegment,
     ) -> DirectoryInstallation {
+        self.install_inner(transaction, pending, false)
+    }
+
+    fn install_inner(
+        &mut self,
+        transaction: &DocumentTransaction,
+        pending: RequestedDocumentSegment,
+        closed: bool,
+    ) -> DirectoryInstallation {
+        if self.closed_mode != closed {
+            return DirectoryInstallation::Rejected(Rejection::Unsupported);
+        }
         let request = pending.request;
         if !Arc::ptr_eq(&transaction.state, &self.state)
             || !Arc::ptr_eq(&pending.pending.state, &self.state)
@@ -259,7 +335,17 @@ impl DocumentDirectory {
             .position(|entry| entry.anchor.range == range);
         if index
             .and_then(|i| self.entries.get(i))
-            .is_some_and(|entry| entry.anchor != anchor)
+            .is_some_and(|entry| {
+                entry.anchor != anchor
+                    || entry.closed_extent != pending.pending.segment.closed_extent
+                    || entry.closed_position != pending.pending.segment.closed_position
+                    || entry.closed_end != pending.pending.segment.closed_end
+                    || entry.closed_digest != pending.pending.segment.closed_digest
+                    || entry.list_request != pending.pending.segment.list_request
+                    || entry.list_closed != pending.pending.segment.list_closed
+                    || entry.table_request != pending.pending.segment.table_request
+                    || entry.table_closed != pending.pending.segment.table_closed
+            })
         {
             return DirectoryInstallation::Rejected(Rejection::Stale);
         }
@@ -303,6 +389,14 @@ impl DocumentDirectory {
             None => {
                 self.entries.push(Entry {
                     anchor,
+                    closed_extent: segment.closed_extent,
+                    closed_position: segment.closed_position,
+                    closed_end: segment.closed_end,
+                    closed_digest: segment.closed_digest,
+                    list_request: segment.list_request,
+                    list_closed: segment.list_closed,
+                    table_request: segment.table_request,
+                    table_closed: segment.table_closed,
                     resident: Some(segment),
                 });
                 None
@@ -323,6 +417,22 @@ impl RequestedDocumentBuild {
     pub fn validate(&self) -> Result<(), Rejection> {
         self.credit.validate()
     }
+    /// Same requested-window serial and revision fence, using the shared
+    /// restricted rich-block builder rather than an arbitrary full tree.
+    pub fn build_closed_block(
+        self,
+        root: okur_core::AomNode,
+        include_title: bool,
+    ) -> Result<RequestedDocumentSegment, Rejection> {
+        let pending =
+            self.credit
+                .build_closed_block(self.request.anchor.range, root, include_title)?;
+        Ok(RequestedDocumentSegment {
+            request: self.request,
+            pending,
+        })
+    }
+
     pub fn finish(self, buffer: VirtualBuffer) -> Result<RequestedDocumentSegment, Rejection> {
         let pending = self.credit.finish(self.request.anchor.range, buffer)?;
         Ok(RequestedDocumentSegment {

@@ -3,8 +3,12 @@
 //! ledger; no independent channel. The document cache ledger covers retained
 //! pages, including active workers, across all transfers on the sink.
 mod coverage;
+mod native_traversal;
+pub use native_traversal::*;
+mod scratch;
 mod segments;
 pub use coverage::*;
+pub use scratch::{DocumentScratchEnd, DocumentScratchLease, DocumentScratchPool};
 pub use segments::*;
 
 use super::*;
@@ -102,6 +106,7 @@ struct TransferState {
     commit: Mutex<()>,
     revoked: tokio::sync::Notify,
     worker_active: AtomicBool,
+    native_traversal: AtomicUsize,
     directory_created: AtomicBool,
     _lease: TransferLease,
     _metadata: CacheLease,
@@ -253,7 +258,10 @@ impl EventSink {
             budget,
             std::mem::size_of::<TransferState>()
                 + std::mem::size_of::<DocumentTransaction>()
-                + CREDIT_OVERHEAD,
+                + CREDIT_OVERHEAD
+                + std::mem::size_of::<WorkerLease>()
+                + 2 * std::mem::size_of::<usize>()
+                + 32,
         )?;
         if !source.offer(begin.key.source_sequence) {
             return Err(Rejection::Stale);
@@ -266,6 +274,7 @@ impl EventSink {
             commit: Mutex::new(()),
             revoked: tokio::sync::Notify::new(),
             worker_active: AtomicBool::new(false),
+            native_traversal: AtomicUsize::new(native_traversal::UNCLAIMED),
             directory_created: AtomicBool::new(false),
             _lease: lease,
             _metadata: metadata,
@@ -309,8 +318,8 @@ pub struct DocumentCredit {
     _slot: OwnedPermit<QueuedEvent>,
     _ingress: Reservation,
     cache: CacheLease,
-    _scratch: CacheLease,
-    worker: WorkerLease,
+    _scratch: scratch::ScratchOwner,
+    worker: Arc<WorkerLease>,
     request: DocumentAcquisitionRequest,
     sink: EventSink,
 }
@@ -463,7 +472,26 @@ impl DocumentTransaction {
         if self.terminal().is_some() {
             return Err(Rejection::Stale);
         }
+        // A transfer that opted into a traversal owner may not restart
+        // forward acquisition after that owner's actual drain. Refetch uses
+        // the distinct fresh-query path and does not revive this owner.
+        if self.state.native_traversal.load(Ordering::Acquire) == native_traversal::DRAINED {
+            return Err(Rejection::Stale);
+        }
         let (sequence, continuation) = self.order.next_page().ok_or(Rejection::Stale)?;
+        self.reserve_acquisition(allowance, scratch_bytes, sequence, continuation)
+    }
+
+    // Shared resource reservation. Refetch wraps this credit privately and
+    // never feeds it into the sequential page consumer or reuses a token.
+    fn reserve_acquisition(
+        &self,
+        allowance: DocumentPageAllowance,
+        scratch_bytes: usize,
+        sequence: Sequence,
+        continuation: Option<DocumentContinuation>,
+    ) -> Result<DocumentCredit, Rejection> {
+        self.state.validate(&self.sink)?;
         if scratch_bytes > DOCUMENT_CACHE_BYTES {
             return Err(Rejection::InvalidChunk);
         }
@@ -499,8 +527,8 @@ impl DocumentTransaction {
             _slot: slot,
             _ingress: ingress,
             cache,
-            _scratch: scratch,
-            worker,
+            _scratch: scratch::ScratchOwner::new(scratch),
+            worker: Arc::new(worker),
             request: DocumentAcquisitionRequest {
                 key: self.state.key,
                 sequence,
@@ -534,6 +562,13 @@ impl DocumentTransaction {
         if self.terminal().is_some() || !Arc::ptr_eq(&self.state, &acquired.credit.worker.0) {
             return PageAcceptance::Rejected(Rejection::Stale);
         }
+        let request = acquired.credit.request();
+        if page.key != request.key
+            || page.sequence != request.sequence
+            || page.requested != request.continuation
+        {
+            return PageAcceptance::Rejected(Rejection::Stale);
+        }
         let Ok(state) = self.sink.live.try_read() else {
             return PageAcceptance::Retry(acquired);
         };
@@ -549,9 +584,7 @@ impl DocumentTransaction {
         let Some(retained_bytes) = acquired.bytes.capacity().checked_add(CREDIT_OVERHEAD) else {
             return PageAcceptance::Rejected(Rejection::InvalidChunk);
         };
-        if self.state.terminal.get().is_some()
-            || !acquired.credit.allowance().accepts(nodes, retained_bytes)
-        {
+        if !acquired.credit.allowance().accepts(nodes, retained_bytes) {
             return PageAcceptance::Rejected(Rejection::InvalidChunk);
         }
         let Ok(_commit) = self.state.commit.try_lock() else {
