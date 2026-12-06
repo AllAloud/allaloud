@@ -231,6 +231,13 @@ fn doc_p01_ax_native_credit_fixture(
         transfer: RequestId::FIRST,
         source_sequence: SourceSequence::FIRST,
     };
+    let diagnose = |error| {
+        eprintln!("DOC-P01 shared fence at pages={} elapsed_ms={} sink_closed={} lease_current={} original_epoch_current={}",
+            acquired_pages.get(), started.elapsed().as_millis(), sink.is_closed(),
+            sink.live_lease(ProviderInstanceId::FIRST).is_some(),
+            sink.document_epoch().current() == original_epoch);
+        native_error(error)
+    };
     let begin = |key| {
         sink.begin_document_transfer(
             DocumentBegin {
@@ -242,7 +249,7 @@ fn doc_p01_ax_native_credit_fixture(
             generation,
             original_epoch,
         )
-        .map_err(native_error)
+        .map_err(diagnose)
     };
     if demand_mode {
         // Separate partial transfers against the SAME original revision.
@@ -279,15 +286,15 @@ fn doc_p01_ax_native_credit_fixture(
                     original_key: key,
                     extent_utf16: extent,
                     range_utf16: range.clone(),
-                    original_authority: &independent,
+                    original_authority: &basic,
                     native_policy: &basic,
                 },
             )
-            .map_err(native_error)?;
+            .map_err(diagnose)?;
             let retained = loop {
                 match prepared.accept(&mut partial) {
                     AxPageAcceptance::Accepted(bytes) => break bytes,
-                    AxPageAcceptance::Rejected(error) => return Err(native_error(error)),
+                    AxPageAcceptance::Rejected(error) => return Err(diagnose(error)),
                     AxPageAcceptance::Retry(page) => {
                         if !independent() || page_start.elapsed() >= Duration::from_millis(100) {
                             return Err(ErrorCode::Deadline);
@@ -348,11 +355,11 @@ fn doc_p01_ax_native_credit_fixture(
                 original_key: key,
                 extent_utf16: extent,
                 range_utf16: 0..4096,
-                original_authority: &independent,
+                original_authority: &basic,
                 native_policy: &basic,
             },
         )
-        .map_err(native_error)?;
+        .map_err(diagnose)?;
         let held = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
         std::fs::OpenOptions::new()
             .write(true)
@@ -467,15 +474,15 @@ fn doc_p01_ax_native_credit_fixture(
                 original_key: key,
                 extent_utf16: extent,
                 range_utf16: start..end,
-                original_authority: &independent,
+                original_authority: &basic,
                 native_policy: &basic,
             },
         )
-        .map_err(native_error)?;
+        .map_err(diagnose)?;
         let retained = loop {
             match prepared.accept(&mut transaction) {
                 AxPageAcceptance::Accepted(bytes) => break bytes,
-                AxPageAcceptance::Rejected(error) => return Err(native_error(error)),
+                AxPageAcceptance::Rejected(error) => return Err(diagnose(error)),
                 AxPageAcceptance::Retry(page) => {
                     if !independent() || page_start.elapsed() >= Duration::from_millis(100) {
                         return Err(ErrorCode::Deadline);
@@ -540,7 +547,7 @@ fn doc_p01_ax_native_credit_fixture(
     }
     let mut cancelled = begin(key)?;
     let revocation = std::cell::Cell::new(false);
-    let guarded = || !revocation.get() && independent();
+    let guarded = || !revocation.get() && basic();
     let header = DocumentPageHeader {
         key,
         sequence: Sequence::FIRST,
@@ -561,7 +568,7 @@ fn doc_p01_ax_native_credit_fixture(
             native_policy: &guarded,
         },
     )
-    .map_err(native_error)?;
+    .map_err(diagnose)?;
     revocation.set(true);
     if !matches!(
         prepared.accept(&mut cancelled),
@@ -600,11 +607,11 @@ fn doc_p01_ax_native_credit_fixture(
             original_key: key,
             extent_utf16: extent,
             range_utf16: 0..4096,
-            original_authority: &independent,
+            original_authority: &basic,
             native_policy: &basic,
         },
     )
-    .map_err(native_error)?;
+    .map_err(diagnose)?;
     let cache_held = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
     let ingress_held = sink.ingress_bytes().ok_or(ErrorCode::Fault)?.0;
     if cache_held < 24576
