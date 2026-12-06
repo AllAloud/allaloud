@@ -2072,22 +2072,22 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
                 line.text.as_str(),
                 line.start_offset,
                 line.end_offset,
-                line.line_index,
+                Some(line.line_index),
             )
         })
         .chain(reference.words.iter().map(|w| {
-            let line = reference
-                .line_at_offset(w.start_offset)
-                .expect("original word line");
             (
                 PlainLogicalUnit::Word(w.word_index as u64),
                 w.text.as_str(),
                 w.start_offset,
                 w.end_offset,
-                line.line_index,
+                reference
+                    .line_at_offset(w.start_offset)
+                    .map(|line| line.line_index),
             )
         }));
     for (unit, expected, global_start, global_end, global_line) in units {
+        let global_line = global_line.ok_or(ErrorCode::Fault)?;
         let mut reader = match binding
             .open_plain_unit(&lane, consumer.transaction(), &builder, unit)
             .map_err(|_| ErrorCode::Fault)?
