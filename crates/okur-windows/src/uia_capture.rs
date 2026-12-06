@@ -5,6 +5,7 @@ use crate::PlatformError;
 use okur_model::snapshot::{SnapshotProvenance, SNAPSHOT_FORMAT_VERSION};
 use okur_windows_model::uia_snapshot::{UiaNode, UiaSnapshot};
 use windows::core::BSTR;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
@@ -1170,13 +1171,28 @@ pub fn capture_foreground_document(
     fixture_sha256: Option<String>,
     process_version: Option<String>,
 ) -> Result<UiaSnapshot, PlatformError> {
+    // SAFETY: plain Win32 foreground query.
+    let hwnd = unsafe { GetForegroundWindow() };
+    capture_window_document(hwnd, fixture_sha256, process_version)
+}
+
+pub(crate) fn capture_window_document(
+    hwnd: HWND,
+    fixture_sha256: Option<String>,
+    process_version: Option<String>,
+) -> Result<UiaSnapshot, PlatformError> {
     crate::com::init_mta();
-    capture_document_with(&capture_client()?, fixture_sha256, process_version)
+    capture_document_with(&capture_client()?, hwnd, fixture_sha256, process_version)
 }
 
 /// The same, waiting for the browser's answer at most [`QUICK_ANSWER_MS`]: the quick
 /// capture of a page new to the buffer, on the thread events wait on.
 pub fn capture_foreground_document_quick() -> Result<UiaSnapshot, PlatformError> {
+    // SAFETY: plain Win32 foreground query.
+    capture_window_document_quick(unsafe { GetForegroundWindow() })
+}
+
+pub(crate) fn capture_window_document_quick(hwnd: HWND) -> Result<UiaSnapshot, PlatformError> {
     crate::com::init_mta();
     let uia = match QUICK_CLIENT.with(|c| c.borrow().clone()) {
         Some(uia) => uia,
@@ -1186,18 +1202,17 @@ pub fn capture_foreground_document_quick() -> Result<UiaSnapshot, PlatformError>
             uia
         }
     };
-    capture_document_with(&uia, None, None)
+    capture_document_with(&uia, hwnd, None, None)
 }
 
 fn capture_document_with(
     uia: &IUIAutomation,
+    hwnd: HWND,
     fixture_sha256: Option<String>,
     process_version: Option<String>,
 ) -> Result<UiaSnapshot, PlatformError> {
     let started = std::time::Instant::now();
 
-    // SAFETY: plain Win32 call with no preconditions.
-    let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.is_invalid() {
         return Err(PlatformError::NoWindowFound);
     }

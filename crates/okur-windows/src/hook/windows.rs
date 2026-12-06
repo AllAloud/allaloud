@@ -1,8 +1,10 @@
 use okur_core::input::{Key, KeyAction, KeyEvent, Modifiers};
+use okur_runtime::command_admission::InputOwner;
+use okur_runtime::hook::SharedHookMode;
 use okur_runtime::{HookCallback, KeyboardHook, RuntimeError};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -19,6 +21,32 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE,
     WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
+
+#[path = "passive.rs"]
+mod passive;
+
+use passive::PassiveHook;
+
+// Only one native hook owner may exist, even across separate rollback and
+// passive configurations. Keep the claim alive on the native thread as well.
+static HOOK_OCCUPIED: AtomicBool = AtomicBool::new(false);
+
+struct HookSlot;
+
+impl HookSlot {
+    fn claim() -> Result<Arc<Self>, RuntimeError> {
+        HOOK_OCCUPIED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Arc::new(Self))
+            .map_err(|_| RuntimeError::Hook("Windows keyboard owner already registered".into()))
+    }
+}
+
+impl Drop for HookSlot {
+    fn drop(&mut self) {
+        HOOK_OCCUPIED.store(false, Ordering::Release);
+    }
+}
 
 static ACTIVE_CALLBACK: Mutex<Option<HookCallback>> = Mutex::new(None);
 static CONSUMED_KEYS: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
@@ -131,6 +159,8 @@ fn releasing_one_side_keeps_the_other_modifier_held() {
 pub struct WindowsKeyboardHook {
     running: ArcBool,
     thread_handle: Option<JoinHandle<()>>,
+    claim: Option<Arc<HookSlot>>,
+    passive: Option<PassiveHook>,
 }
 
 type ArcBool = std::sync::Arc<AtomicBool>;
@@ -140,7 +170,17 @@ impl WindowsKeyboardHook {
         Self {
             running: std::sync::Arc::new(AtomicBool::new(false)),
             thread_handle: None,
+            claim: None,
+            passive: None,
         }
+    }
+
+    /// Explicit migration configuration. The legacy executable entry point
+    /// remains unchanged until D0 selects the qualified shared host path.
+    pub fn new_passive() -> Self {
+        let mut hook = Self::new();
+        hook.passive = Some(PassiveHook::default());
+        hook
     }
 }
 
@@ -151,10 +191,39 @@ impl Default for WindowsKeyboardHook {
 }
 
 impl KeyboardHook for WindowsKeyboardHook {
+    fn supports_shared_admission(&self) -> bool {
+        self.passive.is_some()
+    }
+
+    fn shared_hook_mode(&self) -> SharedHookMode {
+        if self.passive.is_some() {
+            SharedHookMode::Passive
+        } else {
+            SharedHookMode::Legacy
+        }
+    }
+
+    fn start_shared(&mut self, owner: InputOwner) -> Result<(), RuntimeError> {
+        self.passive
+            .as_mut()
+            .ok_or_else(|| RuntimeError::Hook("Windows passive mode not selected".into()))?
+            .start(owner)
+    }
+
     fn start(&mut self, callback: HookCallback) -> Result<(), RuntimeError> {
-        if self.running.load(Ordering::SeqCst) {
+        if self.passive.is_some() {
+            return Err(RuntimeError::Hook(
+                "Legacy callback forbidden in passive mode".into(),
+            ));
+        }
+        if self.is_active() {
             return Ok(());
         }
+        if self.claim.is_some() {
+            self.stop()?;
+        }
+        let claim = HookSlot::claim()?;
+        self.claim = Some(claim.clone());
 
         if let Ok(mut cb) = ACTIVE_CALLBACK.lock() {
             *cb = Some(callback);
@@ -181,6 +250,7 @@ impl KeyboardHook for WindowsKeyboardHook {
         let handle = thread::Builder::new()
             .name("okur-keyboard".into())
             .spawn(move || {
+                let _claim = claim;
                 let _apartment = match crate::com::Mta::enter() {
                     Ok(apartment) => apartment,
                     Err(error) => {
@@ -287,7 +357,10 @@ impl KeyboardHook for WindowsKeyboardHook {
     }
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
-        if !self.running.load(Ordering::SeqCst) && self.thread_handle.is_none() {
+        if let Some(passive) = &mut self.passive {
+            return passive.stop();
+        }
+        if self.claim.is_none() {
             return Ok(());
         }
 
@@ -302,11 +375,26 @@ impl KeyboardHook for WindowsKeyboardHook {
             }
         }
 
-        if let Some(handle) = self.thread_handle.take() {
-            crate::join_within(handle, std::time::Duration::from_secs(2));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while self
+            .thread_handle
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(RuntimeError::Hook(
+                    "Legacy keyboard owner teardown incomplete".into(),
+                ));
+            }
+            thread::sleep(remaining.min(std::time::Duration::from_millis(10)));
         }
+        let joined = self
+            .thread_handle
+            .take()
+            .is_none_or(|handle| handle.join().is_ok());
 
-        // A stalled callback may still own this mutex after the bounded join.
+        // Only this owner may clear the legacy globals.
         if let Ok(mut cb) = ACTIVE_CALLBACK.try_lock() {
             *cb = None;
         }
@@ -314,10 +402,17 @@ impl KeyboardHook for WindowsKeyboardHook {
             *consumed = None;
         }
 
+        self.claim.take();
+        if !joined {
+            return Err(RuntimeError::Hook("Legacy keyboard owner panicked".into()));
+        }
         Ok(())
     }
 
     fn is_active(&self) -> bool {
+        if let Some(passive) = &self.passive {
+            return passive.is_active();
+        }
         self.running.load(Ordering::SeqCst)
             && self
                 .thread_handle

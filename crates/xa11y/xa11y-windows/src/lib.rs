@@ -15,7 +15,13 @@ mod input;
 #[cfg(target_os = "windows")]
 mod uia;
 #[cfg(target_os = "windows")]
+pub mod uia_document_range;
+#[cfg(target_os = "windows")]
 pub mod uia_element;
+#[cfg(target_os = "windows")]
+pub mod uia_focus_observation;
+#[cfg(target_os = "windows")]
+pub mod uia_notification_fixture;
 
 mod screenshot;
 
