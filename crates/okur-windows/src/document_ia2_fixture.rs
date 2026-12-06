@@ -582,10 +582,11 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     let extent =
         i32::try_from(text.encode_utf16().count()).map_err(|e| format!("fixture extent: {e}"))?;
     let mut last_probe = FirefoxFieldProbe::default();
+    let mut discovery = xa11y_windows::ia2::FixtureDocumentProbe::default();
     let mut original_root = None;
     let (window, field) = loop {
         if Instant::now() >= deadline {
-            return Err(format!("Firefox field readiness timed out: owned_window={} root_seen={} expected_utf16={extent} probe={last_probe:?} last_failure={last_failure:?}", owner.is_some(), original_root.is_some()));
+            return Err(format!("Firefox field readiness timed out: owned_window={} root_seen={} expected_utf16={extent} discovery={discovery:?} probe={last_probe:?} last_failure={last_failure:?}", owner.is_some(), original_root.is_some()));
         }
         if owner.is_none() {
             owner = firefox_owner(
@@ -604,7 +605,12 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
                         && firefox_fixture_window(owned.pid, &units) == Some(window)
                         && Instant::now() < deadline
                 };
-                match FixtureIa2Node::open_document_in_client(window, current) {
+                match FixtureIa2Node::open_named_document_in_client(
+                    window,
+                    &units,
+                    &mut discovery,
+                    current,
+                ) {
                     Ok(document) => {
                         // Setup can expose an unrelated transient document
                         // before Firefox publishes the requested private page.
