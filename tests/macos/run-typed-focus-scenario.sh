@@ -7,20 +7,36 @@ reader="$base/AllAloudPilot.app/Contents/MacOS/allaloud"
 test -x "$reader"
 test -d "$app"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/allaloud-typed-focus.XXXXXX")"
+launched=0
 cleanup() {
-  touch "$scratch/exit-fixture"
-  if test -s "$scratch/ready"; then
-    pid="$(cat "$scratch/ready")"
-    if [[ "$pid" =~ ^[0-9]+$ ]]; then
-      for i in {1..30}; do
-        if ! kill -0 "$pid" 2>/dev/null; then break; fi
-        sleep 0.1
-      done
+  local original_status="$1" pid
+  if [[ "$launched" == 1 ]]; then
+    touch "$scratch/exit-fixture"
+    if ! test -s "$scratch/ready"; then
+      echo "Fixture process identity unconfirmed; exit signal retained: $scratch" >&2
+      return 1
     fi
+    pid="$(cat "$scratch/ready")"
+    if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+      echo "Invalid original fixture PID; exit signal retained: $scratch" >&2
+      return 1
+    fi
+    for i in {1..100}; do
+      if ! kill -0 "$pid" 2>/dev/null; then break; fi
+      sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null ||
+       ! test -s "$scratch/exit-observed" || [[ "$(cat "$scratch/exit-observed")" != "$pid" ]] ||
+       ! test -s "$scratch/terminating" || [[ "$(cat "$scratch/terminating")" != "$pid" ]]; then
+      echo "Cooperative fixture self-exit not confirmed; exit signal retained: $scratch" >&2
+      return 1
+    fi
+    printf '%s\n' '{"event":"typed_fixture_provider_exit","cooperative":true,"process_gone":true}'
   fi
   rm -rf "$scratch"
+  return "$original_status"
 }
-trap cleanup EXIT
+trap 'status=$?; trap - EXIT; cleanup "$status"; exit $?' EXIT
 if ! "$reader" doctor > "$scratch/doctor" 2>&1; then
   cat "$scratch/doctor" >&2
   printf '%s\n' '{"status":"permission-blocked","permission":"accessibility"}'
@@ -30,7 +46,8 @@ if grep -Fq 'Input Monitoring: not granted' "$scratch/doctor"; then
   printf '%s\n' '{"status":"permission-blocked","permission":"input-monitoring"}'
   exit 77
 fi
-open -n "$app" --args --recovery-fixture --ready-file "$scratch/ready"   --recovery-exit-file "$scratch/exit-fixture" --typed-focus-switch-file "$scratch/switch"
+launched=1
+open -n "$app" --args --recovery-fixture --document-credit-fixture-directory "$scratch" --ready-file "$scratch/ready" --recovery-exit-file "$scratch/exit-fixture" --typed-focus-switch-file "$scratch/switch"
 for i in {1..50}; do
   if test -s "$scratch/ready"; then break; fi
   sleep 0.1
@@ -44,5 +61,7 @@ cat "$scratch/reader" >&2
 test "$status" -eq 0
 grep -F '{"event":"typed_fixture_ingress","passed":true,' "$scratch/reader"
 grep -F '{"event":"typed_fixture_scalar_queries","passed":true,' "$scratch/reader"
+grep -F '"content_free_structure":true' "$scratch/reader"
+grep -F '{"event":"typed_fixture_owner_join","joined":true}' "$scratch/reader"
 test "$(cat "$scratch/switch")" = checkbox
 printf '%s\n' '{"event":"typed_fixture_switch_journal","passed":true}'

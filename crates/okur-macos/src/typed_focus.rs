@@ -84,6 +84,12 @@ fn fixture_loop(
     let start = Instant::now();
     let mut finished = false;
     while active.load(Ordering::Acquire) && !sink.is_closed() {
+        if finished {
+            // Retain the owner until host retirement, without acquiring
+            // or renewing any authority after fixture completion.
+            session.wait(Duration::from_millis(10));
+            continue;
+        }
         if !allowed(pid) {
             sink.invalidate_live(invalidation());
             return Err(ErrorCode::Protected);
@@ -235,7 +241,7 @@ fn fixture_loop(
                 r#"{{"event":"typed_fixture_scalar_queries","passed":true,"scopes":{scalar_scopes},"queries":4,"cancelled_before_dispatch":2,"reservations_drained":true}}"#
             );
             println!(
-                r#"{{"event":"typed_fixture_ingress","passed":true,"roles":2,"duplicate_rejected":true,"native_owner":true,"speech_disabled":true}}"#
+                r#"{{"event":"typed_fixture_ingress","passed":true,"roles":2,"duplicate_rejected":true,"native_owner":true,"speech_disabled":true,"content_free_structure":true}}"#
             );
             finished = true;
             exit.send(ExitReason::Interrupted);
@@ -307,6 +313,7 @@ impl EventSource for TypedFixtureEvents {
             if worker.join().is_err() {
                 return Err(RuntimeError::EventSource("Typed AX owner failed".into()));
             }
+            println!(r#"{{"event":"typed_fixture_owner_join","joined":true}}"#);
         }
         Ok(())
     }
