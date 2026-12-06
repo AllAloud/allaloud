@@ -100,7 +100,19 @@ impl ReadingRoute {
     ) -> bool {
         match self.owner.ready_binding() {
             Ok(Some(binding)) => match binding.validate(admission) {
-                Ok(()) => self.ready = Some(binding),
+                Ok(()) => {
+                    // A different transfer pin can describe the same
+                    // document revision. Close the old activation before
+                    // publishing it so queued work cannot adopt a new pin.
+                    if self
+                        .ready
+                        .as_ref()
+                        .is_some_and(|old| !Arc::ptr_eq(old, &binding))
+                    {
+                        admission.disarm();
+                    }
+                    self.ready = Some(binding);
+                }
                 Err(DocumentAdmissionError::WouldBlock) => {}
                 Err(_) => self.ready = None,
             },
@@ -680,7 +692,19 @@ impl FocusRouteDriver {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(40);
         loop {
             route.poll(sink);
-            if route.current.is_none() {
+            // Shutdown is a global output cut. Even with no active
+            // reading, the selected owner can owe a focus/priority
+            // receipt or backing drain. Never claim stop from an empty
+            // reading slot alone.
+            let output_drained = route.connection.port().is_some_and(|port| {
+                port.accounting().is_ok_and(|counts| {
+                    counts.entries == 0
+                        && counts.rendering == 0
+                        && counts.charged_bytes == 0
+                        && counts.native_backing_bytes == 0
+                })
+            });
+            if route.current.is_none() && output_drained {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -765,6 +789,24 @@ impl FocusRouteDriver {
                             sink.fault("missing shared reading route");
                             break;
                         };
+                        if let Some(reading) = pending.as_mut() {
+                            match reading.check_current() {
+                                Ok(()) | Err(ErrorCode::Busy) => {}
+                                Err(
+                                    ErrorCode::Stale
+                                    | ErrorCode::Protected
+                                    | ErrorCode::PermissionDenied,
+                                ) => reading.retire(),
+                                Err(_) => {
+                                    reading.retire();
+                                    sink.fault("pending reading authority failed");
+                                }
+                            }
+                            if reading.drained() {
+                                self.active = None;
+                                continue;
+                            }
+                        }
                         if route.current.is_some() {
                             break;
                         }
@@ -1424,7 +1466,7 @@ async fn run_inner(
                             {
                                 let browse = driver.reading_ready(admission, generation, scope);
                                 let focus = lock_engine(&engine_events).shared_native_focus_ready();
-                                ((focus || browse).then_some(generation).unwrap_or(0), browse)
+                                (if focus || browse { generation } else { 0 }, browse)
                             }
                             _ => (0, false),
                         };
