@@ -45,6 +45,7 @@ pub(crate) fn allowed(pid: i32) -> bool {
         && !crate::secure_input_active()
         && crate::lab_fixture_allowed(pid)
         && crate::lab_fixture_frontmost(pid)
+        && !crate::secure_input_active()
 }
 
 pub(crate) fn invalidation() -> LiveInvalidation {

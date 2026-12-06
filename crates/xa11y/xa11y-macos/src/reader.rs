@@ -136,13 +136,16 @@ impl ReaderNoticeFence<'_> {
             && self.anchor == anchor
             && reader.observer_source.is_some()
             && reader.observed_pid == reader.previous_pid
-            && reader.application_notifications | reader.focus_notifications != 0
+            && (reader.application_notifications | reader.focus_notifications) != 0
             && notice_serial() == Some(self.serial)
     }
 }
 
 impl ReaderSession {
     pub fn new() -> Result<Self> {
+        // Initialize the owner-thread counter before any native observer
+        // source can invoke its allocation-free callback.
+        let _ = notice_serial();
         if !reader_accessibility_trusted() {
             return Err(Error::PermissionDenied {
                 instructions: accessibility_grant_instructions(),

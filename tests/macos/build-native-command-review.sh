@@ -29,7 +29,8 @@ for name,dest in [
     ("focus_scope.rs","macos-focus-scope-review.rs"),
     ("scalar_service.rs","macos-scalar-service-review.rs"),
 ]:
-    s=(repo/"crates/okur-macos/src"/name).read_text()
+    source=repo/"tests/macos/native-owner-source"/name
+    s=source.read_text()
     s="\n".join("//"+line[3:] if line.startswith("//!") else line for line in s.splitlines())+"\n"
     if name=="scalar_service.rs":
         assert s.count("use crate::focus_scope::FocusScope;")==1
@@ -59,7 +60,7 @@ okur-model.workspace = true
 PY
 printf 'Shared pin: %s\n' "$pin"
 shasum -a 256 "$here/doc-p01-native-command-review.rs" \
-  crates/okur-macos/src/focus_scope.rs crates/okur-macos/src/scalar_service.rs
+  "$here/native-owner-source/focus_scope.rs" "$here/native-owner-source/scalar_service.rs"
 export CARGO_TARGET_DIR="$lab/target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 cargo fetch --locked --target aarch64-apple-darwin
 cargo test --offline --manifest-path "$lab/Cargo.toml" -p okur-runtime --lib -j 2 --no-run --message-format=json > "$lab/build.json"
