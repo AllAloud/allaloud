@@ -4018,7 +4018,7 @@ mod tests {
     fn actual_tts_owner_fixture_uses_bounded_renderer_exact_call_and_cursor_fence(
     ) -> Result<(), String> {
         use crate::speech::output_port::{
-            CallbackDisposition, NativeEvent, NativeTerminal, Priority, Route,
+            CallbackDisposition, NativeProgress, NativeTerminal, Priority, Route,
         };
         use crate::speech::{SilentSynthesizers, TtsManager};
         use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
@@ -4352,16 +4352,30 @@ mod tests {
             } else {
                 // The controlled native owner independently supplies
                 // these fixture observations; method return alone did not.
+                let mut started = native.retain_progress(NativeProgress::Started).checked()?;
                 assert_eq!(
-                    port.callback(tag, NativeEvent::Started).checked()?,
+                    started.acknowledge(&port).checked()?,
                     CallbackDisposition::Current
                 );
-                assert_eq!(
-                    port.commit_page_line_progress(&mut reading, tag, mark)
-                        .checked()?,
-                    CallbackDisposition::Current
-                );
+                let mut progress = native
+                    .retain_progress(NativeProgress::Mark(mark))
+                    .checked()?;
+                f.sink
+                    .with_live_write_held(|| {
+                        assert_eq!(
+                            progress.acknowledge_page(&port, &mut reading),
+                            Err(ErrorCode::Busy)
+                        );
+                        assert_eq!(reading.cursor_offset(), *initial);
+                    })
+                    .checked()?;
                 let mut release = native.release(NativeTerminal::Completed);
+                assert_eq!(release.acknowledge(&port), Err(ErrorCode::Busy));
+                assert_eq!(
+                    progress.acknowledge_page(&port, &mut reading).checked()?,
+                    CallbackDisposition::Current
+                );
+
                 assert_eq!(
                     release.acknowledge(&port).checked()?,
                     CallbackDisposition::Current

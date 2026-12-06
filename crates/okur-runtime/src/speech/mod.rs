@@ -534,6 +534,41 @@ impl TtsManager {
         )
     }
 
+    /// Apply the existing authorized pause/resume request to this exact
+    /// native-owned utterance. Its effect remains pending until an
+    /// independently observed Paused/Resumed receipt is reduced.
+    pub fn pause_fenced_speech(
+        &mut self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        dispatch: &mut output_port::NativeDispatch,
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        dispatch.invoke_playback_control(
+            port,
+            route,
+            self.manager_revision
+                .load(std::sync::atomic::Ordering::Acquire),
+            true,
+            || self.engine.pause(),
+        )
+    }
+
+    pub fn resume_fenced_speech(
+        &mut self,
+        port: &output_port::OutputPort,
+        route: output_port::Route,
+        dispatch: &mut output_port::NativeDispatch,
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        dispatch.invoke_playback_control(
+            port,
+            route,
+            self.manager_revision
+                .load(std::sync::atomic::Ordering::Acquire),
+            false,
+            || self.engine.resume(),
+        )
+    }
+
     /// Blocks until ongoing speech finishes rendering or until timeout.
     pub fn wait_until_done(&mut self, timeout_ms: u32) -> Result<(), TtsError> {
         self.engine.wait_until_done(timeout_ms)

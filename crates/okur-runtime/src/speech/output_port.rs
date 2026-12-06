@@ -614,6 +614,79 @@ pub struct AuxiliaryProbe {
     issued_at: Instant,
 }
 
+// Fixed independent lifecycle metadata; never a second payload queue,
+// device-memory allowance or qualified alternate output route.
+#[derive(Default)]
+struct AuxiliaryLifetime {
+    selected: AtomicU64,
+    owner: AtomicU64,
+    wake: AtomicWaker,
+}
+
+/// One selected optional-modality owner. A token is only lifecycle
+/// ownership, not permission to deliver output or acquire uncharged
+/// native resources. The actual provider remains responsible for all
+/// native allocations, scoped cancellation and resource release.
+#[must_use = "retain until actual optional-modality owner drain"]
+pub struct AuxiliaryOwner {
+    port: Weak<Inner>,
+    modality: AuxiliaryModality,
+    selection: u64,
+    route: Route,
+    released: bool,
+}
+
+impl AuxiliaryOwner {
+    pub fn route(&self) -> Route {
+        self.route
+    }
+
+    /// Register the existing optional owner supervisor, then check
+    /// cancellation_requested to close the registration race.
+    pub fn register_waker(&self, waker: &Waker) {
+        if let Some(port) = self.port.upgrade() {
+            port.auxiliary_lifetime(self.modality).wake.register(waker);
+        }
+    }
+
+    pub fn cancellation_requested(&self) -> bool {
+        self.released
+            || self.port.upgrade().is_none_or(|port| {
+                let lifetime = port.auxiliary_lifetime(self.modality);
+                lifetime.selected.load(Ordering::Acquire) != self.selection
+                    || lifetime.owner.load(Ordering::Acquire) != self.selection
+                    || !port.admission.output_session_alive()
+            })
+    }
+
+    /// Actual owner calls only after independently establishing complete
+    /// resource drain. Selection retirement alone is not release.
+    pub fn release(mut self) -> Result<(), ErrorCode> {
+        let port = self.port.upgrade().ok_or(ErrorCode::Stale)?;
+        let lifetime = port.auxiliary_lifetime(self.modality);
+        lifetime
+            .owner
+            .compare_exchange(self.selection, 0, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ErrorCode::Stale)?;
+        self.released = true;
+        port.work.wake();
+        Ok(())
+    }
+}
+
+impl Drop for AuxiliaryOwner {
+    fn drop(&mut self) {
+        // Losing the exact owner cannot certify native drain. Keep
+        // replacement blocked for this session; no automatic retry.
+        if !self.released {
+            if let Some(port) = self.port.upgrade() {
+                port.auxiliary_lifetime(self.modality).wake.wake();
+                port.work.wake();
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct AuxiliarySelection {
     route: Option<Route>,
@@ -751,6 +824,9 @@ struct Entry {
     priority: Priority,
     stage: Stage,
     preempted: bool,
+    // Some(true) pause requested; Some(false) resume requested.
+    // Playback stage changes only on an independent native observation.
+    pending_control: Option<bool>,
     last_mark: Option<u64>,
     page_line: Option<PageLineBinding>,
     history_generation: Option<u64>,
@@ -946,6 +1022,67 @@ impl NativeDispatch {
         stop().map_err(|_| ErrorCode::OutcomeUnknown)
     }
 
+    /// Invoke a single pending pause or resume on the exact selected
+    /// native operation. The existing authorized command/settings owner
+    /// supplies the request; this does not add a command route. The
+    /// actual stage remains unchanged until a genuine native callback.
+    pub(crate) fn invoke_playback_control(
+        &mut self,
+        port: &OutputPort,
+        route: Route,
+        manager_revision: u64,
+        pause: bool,
+        call: impl FnOnce() -> Result<(), crate::synthesizer::TtsError>,
+    ) -> Result<(), ErrorCode> {
+        if !self.invoked
+            || self.cancel_invoked
+            || manager_revision == 0
+            || route != self.tag.route
+            || !self.owner.ptr_eq(&Arc::downgrade(&port.0))
+            || port.0.native_manager_owner.load(Ordering::Acquire) != manager_revision
+            || port.0.payload_owner.load(Ordering::Acquire) != self.tag.id
+        {
+            return Err(ErrorCode::Stale);
+        }
+        {
+            let mut ledger = port.ledger()?;
+            let index = ledger
+                .entries
+                .iter()
+                .position(|entry| entry.tag == self.tag)
+                .ok_or(ErrorCode::Stale)?;
+            let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+            if port.0.progress_owner.load(Ordering::Acquire) == self.tag.id
+                || entry.pending_control.is_some()
+            {
+                return Err(ErrorCode::Busy);
+            }
+            if entry.stage != if pause { Stage::Started } else { Stage::Paused } {
+                return Err(ErrorCode::Unsupported);
+            }
+            if entry.preempted
+                || port.0.native_owner.load(Ordering::Acquire) != self.tag.id
+                || !port.presentation_current(&ledger, &entry.origin, entry.priority)?
+            {
+                return Err(ErrorCode::Stale);
+            }
+            ledger
+                .entries
+                .get_mut(index)
+                .ok_or(ErrorCode::Fault)?
+                .pending_control = Some(pause);
+        }
+        // Do not infer paused/resumed from method return, or repeat an
+        // uncertain effect. Independent exact stop remains available.
+        match call() {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                let _ = port.control().native_operation_lost(self.tag);
+                Err(ErrorCode::OutcomeUnknown)
+            }
+        }
+    }
+
     /// Translate the backend's exact operation marker to the logical
     /// start mark. The platform owner must separately establish the
     /// originating utterance/port and actual playback observation.
@@ -958,6 +1095,39 @@ impl NativeDispatch {
             [mark] if mark.byte_offset == 0 => Some(mark.id),
             _ => None,
         }
+    }
+
+    /// Retain one actual native observation from the invoked operation.
+    /// The native owner independently establishes its handle identity
+    /// and event ordering. This is not an inference from method return.
+    /// A second pending observation must remain in the original bounded
+    /// native owner, never be silently replaced or dropped.
+    pub fn retain_progress(
+        &self,
+        event: NativeProgress,
+    ) -> Result<NativeProgressReceipt, ErrorCode> {
+        let owner = self.owner.upgrade().ok_or(ErrorCode::Stale)?;
+        if !self.invoked
+            || owner.native_owner.load(Ordering::Acquire) & NATIVE_ID_MASK != self.tag.id
+            || owner.payload_owner.load(Ordering::Acquire) != self.tag.id
+        {
+            return Err(ErrorCode::Stale);
+        }
+        if let NativeProgress::Mark(mark) = event {
+            if self.marks().binary_search_by_key(&mark, |m| m.id).is_err() {
+                return Err(ErrorCode::InvalidBoundary);
+            }
+        }
+        owner
+            .progress_owner
+            .compare_exchange(0, self.tag.id, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ErrorCode::Busy)?;
+        Ok(NativeProgressReceipt {
+            owner: self.owner.clone(),
+            tag: self.tag,
+            event,
+            consumed: false,
+        })
     }
 
     /// Native owner calls this only after independently establishing
@@ -1041,6 +1211,112 @@ impl ReleasedNativeDispatch {
         let disposition = port.callback(self.tag, self.terminal.event())?;
         self.acknowledged = true;
         Ok(disposition)
+    }
+}
+
+/// Independently observed nonterminal native lifecycle. Terminal evidence
+/// uses ReleasedNativeDispatch instead.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeProgress {
+    Accepted,
+    Started,
+    Mark(u64),
+    Paused,
+    Resumed,
+}
+
+impl NativeProgress {
+    fn event(self) -> NativeEvent {
+        match self {
+            Self::Accepted => NativeEvent::Accepted,
+            Self::Started => NativeEvent::Started,
+            Self::Mark(mark) => NativeEvent::Mark(mark),
+            Self::Paused => NativeEvent::Paused,
+            Self::Resumed => NativeEvent::Resumed,
+        }
+    }
+}
+
+/// One content-free retained observation per exact active native
+/// operation. A Busy reduction leaves this receipt intact; the original
+/// terminal receipt cannot overtake it. No payload or additional queue.
+/// Loss of an unconsumed receipt is an uncertain native lifecycle fault.
+#[must_use = "retain exact progress until reduction or fail closed"]
+pub struct NativeProgressReceipt {
+    owner: Weak<Inner>,
+    tag: OutputTag,
+    event: NativeProgress,
+    consumed: bool,
+}
+
+impl NativeProgressReceipt {
+    pub fn tag(&self) -> OutputTag {
+        self.tag
+    }
+
+    fn check(&self, port: &OutputPort) -> Result<(), ErrorCode> {
+        if self.consumed
+            || !self.owner.ptr_eq(&Arc::downgrade(&port.0))
+            || port.0.progress_owner.load(Ordering::Acquire) != self.tag.id
+        {
+            Err(ErrorCode::Stale)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn consume(&mut self) {
+        self.consumed = true;
+        if let Some(owner) = self.owner.upgrade() {
+            if owner
+                .progress_owner
+                .compare_exchange(self.tag.id, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                owner.work.wake();
+            }
+        }
+    }
+
+    pub fn acknowledge(&mut self, port: &OutputPort) -> Result<CallbackDisposition, ErrorCode> {
+        self.check(port)?;
+        let disposition = port.callback_retained(self.tag, self.event.event(), true)?;
+        self.consume();
+        Ok(disposition)
+    }
+
+    /// Bound reading marks must be reduced at the exact existing cursor
+    /// commitment, not consumed as a preliminary callback.
+    pub fn acknowledge_page(
+        &mut self,
+        port: &OutputPort,
+        reading: &mut FencedPageReading<'_>,
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        self.check(port)?;
+        let NativeProgress::Mark(mark) = self.event else {
+            return Err(ErrorCode::Unsupported);
+        };
+        let disposition = port.commit_page_line_retained(reading, self.tag, mark, true, || {})?;
+        self.consume();
+        Ok(disposition)
+    }
+}
+
+impl Drop for NativeProgressReceipt {
+    fn drop(&mut self) {
+        if self.consumed {
+            return;
+        }
+        if let Some(owner) = self.owner.upgrade() {
+            let control = OutputControl(owner);
+            // Never allow an abandoned receipt to silently disappear
+            // and permit a later terminal to fabricate continuity.
+            // Already revoked operations only need exact resource drain.
+            if !control.cancellation_requested(self.tag) {
+                let _ = control.native_operation_lost(self.tag);
+            }
+        }
+        self.consume();
     }
 }
 
@@ -1480,6 +1756,10 @@ struct Inner {
     native_manager_owner: AtomicU64,
     // Shared Rust payload ownership, distinct from actual backend release.
     payload_owner: AtomicU64,
+    // At most one retained nonterminal receipt; blocks terminal overtaking.
+    progress_owner: AtomicU64,
+    cue_lifetime: AuxiliaryLifetime,
+    tactile_lifetime: AuxiliaryLifetime,
     // Selective reading interruption, never a replacement output epoch.
     preempted_native: AtomicU64,
     active_reading: AtomicU64,
@@ -1489,6 +1769,13 @@ struct Inner {
 }
 
 impl Inner {
+    fn auxiliary_lifetime(&self, modality: AuxiliaryModality) -> &AuxiliaryLifetime {
+        match modality {
+            AuxiliaryModality::Cue => &self.cue_lifetime,
+            AuxiliaryModality::Tactile => &self.tactile_lifetime,
+        }
+    }
+
     fn native_terminal(&self, id: u64) {
         // Called under the ledger, so no replacement dispatch can start
         // during this transition. A concurrent failure claimant keeps its
@@ -1626,6 +1913,8 @@ impl OutputControl {
     }
     pub fn emergency_stop(&self) -> Result<u64, ErrorCode> {
         self.0.admission.emergency_stop();
+        self.0.cue_lifetime.wake.wake();
+        self.0.tactile_lifetime.wake.wake();
         Ok(self.epoch())
     }
     fn revoke(&self, availability: OutputAvailability) -> Result<u64, ErrorCode> {
@@ -1707,6 +1996,9 @@ impl OutputPort {
             native_owner: AtomicU64::new(0),
             native_manager_owner: AtomicU64::new(0),
             payload_owner: AtomicU64::new(0),
+            progress_owner: AtomicU64::new(0),
+            cue_lifetime: AuxiliaryLifetime::default(),
+            tactile_lifetime: AuxiliaryLifetime::default(),
             preempted_native: AtomicU64::new(0),
             active_reading: AtomicU64::new(0),
             native_reading: AtomicU64::new(0),
@@ -1775,8 +2067,44 @@ impl OutputPort {
                 revision,
                 ..AuxiliarySelection::default()
             };
+            let lifetime = self.0.auxiliary_lifetime(modality);
+            lifetime.selected.store(revision, Ordering::Release);
+            drop(ledger);
+            lifetime.wake.wake();
         }
         Ok(())
+    }
+
+    /// Claim only the exact selected optional owner lifecycle. Even a
+    /// PresentUnqualified discovery does not authorize native delivery,
+    /// nor does this claim add any payload or allocation allowance.
+    /// Old owner drain is required before replacement.
+    pub fn claim_auxiliary_owner(
+        &self,
+        modality: AuxiliaryModality,
+        route: Route,
+    ) -> Result<AuxiliaryOwner, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        let selected = ledger.auxiliary(modality);
+        if selected.route != Some(route) || selected.revision == 0 {
+            return Err(ErrorCode::Stale);
+        }
+        let selection = selected.revision;
+        let lifetime = self.0.auxiliary_lifetime(modality);
+        lifetime
+            .owner
+            .compare_exchange(0, selection, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ErrorCode::Busy)?;
+        Ok(AuxiliaryOwner {
+            port: Arc::downgrade(&self.0),
+            modality,
+            selection,
+            route,
+            released: false,
+        })
     }
 
     pub fn auxiliary_probe(
@@ -2329,11 +2657,29 @@ impl OutputPort {
         mark: u64,
         before_commit: impl FnOnce(),
     ) -> Result<CallbackDisposition, ErrorCode> {
+        self.commit_page_line_retained(reading, tag, mark, false, before_commit)
+    }
+
+    fn commit_page_line_retained(
+        &self,
+        reading: &mut FencedPageReading<'_>,
+        tag: OutputTag,
+        mark: u64,
+        retained: bool,
+        before_commit: impl FnOnce(),
+    ) -> Result<CallbackDisposition, ErrorCode> {
         let mut ledger = self.ledger()?;
         let Some(index) = ledger.entries.iter().position(|entry| entry.tag == tag) else {
             return Ok(CallbackDisposition::Stale);
         };
         let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+        if !retained && self.0.progress_owner.load(Ordering::Acquire) == tag.id {
+            return Err(ErrorCode::Busy);
+        }
+        if entry.native_pitch.is_some() && self.0.native_manager_owner.load(Ordering::Acquire) == 0
+        {
+            return Ok(CallbackDisposition::InvalidOrder);
+        }
         if !reading
             .session
             .origin
@@ -3255,6 +3601,7 @@ impl OutputPort {
             priority,
             stage: Stage::Pending,
             preempted: false,
+            pending_control: None,
             last_mark: None,
             page_line: policy.page_line,
             history_generation: (policy.history_eligible && ledger.history.enabled)
@@ -3418,11 +3765,29 @@ impl OutputPort {
         tag: OutputTag,
         event: NativeEvent,
     ) -> Result<CallbackDisposition, ErrorCode> {
+        self.callback_retained(tag, event, false)
+    }
+
+    fn callback_retained(
+        &self,
+        tag: OutputTag,
+        event: NativeEvent,
+        retained: bool,
+    ) -> Result<CallbackDisposition, ErrorCode> {
         let mut ledger = self.ledger()?;
         let Some(index) = ledger.entries.iter().position(|e| e.tag == tag) else {
             return Ok(CallbackDisposition::Stale);
         };
         let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+        if !retained && self.0.progress_owner.load(Ordering::Acquire) == tag.id {
+            return Err(ErrorCode::Busy);
+        }
+        if !event.terminal()
+            && entry.native_pitch.is_some()
+            && self.0.native_manager_owner.load(Ordering::Acquire) == 0
+        {
+            return Ok(CallbackDisposition::InvalidOrder);
+        }
         if event.terminal() && self.0.payload_owner.load(Ordering::Acquire) == tag.id {
             // Even genuine native terminal evidence cannot return the
             // shared charge while its owned Rust payload is still alive.
@@ -3458,8 +3823,16 @@ impl OutputPort {
             {
                 Some(Stage::Started)
             }
-            (Stage::Started, NativeEvent::Paused) => Some(Stage::Paused),
-            (Stage::Paused, NativeEvent::Resumed) => Some(Stage::Started),
+            (Stage::Started, NativeEvent::Paused)
+                if entry.native_pitch.is_none() || entry.pending_control == Some(true) =>
+            {
+                Some(Stage::Paused)
+            }
+            (Stage::Paused, NativeEvent::Resumed)
+                if entry.native_pitch.is_none() || entry.pending_control == Some(false) =>
+            {
+                Some(Stage::Started)
+            }
             (Stage::Prepared, NativeEvent::Cancelled)
             | (
                 Stage::Attempted | Stage::Accepted | Stage::Started | Stage::Paused,
@@ -3517,6 +3890,9 @@ impl OutputPort {
         if let Some(stage) = next {
             let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
             entry.stage = stage;
+            if matches!(event, NativeEvent::Paused | NativeEvent::Resumed) {
+                entry.pending_control = None;
+            }
             if let NativeEvent::Mark(mark) = event {
                 entry.last_mark = Some(mark);
             }
@@ -3803,6 +4179,75 @@ mod tests {
             AuxiliaryStatus::Unknown
         );
         assert_eq!(f.admission.output_state(), muted);
+        Ok(())
+    }
+
+    #[test]
+    fn auxiliary_owner_retirement_requires_actual_drain_without_arming_output() -> Result<(), String>
+    {
+        use AuxiliaryModality::{Cue, Tactile};
+        let f = Fixture::new()?;
+        let port = &f.port;
+        let map = |e: ErrorCode| e.to_string();
+        let route = Route {
+            backend_revision: 1,
+            settings_revision: 1,
+        };
+        let next = Route {
+            settings_revision: 2,
+            ..route
+        };
+        let initial = f.admission.output_state();
+        assert!(matches!(
+            port.claim_auxiliary_owner(Cue, route),
+            Err(ErrorCode::Stale)
+        ));
+        port.select_auxiliary(Cue, Some(route)).map_err(map)?;
+        port.select_auxiliary(Tactile, Some(route)).map_err(map)?;
+        let cue = port.claim_auxiliary_owner(Cue, route).map_err(map)?;
+        let tactile = port.claim_auxiliary_owner(Tactile, route).map_err(map)?;
+        assert_eq!(cue.route(), route);
+        assert!(!cue.cancellation_requested());
+        assert!(!tactile.cancellation_requested());
+        assert!(matches!(
+            port.claim_auxiliary_owner(Cue, route),
+            Err(ErrorCode::Busy)
+        ));
+        port.select_auxiliary(Cue, Some(next)).map_err(map)?;
+        assert!(cue.cancellation_requested());
+        assert!(!tactile.cancellation_requested());
+        assert!(matches!(
+            port.claim_auxiliary_owner(Cue, next),
+            Err(ErrorCode::Busy)
+        ));
+        {
+            let held = port.ledger().map_err(map)?;
+            // Actual owner release does not need the speech ledger.
+            cue.release().map_err(map)?;
+            assert_eq!(held.charged, 0);
+        }
+        let replacement = port.claim_auxiliary_owner(Cue, next).map_err(map)?;
+        assert!(!replacement.cancellation_requested());
+        assert_eq!(f.admission.output_state(), initial);
+        assert_eq!(
+            port.auxiliary_status(Cue).map_err(map)?,
+            AuxiliaryStatus::Unknown
+        );
+        // No implicit release from a lost native owner.
+        drop(replacement);
+        port.select_auxiliary(Cue, Some(route)).map_err(map)?;
+        assert!(matches!(
+            port.claim_auxiliary_owner(Cue, route),
+            Err(ErrorCode::Busy)
+        ));
+        assert!(!tactile.cancellation_requested());
+        port.control().emergency_stop().map_err(map)?;
+        assert!(tactile.cancellation_requested());
+        tactile.release().map_err(map)?;
+        assert!(matches!(
+            port.claim_auxiliary_owner(Tactile, route),
+            Err(ErrorCode::Stale)
+        ));
         Ok(())
     }
 
@@ -5442,6 +5887,270 @@ mod tests {
                 final_state.committed
             ),
             (0, 0, 0, 2)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn playback_control_waits_for_exact_native_observation_and_never_retries_unknown(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let port = &f.port;
+        let profile = NativePronunciation {
+            route: original.route,
+            manager_revision: 1,
+            level: okur_core::settings::Punctuation::All,
+            processing: okur_core::settings::TextProcessing::default(),
+            pitch: 0,
+        };
+        let preparation = NativePreparation {
+            profile,
+            dictionary: &[],
+            stage_limit: 128,
+        };
+        let tag = port
+            .submit_pronounced(
+                &original,
+                Priority::Interactive,
+                "pause fixture",
+                &[],
+                preparation,
+            )
+            .map_err(|e| e.to_string())?;
+        let ready = f.next().map_err(|e| e.to_string())?;
+        let mut native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+        let mut calls = 0;
+        assert_eq!(
+            native.invoke_playback_control(port, profile.route, 1, true, || {
+                calls += 1;
+                Ok(())
+            }),
+            Err(ErrorCode::Stale)
+        );
+        native
+            .invoke_prepared(port, profile.route, 1, |_, _, _| Ok(()))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            native.invoke_playback_control(port, profile.route, 1, true, || {
+                calls += 1;
+                Ok(())
+            }),
+            Err(ErrorCode::Unsupported)
+        );
+        let mut started = native
+            .retain_progress(NativeProgress::Started)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(started.acknowledge(port), Ok(CallbackDisposition::Current));
+        assert_eq!(
+            port.callback(tag, NativeEvent::Paused),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert_eq!(
+            native.invoke_playback_control(port, profile.route, 2, true, || {
+                calls += 1;
+                Ok(())
+            }),
+            Err(ErrorCode::Stale)
+        );
+        {
+            let held = port.ledger().map_err(|e| e.to_string())?;
+            assert_eq!(
+                native.invoke_playback_control(port, profile.route, 1, true, || {
+                    calls += 1;
+                    Ok(())
+                }),
+                Err(ErrorCode::Busy)
+            );
+            assert_eq!(calls, 0);
+            drop(held);
+        }
+        assert_eq!(
+            native.invoke_playback_control(port, profile.route, 1, true, || {
+                calls += 1;
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            native.invoke_playback_control(port, profile.route, 1, true, || {
+                calls += 1;
+                Ok(())
+            }),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(
+            native.invoke_playback_control(port, profile.route, 1, false, || {
+                calls += 1;
+                Ok(())
+            }),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(calls, 1);
+        let mut paused = native
+            .retain_progress(NativeProgress::Paused)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(paused.acknowledge(port), Ok(CallbackDisposition::Current));
+        assert_eq!(
+            native.invoke_playback_control(port, profile.route, 1, false, || {
+                calls += 1;
+                Ok(())
+            }),
+            Ok(())
+        );
+        let mut resumed = native
+            .retain_progress(NativeProgress::Resumed)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(resumed.acknowledge(port), Ok(CallbackDisposition::Current));
+        assert_eq!(
+            native.invoke_playback_control(port, profile.route, 1, true, || {
+                calls += 1;
+                Err(crate::synthesizer::TtsError::SynthesisFailed(
+                    "unknown pause".into(),
+                ))
+            }),
+            Err(ErrorCode::OutcomeUnknown)
+        );
+        assert!(port.control().cancellation_requested(tag));
+        assert_eq!(
+            native.invoke_playback_control(port, profile.route, 1, true, || {
+                calls += 1;
+                Ok(())
+            }),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(calls, 3);
+        assert_eq!(
+            native.invoke_cancel(port, profile.route, 1, || Ok(())),
+            Ok(())
+        );
+        let mut terminal = native.release(NativeTerminal::Unknown);
+        assert_eq!(
+            terminal.acknowledge(port),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(
+            port.accounting().map_err(|e| e.to_string())?.charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retained_native_progress_prevents_terminal_overtaking_and_rejects_loss(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let other = Fixture::new()?;
+        let port = &f.port;
+        let profile = NativePronunciation {
+            route: origin.route,
+            manager_revision: 1,
+            level: okur_core::settings::Punctuation::All,
+            processing: okur_core::settings::TextProcessing::default(),
+            pitch: 0,
+        };
+        let preparation = NativePreparation {
+            profile,
+            dictionary: &[],
+            stage_limit: 128,
+        };
+        let tag = port
+            .submit_pronounced(
+                &origin,
+                Priority::Interactive,
+                "exact progress",
+                &[],
+                preparation,
+            )
+            .map_err(|e| e.to_string())?;
+        let ready = f.next().map_err(|e| e.to_string())?;
+        let mut native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+        assert_eq!(
+            port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        assert!(matches!(
+            native.retain_progress(NativeProgress::Started),
+            Err(ErrorCode::Stale)
+        ));
+        native
+            .invoke_prepared(port, profile.route, 1, |_, _, _| Ok(()))
+            .map_err(|e| e.to_string())?;
+        let mut accepted = native
+            .retain_progress(NativeProgress::Accepted)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(accepted.acknowledge(&other.port), Err(ErrorCode::Stale));
+        {
+            let held = port.ledger().map_err(|e| e.to_string())?;
+            assert_eq!(accepted.acknowledge(port), Err(ErrorCode::Busy));
+            assert!(matches!(
+                native.retain_progress(NativeProgress::Started),
+                Err(ErrorCode::Busy)
+            ));
+            assert!(held.charged > 0);
+        }
+        assert_eq!(
+            port.callback(tag, NativeEvent::Accepted),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(accepted.acknowledge(port), Ok(CallbackDisposition::Current));
+        let mut started = native
+            .retain_progress(NativeProgress::Started)
+            .map_err(|e| e.to_string())?;
+        drop(accepted); // old consumed receipt cannot clear new slot
+        assert_eq!(port.accounting().map_err(|e| e.to_string())?.started, 0);
+        let mut terminal = native.release(NativeTerminal::Completed);
+        assert_eq!(terminal.acknowledge(port), Err(ErrorCode::Busy));
+        assert_eq!(started.acknowledge(port), Ok(CallbackDisposition::Current));
+        assert_eq!(started.acknowledge(port), Err(ErrorCode::Stale));
+        assert_eq!(terminal.acknowledge(port), Ok(CallbackDisposition::Current));
+        assert_eq!(
+            port.accounting().map_err(|e| e.to_string())?.charged_bytes,
+            0
+        );
+
+        let tag = port
+            .submit_pronounced(
+                &origin,
+                Priority::Interactive,
+                "lost progress",
+                &[],
+                preparation,
+            )
+            .map_err(|e| e.to_string())?;
+        let ready = f.next().map_err(|e| e.to_string())?;
+        let mut native = port.begin_native_call(&ready).map_err(|e| e.to_string())?;
+        native
+            .invoke_prepared(port, profile.route, 1, |_, _, _| Ok(()))
+            .map_err(|e| e.to_string())?;
+        let lost = native
+            .retain_progress(NativeProgress::Started)
+            .map_err(|e| e.to_string())?;
+        {
+            let held = port.ledger().map_err(|e| e.to_string())?;
+            drop(lost);
+            assert!(port.control().cancellation_requested(tag));
+            assert!(held.charged > 0);
+        }
+        assert_eq!(
+            f.admission.output_state().availability,
+            OutputAvailability::Unavailable
+        );
+        let mut terminal = native.release(NativeTerminal::Unknown);
+        assert_eq!(
+            terminal.acknowledge(port),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(
+            port.accounting().map_err(|e| e.to_string())?.charged_bytes,
+            0
         );
         Ok(())
     }
