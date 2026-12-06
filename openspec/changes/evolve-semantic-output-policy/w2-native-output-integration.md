@@ -339,3 +339,29 @@ and retained progress reduction. Existing combined test additionally
 qualifies transfer cancellation during preparation, before native
 invocation and at final progress; no false speech or cursor advance.
 No change to legacy fixture semantics or production activation.
+
+## Retained bind and exact operation identity
+
+2057637a: prefer receipt.pending_bind(canonical, paired).try_bind()
+for isolated notification fixture. Busy returns the original
+PendingNotificationBinding, with actual charged item and both
+original captures intact. Retry it, never take a new observation
+or dequeue another item. Ready gives original presentation;
+terminal errors are explicit refusal. Legacy bind remains
+compatible but is not a nonblocking retained-bind path. D0 approval
+of a new Windows pin required; original approved 84f38197 unchanged.
+
+NativeOperationIdentity (full original tag and manager revision)
+is supplied at the existing TtsManager final invocation/control
+boundary to TtsEngine::speak_tagged/control_tagged, even if no mark.
+Native owner binds exact actual synth/utterance/stream, invokes
+on its actual owner thread, reports actual ordered callbacks and
+releases exact backing resources independently. macOS must move
+the final manager invocation to the actual main-thread owner,
+not merely an async GCD queue submission; no synthetic empty mark,
+latest-tag inference or global stop. Platform-specific tagged
+overrides and qualification required: compatibility defaults
+delegate inherited methods but do NOT qualify actual native scope
+or callback/terminal evidence. Existing NativeDispatch, retained
+progress/terminal receipts, selected health and budget unchanged.
+No new production route or activation.

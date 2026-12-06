@@ -1678,3 +1678,52 @@ combined test passes restricted 1MiB stack; strict runtime
 all-target/all-feature Clippy, formatting and diff pass.
 No new scheduler, memory limit, oversized-unit splitting, native
 anchor conversion, host adoption or production activation.
+
+## Retained notification bind and explicit tagged native owner interface
+
+62a9c013 exact CI 47618822330 all eight enabled jobs PASS,
+OpenSpec 47618824443 PASS; optional ingress soak skipped.
+df19f0d0 CI 47618112846 also complete SUCCESS. D0 0bda4d18
+authorizes exact 84f38197 only for isolated Windows LAB-P02;
+newer changes require independent review before repin.
+
+2057637a implements D0's requested retained notification bind.
+NotificationReceipt::pending_bind retains the original charged
+receiver item and both original capture tickets. Single-use
+PendingNotificationBinding::try_bind returns the same owner
+on Busy using a nonblocking live-state read and the existing
+reduction fence, without a new queue, capture or generation.
+Only actual successful reduction consumes the receipt. Definite
+stale/fault is explicit refusal, not refresh or inferred output.
+Legacy bind remains compatible. Actual independent/attested
+notification fixture tests held live writer and retry for all
+three presentations, no commit on Busy, exact original metadata.
+
+NativeOperationIdentity carries full original OutputTag and exact
+manager revision, including unmarked speech. TtsManager passes it
+to TtsEngine::speak_tagged and control_tagged only after existing
+final invocation/control fences. Default implementations delegate
+to existing methods for compatibility, not proof of native scope,
+callback identity or thread affinity. An actual qualified native
+owner must override, bind actual synth/utterance/stream to that
+identity and invoke at the real owner-thread boundary, never enqueue
+unfenced later work. Stop/pause/resume receive the same identity;
+no new scheduler, engine, native retry or payload budget. Exact
+identity is metadata only, not a capability. The controlled
+notification recording engine rejects untagged invocation and checks
+all three exact unmarked tags and six matched pause/resume controls,
+with separate observed progress and terminal release. Existing
+legacy controlled fixtures continue to exercise scoped stop.
+Full runtime 278 PASS / 0 failed / 3 optional ignored at both
+checkpoints, strict all-target/all-feature Clippy and fmt/diff
+pass. Actual main-thread AVSpeech owner, native handle binding,
+scoped native control and acoustic release still require platform
+qualification. No native support inferred from compatibility default.
+
+W3 d319f780 acknowledges exact logical-unit closure/range and
+charged pin dependency for oversized reading. Its restricted plain
+numeric recovery is not a complete rich logical-unit renderer;
+no splitting/rerendering independent transport fragments or new
+unbounded storage. Joint review and D0-approved source still needed.
+Disk ~6GiB, existing cached scoped tests only, no extra checkout or
+large local build. No independent repin, main merge or activation.
