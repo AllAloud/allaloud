@@ -7,9 +7,9 @@
 //! refetch and production allocation proof remain open.
 use super::*;
 use okur_core::linearize::{
-    ClosedBlockPosition, ListWindowProgress, RegionWindowProgress, TableWindowProgress,
-    CLOSED_BLOCK_MAX_FIELD, CLOSED_BLOCK_MAX_NODES, CLOSED_BLOCK_MAX_STRINGS,
-    CLOSED_BLOCK_RETAINED_RESERVATION, CLOSED_BLOCK_SCRATCH_RESERVATION,
+    ClosedBlockPosition, ClosedRegionExtent, ListWindowProgress, RegionPathRequest, RegionPathStep,
+    TableWindowProgress, CLOSED_BLOCK_MAX_FIELD, CLOSED_BLOCK_MAX_NODES, CLOSED_BLOCK_MAX_STRINGS,
+    CLOSED_BLOCK_RETAINED_RESERVATION, CLOSED_BLOCK_SCRATCH_RESERVATION, REGION_PATH_MAX,
 };
 use okur_core::semantic_contract::DocumentTextField;
 use okur_core::AomNode;
@@ -158,8 +158,25 @@ struct OpenContainer {
 enum ContainerProgress {
     List(ListWindowProgress),
     Table(TableWindowProgress),
-    Region(RegionWindowProgress),
+    Region(RegionFrames),
 }
+#[derive(Clone)]
+struct RegionFrame {
+    node: AomNode,
+    object: ObjectRef,
+    occurrence: u64,
+    total: usize,
+    ordinal: usize,
+    closed: bool,
+    start: Option<u64>,
+}
+
+#[derive(Clone)]
+struct RegionFrames {
+    start: Option<u64>,
+    nested: Vec<RegionFrame>,
+}
+
 impl OpenContainer {
     fn accepts_child(&self, role: &okur_core::Role) -> bool {
         use okur_core::Role;
@@ -179,12 +196,116 @@ impl OpenContainer {
     }
     fn context_bytes(&self) -> Option<usize> {
         match &self.progress {
-            ContainerProgress::List(_) | ContainerProgress::Region(_) => Some(0),
+            ContainerProgress::List(_) => Some(0),
+            ContainerProgress::Region(path) => path.nested.iter().try_fold(
+                path.nested
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<RegionFrame>())?,
+                |total, frame| {
+                    total.checked_add(crate::event_budget::retained_aom_bytes(
+                        &frame.node,
+                        ROOT_CONTEXT_BYTES,
+                    )?)
+                },
+            ),
             ContainerProgress::Table(table) => table.context().retained_heap_bytes(),
         }
     }
     fn final_item(&self) -> bool {
         self.ordinal + 1 == self.total
+    }
+    fn depth(&self) -> usize {
+        match &self.progress {
+            ContainerProgress::Region(path) => 1 + path.nested.len(),
+            _ => 1,
+        }
+    }
+    fn active(&self) -> (ObjectRef, u64, usize, bool) {
+        if let ContainerProgress::Region(path) = &self.progress {
+            if let Some(frame) = path.nested.last() {
+                return (frame.object, frame.occurrence, frame.ordinal, frame.closed);
+            }
+        }
+        (self.object, self.occurrence, self.ordinal, self.closed)
+    }
+    fn nested_ready(&self) -> bool {
+        if let ContainerProgress::Region(path) = &self.progress {
+            for frame in path.nested.iter().rev() {
+                if frame.ordinal + 1 != frame.total {
+                    return true;
+                }
+                if !frame.closed {
+                    return false;
+                }
+            }
+        }
+        !self.final_item() || self.closed
+    }
+    fn push_region(
+        &mut self,
+        node: AomNode,
+        object: ObjectRef,
+        occurrence: u64,
+        total: usize,
+    ) -> Result<(), Rejection> {
+        if self.depth() >= REGION_PATH_MAX || total == 0 {
+            return Err(Rejection::Unsupported);
+        }
+        let ContainerProgress::Region(path) = &mut self.progress else {
+            return Err(Rejection::Unsupported);
+        };
+        path.nested
+            .try_reserve_exact(1)
+            .map_err(|_| Rejection::WouldBlock)?;
+        path.nested.push(RegionFrame {
+            node,
+            object,
+            occurrence,
+            total,
+            ordinal: 0,
+            closed: false,
+            start: None,
+        });
+        Ok(())
+    }
+    fn node_for_fragment(&mut self, occurrence: u64) -> Option<&mut AomNode> {
+        if self.occurrence == occurrence {
+            return (self.ordinal == 0 && !self.closed).then_some(&mut self.node);
+        }
+        let ContainerProgress::Region(path) = &mut self.progress else {
+            return None;
+        };
+        path.nested
+            .iter_mut()
+            .find(|frame| frame.occurrence == occurrence && frame.ordinal == 0 && !frame.closed)
+            .map(|f| &mut f.node)
+    }
+    fn contains_occurrence(&self, occurrence: u64) -> bool {
+        self.occurrence == occurrence
+            || matches!(&self.progress,ContainerProgress::Region(path) if path.nested.iter().any(|frame|frame.occurrence==occurrence))
+    }
+    fn close_region_or_container(&mut self, occurrence: u64) -> Result<(), Rejection> {
+        if let ContainerProgress::Region(path) = &mut self.progress {
+            let mut deeper_closed = true;
+            for frame in path.nested.iter_mut().rev() {
+                if frame.occurrence == occurrence {
+                    if !deeper_closed || frame.closed || frame.ordinal + 1 != frame.total {
+                        return Err(Rejection::InvalidChunk);
+                    }
+                    frame.closed = true;
+                    return Ok(());
+                }
+                deeper_closed &= frame.closed;
+            }
+            if !deeper_closed {
+                return Err(Rejection::InvalidChunk);
+            }
+        }
+        if self.occurrence != occurrence || !self.final_item() || self.closed {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.closed = true;
+        Ok(())
     }
 }
 
@@ -208,11 +329,7 @@ struct StagedUnit {
 
 impl StagedUnit {
     fn ready(&self) -> bool {
-        (self.block.is_some()
-            && self
-                .list
-                .as_ref()
-                .is_none_or(|list| !list.final_item() || list.closed))
+        (self.block.is_some() && self.list.as_ref().is_none_or(OpenContainer::nested_ready))
             || (self.root_left && self.start == 0 && self.end == 1)
     }
 
@@ -264,11 +381,17 @@ impl StagedUnit {
                 // Reserve room for the existing document root in later units.
                 let count = end.checked_sub(self.start).ok_or(Rejection::InvalidChunk)?
                     + u64::from(self.start != 0)
-                    + u64::from(
-                        self.list
-                            .as_ref()
-                            .is_some_and(|list| list.occurrence < self.start),
-                    );
+                    + self.list.as_ref().map_or(0, |list| {
+                        let mut count = u64::from(list.occurrence < self.start);
+                        if let ContainerProgress::Region(path) = &list.progress {
+                            count += path
+                                .nested
+                                .iter()
+                                .filter(|f| f.occurrence < self.start)
+                                .count() as u64;
+                        }
+                        count
+                    });
                 if count > CLOSED_BLOCK_MAX_NODES as u64 {
                     return Err(Rejection::Unsupported);
                 }
@@ -299,15 +422,47 @@ impl StagedUnit {
                 } else {
                     if self.stack.is_empty() {
                         if let Some(list) = &self.list {
-                            if list.closed
-                                || enter.parent_occurrence != Some(list.occurrence)
-                                || enter.position.parent != Some(list.object)
-                                || enter.position.ordinal != list.ordinal as u64
+                            let (object, occurrence, ordinal, closed) = list.active();
+                            if closed
+                                || enter.parent_occurrence != Some(occurrence)
+                                || enter.position.parent != Some(object)
+                                || enter.position.ordinal != ordinal as u64
                                 || !list.accepts_child(&node.role)
                             {
                                 return Err(Rejection::Unsupported);
                             }
                             self.first_object.get_or_insert(enter.position.object);
+                            // Stream another actual wide announced region inside
+                            // an already streamed region. Small ordinary units
+                            // keep their existing complete-subtree path.
+                            if matches!(&list.progress, ContainerProgress::Region(_))
+                                && matches!(
+                                    node.role,
+                                    okur_core::Role::Landmark { .. } | okur_core::Role::BlockQuote
+                                )
+                                && enter
+                                    .known_children
+                                    .is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
+                            {
+                                let total = usize::try_from(
+                                    enter.known_children.ok_or(Rejection::InvalidChunk)?,
+                                )
+                                .map_err(|_| Rejection::Unsupported)?;
+                                self.list
+                                    .as_mut()
+                                    .ok_or(Rejection::InvalidChunk)?
+                                    .push_region(
+                                        node,
+                                        enter.position.object,
+                                        enter.occurrence,
+                                        total,
+                                    )?;
+                                self.end = end;
+                                self.last_header = Some(page.header());
+                                self.last_record =
+                                    index.checked_add(1).ok_or(Rejection::InvalidChunk)?;
+                                return Ok(());
+                            }
                         } else {
                             if self.first_object.is_some()
                                 || enter.parent_occurrence != Some(0)
@@ -365,9 +520,10 @@ impl StagedUnit {
                                         .map_err(|_| Rejection::Unsupported)?,
                                     )
                                 } else {
-                                    ContainerProgress::Region(RegionWindowProgress::new(
-                                        node.id, total, position,
-                                    ))
+                                    ContainerProgress::Region(RegionFrames {
+                                        start: None,
+                                        nested: Vec::new(),
+                                    })
                                 };
                                 self.list = Some(OpenContainer {
                                     progress,
@@ -387,7 +543,9 @@ impl StagedUnit {
                         }
                     }
                     // Count original root/list context in the same depth cap.
-                    if self.stack.len() >= if self.list.is_some() { 6 } else { 7 } {
+                    if self.stack.len()
+                        >= 7usize.saturating_sub(self.list.as_ref().map_or(0, OpenContainer::depth))
+                    {
                         return Err(Rejection::Unsupported);
                     }
                     self.stack.push((enter.occurrence, node));
@@ -414,12 +572,13 @@ impl StagedUnit {
                 } else if let Some(list) = self
                     .list
                     .as_mut()
-                    .filter(|list| list.occurrence == occurrence)
+                    .filter(|list| list.contains_occurrence(occurrence))
                 {
-                    if !self.stack.is_empty() || list.ordinal != 0 || list.closed {
+                    if !self.stack.is_empty() {
                         return Err(Rejection::InvalidChunk);
                     }
-                    &mut list.node
+                    list.node_for_fragment(occurrence)
+                        .ok_or(Rejection::InvalidChunk)?
                 } else {
                     let (active, node) = self.stack.last_mut().ok_or(Rejection::InvalidChunk)?;
                     if *active != occurrence {
@@ -446,17 +605,13 @@ impl StagedUnit {
                 if self
                     .list
                     .as_ref()
-                    .is_some_and(|list| list.occurrence == occurrence) =>
+                    .is_some_and(|list| list.contains_occurrence(occurrence)) =>
             {
                 let list = self.list.as_mut().ok_or(Rejection::InvalidChunk)?;
-                if !list.final_item()
-                    || list.closed
-                    || !self.stack.is_empty()
-                    || self.block.is_none()
-                {
+                if !self.stack.is_empty() || self.block.is_none() {
                     return Err(Rejection::InvalidChunk);
                 }
-                list.closed = true;
+                list.close_region_or_container(occurrence)?;
             }
             DocumentPageRecord::Leave { occurrence, .. } => {
                 let (active, node) = self.stack.pop().ok_or(Rejection::InvalidChunk)?;
@@ -704,15 +859,28 @@ impl ClosedDocumentAssembly {
             let mut table_closed = None;
             let mut region_request = None;
             let mut region_closed = None;
+            let mut region_path_request = None;
+            let mut region_path_closed = None;
             let mut position = self.position;
             let (mut segment, start, digest) = if let Some(list) = &stage.list {
                 let mut list = list.clone();
                 let mut node = list.node.clone();
+                let mut leaf = block.ok_or(Rejection::InvalidChunk)?.clone();
+                if let ContainerProgress::Region(path) = &list.progress {
+                    for frame in path.nested.iter().rev() {
+                        let mut parent = frame.node.clone();
+                        parent
+                            .children
+                            .try_reserve_exact(1)
+                            .map_err(|_| Rejection::WouldBlock)?;
+                        parent.children.push(leaf);
+                        leaf = parent;
+                    }
+                }
                 node.children
                     .try_reserve_exact(1)
                     .map_err(|_| Rejection::WouldBlock)?;
-                node.children
-                    .push(block.ok_or(Rejection::InvalidChunk)?.clone());
+                node.children.push(leaf);
                 root.children
                     .try_reserve_exact(1)
                     .map_err(|_| Rejection::WouldBlock)?;
@@ -736,23 +904,96 @@ impl ClosedDocumentAssembly {
                             placement.closed.is_some(),
                         )
                     }
-                    ContainerProgress::Region(progress) => {
+                    ContainerProgress::Region(path) => {
                         let digest = super::refetch::closed_digest(&root)?;
-                        let piece = progress.request(first).ok_or(Rejection::InvalidChunk)?;
-                        let window = okur_core::linearize::build_region_window(root, piece)
+                        let mut steps = [None; REGION_PATH_MAX];
+                        *steps.first_mut().ok_or(Rejection::InvalidChunk)? = Some(RegionPathStep {
+                            region_id: list.node.id,
+                            open: path.start.is_none(),
+                            close: list.closed,
+                        });
+                        for (slot, frame) in steps.iter_mut().skip(1).zip(path.nested.iter()) {
+                            *slot = Some(RegionPathStep {
+                                region_id: frame.node.id,
+                                open: frame.start.is_none(),
+                                close: frame.closed,
+                            });
+                        }
+                        let piece = RegionPathRequest {
+                            steps,
+                            include_title: first,
+                        };
+                        let window = okur_core::linearize::build_region_path_window(root, piece)
                             .map_err(|_| Rejection::Unsupported)?;
-                        let (start, end, closed) = progress
-                            .installed(piece, &window)
-                            .map_err(|_| Rejection::InvalidChunk)?;
-                        position = end;
-                        region_request = Some(piece);
-                        region_closed = closed;
-                        (
-                            build.finish(window.buffer)?,
-                            start,
-                            digest,
-                            closed.is_some(),
-                        )
+                        let start = position
+                            .append(&window.buffer)
+                            .map_err(|_| Rejection::Unsupported)?;
+                        let mut extents = [None; REGION_PATH_MAX];
+                        for (((step, boundary), extent), original_start) in piece
+                            .steps
+                            .iter()
+                            .zip(window.boundaries.iter())
+                            .zip(extents.iter_mut())
+                            .zip(
+                                std::iter::once(&mut path.start)
+                                    .chain(path.nested.iter_mut().map(|f| &mut f.start)),
+                            )
+                        {
+                            let step = step.ok_or(Rejection::InvalidChunk)?;
+                            if let Some(local) = boundary.open {
+                                if original_start.is_some() {
+                                    return Err(Rejection::InvalidChunk);
+                                }
+                                *original_start = Some(
+                                    start
+                                        .utf8
+                                        .checked_add(local as u64)
+                                        .ok_or(Rejection::InvalidChunk)?,
+                                );
+                            }
+                            if let Some((line, end)) = boundary.close {
+                                *extent = Some(ClosedRegionExtent {
+                                    region_id: step.region_id,
+                                    start: original_start.ok_or(Rejection::InvalidChunk)?,
+                                    end: start
+                                        .utf8
+                                        .checked_add(end as u64)
+                                        .ok_or(Rejection::InvalidChunk)?,
+                                    end_line: start
+                                        .utf8
+                                        .checked_add(line as u64)
+                                        .ok_or(Rejection::InvalidChunk)?,
+                                });
+                            }
+                        }
+                        region_closed = extents.first().copied().flatten();
+                        if path.nested.is_empty() {
+                            // Preserve the original single-region descriptor for
+                            // isolated native consumers and existing fixtures.
+                            region_request = Some(okur_core::linearize::RegionWindowRequest {
+                                region_id: list.node.id,
+                                children: list.total,
+                                ordinal: list.ordinal,
+                                include_title: first,
+                            });
+                        } else {
+                            region_path_request = Some(piece);
+                            region_path_closed = Some(extents);
+                        }
+                        // Advance the deepest still-open actual ancestor once,
+                        // after all observed nested closing records.
+                        while path.nested.last().is_some_and(|f| f.closed) {
+                            path.nested.pop();
+                        }
+                        if let Some(frame) = path.nested.last_mut() {
+                            frame.ordinal = frame
+                                .ordinal
+                                .checked_add(1)
+                                .ok_or(Rejection::InvalidChunk)?;
+                        } else if !list.closed {
+                            // Outer ordinal advances in the common branch below.
+                        }
+                        (build.finish(window.buffer)?, start, digest, list.closed)
                     }
                     ContainerProgress::Table(progress) => {
                         let piece = progress.request(first).ok_or(Rejection::InvalidChunk)?;
@@ -793,7 +1034,10 @@ impl ClosedDocumentAssembly {
                     return Err(Rejection::InvalidChunk);
                 }
                 if !list.closed {
-                    list.ordinal += 1;
+                    if !matches!(&list.progress,ContainerProgress::Region(path) if !path.nested.is_empty())
+                    {
+                        list.ordinal += 1;
+                    }
                     next_list = Some(list);
                 }
                 (segment, start, digest)
@@ -822,6 +1066,8 @@ impl ClosedDocumentAssembly {
             sealed.table_closed = table_closed;
             sealed.region_request = region_request;
             sealed.region_closed = region_closed;
+            sealed.region_path_request = region_path_request;
+            sealed.region_path_closed = region_path_closed;
             sealed.closed_sequence = Some(header.sequence);
             sealed.closed_extent = Some(ClosedWindowExtent {
                 first: stage.first_header,

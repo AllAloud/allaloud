@@ -53,6 +53,10 @@ struct Entry {
     table_closed: Option<okur_core::linearize::ClosedTableExtent>,
     region_request: Option<okur_core::linearize::RegionWindowRequest>,
     region_closed: Option<okur_core::linearize::ClosedRegionExtent>,
+    region_path_request: Option<okur_core::linearize::RegionPathRequest>,
+    region_path_closed: Option<
+        [Option<okur_core::linearize::ClosedRegionExtent>; okur_core::linearize::REGION_PATH_MAX],
+    >,
     resident: Option<Arc<PublishedDocumentSegment>>,
 }
 
@@ -349,6 +353,8 @@ impl DocumentDirectory {
                     || entry.table_closed != pending.pending.segment.table_closed
                     || entry.region_request != pending.pending.segment.region_request
                     || entry.region_closed != pending.pending.segment.region_closed
+                    || entry.region_path_request != pending.pending.segment.region_path_request
+                    || entry.region_path_closed != pending.pending.segment.region_path_closed
             })
         {
             return DirectoryInstallation::Rejected(Rejection::Stale);
@@ -403,6 +409,8 @@ impl DocumentDirectory {
                     table_closed: segment.table_closed,
                     region_request: segment.region_request,
                     region_closed: segment.region_closed,
+                    region_path_request: segment.region_path_request,
+                    region_path_closed: segment.region_path_closed,
                     resident: Some(segment),
                 });
                 None

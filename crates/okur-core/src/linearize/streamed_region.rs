@@ -27,31 +27,86 @@ pub struct RegionWindow {
     request: RegionWindowRequest,
 }
 
-pub fn build_region_window(
+/// Maximum enclosing announced region frames inside the existing
+/// eight-level closed-block limit (document + frames + actual leaf).
+pub const REGION_PATH_MAX: usize = 6;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegionPathStep {
+    pub region_id: usize,
+    pub open: bool,
+    pub close: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegionPathRequest {
+    pub steps: [Option<RegionPathStep>; REGION_PATH_MAX],
+    pub include_title: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RegionLocalBoundary {
+    pub open: Option<usize>,
+    /// Original closing line start and end, before any enclosing close.
+    pub close: Option<(usize, usize)>,
+}
+
+pub struct RegionPathWindow {
+    pub buffer: VirtualBuffer,
+    pub boundaries: [RegionLocalBoundary; REGION_PATH_MAX],
+}
+
+/// One original leaf block and its actual enclosing path. Only explicit
+/// original Enter/Leave boundaries request announcements. No intermediate
+/// region is synthesized and no inline run is closed at a page edge.
+pub fn build_region_path_window(
     root: AomNode,
-    request: RegionWindowRequest,
-) -> Result<RegionWindow, ErrorCode> {
+    request: RegionPathRequest,
+) -> Result<RegionPathWindow, ErrorCode> {
     inspect_closed_document_block(&root)?;
-    let region = root.children.first().ok_or(ErrorCode::InvalidBoundary)?;
-    if region.id != request.region_id
-        || request.children == 0
-        || request.ordinal >= request.children
-        || region.children.len() != 1
-        || (request.include_title && request.ordinal != 0)
-    {
+    let mut nodes = [None; REGION_PATH_MAX];
+    let mut parent = &root;
+    let mut depth = 0;
+    let mut gap = false;
+    for (slot, step) in nodes.iter_mut().zip(request.steps.iter()) {
+        let Some(step) = step else {
+            gap = true;
+            continue;
+        };
+        if gap || parent.children.len() != 1 {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        let node = parent.children.first().ok_or(ErrorCode::InvalidBoundary)?;
+        if node.id != step.region_id
+            || !matches!(node.role, Role::Landmark { .. } | Role::BlockQuote)
+            || is_hidden(node)
+            || node.states.focusable == Some(true)
+            || node
+                .attributes
+                .keys()
+                .any(|key| key != crate::aom::UNIQUE_ID_ATTR)
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        *slot = Some(node);
+        depth += 1;
+        parent = node;
+    }
+    if depth == 0 || parent.children.len() != 1 {
         return Err(ErrorCode::InvalidBoundary);
     }
-    if !matches!(region.role, Role::Landmark { .. } | Role::BlockQuote)
-        || is_hidden(region)
-        || region.states.focusable == Some(true)
-        || region
-            .attributes
-            .keys()
-            .any(|key| key != crate::aom::UNIQUE_ID_ATTR)
-    {
-        return Err(ErrorCode::Unsupported);
+    // Opening an ancestor implies all deeper path nodes open in this
+    // window. Closing an ancestor implies every deeper node also closes.
+    let mut opening = false;
+    let mut closing = false;
+    for step in request.steps.iter().flatten() {
+        if (opening && !step.open) || (closing && !step.close) {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        opening |= step.open;
+        closing |= step.close;
     }
-    let child = region.children.first().ok_or(ErrorCode::InvalidBoundary)?;
+    let child = parent.children.first().ok_or(ErrorCode::InvalidBoundary)?;
     if is_hidden(child)
         || !matches!(
             child.role,
@@ -66,28 +121,50 @@ pub fn build_region_window(
         return Err(ErrorCode::Unsupported);
     }
     let mut builder = page_builder(&root);
-    let Class::Container { start, end } = builder.classify(region, Some(&root)) else {
-        return Err(ErrorCode::Unsupported);
-    };
     if request.include_title {
+        if !request
+            .steps
+            .first()
+            .and_then(|s| *s)
+            .is_some_and(|step| step.open)
+        {
+            return Err(ErrorCode::InvalidBoundary);
+        }
         let title = root.name.as_deref().map(squash).unwrap_or_default();
         if !title.is_empty() {
             builder.emit_boundary(root.id, Role::Document, &title);
         }
     }
-    builder.buffer.mark_readable(region.id);
-    let open = (request.ordinal == 0).then(|| builder.emit_container_start(region, &start));
+    let mut boundaries = [RegionLocalBoundary::default(); REGION_PATH_MAX];
+    let mut ends: [Option<String>; REGION_PATH_MAX] = std::array::from_fn(|_| None);
+    let mut parent = &root;
+    for (((node, step), boundary), end_slot) in nodes
+        .iter()
+        .zip(request.steps.iter())
+        .zip(boundaries.iter_mut())
+        .zip(ends.iter_mut())
+    {
+        let (Some(node), Some(step)) = (node, step) else {
+            break;
+        };
+        let Class::Container { start, end } = builder.classify(node, Some(parent)) else {
+            return Err(ErrorCode::Unsupported);
+        };
+        builder.buffer.mark_readable(node.id);
+        if step.open {
+            boundary.open = Some(builder.emit_container_start(node, &start));
+        }
+        *end_slot = Some(end);
+        parent = node;
+    }
     let first_line = builder.buffer.lines.len();
-    // Restrict children to true block/container boundaries under actual
-    // root settings, not a role name that happens to look block-like.
     if !matches!(
-        builder.classify(child, Some(region)),
+        builder.classify(child, Some(parent)),
         Class::Block | Class::Heading(_) | Class::List | Class::Table | Class::Container { .. }
     ) {
         return Err(ErrorCode::Unsupported);
     }
-    builder.visit(child, Some(region));
-    // No new flush may close an originally open run or paragraph.
+    builder.visit(child, Some(parent));
     if builder.buffer.lines.len() == first_line
         || !builder.run.text.is_empty()
         || builder.absorb_punctuation_into.is_some()
@@ -96,8 +173,21 @@ pub fn build_region_window(
     {
         return Err(ErrorCode::Unsupported);
     }
-    let close = (request.ordinal + 1 == request.children)
-        .then(|| builder.emit_boundary(region.id, region.role.clone(), &end));
+    for (((node, step), boundary), end) in nodes
+        .iter()
+        .zip(request.steps.iter())
+        .zip(boundaries.iter_mut())
+        .zip(ends.iter())
+        .rev()
+    {
+        let (Some(node), Some(step), Some(end)) = (node, step, end) else {
+            continue;
+        };
+        if step.close {
+            let line = builder.emit_boundary(node.id, node.role.clone(), end);
+            boundary.close = Some((line, builder.offset()));
+        }
+    }
     let (buffer, annotations) = finish_builder(builder);
     if buffer
         .lines
@@ -108,10 +198,37 @@ pub fn build_region_window(
     }
     let buffer = seal_page(root, buffer, annotations);
     buffer.prepare_segment_indices();
+    Ok(RegionPathWindow { buffer, boundaries })
+}
+
+pub fn build_region_window(
+    root: AomNode,
+    request: RegionWindowRequest,
+) -> Result<RegionWindow, ErrorCode> {
+    if request.children == 0
+        || request.ordinal >= request.children
+        || (request.include_title && request.ordinal != 0)
+    {
+        return Err(ErrorCode::InvalidBoundary);
+    }
+    let mut steps = [None; REGION_PATH_MAX];
+    *steps.first_mut().ok_or(ErrorCode::Fault)? = Some(RegionPathStep {
+        region_id: request.region_id,
+        open: request.ordinal == 0,
+        close: request.ordinal + 1 == request.children,
+    });
+    let result = build_region_path_window(
+        root,
+        RegionPathRequest {
+            steps,
+            include_title: request.include_title,
+        },
+    )?;
+    let boundary = result.boundaries.first().ok_or(ErrorCode::Fault)?;
     Ok(RegionWindow {
-        buffer,
-        open,
-        close,
+        buffer: result.buffer,
+        open: boundary.open,
+        close: boundary.close.map(|(line, _)| line),
         request,
     })
 }

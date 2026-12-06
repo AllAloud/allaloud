@@ -2,6 +2,8 @@
 //! transport, independent budget or action authority. Recovery uses a fresh
 //! original-revision numeric field query, never the consumed page token.
 use super::*;
+mod logical_unit;
+pub use logical_unit::*;
 use okur_core::semantic_contract::{DocumentTextFragment, FragmentCoordinate, ScopeState};
 use sha2::{Digest, Sha256};
 

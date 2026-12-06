@@ -1077,3 +1077,94 @@ scoped strict Clippy, formatting/diff and OpenSpec 29/29 pass.
 Core unchanged from d319f780's 804 passing tests and successful
 hosted run. Server free space approximately 6.6 GiB; no unrelated
 cleanup or changes. Fresh exact hosted verification requested.
+
+## D0-approved retained recovery, nested region paths and W2 whole-unit input — 2026-12-06
+
+D0 binding 53c14fa8 approved exact db35c0be for isolated W1-MAC
+retained native rich refetch (optional Windows); hosted47621112603
+all seven standard jobs passed. Immediate adoption/qualification
+request posted in issue 3. Preserve original source/revision/
+permission/native backing and actual acquisition/build ownership;
+W1 must qualify real native retirement during raw/rendered retention.
+Sealed-window charge reduction remains provisional, unchanged.
+
+W3 extends the existing wide-region consumer from one enclosing
+region to a bounded actual path of wide announced landmark/quotation
+ancestors. No new semantic engine, arbitrary native acquisition,
+scheduler or resource budget. Existing closed-block depth limit
+(document + up to six enclosing region frames + actual leaf),
+per-window node/string limits, root context/staging/build reservations
+and original cache ceiling apply. Actual admitted Enter opens a
+streamed wide region with known direct child count (32+); actual
+Leave closes it. Parent child ordinal advances only after its
+nested subtree's real close; final-leaf windows wait for every
+required cascading ancestor close, even across admitted pages.
+Small complete subtrees continue through the original bounded
+path. Reuse original Builder classifier, entry/end renderer and
+closed child semantics. Reject inline/empty/unknown or otherwise
+unsupported splits instead of inserting announcements or boundaries.
+The existing one-region builder delegates to the same path renderer.
+
+New nested region window descriptor preserves actual opening/closing
+flags and absolute extents in fixed-size slots, including all nested
+closures. Refetch reconstructs exactly the original bounded path
+and validates original digest, flags, closing offsets and total
+extents. visit_region_window_spans produces borrowed original
+ordered absolute spans: each global enclosure follows its actual
+closing-line span, not all enclosures appended after a cascade.
+The local VirtualBuffer never fabricates a locally starting span for
+a container that began in another window. Single-region compatibility
+descriptor preserved; nested request/extent metadata is new and
+requires D0 review before native pin adoption.
+
+New 1,126-node admitted-record regression includes wide initial
+quotation, intervening paragraphs, nested quotation and navigation
+landmark, 1,024 inner leaves, cascading three-region final close,
+and surrounding paragraphs. Exact full-reference text, line speech,
+words, sentences, paragraphs, spans in original order, landmarks
+and bounded closures; capacity-three resident directory; fresh
+exact original-path refetch through retained rendered Busy; separate
+raw result held under live writer then original epoch retirement,
+unchanged original charge until discard, stale result rejected with
+no query/render/installation, final ledger drain zero. Peak charged
+9,783,424 B (not allocator telemetry). Prior portable rendered
+cancellation remains covered; actual native retirement and backing
+release qualification belong to W1 owners.
+
+W2 handoff: PlainLogicalUnit::Word/Line, PlainUnitExtent, and
+non-cloneable charged PlainUnitReader from an actual resident
+closing piece. Original closure fixes object/occurrence/logical
+line/absolute normalized field extent. Demand if closure evicted,
+Unknown if missing. Reader holds closure and at most one input pin,
+borrows only contiguous scalar-boundary slices inside exact extent.
+input never advances; consume requires exact pending range under
+original short authority fence, Busy preserves ownership and
+progress, eviction/forget cannot invalidate an already retained
+pin, retirement rejects before advancement. Exhausted only at
+original closed-unit end. DocumentReadingBinding::open_plain_unit
+and plain_input validate original registered command lane/transfer
+before and after lookup. No output authorization, dictionary/
+number/punctuation rendering, native invocation or actual speech
+progress in these APIs. W2 must retain its own renderer/session
+identity and commit only on actual native progress; input consumption
+is not native completion. No independent cursor or output queue.
+
+New complete resident line/word test compares exact original legacy
+word slices through actual registered reading binding, including
+Unicode/punctuation/decimal word rules, multiple input pieces,
+retained pin after forget, cancellation rejection and final drain.
+Extended only the affected 1.17/40 MiB history cases: closed whole
+unit extent, Demand -> exact original recovery -> Busy input retry,
+wrong consumption rejected, forgotten interval remains Unknown.
+The 40 MiB test does NOT claim complete replay/reading of forgotten
+interior metadata. A general replay strategy and W2's bounded
+whole-unit renderer remain required. Arbitrary nested list/table/
+inline/unknown-count/small-ancestor oversized shapes, native
+allocation attribution, final host/output acceptance remain open.
+No main merge, Complete, production activation or budget change.
+
+Final local verification of the successor: 804 core / 213 runtime
+passed, 3 / 2 existing ignored, zero failures. All 45 DOC-P01 cases
+pass. Strict scoped core/runtime Clippy, fmt, diff and OpenSpec
+29/29 pass. Server ~6.7 GiB free, no unrelated cleanup. New hosted
+verification requested. Exact approved db35c0be remains separate.

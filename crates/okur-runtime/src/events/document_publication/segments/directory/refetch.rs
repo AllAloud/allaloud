@@ -437,6 +437,31 @@ impl ClosedRefetchWork {
                 _ => return Err(Rejection::Stale),
             }
             (window.buffer, None)
+        } else if let Some(piece) = request.descriptor.region_path_request {
+            let window = okur_core::linearize::build_region_path_window(root, piece)
+                .map_err(|_| Rejection::Unsupported)?;
+            let extents = request
+                .descriptor
+                .region_path_closed
+                .ok_or(Rejection::InvalidChunk)?;
+            for ((step, boundary), extent) in piece
+                .steps
+                .iter()
+                .zip(window.boundaries.iter())
+                .zip(extents.iter())
+            {
+                match (step, boundary.close, extent) {
+                    (Some(step), Some((line, end)), Some(closed))
+                        if step.region_id == closed.region_id
+                            && request.descriptor.start.utf8.checked_add(line as u64)
+                                == Some(closed.end_line)
+                            && request.descriptor.start.utf8.checked_add(end as u64)
+                                == Some(closed.end) => {}
+                    (_, None, None) => {}
+                    _ => return Err(Rejection::Stale),
+                }
+            }
+            (window.buffer, None)
         } else if let Some(piece) = request.descriptor.region_request {
             let window = okur_core::linearize::build_region_window(root, piece)
                 .map_err(|_| Rejection::Unsupported)?;
@@ -567,6 +592,8 @@ impl ClosedRefetchWork {
         sealed.table_closed = request.descriptor.table_closed;
         sealed.region_request = request.descriptor.region_request;
         sealed.region_closed = request.descriptor.region_closed;
+        sealed.region_path_request = request.descriptor.region_path_request;
+        sealed.region_path_closed = request.descriptor.region_path_closed;
         sealed.compact_closed_charge();
         drop(acquisition);
         Ok(PendingClosedRefetch { request, segment })
