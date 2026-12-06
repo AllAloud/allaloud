@@ -27,6 +27,9 @@ fi
 if test "${ALLALOUD_PERSISTENT_REVIEW:-0}" = 1; then
     cases=(native_shared_persistent_page_handoff native_shared_persistent_busy_revocation)
 fi
+if test "${ALLALOUD_PERSISTENT_INFLIGHT_ONLY:-0}" = 1; then
+    cases=(native_shared_persistent_inflight_revocation)
+fi
 for case in "${cases[@]}"; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"
     env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \
@@ -89,6 +92,13 @@ try:
         else:
             assert not journal.exists()
         print("Independent supervisor: one native action call, expected application effect journal status.")
+    if sys.argv[3]=="native_shared_persistent_inflight_revocation":
+        pending=subprocess.check_output(["gdbus","call","--session","--timeout","2",
+            "--dest",env["ALLALOUD_FIXTURE_OWNER"],"--object-path","/org/allaloud/DocumentFixture",
+            "--method","org.freedesktop.DBus.Properties.Get","org.allaloud.FixtureControl","Pending"],text=True)
+        assert pending.strip()=="(<uint32 0>,)"
+        assert daemon("NameHasOwner",env["ALLALOUD_FIXTURE_OWNER"]) is True
+        print("Independent supervisor: original provider alive, pending native work drained.")
     if sys.argv[3]=="native_shared_provider_retirement":
         assert peer.wait(timeout=3)==0
         assert daemon("NameHasOwner",env["ALLALOUD_FIXTURE_OWNER"]) is False
