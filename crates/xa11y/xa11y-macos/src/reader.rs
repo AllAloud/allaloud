@@ -1404,8 +1404,12 @@ fn bounded_string(value: &AXElement, count: usize) -> Option<String> {
 fn read_bounded_text(
     focus: &AXElement,
     count: usize,
+    allowed: &dyn Fn() -> bool,
 ) -> std::result::Result<String, ReaderTextError> {
     use ReaderTextError::*;
+    if !allowed() {
+        return Err(Protected);
+    }
     if count == 0 {
         return Ok(String::new());
     }
@@ -1415,15 +1419,38 @@ fn read_bounded_text(
     if range.is_null() {
         return Err(Unavailable);
     }
-    match parameterized(focus, "AXStringForRange", range.as_ptr()) {
-        Ok(value) => bounded_string(&value, count).ok_or(Malformed),
+    if !allowed() {
+        return Err(Protected);
+    }
+    let result = parameterized(focus, "AXStringForRange", range.as_ptr());
+    if !allowed() {
+        return Err(Protected);
+    }
+    match result {
+        Ok(value) => {
+            let text = bounded_string(&value, count).ok_or(Malformed)?;
+            if !allowed() {
+                return Err(Protected);
+            }
+            Ok(text)
+        }
         // Only missing/unsupported parameterized API permits fallback, never
         // transient errors or denied permission. Caller already bounds count.
         Err(
             AX_ERROR_ATTRIBUTE_UNSUPPORTED | AX_ERROR_NOT_IMPLEMENTED | AX_ERROR_NO_VALUE | -25213,
         ) => {
+            if !allowed() {
+                return Err(Protected);
+            }
             let value = checked_attribute(focus, "AXValue")?;
-            bounded_string(&value, count).ok_or(Malformed)
+            if !allowed() {
+                return Err(Protected);
+            }
+            let text = bounded_string(&value, count).ok_or(Malformed)?;
+            if !allowed() {
+                return Err(Protected);
+            }
+            Ok(text)
         }
         Err(status) => Err(text_error(status)),
     }
@@ -1433,8 +1460,12 @@ fn visual_line_checked(
     focus: &AXElement,
     caret: usize,
     count: usize,
+    allowed: &dyn Fn() -> bool,
 ) -> std::result::Result<(usize, usize), ReaderTextError> {
     use ReaderTextError::*;
+    if !allowed() {
+        return Err(Protected);
+    }
     let index = CFNumber::from(i64::try_from(caret).map_err(|_| Malformed)?);
     let line = parameterized(
         focus,
@@ -1442,6 +1473,9 @@ fn visual_line_checked(
         index.as_concrete_TypeRef() as CFTypeRef,
     )
     .map_err(text_error)?;
+    if !allowed() {
+        return Err(Protected);
+    }
     let mut number = 0i64;
     if unsafe {
         safe_cf_get_type_id(line.as_ptr()) != safe_cf_number_get_type_id()
@@ -1454,7 +1488,13 @@ fn visual_line_checked(
     {
         return Err(Malformed);
     }
+    if !allowed() {
+        return Err(Protected);
+    }
     let value = parameterized(focus, "AXRangeForLine", line.as_ptr()).map_err(text_error)?;
+    if !allowed() {
+        return Err(Protected);
+    }
     let range = extract_range(&value).ok_or(Malformed)?;
     let start = usize::try_from(range.location).map_err(|_| Malformed)?;
     let len = usize::try_from(range.length).map_err(|_| Malformed)?;
@@ -1740,19 +1780,17 @@ impl ReaderSession {
         if !same(Some(old), Some(&focus)) {
             return Err(Stale);
         }
-        let role = ax_string(focus.as_ptr(), "AXRole").ok_or(Unavailable)?;
-        if role == "AXSecureTextField"
-            || ax_string(focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField")
-        {
+        known_text_area_guarded(&focus, allowed)?;
+        if !allowed() {
             return Err(Protected);
-        }
-        if role != "AXTextArea" {
-            return Err(Unsupported);
         }
         let count = checked_count(&focus)?;
         // This check must precede AXValue and AXStringForRange.
         if count > max_units.min(16_384) {
             return Err(Oversize);
+        }
+        if !allowed() {
+            return Err(Protected);
         }
         let before = checked_range(&focus)?;
         let end = usize::try_from(
@@ -1768,20 +1806,33 @@ impl ReaderSession {
         if !allowed() {
             return Err(Protected);
         }
-        let text = read_bounded_text(&focus, count)?;
+        let text = read_bounded_text(&focus, count, allowed)?;
         let line = if before.length == 0 {
-            visual_line_checked(
+            match visual_line_checked(
                 &focus,
                 usize::try_from(before.location).map_err(|_| Malformed)?,
                 count,
-            )
-            .ok()
+                allowed,
+            ) {
+                Ok(line) => Some(line),
+                Err(Protected | PermissionDenied) => return Err(Protected),
+                Err(_) => None,
+            }
         } else {
             None
         };
+        if !allowed() {
+            return Err(Protected);
+        }
         let after = checked_range(&focus)?;
+        if !allowed() {
+            return Err(Protected);
+        }
         if checked_count(&focus)? != count {
             return Err(Stale);
+        }
+        if !allowed() {
+            return Err(Protected);
         }
         let (now_pid, now_app) = self.focused_application().ok_or(Stale)?;
         if now_pid != pid || launch_identity(pid) != self.previous_birth {
@@ -1794,14 +1845,15 @@ impl ReaderSession {
         if before != after || !same(Some(&focus), Some(&now_focus)) {
             return Err(Stale);
         }
-        let role = ax_string(now_focus.as_ptr(), "AXRole").ok_or(Unavailable)?;
-        if role == "AXSecureTextField"
-            || ax_string(now_focus.as_ptr(), "AXSubrole").as_deref() == Some("AXSecureTextField")
-        {
+        known_text_area_guarded(&now_focus, allowed).map_err(|error| {
+            if error == Unsupported {
+                Stale
+            } else {
+                error
+            }
+        })?;
+        if !allowed() {
             return Err(Protected);
-        }
-        if role != "AXTextArea" {
-            return Err(Stale);
         }
         let now_window = object_attr(&now_app, "AXFocusedWindow");
         if !same(self.previous_window.as_ref(), now_window.as_ref())
@@ -1901,8 +1953,7 @@ impl ReaderSession {
             Ok(false) => return Err(("root-mismatch", Stale)),
             Err(error) => return Err(("root-unavailable", error)),
         }
-        fixture_text_area_ordinary_guarded(&focus, allowed)
-            .map_err(|error| ("ordinary-role", error))?;
+        known_text_area_guarded(&focus, allowed).map_err(|error| ("ordinary-role", error))?;
         if !allowed() {
             return Err(("policy-after-metadata", Protected));
         }
@@ -2559,7 +2610,7 @@ impl ReaderSession {
             return Err(Stale);
         }
         let caret_index = usize::try_from(caret.location).map_err(|_| Malformed)?;
-        let (start, length) = visual_line_checked(&focus, caret_index, count)?;
+        let (start, length) = visual_line_checked(&focus, caret_index, count, &|| true)?;
         if length == 0 || length > 1024 {
             return Err(Oversize);
         }
@@ -2672,9 +2723,10 @@ fn fixture_text_area_ordinary(focus: &AXElement) -> std::result::Result<(), Read
     }
 }
 
-// Credit-bound variant: check original policy around each native
-// metadata acquisition. No additional content is acquired after denial.
-fn fixture_text_area_ordinary_guarded(
+// Guarded variant for the explicitly allowlisted text pilot and shared
+// synthetic credit fixture. Check original policy around native metadata;
+// missing/unsupported subrole is not a generic positive sensitivity grant.
+fn known_text_area_guarded(
     focus: &AXElement,
     allowed: &dyn Fn() -> bool,
 ) -> std::result::Result<(), ReaderTextError> {
@@ -2684,6 +2736,9 @@ fn fixture_text_area_ordinary_guarded(
     }
     let role = checked_attribute(focus, "AXRole")?;
     if !allowed() {
+        return Err(Protected);
+    }
+    if fixture_matches_literal(&role, "AXSecureTextField")? {
         return Err(Protected);
     }
     if !fixture_matches_literal(&role, "AXTextArea")? {
@@ -2908,6 +2963,27 @@ fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopped_text_pilot_rejects_before_any_native_content_call() {
+        let invalid = AXElement::from_owned(std::ptr::null());
+        assert_eq!(
+            read_bounded_text(&invalid, 0, &|| false),
+            Err(ReaderTextError::Protected)
+        );
+        assert_eq!(
+            read_bounded_text(&invalid, 4, &|| false),
+            Err(ReaderTextError::Protected)
+        );
+        assert_eq!(
+            visual_line_checked(&invalid, 0, 4, &|| false),
+            Err(ReaderTextError::Protected)
+        );
+        assert_eq!(
+            known_text_area_guarded(&invalid, &|| false),
+            Err(ReaderTextError::Protected)
+        );
+    }
 
     #[test]
     fn command_source_wakes_owner_for_pre_wait_signal_and_retires_old_waker(
