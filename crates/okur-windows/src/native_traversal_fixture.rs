@@ -142,5 +142,4 @@ impl KeyboardHook for NeverStartHook {
     }
 }
 
-
 mod acknowledged;
