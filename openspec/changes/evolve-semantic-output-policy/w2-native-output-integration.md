@@ -313,3 +313,16 @@ valid original mark. Actual original retirement still consumes stale
 progress; Busy retains receipt. Do not use a routing error as terminal
 evidence or mutate another cursor. Existing W3 same-transfer structural
 identity exposed only crate-privately. No activation.
+
+## Resident logical offset start
+
+aad7589b adds initial_cursor_at_resident_offset for trusted reducer's
+original global logical UTF-8 offset in an exact resident W3 line.
+Validated source range and scalar boundary; same inherited containing
+sentence selector, same native progress reducer, same pin. No native
+anchor conversion or guessing missing previous-window context; Partial
+when that context is required. Existing initial_cursor_for_unit remains
+line-based. Actual combined test starts inside a sentence, compares
+remaining units to inherited renderer, and rejects invalid UTF-8
+offset. Host must establish original coordinate and resolve native
+anchor/coverage before using this seam. No production activation.

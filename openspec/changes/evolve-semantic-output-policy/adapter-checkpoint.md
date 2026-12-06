@@ -1583,3 +1583,38 @@ qualification remains controlled portable, no new native backend,
 host live integration, arbitrary/oversized unit support, main merge
 or activation. D0/W1/W3 acceptance and actual device evidence remain
 required.
+
+## Exact resident starting offset
+
+Code aad7589b2963bdd225363f434046a50490303693. Actual combined
+BoundDocumentReading::initial_cursor_at_resident_offset accepts the
+existing trusted reducer's global logical UTF-8 coordinate and line
+ordinal in the exact current W3 transaction. It checks the actual
+resident segment, local range, exact line identity and UTF-8 scalar
+boundary, then reuses existing VirtualCursor::move_to and the inherited
+borrowed sentence start selector. No native-anchor conversion,
+implicit rounding, whole-buffer clone, new sentence index or guessed
+preceding window. If required previous-window context is unavailable,
+returns Partial. Existing line-only initialization remains compatible.
+Original transfer rechecked after selecting the bounded start. Cursor
+retains initial offset until exact native mark; producer continues at
+containing sentence, then existing sequential pin/demand/refetch/end.
+
+Actual combined regression now includes start inside the second
+sentence of a resident multi-sentence line, invalid UTF-8 coordinate,
+exact legacy remaining-unit oracle, native mark and end. The initial
+test incorrectly assumed the first resident line contained multiple
+sentences; corrected to find actual multi-sentence line. Full runtime
+277 passed / 0 failed / 3 optional ignored, strict runtime all-targets
+all-features Clippy PASS, format/diff pass. No production reducer
+adoption, cross-window preceding sentence recovery, native offset
+mapping, oversized-unit continuation or new physical qualification.
+
+Prior 43e7d488 CI 47616742696 still in progress at inspection:
+macOS platform-neutral job 145978483661 failed, other six completed
+enabled jobs green, Windows pending. GitHub CLI does not provide
+failed job logs until workflow completes; cause unclassified. Do not
+claim exact prior or new hosted acceptance. D0 b46d5ab3 approves
+isolated Linux provider-wide connection pin, not W2 repin/activation.
+W1 Windows native LAB-P02 fixture pin awaiting D0. Disk ~13 GiB,
+existing target only; no new worktree or unauthorized merge.
