@@ -124,6 +124,14 @@ fn screen_line(line: &crate::buffer::BufferLine) -> bool {
     ) && !line.text.trim().is_empty()
 }
 
+/// Effective structural-navigation scope, using the existing cursor ownership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructuralNavigationScope {
+    Disabled,
+    Document,
+    NativeGui,
+}
+
 /// The cursor the reading keys act on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ActiveCursor {
@@ -309,6 +317,74 @@ impl ScreenReaderEngine {
             })
         });
         self.route_awaits_screen = false;
+    }
+
+    /// Native GUI review is opt-in through the existing Okur cursor. No new
+    /// mode flag, document buffer, or native action authority.
+    pub fn structural_navigation_scope(&self) -> StructuralNavigationScope {
+        if self.quick_keys_suspended
+            || self.quick_keys != super::toggles::QuickKeys::On
+            || self.viewer.is_some()
+            || self.pending_viewer.is_some()
+            || self.menus.current().is_some()
+            || self.protected_edit()
+        {
+            return StructuralNavigationScope::Disabled;
+        }
+        if self.app_mode == super::AppMode::VirtualBuffer {
+            return if self.active_cursor == ActiveCursor::Pc
+                && !self.virtual_cursor_off
+                && !self.cursor.virtual_off
+                && !self.forms_mode
+                && !self.cursor.forms_mode_active
+                && !self.browser_address_input
+                && !self.page_stale
+                && self.web_application.is_none()
+            {
+                StructuralNavigationScope::Document
+            } else {
+                StructuralNavigationScope::Disabled
+            };
+        }
+        if self.app_mode == super::AppMode::NativeControl
+            && self.okur_place_active()
+            && self.last_window_title.is_some()
+            && self.okur_screen_lines().is_some()
+            && self.screen_model.as_ref().is_some_and(|model| {
+                model.layout() == crate::viewer_text::ViewerLayout::Elements
+                    && model.recognized().is_empty()
+            })
+        {
+            StructuralNavigationScope::NativeGui
+        } else {
+            StructuralNavigationScope::Disabled
+        }
+    }
+
+    /// Review a declared native role without moving focus, caret, mouse or
+    /// the document cursor. No guessed roles from OCR or labels.
+    fn native_structure_review(
+        &mut self,
+        element: crate::command::Element,
+        forward: bool,
+    ) -> Option<String> {
+        if self.structural_navigation_scope() != StructuralNavigationScope::NativeGui {
+            return None;
+        }
+        let from = match self.okur_place? {
+            OkurPlace::Text { line, .. } => Some(line),
+            OkurPlace::Top if forward => None,
+            OkurPlace::Bottom | OkurPlace::AboveBottom if !forward => None,
+            _ => return None,
+        };
+        let model = self.screen_model.as_ref()?;
+        let next = model.native_structure_line(from, element, forward).ok()??;
+        self.okur_place = Some(OkurPlace::Text {
+            line: next,
+            column: None,
+        });
+        self.route_awaits_screen = false;
+        self.say_okur_line()
     }
 
     /// The lines the Okur cursor reads: the screen model's where it gives them
@@ -524,6 +600,23 @@ impl ScreenReaderEngine {
     pub(super) fn okur_cursor_key(&mut self, event: &crate::input::KeyEvent) -> Option<()> {
         if !self.okur_place_active() {
             return None;
+        }
+        // Native structural quick keys require explicit review mode and
+        // must not consume ordinary typing in an editor.
+        if self.structural_navigation_scope() == StructuralNavigationScope::NativeGui
+            && !self.editing_text()
+            && !event.modifiers.ctrl
+            && !event.modifiers.alt
+            && !event.modifiers.insert
+            && !event.modifiers.win
+        {
+            use crate::command::Command;
+            if let Some(command @ (Command::MoveToNext(_) | Command::MoveToPrior(_))) =
+                crate::command::command_for(event)
+            {
+                let _ = self.okur_cursor_command(&command);
+                return Some(());
+            }
         }
         let moved = self.move_okur_cursor(event);
         if moved.is_some() {
@@ -832,6 +925,21 @@ impl ScreenReaderEngine {
         command: &crate::command::Command,
     ) -> Option<Option<String>> {
         use crate::command::Command;
+        // Explicit native review commands cannot fall through into an
+        // unrelated document buffer when the snapshot is unavailable.
+        if self.active_cursor == ActiveCursor::Okur
+            && self.app_mode != super::AppMode::VirtualBuffer
+        {
+            match command {
+                Command::MoveToNext(element) => {
+                    return Some(self.native_structure_review(*element, true));
+                }
+                Command::MoveToPrior(element) => {
+                    return Some(self.native_structure_review(*element, false));
+                }
+                _ => {}
+            }
+        }
         if !self.okur_place_active() {
             return None;
         }

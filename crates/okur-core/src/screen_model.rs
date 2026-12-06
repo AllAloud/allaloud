@@ -339,6 +339,39 @@ impl WindowText {
     }
 }
 
+/// Match only explicitly observed native roles; never interpret names as markup.
+fn native_structure_matches(element: crate::command::Element, role: &Role) -> bool {
+    use crate::command::Element;
+    match (element, role) {
+        (Element::HeadingLevel(wanted), Role::Heading { level }) => u32::from(wanted) == *level,
+        (Element::Heading, Role::Heading { .. })
+        | (Element::Button, Role::Button | Role::MenuButton | Role::SplitButton)
+        | (Element::Edit, Role::Edit)
+        | (Element::CheckBox, Role::CheckBox)
+        | (Element::RadioButton, Role::RadioButton)
+        | (Element::ComboBox, Role::ComboBox)
+        | (
+            Element::FormField,
+            Role::Edit
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::ComboBox
+            | Role::Slider
+            | Role::Button
+            | Role::MenuButton
+            | Role::SplitButton,
+        )
+        | (Element::Tab, Role::Tab)
+        | (Element::List, Role::List)
+        | (Element::ListItem, Role::ListItem)
+        | (Element::Table, Role::Table)
+        | (Element::Graphic, Role::Image)
+        | (Element::Link, Role::Link { .. })
+        | (Element::Separator, Role::Separator) => true,
+        _ => false,
+    }
+}
+
 /// A window's model: what the accessibility interfaces place on it, and what was recognized
 /// from its pixels, with the lines they make, built when either changes: the Okur cursor reads
 /// them several times a key, and building them took 5 ms with 2,000 runs and 3,000 words
@@ -385,6 +418,68 @@ impl ScreenModel {
     pub fn set_recognized(&mut self, words: Vec<ScreenRun>) {
         self.recognized = words;
         self.build();
+    }
+
+    /// Find an original provider-declared role in native element review.
+    /// This is a snapshot-local line position, never a native action token.
+    pub(crate) fn native_structure_line(
+        &self,
+        from: Option<usize>,
+        element: crate::command::Element,
+        forward: bool,
+    ) -> Result<Option<usize>, crate::semantic_contract::ErrorCode> {
+        use crate::command::Element;
+        use crate::semantic_contract::ErrorCode;
+        if self.layout != ViewerLayout::Elements || !self.recognized.is_empty() {
+            return Err(ErrorCode::Unsupported);
+        }
+        if from.is_some_and(|index| index >= self.lines.len()) {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        if !matches!(
+            element,
+            Element::Heading
+                | Element::HeadingLevel(_)
+                | Element::Button
+                | Element::Edit
+                | Element::CheckBox
+                | Element::RadioButton
+                | Element::ComboBox
+                | Element::FormField
+                | Element::Tab
+                | Element::List
+                | Element::ListItem
+                | Element::Table
+                | Element::Graphic
+                | Element::Link
+                | Element::Separator
+        ) {
+            return Err(ErrorCode::Unsupported);
+        }
+        let mut line = 0;
+        let mut found = None;
+        for run in &self.accessible {
+            // Identical final visibility rule to element_lines.
+            if run.text.trim().is_empty() && run.role.as_ref().and_then(element_role_word).is_none()
+            {
+                continue;
+            }
+            let in_direction = from.is_none_or(|at| if forward { line > at } else { line < at });
+            if in_direction
+                && run.source == Source::Accessible
+                && run
+                    .role
+                    .as_ref()
+                    .is_some_and(|role| native_structure_matches(element, role))
+            {
+                found = Some(line);
+                if forward {
+                    break;
+                }
+            }
+            line += 1;
+        }
+        Ok(found)
     }
 
     pub fn accessible(&self) -> &[ScreenRun] {
@@ -445,6 +540,59 @@ mod tests {
 
     fn texts(lines: &[ScreenLine]) -> Vec<&str> {
         lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
+    #[test]
+    fn native_structure_matches_explicit_roles_not_text_or_recognition() {
+        use crate::command::Element;
+        use crate::semantic_contract::ErrorCode;
+        let runs = vec![
+            accessible("Heading 1", 0, 0, 100, 10),
+            accessible("Actual heading", 0, 10, 100, 20).with_role(Role::Heading { level: 2 }),
+            accessible("", 0, 20, 100, 30),
+            accessible("Name", 0, 30, 100, 40).with_role(Role::Edit),
+            accessible("Apply", 0, 40, 100, 50).with_role(Role::Button),
+            accessible("Cancel", 0, 50, 100, 60).with_role(Role::Button),
+        ];
+        let model = ScreenModel::new(None, WindowText::elements(runs.clone()));
+        assert_eq!(
+            model.native_structure_line(None, Element::Heading, true),
+            Ok(Some(1))
+        );
+        assert_eq!(
+            model.native_structure_line(None, Element::HeadingLevel(1), true),
+            Ok(None)
+        );
+        assert_eq!(
+            model.native_structure_line(Some(1), Element::FormField, true),
+            Ok(Some(2))
+        );
+        assert_eq!(
+            model.native_structure_line(Some(4), Element::Button, false),
+            Ok(Some(3))
+        );
+        assert_eq!(
+            model.native_structure_line(Some(4), Element::Button, true),
+            Ok(None)
+        );
+        assert_eq!(
+            model.native_structure_line(Some(99), Element::Button, true),
+            Err(ErrorCode::InvalidBoundary)
+        );
+        assert_eq!(
+            model.native_structure_line(None, Element::Landmark, true),
+            Err(ErrorCode::Unsupported)
+        );
+        let rows = ScreenModel::new(None, WindowText::rows(runs));
+        assert_eq!(
+            rows.native_structure_line(None, Element::Button, true),
+            Err(ErrorCode::Unsupported)
+        );
+        let ocr = model.with_recognized(vec![recognized("Button", 0, 70, 100, 80)]);
+        assert_eq!(
+            ocr.native_structure_line(None, Element::Button, true),
+            Err(ErrorCode::Unsupported)
+        );
     }
 
     #[test]

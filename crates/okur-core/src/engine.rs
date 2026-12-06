@@ -64,6 +64,7 @@ mod web_verbosity;
 mod window_list;
 mod word_list;
 
+pub use cursors::StructuralNavigationScope;
 pub use state::AppMode;
 
 /// A key press counted for "pressed twice quickly": a command, CapsLock alone (which the

@@ -785,6 +785,108 @@ fn replacement_postcondition(observation: &ObservedReplacement<'_>) -> Option<()
     }
 }
 
+/// Original selection postcondition for a native caret or selection action.
+/// Direction is required only when the original command specified it.
+/// Sorted legacy endpoints do not prove native selection direction.
+pub struct ObservedSelection<'a> {
+    pub before: crate::semantic_contract::LegacyTextView<'a>,
+    pub after: crate::semantic_contract::LegacyTextView<'a>,
+    pub original_range: crate::semantic_contract::TextRange,
+    pub direction: Option<crate::semantic_contract::SelectionDirection>,
+    pub sensitivity: crate::semantic_contract::Sensitivity,
+}
+
+/// Consume the existing C0 dispatch after an independently observed native
+/// selection or caret operation. A reported success or a matching key alone
+/// cannot commit a caret. Numeric ranges are converted without normalization.
+pub fn finish_observed_selection(
+    dispatch: crate::semantic_contract::ActionDispatch,
+    current: &crate::semantic_contract::ScopeState,
+    now: crate::semantic_contract::MonoInstant,
+    receipt: crate::semantic_contract::NativeReceipt,
+    evidence: crate::semantic_contract::EffectEvidence,
+    observation: ObservedSelection<'_>,
+) -> crate::semantic_contract::ActionOutcome {
+    use crate::semantic_contract::*;
+    let before = &observation.before;
+    let after = &observation.after;
+    let request = dispatch.request();
+    let verified = observation.sensitivity == Sensitivity::Ordinary
+        && receipt == NativeReceipt::ReportedSuccess
+        && request.capability == Capability::Select
+        && request.text_revision == Some(before.revision)
+        && request.target == RequestTarget::Object(before.revision.object)
+        && request.scope.focus.is_some()
+        && request.scope.focus == current.scope.focus
+        && before.revision == after.revision
+        && evidence.request == request.id
+        && evidence.target == after.revision.object
+        && evidence.text_revision == Some(after.revision)
+        && current.text_revision == evidence.text_revision
+        && before
+            .text
+            .len()
+            .checked_add(after.text.len())
+            .is_some_and(|n| n <= request.budget.max_bytes as usize)
+        && before.text == after.text
+        && selection_postcondition(&observation).is_some();
+    dispatch.finish(current, now, verified.then_some(evidence))
+}
+
+fn selection_postcondition(observation: &ObservedSelection<'_>) -> Option<()> {
+    use crate::semantic_contract::*;
+    let before = &observation.before;
+    let after = &observation.after;
+    let s = observation.sensitivity;
+    let prior_caret = before
+        .caret
+        .byte_range(before.revision, before.text, s)
+        .ok()?;
+    let caret = after.caret.byte_range(after.revision, after.text, s).ok()?;
+    if !prior_caret.is_empty() || !caret.is_empty() {
+        return None;
+    }
+    let wanted = observation
+        .original_range
+        .byte_range(after.revision, after.text, s)
+        .ok()?;
+    // Require a valid prior selection fact as well, never infer it from the key.
+    let prior = match before.selection {
+        Selection::None => prior_caret.clone(),
+        Selection::Range { range, .. } => range.byte_range(before.revision, before.text, s).ok()?,
+        Selection::Unavailable => return None,
+    };
+    let (actual, direction) = match after.selection {
+        Selection::None => (caret.clone(), Fact::Absent),
+        Selection::Range { range, direction } => (
+            range.byte_range(after.revision, after.text, s).ok()?,
+            direction,
+        ),
+        Selection::Unavailable => return None,
+    };
+    if actual != wanted || ![actual.start, actual.end].contains(&caret.start) {
+        return None;
+    }
+    let direction_valid = if actual.is_empty() {
+        observation.direction.is_none() && matches!(direction, Fact::Absent | Fact::Unknown)
+    } else {
+        match direction {
+            Fact::Known(SelectionDirection::Forward) => {
+                caret.start == actual.end
+                    && observation.direction != Some(SelectionDirection::Backward)
+            }
+            Fact::Known(SelectionDirection::Backward) => {
+                caret.start == actual.start
+                    && observation.direction != Some(SelectionDirection::Forward)
+            }
+            Fact::Unknown => observation.direction.is_none(),
+            _ => false,
+        }
+    };
+    // Same ordered range and active endpoint is not evidence of a new effect.
+    (direction_valid && (prior != actual || prior_caret != caret)).then_some(())
+}
+
 /// Verify removal using legacy scalar snapshots, not a native action receipt.
 fn deleted_selection(
     before: &TextContext,
@@ -1470,6 +1572,138 @@ mod tests {
                 matches!(result, ActionOutcome::Observed(_)),
                 scenario == 0,
                 "scenario {scenario}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_selection_requires_exact_range_direction_and_receipt(
+    ) -> Result<(), crate::semantic_contract::ErrorCode> {
+        use crate::semantic_contract::*;
+        let at = |nanos| MonoInstant {
+            clock: ClockId::FIRST,
+            nanos,
+        };
+        let scope = Scope {
+            session: SessionId::FIRST,
+            provider: Some(ProviderInstanceId::FIRST),
+            process: Some(ProcessIncarnation::FIRST),
+            window: Some(WindowIncarnation::FIRST),
+            root: None,
+            document: None,
+            focus: Some(FocusGeneration::FIRST),
+        };
+        let object = ObjectRef {
+            scope: ObjectScope {
+                session: scope.session,
+                provider: ProviderInstanceId::FIRST,
+                process: ProcessIncarnation::FIRST,
+                window: WindowIncarnation::FIRST,
+                root: None,
+                generation: ObjectGeneration::FIRST,
+            },
+            token: ObjectToken::FIRST,
+        };
+        let revision = TextRevisionRef {
+            object,
+            revision: TextRevision::FIRST,
+        };
+        let initial = ScopeState {
+            scope,
+            object: Some(object),
+            revision: None,
+            text_revision: Some(revision),
+        };
+        let range = TextRange::numeric(revision, OffsetUnit::Utf16, 1, 5)?;
+        for scenario in 0..10 {
+            let request = RequestMeta {
+                id: RequestId::FIRST,
+                scope,
+                target: RequestTarget::Object(object),
+                required_match: ScopeMatch::TextRevision,
+                revision: None,
+                text_revision: Some(revision),
+                deadline: at(100),
+                budget: Budget {
+                    max_items: 8,
+                    max_bytes: 4096,
+                    max_depth: 1,
+                },
+                cancellation: CancellationToken::new(),
+                capability: Capability::Select,
+            };
+            let dispatch = request.begin_action(
+                &initial,
+                at(10),
+                CapabilityState::Supported,
+                Permission::Granted,
+                Sensitivity::Ordinary,
+                ActionAuthorization::Ordinary,
+            )?;
+            let mut current = initial;
+            if scenario == 6 {
+                current.scope.focus = FocusGeneration::FIRST.checked_next();
+            }
+            let evidence = EffectEvidence {
+                request: request.id,
+                target: object,
+                observed_at: at(20),
+                revision: None,
+                text_revision: Some(revision),
+            };
+            let before = ctx("A😀e\u{301}אב", 4, Some((4, 4)));
+            let after = ctx(
+                if scenario == 4 {
+                    "B😀e\u{301}אב"
+                } else {
+                    "A😀e\u{301}אב"
+                },
+                if scenario == 3 { 4 } else { 1 },
+                Some((1, 4)),
+            );
+            let mut after_view = after.semantic_text_view(revision, Sensitivity::Ordinary)?;
+            after_view.selection = Selection::Range {
+                range: if scenario == 5 {
+                    TextRange::numeric(revision, OffsetUnit::Utf16, 2, 5)?
+                } else {
+                    range
+                },
+                direction: match scenario {
+                    1 | 2 => Fact::Unknown,
+                    7 => Fact::Known(SelectionDirection::Forward),
+                    _ => Fact::Known(SelectionDirection::Backward),
+                },
+            };
+            if scenario == 8 {
+                request.cancellation.cancel();
+            }
+            let result = finish_observed_selection(
+                dispatch,
+                &current,
+                at(21),
+                if scenario == 9 {
+                    NativeReceipt::DispatchUnknown
+                } else {
+                    NativeReceipt::ReportedSuccess
+                },
+                evidence,
+                ObservedSelection {
+                    before: before.semantic_text_view(revision, Sensitivity::Ordinary)?,
+                    after: after_view,
+                    original_range: range,
+                    direction: if scenario == 1 {
+                        None
+                    } else {
+                        Some(SelectionDirection::Backward)
+                    },
+                    sensitivity: Sensitivity::Ordinary,
+                },
+            );
+            assert_eq!(
+                matches!(result, ActionOutcome::Observed(_)),
+                scenario == 0 || scenario == 1,
+                "selection scenario {scenario}"
             );
         }
         Ok(())

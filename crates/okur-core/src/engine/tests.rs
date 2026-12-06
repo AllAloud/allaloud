@@ -1818,6 +1818,81 @@ fn independent_text_review_keeps_clusters_and_retires_ambiguous_lines() {
     assert_eq!(engine.last_text, before);
 }
 
+#[test]
+fn native_gui_structure_uses_review_only_and_disabled_scope_never_falls_through() {
+    use super::cursors::{ActiveCursor, OkurPlace, StructuralNavigationScope};
+    use crate::command::{Command, Element};
+    use crate::screen_model::{ScreenRun, Source, WindowText};
+    let (mut engine, speech) = engine_with_speech();
+    let focus = FocusEvent::new(Role::Button).with_name("Initial action");
+    engine.handle_focus_event(&focus);
+    engine.app_mode = AppMode::NativeControl;
+    engine.last_window_title = Some("Structure fixture".to_owned());
+    let run = |text: &str, row: i32, role: Role| {
+        ScreenRun::new(text, (0, row, 100, row + 9), Source::Accessible).with_role(role)
+    };
+    engine.screen_text(&WindowText::elements(vec![
+        run("Heading 1 (label)", 0, Role::Text),
+        run("Real heading", 10, Role::Heading { level: 2 }),
+        run("Name", 20, Role::Edit),
+        run("Apply", 30, Role::Button),
+        run("Cancel", 40, Role::Button),
+    ]));
+    assert_eq!(
+        engine.structural_navigation_scope(),
+        StructuralNavigationScope::Disabled
+    );
+    engine.set_active_cursor(ActiveCursor::Okur);
+    engine.okur_place = Some(OkurPlace::Top);
+    assert_eq!(
+        engine.structural_navigation_scope(),
+        StructuralNavigationScope::NativeGui
+    );
+    let original_document = engine.cursor.offset;
+    let original_focus = engine.last_native_focus.clone();
+    let original_mouse = engine.mouse;
+    speech.take();
+    assert!(engine
+        .execute(Command::MoveToNext(Element::Heading))
+        .is_some());
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 1,
+            column: None
+        })
+    );
+    assert!(engine
+        .execute(Command::MoveToNext(Element::Button))
+        .is_some());
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 3,
+            column: None
+        })
+    );
+    assert_eq!(engine.cursor.offset, original_document);
+    assert_eq!(engine.last_native_focus, original_focus);
+    assert_eq!(engine.mouse, original_mouse);
+    engine.quick_keys_suspended = true;
+    assert_eq!(
+        engine.structural_navigation_scope(),
+        StructuralNavigationScope::Disabled
+    );
+    assert!(engine
+        .execute(Command::MoveToNext(Element::Button))
+        .is_none());
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 3,
+            column: None
+        })
+    );
+    assert_eq!(engine.cursor.offset, original_document);
+}
+
 /// The Okur cursor on a page, routed to the virtual cursor, reads the page's lines as its
 /// screen shows them, without their roles; Page Up goes to the page's first line; the virtual
 /// cursor stays where it was [obs, 753].
