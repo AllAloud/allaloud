@@ -9,8 +9,9 @@ use crate::document_text_probe::{decode_fixture_utf8, MAX_PROBE_UTF16};
 use okur_core::semantic_contract::{DocumentTextField, FragmentCoordinate, OffsetUnit};
 use okur_runtime::events::document_publication::{
     ClosedBlockInstallation, ClosedCoverageStatus, ClosedPageProgress,
-    ClosedProviderEndObservation, DocumentAcquisitionRequest, DocumentAomHeader,
-    DocumentWindowLookup, NativeTraversalCommit,
+    ClosedProviderEndObservation, ClosedRefetchCredit, ClosedRefetchInstallation,
+    ClosedRefetchObservation, DocumentAcquisitionRequest, DocumentAomHeader, DocumentWindowLookup,
+    NativeTraversalCommit,
 };
 use std::time::Instant;
 
@@ -73,6 +74,7 @@ struct Progress {
     pages: usize,
     frames: usize,
     end: bool,
+    first_native_ids: [Option<i32>; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -414,6 +416,9 @@ impl NativeTraversalCommit for ChargedWalk<'_> {
                     .get_mut(index)
                     .ok_or(DocumentAdmissionError::InvalidChunk)? = ancestor.0;
                 self.token = ancestor.2.token;
+                if let Some(slot) = progress.first_native_ids.get_mut(index) {
+                    *slot = Some(ancestor.0);
+                }
                 progress.nodes = progress
                     .nodes
                     .checked_add(1)
@@ -455,6 +460,103 @@ impl NativeTraversalCommit for ChargedWalk<'_> {
         self.progress.set(progress);
         Ok(())
     }
+}
+
+/// Fresh, strictly bounded first-window read from the same owned native
+/// fixture. No old continuation is replayed; the stored forward identities
+/// and shared descriptor are independent comparison evidence. The root,
+/// child and optional text leaf are released before sealing the refetch.
+/// The synthetic fixture revision witness is NOT general native authority.
+fn reacquire_first_window(
+    case: &OwnedStructureOrigin<'_>,
+    credit: &ClosedRefetchCredit,
+    original: Progress,
+    current: &dyn Fn() -> bool,
+) -> Result<okur_core::AomNode, String> {
+    use okur_core::{AomNode, Role};
+    use xa11y_windows::ia2::roles::IA2_ROLE_PARAGRAPH;
+    let live = || current() && (case.current)() && credit.validate().is_ok();
+    let root = case.open_original(&live).map_err(failure)?;
+    let descriptor = credit.request().descriptor();
+    if descriptor.anchor.range.logical_start != 0
+        || Some(root.native_id()) != original.first_native_ids.first().copied().flatten()
+        || root.role(live).map_err(failure)? != 0x0f
+        || root.semantic_role(live).map_err(failure)? != 0x0f
+        || root.child_count(live).map_err(failure)? != LARGE_PARAGRAPHS as i32
+    {
+        return Err("original first-window root mismatch".into());
+    }
+    let title = root
+        .fixture_exact_name(case.expected_title.encode_utf16().count(), live)
+        .map_err(failure)?;
+    let mut title_bytes = [0u8; 384];
+    let title_stats =
+        decode_fixture_utf8(&title, &mut title_bytes, case.cancel).map_err(failure)?;
+    let native_title = std::str::from_utf8(
+        title_bytes
+            .get(..title_stats.utf8_bytes)
+            .ok_or("title extent")?,
+    )
+    .map_err(failure)?;
+    assert_eq!(native_title, case.expected_title);
+    drop(title);
+
+    let paragraph = root.child_at(0, live).map_err(failure)?;
+    if Some(paragraph.native_id()) != original.first_native_ids.get(1).copied().flatten()
+        || paragraph.semantic_role(live).map_err(failure)? != IA2_ROLE_PARAGRAPH
+    {
+        return Err("original paragraph identity mismatch".into());
+    }
+    let children = paragraph.child_count(live).map_err(failure)?;
+    let mut expected = [0u8; LARGE_FIELD_BYTES];
+    let expected = expected_rich(0, LARGE_PARAGRAPHS, &mut expected)?;
+    let extent = i32::try_from(expected.encode_utf16().count()).map_err(failure)?;
+    let decode = |node: &FixtureIa2Node| -> Result<String, String> {
+        if node.text_extent(live).map_err(failure)? != extent {
+            return Err("original first-window text extent mismatch".into());
+        }
+        let reply = node.read_utf16_range(0, extent, live).map_err(failure)?;
+        let mut bytes = [0u8; LARGE_FIELD_BYTES];
+        let stats = decode_fixture_utf8(&reply, &mut bytes, case.cancel).map_err(failure)?;
+        drop(reply);
+        let text = std::str::from_utf8(bytes.get(..stats.utf8_bytes).ok_or("refetch extent")?)
+            .map_err(failure)?;
+        // Use the actual native bytes, never substitute the oracle.
+        if text != expected {
+            return Err("original first-window native text changed".into());
+        }
+        Ok(text.to_owned())
+    };
+    let block = match children {
+        0 if descriptor.anchor.range.logical_end == 2 => {
+            AomNode::new(1, Role::Paragraph).with_text(decode(&paragraph)?)
+        }
+        1 if descriptor.anchor.range.logical_end == 3 => {
+            let leaf = paragraph.child_at(0, live).map_err(failure)?;
+            if Some(leaf.native_id()) != original.first_native_ids.get(2).copied().flatten()
+                || leaf.role(live).map_err(failure)? != 0x29
+                || leaf.child_count(live).map_err(failure)? != 0
+            {
+                return Err("original first-window leaf mismatch".into());
+            }
+            let text = decode(&leaf)?;
+            drop(leaf);
+            AomNode::new(1, Role::Paragraph)
+                .with_children(vec![AomNode::new(2, Role::Text).with_text(text)])
+        }
+        _ => return Err("original first-window shape mismatch".into()),
+    };
+    if !live() || paragraph.child_count(live).map_err(failure)? != children {
+        return Err("original first-window retired".into());
+    }
+    drop(paragraph);
+    drop(root);
+    if !live() {
+        return Err("refetch retired after native release".into());
+    }
+    Ok(AomNode::new(0, Role::Document)
+        .with_name(native_title)
+        .with_children(vec![block]))
 }
 
 fn acknowledged_walk(
@@ -862,6 +964,64 @@ fn acknowledged_walk(
                 matches!(directory.closed_coverage_status(&transaction, &receipt),
                 Ok(ClosedCoverageStatus::Demand(descriptor)) if descriptor.anchor.range == first)
             );
+            let descriptor = directory
+                .closed_descriptor(&transaction, first.logical_start)
+                .map_err(failure)?
+                .ok_or("original evicted descriptor missing")?;
+            renew()?;
+            let request = directory
+                .request_closed_refetch(&transaction, descriptor)
+                .map_err(failure)?;
+            let refetch = directory
+                .reserve_closed_refetch(
+                    &transaction,
+                    request,
+                    DocumentPageAllowance::new(3, 32 * 1024).map_err(failure)?,
+                    16 * 1024,
+                )
+                .map_err(failure)?;
+            let before = context.resolved; // fixture scope; no production authority claim
+            let root = reacquire_first_window(&case, &refetch, end, &original_local)?;
+            assert!((case.current)() && original_local());
+            let pending = refetch
+                .finish(
+                    ClosedRefetchObservation {
+                        source: key.source,
+                        before,
+                        after: context.resolved,
+                        range: first,
+                        sensitivity: context.sensitivity,
+                    },
+                    root,
+                )
+                .map_err(failure)?;
+            assert!(matches!(
+                directory.install_closed_refetch(&transaction, pending),
+                ClosedRefetchInstallation::Installed
+            ));
+            let restored = match directory
+                .lookup(&transaction, first.logical_start)
+                .map_err(failure)?
+            {
+                DocumentWindowLookup::Resident(pin) => pin,
+                _ => return Err("fresh original refetch not resident".into()),
+            };
+            assert_eq!(restored.range(), first);
+            assert_eq!(restored.closed_position(), Some(descriptor.start));
+            let mut oracle = [0u8; LARGE_FIELD_BYTES];
+            let expected = expected_rich(0, LARGE_PARAGRAPHS, &mut oracle)?;
+            assert!(restored.buffer().text.split_whitespace().eq(case
+                .expected_title
+                .split_whitespace()
+                .chain(expected.split_whitespace())));
+            // The remaining forgotten intervals are still Unknown. A
+            // successful first refetch must not imply full residency.
+            assert!(
+                matches!(directory.closed_coverage_status(&transaction, &receipt),
+                Ok(ClosedCoverageStatus::Unknown { occurrence }) if occurrence == first.logical_end)
+            );
+            drop(restored);
+            drop(directory.evict(first).ok_or("refetched window missing")?);
             assert!(directory.forget(first));
             assert!(matches!(
                 directory.closed_coverage_status(&transaction, &receipt),
@@ -869,8 +1029,8 @@ fn acknowledged_walk(
             ));
             println!("DOC-P01 5000 native paragraphs: nodes={} source_bytes={} windows={} pages={} peak_observed_cache={} elapsed_us={}",
                 end.nodes, end.bytes, installed_windows, end.pages, max_cache.max(peak), start.elapsed().as_micros());
-            // No native refetch has been qualified. End coverage cannot
-            // imply that evicted/forgotten content is currently readable.
+            // Even successful first-window refetch cannot certify forgotten
+            // ranges or general revision-pinned production recovery.
         } else {
             assert!(matches!(
                 directory.closed_coverage_status(&transaction, &receipt),
