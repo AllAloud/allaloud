@@ -584,6 +584,12 @@ impl HostReading {
         })
     }
 
+    /// Exact installed binding selected at command commitment; never
+    /// accept a replacement Arc merely because its scope/revision match.
+    pub(crate) fn matches_binding(&self, binding: &Arc<DocumentReadingBinding>) -> bool {
+        Arc::ptr_eq(&self.binding, binding)
+    }
+
     pub fn port(&self) -> &OutputPort {
         &self.port
     }

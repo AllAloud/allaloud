@@ -107,32 +107,45 @@ impl<O: SharedReadingOwner + ?Sized> ReadingRoute<O> {
         generation: u64,
         epoch: Option<u64>,
     ) -> bool {
-        match self.owner.ready_binding() {
+        // Busy preserves the previously published exact pin. An explicit
+        // replacement or unavailable binding does not: two transfers can
+        // have identical document revisions and C0 generation.
+        let replacement = match self.owner.ready_binding() {
             Ok(Some(binding)) => match binding.validate(admission) {
-                Ok(()) => {
-                    // A different transfer pin can describe the same
-                    // document revision. Close the old activation before
-                    // publishing it so queued work cannot adopt a new pin.
-                    if self
-                        .ready
-                        .as_ref()
-                        .is_some_and(|old| !Arc::ptr_eq(old, &binding))
-                    {
-                        admission.disarm();
-                    }
-                    self.ready = Some(binding);
-                }
-                Err(DocumentAdmissionError::WouldBlock) => {}
-                Err(_) => self.ready = None,
+                Ok(()) => Some(Some(binding)),
+                Err(DocumentAdmissionError::WouldBlock) => None,
+                Err(_) => Some(None),
             },
-            Err(ErrorCode::Busy) => {}
-            _ => self.ready = None,
+            Err(ErrorCode::Busy) => None,
+            _ => Some(None),
+        };
+        if let Some(next) = replacement {
+            if self
+                .ready
+                .as_ref()
+                .is_some_and(|old| next.as_ref().is_none_or(|new| !Arc::ptr_eq(old, new)))
+            {
+                admission.disarm();
+            }
+            self.ready = next;
         }
         if self.ready.as_ref().is_some_and(|binding| {
             let origin = binding.origin();
             origin.generation != generation || Some(origin.document_epoch) != epoch
         }) {
+            admission.disarm();
             self.ready = None;
+        }
+        if let Some(reading) = self.current.as_mut() {
+            if self
+                .ready
+                .as_ref()
+                .is_none_or(|binding| !reading.matches_binding(binding))
+            {
+                // Retirement is logical only. The original owner retains
+                // its transaction, demand and native receipts until drain.
+                reading.retire();
+            }
         }
         self.ready.is_some()
     }
@@ -752,8 +765,10 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
                         && counts.native_backing_bytes == 0
                 })
             });
-            let native_drained = route.owner.native_drained(None).unwrap_or(false);
-            if route.current.is_none() && output_drained && native_drained {
+            if route.current.is_none()
+                && output_drained
+                && route.owner.native_drained(None).unwrap_or(false)
+            {
                 return true;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -820,6 +835,13 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
                             break;
                         };
                         if let Some(reading) = pending.as_mut() {
+                            if route
+                                .ready
+                                .as_ref()
+                                .is_none_or(|binding| !reading.matches_binding(binding))
+                            {
+                                reading.retire();
+                            }
                             match reading.check_current() {
                                 Ok(()) | Err(ErrorCode::Busy) => {}
                                 Err(
