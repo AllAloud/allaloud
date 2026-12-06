@@ -2815,6 +2815,8 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         Fragment,
         FinalFragment,
         PreflightReject,
+        SilentRuns,
+        AllSilent,
     }
     for (unit, cancel, inside, oversized) in [
         (SayAllUnit::Line, CancelAt::Never, false, false),
@@ -2835,6 +2837,8 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         ),
         (SayAllUnit::Sentence, CancelAt::Never, false, true),
         (SayAllUnit::Sentence, CancelAt::FinalFragment, false, true),
+        (SayAllUnit::Paragraph, CancelAt::SilentRuns, false, true),
+        (SayAllUnit::Paragraph, CancelAt::AllSilent, false, true),
     ] {
         let (mut f, port) = reading_fixture()?;
         let map = |e: ErrorCode| format!("semantic: {e:?}");
@@ -2857,6 +2861,11 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
         let reference = root_header().with_children(vec![
             AomNode::new(1, Role::Paragraph).with_text(if oversized && unit == SayAllUnit::Sentence {
                 "Alpha beta café gamma delta שלום epsilon zeta eta theta iota kappa lambda. Next.".to_owned()
+            } else if cancel == CancelAt::SilentRuns {
+                format!("{}{}{}{}{}", "skip ".repeat(25), "alpha new york beta delta ".repeat(8),
+                    "skip ".repeat(25), "gamma new YORK beta delta ".repeat(8), "skip ".repeat(25))
+            } else if cancel == CancelAt::AllSilent {
+                "skip ".repeat(160)
             } else if oversized {
                 let mut text = "spacebar café é שלום 😀 getElementById 12345 total! ".repeat(15);
                 if cancel == CancelAt::PreflightReject { text.push_str(" late late late"); }
@@ -3107,6 +3116,11 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                 "late",
                 "X".repeat(300),
             )]
+        } else if matches!(cancel, CancelAt::SilentRuns | CancelAt::AllSilent) {
+            vec![
+                okur_core::dictionary::DictionaryEntry::new("skip", ""),
+                okur_core::dictionary::DictionaryEntry::new("new york", "NY"),
+            ]
         } else if oversized && unit == SayAllUnit::Paragraph {
             vec![okur_core::dictionary::DictionaryEntry::new(
                 "café", "coffee",
@@ -3267,6 +3281,45 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                     TextProcessing::default(),
                     &dictionary,
                 );
+                if matches!(cancel, CancelAt::SilentRuns | CancelAt::AllSilent) {
+                    let plan = okur_core::pronounce::WholeUnitPlan::new(
+                        &expected_speech,
+                        TextProcessing::default(),
+                        &dictionary,
+                        fragmented_stage,
+                    )
+                    .map_err(map)?;
+                    let mut offset = 0;
+                    let mut kinds = Vec::new();
+                    while let Some((range, next)) =
+                        plan.next(&expected_speech, offset).map_err(map)?
+                    {
+                        let part = expected_speech.get(range).ok_or("fragment range")?;
+                        kinds.push(
+                            okur_core::pronounce::spoken_bounded(
+                                part,
+                                Punctuation::default(),
+                                TextProcessing::default(),
+                                &dictionary,
+                                fragmented_stage,
+                            )
+                            .map_err(map)?
+                            .is_empty(),
+                        );
+                        offset = next;
+                    }
+                    if cancel == CancelAt::SilentRuns {
+                        assert_eq!(kinds.first(), Some(&true));
+                        assert_eq!(kinds.last(), Some(&true));
+                        assert!(kinds
+                            .windows(3)
+                            .any(|p| p == [false, true, true] || p == [false, true, false]));
+                        assert!(expected.contains("NY"));
+                    } else {
+                        assert!(kinds.iter().all(|silent| *silent));
+                        assert!(expected.is_empty());
+                    }
+                }
                 let mut rendered = String::new();
                 let mut fragments = 0;
                 loop {
@@ -3286,8 +3339,13 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                         WindowReadingStep::Ready(job) => job,
                         _ => return Err("whole unit lost its resident pin".into()),
                     };
-                    if cancel == CancelAt::PreflightReject {
-                        assert_eq!(job.run(), Err(ErrorCode::InvalidBudget));
+                    if matches!(cancel, CancelAt::PreflightReject | CancelAt::AllSilent) {
+                        let error = if cancel == CancelAt::AllSilent {
+                            ErrorCode::Partial
+                        } else {
+                            ErrorCode::InvalidBudget
+                        };
+                        assert_eq!(job.run(), Err(error));
                         assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
                         assert!(port.take_dispatch().map_err(map)?.is_none());
                         assert!(calls.lock().map_err(|_| "calls")?.is_none());
@@ -3440,7 +3498,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                         ));
                     }
                 }
-                if cancel == CancelAt::PreflightReject {
+                if matches!(cancel, CancelAt::PreflightReject | CancelAt::AllSilent) {
                     break;
                 }
                 assert!(fragments > 1);
@@ -3675,7 +3733,7 @@ fn combined_window_reading_refetch_progress_and_retirement() -> Result<(), Strin
                 CallbackDisposition::Current
             );
         }
-        if cancel != CancelAt::Never {
+        if !matches!(cancel, CancelAt::Never | CancelAt::SilentRuns) {
             assert!(!port.reading_session_current(&session).map_err(map)?);
             rearm(&mut f)?;
             let work = commit_reading(&mut f)?;

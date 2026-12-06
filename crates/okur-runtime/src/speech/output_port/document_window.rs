@@ -296,26 +296,28 @@ impl FencedWindowPreparation<'_> {
         if piece.binding != self.target {
             return Err(ErrorCode::Stale);
         }
-        let tag = if let Some(fragment) = self.fragment {
+        let mut fragment = self.fragment;
+        let tag = if let Some(fragment) = fragment.as_mut() {
             if piece.bytes != fragment.source_len {
                 return Err(ErrorCode::Stale);
             }
-            let text = okur_core::pronounce::WholeUnitPlan::slice_parts(
-                piece.chunks,
-                fragment.start..fragment.end,
-            )?;
-            let preflight = self
-                .reader
-                .whole
-                .is_none()
-                .then_some((fragment.plan, piece.chunks));
-            self.render.run_with_preflight(
+            let (tag, selected) = self.render.run_with_fragment(
                 &self.session.origin,
                 Priority::Reading,
-                &text,
+                &piece.chunks,
                 &marks,
-                preflight,
-            )?
+                Some(FragmentRender {
+                    plan: fragment.plan,
+                    parts: piece.chunks,
+                    from: fragment.from,
+                    preflight_all: self.reader.whole.is_none(),
+                }),
+            )?;
+            let selected = selected.ok_or(ErrorCode::Fault)?;
+            fragment.start = selected.start;
+            fragment.end = selected.end;
+            fragment.next = selected.next;
+            tag
         } else {
             self.render.run(
                 &self.session.origin,
@@ -324,7 +326,7 @@ impl FencedWindowPreparation<'_> {
                 &marks,
             )?
         };
-        if let Some(fragment) = self.fragment {
+        if let Some(fragment) = fragment {
             if self.reader.whole.is_none() {
                 self.reader.whole = Some(WholeUnitProgress {
                     segment: self.segment.clone(),
@@ -348,7 +350,7 @@ impl FencedWindowPreparation<'_> {
             segment: self.segment,
             before: self.before,
             progressed: false,
-            fragment: self.fragment,
+            fragment,
             next_line: self.next,
             next_sentence: self.next_sentence,
             completed: false,

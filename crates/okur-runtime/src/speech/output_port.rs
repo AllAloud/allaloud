@@ -1619,6 +1619,20 @@ impl FencedPagePreparation<'_, '_> {
     }
 }
 
+struct FragmentRender<'a> {
+    plan: okur_core::pronounce::WholeUnitPlan,
+    parts: [&'a str; 3],
+    from: usize,
+    preflight_all: bool,
+}
+
+#[derive(Clone, Copy)]
+struct AudibleRange {
+    start: usize,
+    end: usize,
+    next: usize,
+}
+
 impl DetachedRender {
     fn run(
         self,
@@ -1627,21 +1641,22 @@ impl DetachedRender {
         chunks: &[&str],
         marks: &[SpeechMark],
     ) -> Result<OutputTag, ErrorCode> {
-        self.run_with_preflight(origin, priority, chunks, marks, None)
+        self.run_with_fragment(origin, priority, chunks, marks, None)
+            .map(|(tag, _)| tag)
     }
 
     // A fragmented resident unit must fit every bounded stage before
     // publishing even its first piece. Use the existing charged worker,
     // drop each temporary immediately, and never hold the output ledger
     // over the scan. No source or rendered whole-unit copy is retained.
-    fn run_with_preflight(
+    fn run_with_fragment(
         self,
         origin: &OutputOrigin,
         priority: Priority,
         chunks: &[&str],
         marks: &[SpeechMark],
-        preflight: Option<(okur_core::pronounce::WholeUnitPlan, [&str; 3])>,
-    ) -> Result<OutputTag, ErrorCode> {
+        fragment: Option<FragmentRender<'_>>,
+    ) -> Result<(OutputTag, Option<AudibleRange>), ErrorCode> {
         let Self {
             policy,
             profile,
@@ -1667,49 +1682,85 @@ impl DetachedRender {
                 return Err(result.err().unwrap_or(ErrorCode::Stale));
             }
         }
-        let checked = (|| -> Result<(), ErrorCode> {
-            if let Some((plan, parts)) = preflight {
-                let mut offset = 0;
-                while let Some((range, next)) = plan.next_parts(parts, offset)? {
-                    // Revalidate the original generation and presentation
-                    // during long scans, never turn a current sample into
-                    // new authority. Every temporary stays inside one charge.
-                    if !generation.upgrade().is_some_and(|current| {
-                        current.load(Ordering::Acquire) == profile.manager_revision
-                    }) || !port.reading_or_output_current(origin, priority)?
-                    {
-                        return Err(ErrorCode::Stale);
-                    }
-                    let source = okur_core::pronounce::WholeUnitPlan::slice_parts(parts, range)?;
-                    drop(OutputPort::render_pronounced(
-                        &source,
-                        NativePreparation {
-                            profile,
-                            dictionary: &dictionary,
-                            stage_limit,
-                        },
-                    )?);
-                    offset = next;
+        let preparation = NativePreparation {
+            profile,
+            dictionary: &dictionary,
+            stage_limit,
+        };
+        let result = (|| -> Result<(Box<str>, Option<AudibleRange>), ErrorCode> {
+            let Some(fragment) = fragment else {
+                return Ok((OutputPort::render_pronounced(chunks, preparation)?, None));
+            };
+            let mut offset = fragment.from;
+            let mut selected: Option<AudibleRange> = None;
+            let mut following = false;
+            while let Some((range, next)) = fragment.plan.next_parts(fragment.parts, offset)? {
+                if !generation.upgrade().is_some_and(|current| {
+                    current.load(Ordering::Acquire) == profile.manager_revision
+                }) || !port.reading_or_output_current(origin, priority)?
+                {
+                    return Err(ErrorCode::Stale);
                 }
+                let source = okur_core::pronounce::WholeUnitPlan::slice_parts(
+                    fragment.parts,
+                    range.clone(),
+                )?;
+                // A successful empty render is silent source, NOT a
+                // native utterance or semantic completion. Any other
+                // renderer failure refuses the original preparation.
+                let audible = match OutputPort::render_pronounced(&source, preparation) {
+                    Ok(text) => {
+                        drop(text);
+                        true
+                    }
+                    Err(ErrorCode::Partial) => false,
+                    Err(error) => return Err(error),
+                };
+                if !following {
+                    if let Some(first) = selected.as_mut() {
+                        if audible {
+                            following = true;
+                            if !fragment.preflight_all {
+                                break;
+                            }
+                        } else {
+                            // Attach trailing silent source to the
+                            // preceding genuine terminal checkpoint.
+                            first.next = next;
+                        }
+                    } else if audible {
+                        selected = Some(AudibleRange {
+                            start: range.start,
+                            end: range.end,
+                            next,
+                        });
+                    }
+                }
+                offset = next;
             }
-            Ok(())
+            // A wholly silent unit still has no native completion
+            // witness. Do not fabricate one or advance its cursor.
+            let selected = selected.ok_or(ErrorCode::Partial)?;
+            let source = okur_core::pronounce::WholeUnitPlan::slice_parts(
+                fragment.parts,
+                selected.start..selected.end,
+            )?;
+            if !generation
+                .upgrade()
+                .is_some_and(|current| current.load(Ordering::Acquire) == profile.manager_revision)
+                || !port.reading_or_output_current(origin, priority)?
+            {
+                return Err(ErrorCode::Stale);
+            }
+            Ok((
+                OutputPort::render_pronounced(&source, preparation)?,
+                Some(selected),
+            ))
         })();
-        if let Err(error) = checked {
-            drop(dictionary);
-            return Err(error);
-        }
-        let result = OutputPort::render_pronounced(
-            chunks,
-            NativePreparation {
-                profile,
-                dictionary: &dictionary,
-                stage_limit,
-            },
-        );
         drop(dictionary);
-        let rendered = result?;
+        let (rendered, selected) = result?;
         let ledger = port.ledger()?;
-        port.finish_payload(
+        let tag = port.finish_payload(
             ledger,
             origin,
             priority,
@@ -1720,7 +1771,8 @@ impl DetachedRender {
             rendered,
             Some((&generation, profile.manager_revision)),
             || {},
-        )
+        )?;
+        Ok((tag, selected))
     }
 }
 
