@@ -550,6 +550,10 @@ fn native_loop(
     ready.send(Ok(())).map_err(failure)?;
     let deadline = Instant::now() + Duration::from_secs(25);
     let mut renewed = None;
+    let mut health_renewed: Option<Instant> = None;
+    // One original route observation, not another queue. Retain its
+    // exact W2 ticket and timestamp across output-ledger contention.
+    let mut pending_health: Option<(HealthTicket, HealthEvidence)> = None;
     let mut exiting = false;
     while !state.stop.load(Ordering::Acquire) {
         if Instant::now() >= deadline {
@@ -569,18 +573,58 @@ fn native_loop(
                 if actual != generation {
                     return Err("original generation changed".into());
                 }
-                let ticket = port.health_ticket().map_err(failure)?;
-                factory.health().map_err(failure)?;
-                port.report_health(
-                    ticket,
-                    HealthEvidence::SelectedUsable {
-                        observed_at: Instant::now(),
-                    },
-                )
-                .map_err(failure)?;
                 renewed = Some(Instant::now());
             }
-            if !state.armed.load(Ordering::Acquire) && admission.ready_for_generation(generation) {
+            if pending_health.is_none()
+                && health_renewed.is_none_or(|t| t.elapsed() >= Duration::from_millis(70))
+            {
+                match port.health_ticket() {
+                    Ok(ticket) => {
+                        // The selected route has already delivered real
+                        // preflight START/END. Renew by observing only that
+                        // exact route, never inserting another utterance.
+                        let evidence = match factory.health() {
+                            Ok(()) => HealthEvidence::SelectedUsable {
+                                observed_at: Instant::now(),
+                            },
+                            Err(error) => {
+                                eprintln!(
+                                    "original selected SAPI health observation failed: {error}"
+                                );
+                                HealthEvidence::Unknown
+                            }
+                        };
+                        pending_health = Some((ticket, evidence));
+                    }
+                    Err(ErrorCode::Busy) => {}
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+            if let Some((ticket, evidence)) = pending_health {
+                match port.report_health(ticket, evidence) {
+                    Ok(output) => {
+                        pending_health = None;
+                        match evidence {
+                            HealthEvidence::SelectedUsable { observed_at }
+                                if output.availability == OutputAvailability::Usable =>
+                            {
+                                health_renewed = Some(observed_at);
+                            }
+                            _ => {
+                                return Err(
+                                    "original selected speech route no longer qualified".into()
+                                )
+                            }
+                        }
+                    }
+                    Err(ErrorCode::Busy) => {}
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+            if health_renewed.is_some()
+                && !state.armed.load(Ordering::Acquire)
+                && admission.ready_for_generation(generation)
+            {
                 let preparation = admission.begin_prepare().map_err(failure)?;
                 let lease = sink
                     .live_lease(ProviderInstanceId::FIRST)
