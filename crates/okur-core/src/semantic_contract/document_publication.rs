@@ -311,6 +311,15 @@ impl DocumentPageOrder {
         Ok(())
     }
 
+    /// The next acquisition must use this exact consumer-issued position.
+    pub fn next_page(&self) -> Option<(Sequence, Option<DocumentContinuation>)> {
+        if self.provider_end {
+            return None;
+        }
+        self.next_sequence
+            .map(|sequence| (sequence, self.continuation))
+    }
+
     /// No more pages declared by the producer. Not document completeness.
     pub fn declared_end(&self) -> bool {
         self.provider_end

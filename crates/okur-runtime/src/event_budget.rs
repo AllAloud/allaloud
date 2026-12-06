@@ -829,6 +829,8 @@ pub(crate) struct QueueRejection {
 pub(crate) struct QueueBudget {
     current: AtomicUsize,
     high_water: AtomicUsize,
+    pub(crate) document_cache: crate::events::document_publication::CacheBudget,
+    pub(crate) document_wake: tokio::sync::Notify,
 }
 impl QueueBudget {
     #[cfg(test)]
@@ -839,11 +841,18 @@ impl QueueBudget {
         self: &Arc<Self>,
         bytes: usize,
     ) -> Result<Reservation, QueueRejection> {
+        self.reserve_below(bytes, MAX_EVENT_BYTES)
+    }
+    pub(crate) fn reserve_below(
+        self: &Arc<Self>,
+        bytes: usize,
+        limit: usize,
+    ) -> Result<Reservation, QueueRejection> {
         let old = self
             .current
             .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                 old.checked_add(bytes)
-                    .filter(|next| *next <= MAX_EVENT_BYTES)
+                    .filter(|next| *next <= limit.min(MAX_EVENT_BYTES))
             })
             .map_err(|occupied| QueueRejection {
                 occupied,
@@ -870,6 +879,9 @@ impl Drop for Reservation {
     fn drop(&mut self) {
         // Only reserve constructs a reservation; it is never Clone.
         self.budget.current.fetch_sub(self.bytes, Ordering::AcqRel);
+        if self.budget.document_cache.has_transfers() {
+            self.budget.document_wake.notify_one();
+        }
     }
 }
 

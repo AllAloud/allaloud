@@ -1,5 +1,7 @@
 //! A system's accessibility events: the focus, menus, text and values, as the engine takes them.
 
+pub mod document_publication;
+
 use crate::event_budget::{event_bytes, MeasuredQueryFacts, QueueBudget, Reservation};
 use crate::live_state::LiveState;
 pub use crate::live_state::{LiveContext, LiveLease, ProviderHealth, HEALTH_LEASE};
