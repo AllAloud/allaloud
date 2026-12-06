@@ -9,6 +9,8 @@ extern "C" {
         focus: *mut CFTypeRef,
         window: *mut CFTypeRef,
     ) -> i32;
+    fn safe_reader_source_attached(source: CFTypeRef) -> bool;
+    fn safe_reader_attach_source(source: CFTypeRef) -> bool;
     fn safe_reader_wake_source_create(loop_ref: *mut CFTypeRef, source: *mut CFTypeRef) -> bool;
     fn safe_reader_wake_source_signal(loop_ref: CFTypeRef, source: CFTypeRef) -> bool;
     fn safe_reader_wake_source_retire(source: CFTypeRef);
@@ -224,7 +226,7 @@ impl ReaderNoticeFence<'_> {
     pub fn is_unrevoked_for(&self, reader: &ReaderSession, anchor: ReaderAnchor) -> bool {
         std::ptr::eq(self.reader, reader)
             && self.anchor == anchor
-            && reader.observer_source.is_some()
+            && reader.observer_attached()
             && reader.observed_pid == reader.previous_pid
             && (reader.application_notifications | reader.focus_notifications) != 0
             && notice_serial() == Some(self.serial)
@@ -372,8 +374,16 @@ impl ReaderSession {
     }
 
     fn observe(&mut self, pid: i32, app: &AXElement) {
+        if self.observer.is_some() && !self.observer_attached() {
+            // A detached source cannot retain original observation
+            // authority. Local retirement avoids new remote removals.
+            self.observed_focus = None;
+            self.focus_notifications = 0;
+            self.focus_retry_after = None;
+            self.release_observer();
+        }
         if pid == self.observed_pid
-            && (self.observer.is_some()
+            && (self.observer_attached()
                 || self
                     .observer_retry_after
                     .is_some_and(|deadline| Instant::now() < deadline))
@@ -419,11 +429,22 @@ impl ReaderSession {
         // Even if app notifications are unsupported, an individual element
         // may support them. Keep the single owner source.
         let source = unsafe { safe_ax_observer_get_run_loop_source(observer.as_ptr()) };
-        if !source.is_null() {
-            unsafe { safe_cf_run_loop_add_source(source) };
+        if !source.is_null() && unsafe { safe_reader_attach_source(source) } {
             self.observer_source = Some(AXElement::from_borrowed(source));
             self.observer = Some(observer);
+        } else {
+            self.application_notifications = 0;
         }
+    }
+
+    // Local Core Foundation membership check; no AX provider query,
+    // callback dispatch, or positive revision evidence.
+    fn observer_attached(&self) -> bool {
+        self.observer.is_some()
+            && self
+                .observer_source
+                .as_ref()
+                .is_some_and(|source| unsafe { safe_reader_source_attached(source.as_ptr()) })
     }
 
     /// Observe the current element only. One owner and at most three focused
@@ -980,8 +1001,7 @@ impl ReaderSession {
     }
 
     fn structural_notifications_registered(&self) -> bool {
-        self.observer_source.is_some()
-            && self.observer.is_some()
+        self.observer_attached()
             && self.observed_pid == self.previous_pid
             && self.application_notifications & 0b11 == 0b11
     }
@@ -2992,6 +3012,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         let owner = ReaderCommandWake::new().map_err(|_| "native wake source creation")?;
         let shared = owner.shared.clone();
+        assert!(unsafe { safe_reader_source_attached(shared.source) });
         let old_waker = owner.waker();
         let worker_waker = old_waker.clone();
         std::thread::spawn(move || worker_waker.wake())
@@ -3009,6 +3030,7 @@ mod tests {
         ));
         drop(owner);
         assert!(!shared.live.load(Ordering::Acquire));
+        assert!(!unsafe { safe_reader_source_attached(shared.source) });
         let count = shared.signals.load(Ordering::Relaxed);
         let replacement = ReaderCommandWake::new().map_err(|_| "replacement source")?;
         old_waker.wake_by_ref();
