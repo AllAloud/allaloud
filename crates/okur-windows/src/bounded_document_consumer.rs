@@ -5,7 +5,9 @@
 //! creates a second receiver or acquires content outside the shared credit.
 //! Native acquisition and independently observed end evidence remain the
 //! native owner's responsibility. No activation or Complete terminal.
+mod host_handoff;
 use crate::native_context::NativeObservationTicket;
+pub use host_handoff::{HostDocumentParts, WindowsDocumentHandoff};
 use okur_core::semantic_contract::{
     DocumentAdmissionError as Rejection, DocumentPageAllowance, DocumentPageHeader,
 };
@@ -359,6 +361,19 @@ impl<'a, T: NativeTraversalCommit> WindowsBoundedDocumentConsumer<'a, T> {
         let original = self.original_native.take().ok_or(Rejection::Stale)?;
         self.installed = true;
         Ok((directory, end, original))
+    }
+
+    /// Move the exact publication with its negative native receipt and
+    /// original cancellation handle. Host attachment remains independent.
+    pub fn take_host_installation(&mut self) -> Result<WindowsDocumentHandoff, Rejection> {
+        let cancellation = self.linked.transaction().cancellation();
+        let (directory, end, original) = self.take_installation()?;
+        Ok(WindowsDocumentHandoff::new(
+            directory,
+            end,
+            original,
+            cancellation,
+        ))
     }
 }
 
