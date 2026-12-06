@@ -1172,3 +1172,74 @@ no production promotion. This correction is D0 common branch work,
 not publication of Linux blocked changes. Prior accepted isolated
 references and authoritative qualified baseline unchanged.
 Root6.6GiB, no heavy build/new worktree/main merge/activation.
+
+## Mac reconciled host and native release candidate review
+
+D0 verified exact 86d57c5e CI47651334389 eight jobs passed
+(including both native workspaces, Windows strict, neutral and
+command stress); extended ingress soak running at review.
+OpenSpec47651336855 green. Corrected common development reference
+remains approved; prior nine-job baseline stays authoritative
+until full combined qualification. No mandatory repin.
+
+Reviewed local Mac ed55773ab52b624a40af95ecac3f2af0e20c952d
+handoff and actual document_port, host_refetch_attachment,
+native_speech_progress and native_speech_release sources.
+Accept staged direction, not native qualification. Actual W2
+request_refetch and original bound session replaces modeled
+reading closure in candidate. Scope withdrawal retains unrelated
+resident/provider state; test foreign demand, already resident,
+root replacement, original session cancel during actual acquisition
+and during each retained stage. Start original session currently
+root-only per W2; no claim of arbitrary caret start.
+
+D0 authorizes narrow isolated host/reducer attachment development
+with W1-MAC and W2: actual committed SayAll CommandWork from the
+existing sole reducer, original output_origin, same registered
+OutputPort and original W3 transaction/directory/cursor. Existing
+host FocusRouteDriver only supports focus/activation, not reading;
+do not route SayAll through focus or legacy untagged speech.
+Reuse actual admission and exact original work, retain on Busy
+without recommit, finish exactly once after semantic acceptance/
+explicit refusal; no engine/lifecycle lock across native work,
+no forged origin, new input owner, queue or default interception.
+A controlled fixture may use existing commit_reading admission
+sequence without physical interception; distinguish fixture from
+production. W2 and D0 review exact host diff before activation.
+
+Authorize W3/W2 minimal qualification-only deterministic contention
+seam using actual original EventSink live writer; bounded barrier/
+release guard on a separate fixture owner, never hold writer while
+calling native provider or speech, test preflight/raw, rendered
+finish, pending install and actual W2 bound reading withdrawal.
+No public general-purpose lock access or production feature default;
+prefer crate-local test helper, if native lab requires feature
+gate use opt-in test-only harness with exact scope and bounded
+lifetime. No injected Busy substituted for actual lock oracle.
+No budget or lock-policy change. Common successor needs D0 review.
+
+Native original backing uses exact tagged invoke/control on selected
+main-thread synth, delegate+utterance identity, ordered progress
+and actual weak deallocation probes. Accept direction only. Full
+operation identity at release/fault path needs W2 verification;
+tag alone is not proof of matching manager or owner. Test foreign
+dispatch/progress, partial delegate attach/detach failure, missed
+terminal, actual stop/pause/resume, delayed weak clearing and
+manager replacement. No drop/idle/timeout as release or acoustic
+proof. Retain actual backing through uncertain effect and shutdown.
+Selected TtsEngine override and original main-thread manager not
+yet wired. W2 authorized to propose same-ledger single-use native
+backing reservation before constructing NSString/utterance/delegate/
+weak metadata; keep route-lifetime vs operation ownership separate,
+charge actual supported capacity/copies, release after actual drain.
+ENTRY_CHARGE is not this allowance; no extra budget or arbitrary
+opaque AVFoundation allocation bound. Require existing priority
+reserves, Busy retry and measured accounting, no implicit replay.
+No approval of a numeric allowance until exact implementation reviewed.
+
+Agent callback5/classifier13/OpenSpec29 local results not rerun.
+No new Mac native qualification dispatched; prior blocked operation
+untouched. Root5.8GiB at D0 check, near5GiB floor; no heavy builds
+or additional worktrees. Original long-line provider failure,
+general authority, real table/host native refetch, genuine native
+release/acoustic and physical gates remain. No main merge/activation.
