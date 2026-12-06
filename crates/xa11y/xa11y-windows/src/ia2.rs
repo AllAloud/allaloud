@@ -255,7 +255,8 @@ pub use com::capture::{
     chromium_document_busy, chromium_focus_runs, chromium_modal_dialog_of, chromium_object_chain,
     chromium_object_location, chromium_scroll_to_object, chromium_scroll_to_object_if,
     chromium_text_state, has_chromium_document, perform_chromium_action,
-    perform_chromium_action_if, probe_window, ChromiumTextField, Ia2Action, Ia2CaptureError,
+    perform_chromium_action_if, probe_window, ChromiumTextField, FixtureIa2Enter, FixtureIa2Frame,
+    FixtureIa2Node, FixtureIa2Record, FixtureIa2Walker, Ia2Action, Ia2CaptureError, Ia2RangeError,
 };
 
 #[cfg(target_os = "windows")]
@@ -1117,6 +1118,883 @@ mod com {
             }
         }
 
+        /// Explicit fixture-only, owner-affine IA2 acquisition seam. No
+        /// whole-document capture, focus lookup, or replacement target.
+        /// Native identity and extent are not a content revision witness.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Ia2RangeError {
+            InvalidBudget,
+            InvalidBoundary,
+            Stale,
+            Protected,
+            Unsupported,
+            Partial,
+            NativeFailure,
+        }
+
+        impl From<windows::core::Error> for Ia2RangeError {
+            fn from(_: windows::core::Error) -> Self {
+                Self::NativeFailure
+            }
+        }
+
+        const FIXTURE_TEXT_UNITS: i32 = 4096;
+
+        fn valid_text_range(total: i32, start: i32, end: i32) -> Result<(), Ia2RangeError> {
+            if total < 0 || start < 0 || end < start || end > total {
+                return Err(Ia2RangeError::InvalidBoundary);
+            }
+            if end - start > FIXTURE_TEXT_UNITS {
+                return Err(Ia2RangeError::InvalidBudget);
+            }
+            Ok(())
+        }
+
+        fn fixture_current(current: &impl Fn() -> bool) -> Result<(), Ia2RangeError> {
+            if current() {
+                Ok(())
+            } else {
+                Err(Ia2RangeError::Stale)
+            }
+        }
+
+        // Each native interface acquisition can cross a provider boundary.
+        // Do not start the next call after original authority was revoked.
+        fn fixture_ia2(
+            acc: &IAccessible,
+            current: &impl Fn() -> bool,
+        ) -> Result<IAccessible2, Ia2RangeError> {
+            fixture_current(current)?;
+            let service: IServiceProvider = acc.cast().map_err(|_| Ia2RangeError::Unsupported)?;
+            fixture_current(current)?;
+            // SAFETY: query the exact object's IA2 service, no rediscovery.
+            let ia2 = unsafe { service.QueryService::<IAccessible2>(&IAccessible::IID) }
+                .map_err(|_| Ia2RangeError::Unsupported)?;
+            fixture_current(current)?;
+            Ok(ia2)
+        }
+
+        fn fixture_text(
+            acc: &IAccessible,
+            current: &impl Fn() -> bool,
+        ) -> Result<IAccessibleText, Ia2RangeError> {
+            let ia2 = fixture_ia2(acc, current)?;
+            let text = ia2
+                .cast::<IAccessibleText>()
+                .map_err(|_| Ia2RangeError::Unsupported)?;
+            fixture_current(current)?;
+            Ok(text)
+        }
+
+        fn fixture_identity(
+            acc: &IAccessible,
+            current: &impl Fn() -> bool,
+        ) -> Result<(HWND, i32), Ia2RangeError> {
+            let ia2 = fixture_ia2(acc, current)?;
+            let mut hwnd = HWND::default();
+            let mut id = 0;
+            // SAFETY: valid local COM reference and initialized out-pointers.
+            unsafe {
+                ia2.get_windowHandle(&mut hwnd).ok()?;
+            }
+            fixture_current(current)?;
+            unsafe {
+                ia2.get_uniqueID(&mut id).ok()?;
+            }
+            fixture_current(current)?;
+            if hwnd.is_invalid() || id == 0 {
+                return Err(Ia2RangeError::Stale);
+            }
+            Ok((hwnd, id))
+        }
+
+        /// This fixture API deliberately rejects missing or protected state.
+        /// Even an explicit ordinary state is not a C1 permission grant.
+        fn fixture_ordinary(
+            acc: &IAccessible,
+            current: &impl Fn() -> bool,
+        ) -> Result<(), Ia2RangeError> {
+            fixture_current(current)?;
+            // SAFETY: state-only query on the exact valid object.
+            let state = unsafe { acc.get_accState(&self_child()) }?;
+            fixture_current(current)?;
+            let state = i32::try_from(&state).map_err(|_| Ia2RangeError::Protected)? as u32;
+            if state
+                & (super::super::msaa_states::STATE_SYSTEM_PROTECTED
+                    | super::super::msaa_states::STATE_SYSTEM_UNAVAILABLE)
+                != 0
+            {
+                return Err(Ia2RangeError::Protected);
+            }
+            Ok(())
+        }
+
+        // Each wrapper retains only one COM frame per level, and one
+        // child VARIANT per step. Search all bounded siblings to reject
+        // ambiguity. An unknown role/child is not proof of uniqueness.
+        fn discover_fixture_document(
+            acc: IAccessible,
+            top: HWND,
+            pid: u32,
+            depth: usize,
+            remaining: &mut usize,
+            found: &mut Option<FixtureIa2Node>,
+            current: &impl Fn() -> bool,
+        ) -> Result<(), Ia2RangeError> {
+            use windows::Win32::UI::Accessibility::WindowFromAccessibleObject;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetAncestor, GetWindowThreadProcessId, GA_ROOT,
+            };
+            fixture_current(current)?;
+            if depth > 12 || *remaining == 0 {
+                return Err(Ia2RangeError::InvalidBudget);
+            }
+            *remaining -= 1;
+            let mut owner = HWND::default();
+            // SAFETY: read-only native ownership query on this object.
+            unsafe { WindowFromAccessibleObject(&acc, Some(&mut owner)) }?;
+            fixture_current(current)?;
+            let mut owner_pid = 0;
+            // SAFETY: compare the actual owner to the caller-pinned window.
+            if owner.is_invalid()
+                || unsafe { GetAncestor(owner, GA_ROOT) } != top
+                || unsafe { GetWindowThreadProcessId(owner, Some(&mut owner_pid)) } == 0
+                || owner_pid != pid
+            {
+                return Err(Ia2RangeError::Stale);
+            }
+            fixture_current(current)?;
+            // SAFETY: metadata-only, no names/values/text read.
+            let role = unsafe { acc.get_accRole(&self_child()) }?;
+            fixture_current(current)?;
+            let role = i32::try_from(&role).map_err(|_| Ia2RangeError::Unsupported)?;
+            if role == 0x0f {
+                if found.is_some() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let document = FixtureIa2Node::from_object(acc, current)?;
+                if document.identity.0 != owner {
+                    return Err(Ia2RangeError::Stale);
+                }
+                *found = Some(document);
+                return Ok(());
+            }
+            // Do not expand an unsupported or inaccessible wrapper.
+            fixture_ordinary(&acc, current)?;
+            // SAFETY: one bounded extent query; the loop spends the same
+            // caller-owned visit allowance, never allocates count slots.
+            let count = unsafe { acc.accChildCount() }?;
+            fixture_current(current)?;
+            if count < 0 {
+                return Err(Ia2RangeError::InvalidBoundary);
+            }
+            for index in 0..count {
+                fixture_current(current)?;
+                if *remaining == 0 {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                let mut slot = [VARIANT::default()];
+                let mut obtained = 0;
+                // SAFETY: exactly one initialized result slot.
+                unsafe { AccessibleChildren(&acc, index, &mut slot, &mut obtained) }?;
+                fixture_current(current)?;
+                if obtained != 1 {
+                    return Err(Ia2RangeError::Partial);
+                }
+                let value = slot.first().ok_or(Ia2RangeError::Partial)?;
+                if let Some(child) = dispatch_child(value) {
+                    fixture_current(current)?;
+                    discover_fixture_document(
+                        child,
+                        top,
+                        pid,
+                        depth + 1,
+                        remaining,
+                        found,
+                        current,
+                    )?;
+                } else {
+                    // A simple MSAA child has no own descendant tree.
+                    // Count it, require a valid ID and reject a simple
+                    // document, which cannot supply original IA2 identity.
+                    let id = i32::try_from(value).map_err(|_| Ia2RangeError::Unsupported)?;
+                    if id <= 0 {
+                        return Err(Ia2RangeError::Unsupported);
+                    }
+                    *remaining -= 1;
+                    fixture_current(current)?;
+                    let role = unsafe { acc.get_accRole(value) }?;
+                    fixture_current(current)?;
+                    if i32::try_from(&role).map_err(|_| Ia2RangeError::Unsupported)? == 0x0f {
+                        return Err(Ia2RangeError::Unsupported);
+                    }
+                }
+            }
+            fixture_current(current)?;
+            if unsafe { acc.accChildCount() }? != count {
+                return Err(Ia2RangeError::Stale);
+            }
+            fixture_current(current)?;
+            Ok(())
+        }
+
+        /// Owned native node of an explicitly supplied synthetic fixture.
+        /// No Send/Sync: COM object stays on its acquisition owner.
+        pub struct FixtureIa2Node {
+            acc: IAccessible,
+            identity: (HWND, i32),
+            _owner: std::marker::PhantomData<std::rc::Rc<()>>,
+        }
+
+        impl FixtureIa2Node {
+            fn from_object(
+                acc: IAccessible,
+                current: &impl Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                fixture_ordinary(&acc, current)?;
+                let identity = fixture_identity(&acc, current)?;
+                Ok(Self {
+                    acc,
+                    identity,
+                    _owner: std::marker::PhantomData,
+                })
+            }
+
+            /// Exact caller-owned Chromium render HWND, not a foreground
+            /// or top-level window search. The caller supplies an independent
+            /// fixture lifetime/revision fence for all subsequent operations.
+            pub fn open_render(
+                render: HWND,
+                current: impl Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                fixture_current(&current)?;
+                let acc = render_document(render).map_err(|_| Ia2RangeError::NativeFailure)?;
+                fixture_current(&current)?;
+                let node = Self::from_object(acc, &current)?;
+                if node.identity.0 != render {
+                    return Err(Ia2RangeError::Stale);
+                }
+                Ok(node)
+            }
+
+            /// Discover one document in an explicitly owned native client
+            /// (e.g. a disposable Firefox top-level window). Unlike
+            /// open_render, the client can contain MSAA-only wrappers.
+            /// No names, text, attributes, actions, foreground lookup,
+            /// fallback root or full-tree acquisition. Bounded fixture
+            /// discovery only; it does not attest production authority.
+            pub fn open_document_in_client(
+                top: HWND,
+                current: impl Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetAncestor, GetWindowThreadProcessId, GA_ROOT,
+                };
+                fixture_current(&current)?;
+                if top.is_invalid() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let mut pid = 0u32;
+                // SAFETY: read-only identity query on the caller's exact HWND.
+                if unsafe { GetAncestor(top, GA_ROOT) } != top
+                    || unsafe { GetWindowThreadProcessId(top, Some(&mut pid)) } == 0
+                    || pid == 0
+                {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let live = || {
+                    if !current() {
+                        return false;
+                    }
+                    let mut observed = 0;
+                    // SAFETY: read-only recheck, not a new window search.
+                    (unsafe { GetWindowThreadProcessId(top, Some(&mut observed)) }) != 0
+                        && observed == pid
+                };
+                fixture_current(&live)?;
+                let client = render_document(top).map_err(|_| Ia2RangeError::NativeFailure)?;
+                fixture_current(&live)?;
+                let mut remaining = 256usize;
+                let mut found = None;
+                discover_fixture_document(client, top, pid, 0, &mut remaining, &mut found, &live)?;
+                fixture_current(&live)?;
+                let document = found.ok_or(Ia2RangeError::Unsupported)?;
+                document.validate(&live)?;
+                Ok(document)
+            }
+
+            fn validate(&self, current: &impl Fn() -> bool) -> Result<(), Ia2RangeError> {
+                if !current() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                fixture_ordinary(&self.acc, current)?;
+                if fixture_identity(&self.acc, current)? != self.identity || !current() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                Ok(())
+            }
+
+            pub fn native_id(&self) -> i32 {
+                self.identity.1
+            }
+
+            /// One scalar native role on the original fixture object. No
+            /// name/value/text acquisition, no implicit action capability.
+            pub fn role(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
+                self.validate(&current)?;
+                // SAFETY: read-only role query on this exact object.
+                let role = unsafe { self.acc.get_accRole(&self_child()) }?;
+                fixture_current(&current)?;
+                let role = i32::try_from(&role).map_err(|_| Ia2RangeError::Unsupported)?;
+                self.validate(&current)?;
+                if role <= 0 {
+                    return Err(Ia2RangeError::Unsupported);
+                }
+                Ok(role)
+            }
+
+            /// Finer native IA2 role for a controlled rich fixture. This
+            /// avoids inferring paragraph/heading semantics from an MSAA
+            /// grouping role or a caller-supplied requested role.
+            pub fn semantic_role(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
+                self.validate(&current)?;
+                let ia2 = fixture_ia2(&self.acc, &current)?;
+                let mut role = 0;
+                // SAFETY: role-only query on the original exact interface.
+                unsafe {
+                    ia2.role(&mut role).ok()?;
+                }
+                fixture_current(&current)?;
+                self.validate(&current)?;
+                if role <= 0 {
+                    return Err(Ia2RangeError::Unsupported);
+                }
+                Ok(role)
+            }
+
+            /// Exact independently known name extent of a private synthetic
+            /// fixture. BSTR allocation itself remains provider-controlled;
+            /// this is not a production bounded name-acquisition primitive.
+            pub fn fixture_exact_name(
+                &self,
+                expected_units: usize,
+                current: impl Fn() -> bool,
+            ) -> Result<BSTR, Ia2RangeError> {
+                if expected_units == 0 || expected_units > 128 {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                self.validate(&current)?;
+                // SAFETY: metadata/text from the original owned fixture only.
+                let name = unsafe { self.acc.get_accName(&self_child()) }?;
+                fixture_current(&current)?;
+                if name.len() != expected_units
+                    || char::decode_utf16(name.iter().copied()).any(|scalar| scalar.is_err())
+                {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                self.validate(&current)?;
+                Ok(name)
+            }
+
+            /// Exact owned synthetic button name. This is deliberately
+            /// fixture-only: a provider-allocated BSTR is not a bounded
+            /// production name-acquisition primitive. No truncation or
+            /// fallback to a different element. Recheck role independently.
+            pub fn fixture_button_name(
+                &self,
+                expected_units: usize,
+                current: impl Fn() -> bool,
+            ) -> Result<BSTR, Ia2RangeError> {
+                if expected_units == 0 || expected_units > 64 {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                if self.role(&current)? != 0x2b {
+                    return Err(Ia2RangeError::Unsupported);
+                }
+                self.fixture_exact_name(expected_units, current)
+            }
+
+            pub fn child_count(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
+                self.validate(&current)?;
+                // SAFETY: read-only call on this exact object.
+                let count = unsafe { self.acc.accChildCount() }?;
+                self.validate(&current)?;
+                if count < 0 {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                Ok(count)
+            }
+
+            /// One exact indexed child, including independent provider
+            /// index-in-parent verification. Simple MSAA child IDs are not
+            /// promoted to IA2 objects; unsupported is explicit.
+            pub fn child_at(
+                &self,
+                index: i32,
+                current: impl Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                let before = self.child_count(&current)?;
+                if index < 0 || index >= before {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                let mut slots = [VARIANT::default()];
+                let mut obtained = 0;
+                // SAFETY: request exactly one initialized output VARIANT.
+                unsafe { AccessibleChildren(&self.acc, index, &mut slots, &mut obtained) }?;
+                self.validate(&current)?;
+                if obtained != 1 {
+                    return Err(Ia2RangeError::Partial);
+                }
+                let child = slots
+                    .first()
+                    .and_then(dispatch_child)
+                    .ok_or(Ia2RangeError::Unsupported)?;
+                fixture_current(&current)?;
+                let child = Self::from_object(child, &current)?;
+                if child.identity.0 != self.identity.0 || child.identity == self.identity {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let ia2 = fixture_ia2(&child.acc, &current)?;
+                let mut ordinal = -1;
+                // SAFETY: initialized out-pointer on the acquired child's interface.
+                unsafe {
+                    ia2.get_indexInParent(&mut ordinal).ok()?;
+                }
+                if ordinal != index || !current() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                // Ordinal and count alone do not prove the child's parent.
+                // SAFETY: read-only parent query on the acquired object.
+                let parent = unsafe { child.acc.accParent() }?;
+                fixture_current(&current)?;
+                let parent: IAccessible = parent.cast()?;
+                fixture_current(&current)?;
+                if fixture_identity(&parent, &current)? != self.identity
+                    || self.child_count(&current)? != before
+                {
+                    return Err(Ia2RangeError::Stale);
+                }
+                child.validate(&current)?;
+                Ok(child)
+            }
+
+            pub fn text_extent(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
+                self.validate(&current)?;
+                let text = fixture_text(&self.acc, &current)?;
+                let mut length = -1;
+                // SAFETY: initialized out-pointer on a valid text interface.
+                unsafe {
+                    text.get_nCharacters(&mut length).ok()?;
+                }
+                self.validate(&current)?;
+                if length < 0 {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                Ok(length)
+            }
+
+            /// Read an explicit nonnegative range only; no -1 sentinel or
+            /// full-field fallback. For Chromium's fixture, require exact
+            /// UTF-16 extent and strict surrogate validity. Opaque BSTR
+            /// allocation remains provider-controlled, not a proven bound.
+            pub fn read_utf16_range(
+                &self,
+                start: i32,
+                end: i32,
+                current: impl Fn() -> bool,
+            ) -> Result<BSTR, Ia2RangeError> {
+                self.read_utf16_range_observed(start, end, current, || {})
+            }
+
+            /// Fixture-only seam for deterministic cancellation or mutation
+            /// immediately after the native reply, before inspecting bytes.
+            /// The observer never receives content or a native handle.
+            pub fn read_utf16_range_observed(
+                &self,
+                start: i32,
+                end: i32,
+                current: impl Fn() -> bool,
+                after_reply: impl FnOnce(),
+            ) -> Result<BSTR, Ia2RangeError> {
+                if start < 0 || end < start {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                if end - start > FIXTURE_TEXT_UNITS {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                let before = self.text_extent(&current)?;
+                valid_text_range(before, start, end)?;
+                let text = fixture_text(&self.acc, &current)?;
+                self.validate(&current)?;
+                let mut reply = BSTR::default();
+                // SAFETY: bounded nonnegative endpoints, valid interface,
+                // initialized BSTR out-pointer, owned reply on return.
+                unsafe {
+                    text.get_text(start, end, &mut reply).ok()?;
+                }
+                after_reply();
+                if !current() {
+                    return Err(Ia2RangeError::Stale);
+                }
+                if reply.len() != (end - start) as usize {
+                    return Err(Ia2RangeError::Partial);
+                }
+                if char::decode_utf16(reply.iter().copied()).any(|scalar| scalar.is_err()) {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                if self.text_extent(&current)? != before {
+                    return Err(Ia2RangeError::Stale);
+                }
+                self.validate(&current)?;
+                Ok(reply)
+            }
+        }
+
+        /// One independently acquired structural occurrence. The native
+        /// ID stays within this fixture walk; it is not a C0 object token.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub struct FixtureIa2Enter {
+            pub native_id: i32,
+            pub parent_native_id: Option<i32>,
+            pub occurrence: u64,
+            pub parent_occurrence: Option<u64>,
+            pub ordinal: i32,
+            pub depth: usize,
+            pub role: i32,
+            pub child_count: i32,
+        }
+
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum FixtureIa2Record {
+            Enter(FixtureIa2Enter),
+            Leave {
+                native_id: i32,
+                occurrence: u64,
+                depth: usize,
+            },
+        }
+
+        /// Caller-reserved stack cell. Only active ancestors and one
+        /// pending child retain a native reference; width is never a
+        /// scratch allocation. Opaque COM backing remains unqualified.
+        pub struct FixtureIa2Frame {
+            node: FixtureIa2Node,
+            enter: FixtureIa2Enter,
+            entered: bool,
+            next_child: i32,
+        }
+
+        impl FixtureIa2Frame {
+            fn acquire(
+                node: FixtureIa2Node,
+                parent: Option<FixtureIa2Enter>,
+                ordinal: i32,
+                depth: usize,
+                occurrence: u64,
+                current: &dyn Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                let role = node.role(current)?;
+                let child_count = node.child_count(current)?;
+                let enter = FixtureIa2Enter {
+                    native_id: node.native_id(),
+                    parent_native_id: parent.map(|p| p.native_id),
+                    occurrence,
+                    parent_occurrence: parent.map(|p| p.occurrence),
+                    ordinal,
+                    depth,
+                    role,
+                    child_count,
+                };
+                Ok(Self {
+                    node,
+                    enter,
+                    entered: false,
+                    next_child: 0,
+                })
+            }
+        }
+
+        /// Owner-local, fixture-only incremental structural traversal.
+        /// No queue, scheduler, native ID registry or shared-credit
+        /// replacement. The caller must reserve scratch before acquisition
+        /// and accept each record through its real shared consumer before
+        /// committing this native continuation. No claim of stable native
+        /// revision or production permission follows from a completed walk.
+        pub struct FixtureIa2Walker<'a, S = &'a mut [Option<FixtureIa2Frame>]>
+        where
+            S: AsRef<[Option<FixtureIa2Frame>]> + AsMut<[Option<FixtureIa2Frame>]>,
+        {
+            storage: S,
+            current: &'a dyn Fn() -> bool,
+            depth: usize,
+            next_occurrence: u64,
+            pending: Option<FixtureIa2Record>,
+            finished: bool,
+        }
+
+        impl<'a> FixtureIa2Walker<'a> {
+            pub fn start(
+                root: FixtureIa2Node,
+                storage: &'a mut [Option<FixtureIa2Frame>],
+                current: &'a dyn Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                Self::start_storage(root, storage, current, &|| true)
+            }
+        }
+
+        impl<'a, const N: usize> FixtureIa2Walker<'a, [Option<FixtureIa2Frame>; N]> {
+            /// Fixed, inline frame storage for the original transfer's
+            /// thread-local DocumentNativeTraversal<T>. No self-referential
+            /// borrows or extra allocations. The caller must reserve all
+            /// native ownership storage and page scratch before opening root.
+            pub fn start_owned(
+                root: FixtureIa2Node,
+                current: &'a dyn Fn() -> bool,
+                page_current: &dyn Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                Self::start_storage(root, std::array::from_fn(|_| None), current, page_current)
+            }
+        }
+
+        impl<'a, S> FixtureIa2Walker<'a, S>
+        where
+            S: AsRef<[Option<FixtureIa2Frame>]> + AsMut<[Option<FixtureIa2Frame>]>,
+        {
+            fn start_storage(
+                root: FixtureIa2Node,
+                mut storage: S,
+                current: &'a dyn Fn() -> bool,
+                page_current: &dyn Fn() -> bool,
+            ) -> Result<Self, Ia2RangeError> {
+                if storage.as_ref().is_empty() || storage.as_ref().iter().any(Option::is_some) {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                let root =
+                    FixtureIa2Frame::acquire(root, None, 0, 1, 0, &|| current() && page_current())?;
+                let pending = Some(FixtureIa2Record::Enter(root.enter));
+                *storage
+                    .as_mut()
+                    .first_mut()
+                    .ok_or(Ia2RangeError::InvalidBudget)? = Some(root);
+                Ok(Self {
+                    storage,
+                    current,
+                    depth: 1,
+                    next_occurrence: 0,
+                    pending,
+                    finished: false,
+                })
+            }
+
+            /// Return a pending record unchanged on Retry; do not reacquire
+            /// a child merely because the consumer has not accepted it.
+            pub fn prepare(&mut self) -> Result<Option<FixtureIa2Record>, Ia2RangeError> {
+                self.prepare_with_current(&|| true)
+            }
+
+            /// Every native call in the retained traversal checks both
+            /// the original fixture and this page's actual credit. Never
+            /// retain a borrowed credit across page acceptance or retry.
+            pub fn prepare_with_current(
+                &mut self,
+                page_current: &dyn Fn() -> bool,
+            ) -> Result<Option<FixtureIa2Record>, Ia2RangeError> {
+                let original = self.current;
+                let current = || original() && page_current();
+                fixture_current(&current)?;
+                if self.finished {
+                    return Ok(None);
+                }
+                if let Some(record) = self.pending {
+                    return Ok(Some(record));
+                }
+                let index = self.depth.checked_sub(1).ok_or(Ia2RangeError::Stale)?;
+                let frame = self
+                    .storage
+                    .as_ref()
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .ok_or(Ia2RangeError::Stale)?;
+                if !frame.entered || frame.next_child > frame.enter.child_count {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let record = if frame.next_child < frame.enter.child_count {
+                    let depth = self
+                        .depth
+                        .checked_add(1)
+                        .ok_or(Ia2RangeError::InvalidBudget)?;
+                    if depth > self.storage.as_ref().len() {
+                        // Exhausted scratch is not verified end-of-tree.
+                        return Err(Ia2RangeError::InvalidBudget);
+                    }
+                    let child = frame.node.child_at(frame.next_child, current)?;
+                    if self
+                        .storage
+                        .as_ref()
+                        .iter()
+                        .take(self.depth)
+                        .flatten()
+                        .any(|ancestor| ancestor.node.identity == child.identity)
+                    {
+                        return Err(Ia2RangeError::Stale);
+                    }
+                    let child = FixtureIa2Frame::acquire(
+                        child,
+                        Some(frame.enter),
+                        frame.next_child,
+                        depth,
+                        self.next_occurrence,
+                        &current,
+                    )?;
+                    let record = FixtureIa2Record::Enter(child.enter);
+                    let slot = self
+                        .storage
+                        .as_mut()
+                        .get_mut(self.depth)
+                        .ok_or(Ia2RangeError::InvalidBudget)?;
+                    if slot.is_some() {
+                        return Err(Ia2RangeError::Stale);
+                    }
+                    *slot = Some(child);
+                    self.depth = depth;
+                    record
+                } else {
+                    // Verify extent at native end, rather than assume a
+                    // previous count establishes complete coverage.
+                    if frame.node.child_count(current)? != frame.enter.child_count {
+                        return Err(Ia2RangeError::Stale);
+                    }
+                    FixtureIa2Record::Leave {
+                        native_id: frame.enter.native_id,
+                        occurrence: frame.enter.occurrence,
+                        depth: frame.enter.depth,
+                    }
+                };
+                self.pending = Some(record);
+                Ok(Some(record))
+            }
+
+            /// Borrow the exact pending node; no clone or replacement root.
+            /// Fixture field reads still require their own credit and current
+            /// checks. Borrow ends before committing this continuation.
+            pub fn pending_node(&self) -> Option<&FixtureIa2Node> {
+                if !matches!(self.pending, Some(FixtureIa2Record::Enter(_))) || !(self.current)() {
+                    return None;
+                }
+                self.storage
+                    .as_ref()
+                    .get(self.depth.checked_sub(1)?)
+                    .and_then(Option::as_ref)
+                    .map(|frame| &frame.node)
+            }
+
+            /// Commit only after consumer acceptance of the exact pending
+            /// record. Reject/retry does not advance the parent's ordinal.
+            pub fn accept(&mut self, record: FixtureIa2Record) -> Result<(), Ia2RangeError> {
+                fixture_current(&self.current)?;
+                if self.pending != Some(record) || self.finished {
+                    return Err(Ia2RangeError::Stale);
+                }
+                let index = self.depth.checked_sub(1).ok_or(Ia2RangeError::Stale)?;
+                match record {
+                    FixtureIa2Record::Enter(enter) => {
+                        if enter.occurrence != self.next_occurrence {
+                            return Err(Ia2RangeError::Stale);
+                        }
+                        let next = self
+                            .next_occurrence
+                            .checked_add(1)
+                            .ok_or(Ia2RangeError::InvalidBoundary)?;
+                        let (parents, tail) = self
+                            .storage
+                            .as_mut()
+                            .split_at_mut_checked(index)
+                            .ok_or(Ia2RangeError::Stale)?;
+                        let child = tail
+                            .first_mut()
+                            .and_then(Option::as_mut)
+                            .ok_or(Ia2RangeError::Stale)?;
+                        if child.entered || child.enter != enter {
+                            return Err(Ia2RangeError::Stale);
+                        }
+                        if let Some(parent) = parents.last_mut().and_then(Option::as_mut) {
+                            if !parent.entered
+                                || enter.parent_occurrence != Some(parent.enter.occurrence)
+                                || enter.ordinal != parent.next_child
+                                || parent.next_child >= parent.enter.child_count
+                            {
+                                return Err(Ia2RangeError::Stale);
+                            }
+                            parent.next_child = parent
+                                .next_child
+                                .checked_add(1)
+                                .ok_or(Ia2RangeError::InvalidBoundary)?;
+                        } else if index != 0 || enter.parent_occurrence.is_some() {
+                            return Err(Ia2RangeError::Stale);
+                        }
+                        child.entered = true;
+                        self.next_occurrence = next;
+                    }
+                    FixtureIa2Record::Leave {
+                        native_id,
+                        occurrence,
+                        depth,
+                    } => {
+                        let slot = self
+                            .storage
+                            .as_mut()
+                            .get_mut(index)
+                            .ok_or(Ia2RangeError::Stale)?;
+                        let frame = slot.as_ref().ok_or(Ia2RangeError::Stale)?;
+                        if !frame.entered
+                            || frame.next_child != frame.enter.child_count
+                            || frame.enter.native_id != native_id
+                            || frame.enter.occurrence != occurrence
+                            || frame.enter.depth != depth
+                        {
+                            return Err(Ia2RangeError::Stale);
+                        }
+                        let _ = slot.take();
+                        self.depth = index;
+                        self.finished = index == 0;
+                    }
+                }
+                self.pending = None;
+                Ok(())
+            }
+
+            /// Retained ancestor and pending-child frame count. This is
+            /// structural evidence, not measurement of COM's opaque
+            /// backing allocations. It remains nonzero across page credits.
+            pub fn retained_frames(&self) -> usize {
+                self.depth
+            }
+
+            pub fn accepted_nodes(&self) -> u64 {
+                self.next_occurrence
+            }
+            pub fn declared_end(&self) -> bool {
+                self.finished
+            }
+        }
+
+        impl<S> Drop for FixtureIa2Walker<'_, S>
+        where
+            S: AsRef<[Option<FixtureIa2Frame>]> + AsMut<[Option<FixtureIa2Frame>]>,
+        {
+            fn drop(&mut self) {
+                // Release every retained COM reference even after a
+                // rejected/cancelled pending acquisition.
+                // Retire deepest pending descendants before ancestors.
+                // Caller still owns the transfer storage reservation.
+                for slot in self.storage.as_mut().iter_mut().rev() {
+                    *slot = None;
+                }
+                self.depth = 0;
+                self.pending = None;
+            }
+        }
+
         /// The focused text object of a Chromium window's page, kept to be read again: while
         /// a key takes effect its caret is polled through it, without finding the focus anew
         /// (a window's accessible object and its focus cost milliseconds; a caret, a call).
@@ -1497,6 +2375,28 @@ mod com {
             }
             // SAFETY: AccessibleObjectFromWindow returned an owned IAccessible pointer.
             Ok(unsafe { IAccessible::from_raw(raw) })
+        }
+
+        #[cfg(test)]
+        mod fixture_range_tests {
+            use super::*;
+
+            #[test]
+            fn range_cap_is_independent_of_logical_extent() {
+                assert_eq!(valid_text_range(1_100_000, 1_095_904, 1_100_000), Ok(()));
+                assert_eq!(
+                    valid_text_range(1_100_000, 0, 4097),
+                    Err(Ia2RangeError::InvalidBudget)
+                );
+                assert_eq!(
+                    valid_text_range(1_100_000, 0, -1),
+                    Err(Ia2RangeError::InvalidBoundary)
+                );
+                assert_eq!(
+                    valid_text_range(100, 99, 101),
+                    Err(Ia2RangeError::InvalidBoundary)
+                );
+            }
         }
     }
 }
