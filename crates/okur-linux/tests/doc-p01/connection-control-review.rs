@@ -30,6 +30,7 @@ pub(super) struct ControlLease {
     _cache: CacheLease,
     registration: Registration,
     sink: EventSink,
+    construction_claimed: AtomicBool,
 }
 impl std::fmt::Debug for ControlLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -43,6 +44,16 @@ impl ControlLease {
         }
         self.registration.state.validate(&self.sink)?;
         credit.validate()
+    }
+    /// Exactly one connection construction attempt per original charge.
+    /// Clones retain ownership, not a second construction permission.
+    /// A failed attempt must drain; it cannot reset the claimed bit.
+    pub(super) fn claim_construction(&self, credit: &DocumentCredit) -> Result<(), Rejection> {
+        self.validate(credit)?;
+        self.construction_claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Rejection::Stale)?;
+        self.validate(credit)
     }
     pub(super) fn bytes(&self) -> usize {
         self._cache.bytes
@@ -89,5 +100,6 @@ pub(super) fn reserve_control(t: &DocumentTransaction) -> Result<Arc<ControlLeas
             state: t.state.clone(),
         },
         sink: t.sink.clone(),
+        construction_claimed: AtomicBool::new(false),
     }))
 }
