@@ -832,6 +832,48 @@ fn fixture_document_ranges(pid: i32, directory: &std::path::Path) -> i32 {
     if !complete_field {
         return 1;
     }
+    // Exercise the native direct-to-buffer seam with fixed caller scratch
+    // and destination. No DocumentCredit is claimed by this native-only test.
+    let mut scratch = [0u16; 4096];
+    let mut output = [0u8; 12288];
+    let direct_start = Instant::now();
+    let direct = session.fixture_text_fragment_into(
+        pid,
+        generation,
+        extent,
+        549990..554086,
+        (&mut scratch, &mut output),
+        allowed,
+    );
+    let direct_us = direct_start.elapsed().as_micros();
+    let direct_ok = direct
+        .ok()
+        .and_then(|n| output.get(..n))
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .is_some_and(|text| okur_macos::lab::document_fixture_matches(549990, 4096, text));
+    let checks = std::cell::Cell::new(0usize);
+    output.fill(0x2a);
+    let denied = session.fixture_text_fragment_into(
+        pid,
+        generation,
+        extent,
+        0..4096,
+        (&mut scratch, &mut output),
+        || {
+            let next = checks.get() + 1;
+            checks.set(next);
+            next < 3 && allowed()
+        },
+    ) == Err(ReaderTextError::Protected)
+        && checks.get() == 3
+        && output.iter().all(|b| *b == 0x2a);
+    println!(
+        r#"{{"event":"doc_p01_direct_native_bytes","passed":{},"utf16_scratch_bytes":8192,"utf8_destination_bytes":12288,"elapsed_us":{direct_us},"post_return_denial":{denied},"shared_credit":false}}"#,
+        direct_ok && denied
+    );
+    if !direct_ok || !denied {
+        return 1;
+    }
     // Independent provider-side mutation exposes why focus + extent
     // equality is insufficient for revision-pinned refetch.
     if std::fs::write(directory.join("mutate"), b"ready").is_err() {

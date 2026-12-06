@@ -1178,7 +1178,63 @@ impl ReaderSession {
         length: usize,
         allowed: impl Fn() -> bool,
     ) -> std::result::Result<String, ReaderTextError> {
+        if length == 0 || length > 4096 {
+            return Err(ReaderTextError::Oversize);
+        }
+        let mut units = vec![0u16; length];
+        self.fixture_text_units(pid, generation, extent, start, &mut units, &allowed)?;
+        let text = String::from_utf16(&units).map_err(|_| ReaderTextError::Malformed)?;
+        if !allowed() {
+            return Err(ReaderTextError::Protected);
+        }
+        Ok(text)
+    }
+
+    /// DOC-P01 native seam. Both destination and UTF-16 scratch must be
+    /// reserved by the caller before acquisition. No heap-backed Rust
+    /// intermediate or normalization. Native CFString allocation remains
+    /// opaque and is NOT proven bounded by these caller-side slices.
+    /// A failed result MUST be discarded, never admitted as a partial page.
+    pub fn fixture_text_fragment_into(
+        &self,
+        pid: i32,
+        generation: u64,
+        extent: usize,
+        range: std::ops::Range<usize>,
+        buffers: (&mut [u16], &mut [u8]),
+        allowed: impl Fn() -> bool,
+    ) -> std::result::Result<usize, ReaderTextError> {
         use ReaderTextError::*;
+        let (units, destination) = buffers;
+        if range.end.checked_sub(range.start) != Some(units.len())
+            || units.is_empty()
+            || units.len() > 4096
+            || units
+                .len()
+                .checked_mul(3)
+                .is_none_or(|bytes| bytes > destination.len())
+        {
+            return Err(Oversize);
+        }
+        self.fixture_text_units(pid, generation, extent, range.start, units, &allowed)?;
+        let written = strict_utf16_into(units, destination)?;
+        if !allowed() {
+            return Err(Protected);
+        }
+        Ok(written)
+    }
+
+    fn fixture_text_units(
+        &self,
+        pid: i32,
+        generation: u64,
+        extent: usize,
+        start: usize,
+        units: &mut [u16],
+        allowed: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), ReaderTextError> {
+        use ReaderTextError::*;
+        let length = units.len();
         if length == 0 || length > 4096 || start.checked_add(length).is_none_or(|end| end > extent)
         {
             return Err(Oversize);
@@ -1209,11 +1265,9 @@ impl ReaderSession {
         if !allowed() {
             return Err(Protected);
         }
-        let mut units = vec![0u16; length];
         if !unsafe { safe_reader_copy_utf16(value.as_ptr(), count, units.as_mut_ptr()) } {
             return Err(Malformed);
         }
-        let text = String::from_utf16(&units).map_err(|_| Malformed)?;
         let current = self.fixture_focus(pid, generation).ok_or(Stale)?;
         if !same(Some(&focus), Some(&current)) || checked_count(&current)? != extent {
             return Err(Stale);
@@ -1221,7 +1275,7 @@ impl ReaderSession {
         if !allowed() {
             return Err(Protected);
         }
-        Ok(text)
+        Ok(())
     }
 
     /// Probe a window's immediate children in bounded batches. Retain only
@@ -1529,6 +1583,32 @@ fn reconcile_foreground(ax: Option<i32>, workspace: Option<i32>) -> Option<i32> 
     }
 }
 
+// Validate the complete native range before writing any UTF-8. Exact
+// original scalar sequence is retained; neither lossy replacement nor a
+// silently clipped logical fragment is permitted.
+fn strict_utf16_into(
+    units: &[u16],
+    destination: &mut [u8],
+) -> std::result::Result<usize, ReaderTextError> {
+    use ReaderTextError::*;
+    let needed = char::decode_utf16(units.iter().copied()).try_fold(0usize, |n, scalar| {
+        n.checked_add(scalar.map_err(|_| Malformed)?.len_utf8())
+            .ok_or(Oversize)
+    })?;
+    if needed > destination.len() {
+        return Err(Oversize);
+    }
+    let mut written = 0usize;
+    for scalar in char::decode_utf16(units.iter().copied()) {
+        let scalar = scalar.map_err(|_| Malformed)?;
+        let end = written.checked_add(scalar.len_utf8()).ok_or(Oversize)?;
+        let target = destination.get_mut(written..end).ok_or(Oversize)?;
+        scalar.encode_utf8(target);
+        written = end;
+    }
+    Ok(written)
+}
+
 fn fixture_bounded_string(
     value: &AXElement,
     limit: usize,
@@ -1684,6 +1764,26 @@ mod tests {
         assert_eq!(unsafe { safe_reader_string_length(ptr) }, -1);
         let mut range = NativeRange::default();
         assert!(!unsafe { safe_reader_extract_range(ptr, &mut range) });
+    }
+
+    #[test]
+    fn direct_utf16_decode_is_exact_and_does_not_write_invalid_fragments() {
+        let units = [0x0041, 0xd83d, 0xde00, 0x0065, 0x0301, 0x05d0, 0x05d1];
+        let mut destination = [0u8; 21];
+        let result = strict_utf16_into(&units, &mut destination);
+        assert_eq!(result, Ok(12));
+        assert_eq!(destination.get(..12), Some("A😀e\u{301}אב".as_bytes()));
+        let mut unchanged = [42u8; 3];
+        assert_eq!(
+            strict_utf16_into(&[0xd83d], &mut unchanged),
+            Err(ReaderTextError::Malformed)
+        );
+        assert_eq!(unchanged, [42; 3]);
+        assert_eq!(
+            strict_utf16_into(&units, &mut unchanged),
+            Err(ReaderTextError::Oversize)
+        );
+        assert_eq!(unchanged, [42; 3]);
     }
 
     #[test]

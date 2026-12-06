@@ -162,6 +162,20 @@ def document_field_coverage_status(rows):
     ) else "FAIL"
 
 
+def direct_native_bytes_status(rows):
+    status = event_status(rows, "doc_p01_direct_native_bytes")
+    if status != "PASS":
+        return status
+    evidence = next(row for row in reversed(rows)
+                    if row.get("event") == "doc_p01_direct_native_bytes")
+    return "PASS" if (
+        evidence.get("utf16_scratch_bytes") == 8192
+        and evidence.get("utf8_destination_bytes") == 12288
+        and evidence.get("post_return_denial") is True
+        and evidence.get("shared_credit") is False
+    ) else "FAIL"
+
+
 def document_structure_status(rows):
     status = event_status(rows, "doc_p01_structure_probe", "status")
     if status != "PASS":
@@ -218,6 +232,9 @@ def summarize(directory):
             records(directory / "macos-document-ranges.jsonl")
         ),
         "DOC-P01 synthetic text field full coverage (not revision authority)": document_field_coverage_status(
+            records(directory / "macos-document-ranges.jsonl")
+        ),
+        "DOC-P01 direct native bytes (not shared credit)": direct_native_bytes_status(
             records(directory / "macos-document-ranges.jsonl")
         ),
         "DOC-P01 wide/deep AX structural capability (sampled wide coverage)": document_structure_status(

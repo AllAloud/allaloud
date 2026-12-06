@@ -180,6 +180,15 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(summary.document_structure_full_status(rows), "FAIL")
         self.assertEqual(summary.document_structure_full_status(None), "NOT RUN")
 
+    def test_direct_native_bytes_requires_exact_scratch_and_no_credit_claim(self):
+        row = {"event": "doc_p01_direct_native_bytes", "passed": True,
+               "utf16_scratch_bytes": 8192, "utf8_destination_bytes": 12288,
+               "post_return_denial": True, "shared_credit": False}
+        self.assertEqual(summary.direct_native_bytes_status([row]), "PASS")
+        for field, wrong in (("utf16_scratch_bytes", 8193),
+                             ("post_return_denial", False), ("shared_credit", True)):
+            self.assertEqual(summary.direct_native_bytes_status([dict(row, **{field: wrong})]), "FAIL")
+
     def test_report_never_promotes_physical_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
