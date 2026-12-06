@@ -50,6 +50,16 @@ pub enum ClosedStructure {
     List,
     Table,
     Landmark,
+    ListItem,
+    BlockQuote,
+    FormControl,
+    Button,
+    Edit,
+    CheckBox,
+    RadioButton,
+    ComboBox,
+    Slider,
+    TabStop,
 }
 
 /// Demand identifies an evicted window. Unknown identifies a gap that
@@ -370,6 +380,16 @@ fn structure_offsets(
         ClosedStructure::List => buffer.lists.as_slice(),
         ClosedStructure::Table => buffer.table_offsets.as_slice(),
         ClosedStructure::Landmark => buffer.landmarks.as_slice(),
+        ClosedStructure::ListItem => buffer.list_items.as_slice(),
+        ClosedStructure::BlockQuote => buffer.block_quotes.as_slice(),
+        ClosedStructure::FormControl => buffer.form_controls.as_slice(),
+        ClosedStructure::Button => buffer.buttons.as_slice(),
+        ClosedStructure::Edit => buffer.edits.as_slice(),
+        ClosedStructure::CheckBox => buffer.checkboxes.as_slice(),
+        ClosedStructure::RadioButton => buffer.radio_buttons.as_slice(),
+        ClosedStructure::ComboBox => buffer.comboboxes.as_slice(),
+        ClosedStructure::Slider => buffer.sliders.as_slice(),
+        ClosedStructure::TabStop => buffer.tab_stops.as_slice(),
     };
     headings
         .iter()
@@ -451,5 +471,265 @@ impl DocumentDirectory {
             Some(_) => Err(Rejection::InvalidChunk),
             None => Ok(ClosedTableCellLookup::MissingCell),
         }
+    }
+}
+
+/// Stable original semantic placement. This is NOT a native range or
+/// permission to move focus. The host/reducer must validate its own
+/// committed command origin and actual provider identity before action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClosedCursorAnchor {
+    pub key: DocumentTransferKey,
+    pub range: DocumentSegmentRange,
+    pub original: OriginalDocumentNode,
+    pub local_utf8: usize,
+    pub global_utf8: u64,
+    pub global_line: u64,
+}
+
+#[allow(clippy::large_enum_variant)]
+pub enum ClosedCursorLookup {
+    Resident {
+        segment: Arc<PublishedDocumentSegment>,
+        anchor: ClosedCursorAnchor,
+    },
+    Demand(ClosedWindowDescriptor),
+    Unknown {
+        occurrence: u64,
+    },
+}
+
+impl PublishedDocumentSegment {
+    fn anchor_for_original(
+        &self,
+        transaction: &DocumentTransaction,
+        original: OriginalDocumentNode,
+        offset: usize,
+    ) -> Result<ClosedCursorAnchor, Rejection> {
+        if !self.state.ptr_eq(&Arc::downgrade(&transaction.state)) {
+            return Err(Rejection::Stale);
+        }
+        transaction.state.validate(&transaction.sink)?;
+        let position = self.closed_position.ok_or(Rejection::Unsupported)?;
+        let end = self.closed_end.ok_or(Rejection::Unsupported)?;
+        let buffer = self.buffer();
+        if !buffer.text.is_char_boundary(offset) {
+            return Err(Rejection::InvalidChunk);
+        }
+        let line = buffer
+            .line_at_offset(offset)
+            .filter(|line| line.start_offset <= offset && offset <= line.end_offset)
+            .ok_or(Rejection::Unsupported)?;
+        let anchor = ClosedCursorAnchor {
+            key: transaction.state.key,
+            range: self.range,
+            original,
+            local_utf8: offset,
+            global_utf8: position
+                .utf8
+                .checked_add(offset as u64)
+                .ok_or(Rejection::InvalidChunk)?,
+            global_line: position
+                .lines
+                .checked_add(line.line_index as u64)
+                .ok_or(Rejection::InvalidChunk)?,
+        };
+        if anchor.global_utf8 > end.utf8 || anchor.global_line >= end.lines {
+            return Err(Rejection::InvalidChunk);
+        }
+        transaction.state.validate(&transaction.sink)?;
+        Ok(anchor)
+    }
+
+    /// Read the exact original coordinate from an already installed,
+    /// actually retained cursor window. The directory may since have
+    /// evicted or forgotten its entry; this caller still owns the charged
+    /// immutable content. This never reinstalls a window, resurrects
+    /// forgotten metadata, moves a cursor or authorizes native output.
+    /// Pending (uninstalled) owners cannot be obtained via this public API.
+    pub fn pinned_cursor_anchor(
+        &self,
+        transaction: &DocumentTransaction,
+        offset: usize,
+    ) -> Result<ClosedCursorAnchor, Rejection> {
+        if !self.state.ptr_eq(&Arc::downgrade(&transaction.state)) {
+            return Err(Rejection::Stale);
+        }
+        transaction.state.validate(&transaction.sink)?;
+        let buffer = self.buffer();
+        if !buffer.text.is_char_boundary(offset) {
+            return Err(Rejection::InvalidChunk);
+        }
+        let id = buffer
+            .node_at_offset(offset)
+            .map(|node| node.id)
+            .or_else(|| buffer.line_at_offset(offset).map(|line| line.node_id))
+            .ok_or(Rejection::Unsupported)?;
+        let original = self
+            .original_nodes
+            .ok_or(Rejection::Unsupported)?
+            .by_node(id)?;
+        self.anchor_for_original(transaction, original, offset)
+    }
+}
+
+impl DocumentDirectory {
+    fn anchor_for(
+        &self,
+        transaction: &DocumentTransaction,
+        entry: &Entry,
+        segment: &Arc<PublishedDocumentSegment>,
+        original: OriginalDocumentNode,
+        offset: usize,
+    ) -> Result<ClosedCursorLookup, Rejection> {
+        if segment.range() != entry.anchor.range || segment.original_nodes != entry.original_nodes {
+            return Err(Rejection::Stale);
+        }
+        let anchor = segment.anchor_for_original(transaction, original, offset)?;
+        self.validate(transaction)?;
+        Ok(ClosedCursorLookup::Resident {
+            segment: segment.clone(),
+            anchor,
+        })
+    }
+
+    /// Map the existing local VirtualBuffer selection to exact global
+    /// coordinates and original admitted object/occurrence. A repeated
+    /// semantic node ID is ambiguous and is not converted to a token.
+    pub fn closed_cursor_anchor(
+        &self,
+        transaction: &DocumentTransaction,
+        range: DocumentSegmentRange,
+        offset: usize,
+    ) -> Result<ClosedCursorLookup, Rejection> {
+        self.validate(transaction)?;
+        if !self.closed_mode {
+            return Err(Rejection::Unsupported);
+        }
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.anchor.range == range)
+        else {
+            return Ok(ClosedCursorLookup::Unknown {
+                occurrence: range.logical_start,
+            });
+        };
+        let descriptor = entry.descriptor().ok_or(Rejection::InvalidChunk)?;
+        let Some(segment) = &entry.resident else {
+            return Ok(ClosedCursorLookup::Demand(descriptor));
+        };
+        let anchor = segment.pinned_cursor_anchor(transaction, offset)?;
+        self.validate(transaction)?;
+        Ok(ClosedCursorLookup::Resident {
+            segment: segment.clone(),
+            anchor,
+        })
+    }
+
+    /// Resolve an independently observed original object and its exact
+    /// occurrence, rather than treating a local AOM ID as a native token.
+    /// The occurrence's original window must be known. No name/role guess,
+    /// no traversal across a forgotten interval.
+    pub fn closed_focus_anchor(
+        &self,
+        transaction: &DocumentTransaction,
+        object: ObjectRef,
+        occurrence: u64,
+    ) -> Result<ClosedCursorLookup, Rejection> {
+        self.validate(transaction)?;
+        if !self.closed_mode {
+            return Err(Rejection::Unsupported);
+        }
+        if !object.belongs_to(self.state.key.scope) {
+            return Err(Rejection::Stale);
+        }
+        let Some(entry) = self.entries.iter().find(|entry| {
+            let range = entry.anchor.range;
+            range.logical_start <= occurrence && occurrence < range.logical_end
+        }) else {
+            return Ok(ClosedCursorLookup::Unknown { occurrence });
+        };
+        let map = entry.original_nodes.ok_or(Rejection::Unsupported)?;
+        let original = map
+            .by_occurrence(occurrence)
+            .ok_or(Rejection::Unsupported)?;
+        if original.object != object {
+            return Err(Rejection::Stale);
+        }
+        if map.by_node(original.node_id)? != original {
+            return Err(Rejection::Unsupported);
+        }
+        let descriptor = entry.descriptor().ok_or(Rejection::InvalidChunk)?;
+        let Some(segment) = &entry.resident else {
+            return Ok(ClosedCursorLookup::Demand(descriptor));
+        };
+        let offset = segment
+            .buffer()
+            .start_of(original.node_id)
+            .ok_or(Rejection::Unsupported)?;
+        self.anchor_for(transaction, entry, segment, original, offset)
+    }
+
+    /// Re-resolve the exact previously selected semantic location after
+    /// eviction. The original directory can demand a fresh owner query.
+    /// Forgotten metadata remains Unknown, never recreated from a copy
+    /// of this anchor. The caller's original binding remains mandatory.
+    pub fn restore_closed_cursor(
+        &self,
+        transaction: &DocumentTransaction,
+        anchor: ClosedCursorAnchor,
+    ) -> Result<ClosedCursorLookup, Rejection> {
+        self.validate(transaction)?;
+        if anchor.key != self.state.key {
+            return Err(Rejection::Stale);
+        }
+        // Focus synchronization can select an enclosing object's own
+        // start while the smallest span at that offset belongs to a child.
+        // Restore that exact original identity, not the child's identity.
+        let Some(entry) = self.entries.iter().find(|e| e.anchor.range == anchor.range) else {
+            return Ok(ClosedCursorLookup::Unknown {
+                occurrence: anchor.range.logical_start,
+            });
+        };
+        let original = entry
+            .original_nodes
+            .ok_or(Rejection::Unsupported)?
+            .by_node(anchor.original.node_id)?;
+        if original != anchor.original {
+            return Err(Rejection::Stale);
+        }
+        let descriptor = entry.descriptor().ok_or(Rejection::InvalidChunk)?;
+        if descriptor.start.utf8.checked_add(anchor.local_utf8 as u64) != Some(anchor.global_utf8)
+            || anchor.global_utf8 > descriptor.end.utf8
+            || anchor.global_line < descriptor.start.lines
+            || anchor.global_line >= descriptor.end.lines
+        {
+            return Err(Rejection::Stale);
+        }
+        let Some(segment) = &entry.resident else {
+            return Ok(ClosedCursorLookup::Demand(descriptor));
+        };
+        let buffer = segment.buffer();
+        if buffer.start_of(original.node_id) != Some(anchor.local_utf8)
+            && buffer
+                .node_at_offset(anchor.local_utf8)
+                .map(|node| node.id)
+                .or_else(|| {
+                    buffer
+                        .line_at_offset(anchor.local_utf8)
+                        .map(|line| line.node_id)
+                })
+                != Some(original.node_id)
+        {
+            return Err(Rejection::Stale);
+        }
+        let result = self.anchor_for(transaction, entry, segment, original, anchor.local_utf8)?;
+        if let ClosedCursorLookup::Resident { anchor: actual, .. } = &result {
+            if *actual != anchor {
+                return Err(Rejection::Stale);
+            }
+        }
+        Ok(result)
     }
 }

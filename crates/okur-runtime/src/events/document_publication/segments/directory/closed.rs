@@ -208,6 +208,7 @@ impl OpenContainer {
                     | Role::Table
                     | Role::BlockQuote
                     | Role::Landmark { .. }
+                    | Role::Group
             ),
         }
     }
@@ -344,6 +345,7 @@ struct StagedUnit {
     string_bytes: usize,
     root: Option<AomNode>,
     first_object: Option<ObjectRef>,
+    original_nodes: OriginalNodeMap,
     block: Option<AomNode>,
     list: Option<OpenContainer>,
     stack: Vec<(u64, AomNode)>,
@@ -404,6 +406,25 @@ impl StagedUnit {
         stack
             .try_reserve_exact(CLOSED_BLOCK_MAX_NODES)
             .map_err(|_| Rejection::WouldBlock)?;
+        // Preserve original identities of the actual enclosing path,
+        // not fresh tokens derived from the cloned AOM node IDs.
+        let mut original_nodes = OriginalNodeMap::new();
+        if let Some(list) = list {
+            original_nodes.insert(OriginalDocumentNode {
+                node_id: list.node.id,
+                object: list.object,
+                occurrence: list.occurrence,
+            })?;
+            if let ContainerProgress::Region(path) = &list.progress {
+                for frame in &path.nested {
+                    original_nodes.insert(OriginalDocumentNode {
+                        node_id: frame.node.id,
+                        object: frame.object,
+                        occurrence: frame.occurrence,
+                    })?;
+                }
+            }
+        }
         Ok(Self {
             first_header,
             first_record,
@@ -415,6 +436,7 @@ impl StagedUnit {
             string_bytes: 0,
             root: None,
             first_object: None,
+            original_nodes,
             block: None,
             list: list.cloned(),
             stack,
@@ -472,6 +494,11 @@ impl StagedUnit {
                     .checked_add(strings)
                     .filter(|bytes| *bytes <= CLOSED_BLOCK_MAX_STRINGS)
                     .ok_or(Rejection::Unsupported)?;
+                self.original_nodes.insert(OriginalDocumentNode {
+                    node_id: header.node.id,
+                    object: enter.position.object,
+                    occurrence: enter.occurrence,
+                })?;
                 let node = header.node.clone();
                 if enter.occurrence == 0 {
                     if self.start != 0 || self.root.is_some() {
@@ -926,6 +953,12 @@ impl ClosedDocumentAssembly {
                 return Err(Rejection::InvalidChunk);
             }
             // The original staged AOM and construction copy are separately charged.
+            let mut original_nodes = stage.original_nodes;
+            original_nodes.insert(OriginalDocumentNode {
+                node_id: context.id,
+                object: self.state.key.root.object,
+                occurrence: 0,
+            })?;
             let mut root = context.clone();
             let mut next_list = None;
             let mut list_request = None;
@@ -1190,6 +1223,7 @@ impl ClosedDocumentAssembly {
             sealed.closed_position = Some(start);
             sealed.closed_end = Some(position);
             sealed.closed_digest = Some(digest);
+            sealed.original_nodes = Some(original_nodes);
             sealed.list_request = list_request;
             sealed.list_closed = list_closed;
             sealed.table_request = table_request;

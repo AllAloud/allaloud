@@ -64,6 +64,7 @@ mod web_verbosity;
 mod window_list;
 mod word_list;
 
+pub use cursors::StructuralNavigationScope;
 pub use state::AppMode;
 
 /// A key press counted for "pressed twice quickly": a command, CapsLock alone (which the
@@ -314,6 +315,9 @@ pub struct ScreenReaderEngine {
     active_cursor: cursors::ActiveCursor,
     /// The Okur cursor's line in the focused text field, once routed to the PC cursor.
     okur_place: Option<cursors::OkurPlace>,
+    /// Native structural review shares the Okur owner but retains its own
+    /// snapshot-local object position, independent of flat screen review.
+    native_object_review: Option<cursors::OkurPlace>,
     /// Where the Okur cursor may go (Insert+R).
     okur_restriction: cursors::Restriction,
     /// Forms mode was just turned on by one of JAWS's element lists giving a field the focus:
@@ -771,6 +775,7 @@ impl ScreenReaderEngine {
             mouse: None,
             active_cursor: cursors::ActiveCursor::Pc,
             okur_place: None,
+            native_object_review: None,
             okur_restriction: cursors::Restriction::default(),
             forms_mode_by_list: false,
             page_said_for: None,

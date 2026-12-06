@@ -206,6 +206,7 @@ pub struct VirtualBuffer {
     pub lists: Vec<usize>,
     pub list_items: Vec<usize>,
     pub landmarks: Vec<usize>,
+    pub block_quotes: Vec<usize>,
     pub form_controls: Vec<usize>,
     pub buttons: Vec<usize>,
     pub edits: Vec<usize>,

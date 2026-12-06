@@ -60,6 +60,9 @@ impl Restriction {
 /// Where the Okur cursor is in what it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OkurPlace {
+    /// Original content disappeared or became ambiguous. Explicit user
+    /// routing or activation is required before reading it again.
+    Retired,
     /// The window's top, Page Up's: its title bar [obs, 752/s15, s16].
     Top,
     /// The window's bottom, Page Down's, below the text: "blank" [obs, 754/s12, s13].
@@ -124,6 +127,14 @@ fn screen_line(line: &crate::buffer::BufferLine) -> bool {
     ) && !line.text.trim().is_empty()
 }
 
+/// Effective structural-navigation scope, using the existing cursor ownership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructuralNavigationScope {
+    Disabled,
+    Document,
+    NativeGui,
+}
+
 /// The cursor the reading keys act on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ActiveCursor {
@@ -157,6 +168,12 @@ impl ScreenReaderEngine {
     /// Numpad Minus: "Okur Cursor", where JAWS says "JAWS Cursor" [obs, 516/s1].
     pub(super) fn activate_okur_cursor(&mut self) -> Option<String> {
         self.set_active_cursor(ActiveCursor::Okur);
+        if self.okur_place == Some(OkurPlace::Retired) {
+            self.okur_place = None;
+        }
+        if self.native_object_review == Some(OkurPlace::Retired) {
+            self.native_object_review = None;
+        }
         self.request_screen();
         // In a window read element by element: "Okur scan cursor" [obs, 1002/s2].
         let said = if self.okur_scans() {
@@ -239,6 +256,9 @@ impl ScreenReaderEngine {
     /// PC to JAWS") [obs, 756/s13, s14]. In a page the virtual cursor goes to the Okur cursor's
     /// line; elsewhere a click at the mouse brings the caret there.
     pub(super) fn route_pc_to_okur(&mut self) -> Option<String> {
+        if self.okur_place == Some(OkurPlace::Retired) {
+            return None;
+        }
         if self.app_mode == super::AppMode::VirtualBuffer {
             if let Some(OkurPlace::Text { line, .. }) = self.okur_place {
                 let start = self
@@ -264,6 +284,124 @@ impl ScreenReaderEngine {
     /// reads (a text field's, a page's).
     pub(super) fn okur_place_active(&self) -> bool {
         self.active_cursor == ActiveCursor::Okur && self.okur_place.is_some()
+    }
+
+    /// Reconcile only the existing text-field fallback review position.
+    /// A caret update alone does not move it. For changed text, an unchanged
+    /// unique line can be rebased; ambiguous or missing lines retire it.
+    /// Screen geometry and document review have their own owners.
+    pub(super) fn reconcile_text_review(&mut self, after: &crate::event::TextContext) {
+        let Some(OkurPlace::Text { line, column }) = self.okur_place else {
+            return;
+        };
+        if self.app_mode == super::AppMode::VirtualBuffer
+            || self.okur_screen_lines().is_some()
+            || self.okur_dialog_rows().is_some()
+        {
+            return;
+        }
+        let Some(before) = self.last_text.as_ref() else {
+            self.okur_place = Some(OkurPlace::Retired);
+            self.route_awaits_screen = false;
+            return;
+        };
+        if before.text == after.text {
+            return;
+        }
+        let old_lines = crate::editing::text_lines(&before.text);
+        let new_lines = crate::editing::text_lines(&after.text);
+        self.okur_place = old_lines
+            .get(line)
+            .and_then(|original| {
+                if original.is_empty()
+                    || old_lines.iter().filter(|text| *text == original).count() != 1
+                {
+                    return None;
+                }
+                let mut matches = new_lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, text)| *text == original);
+                let (new_line, _) = matches.next()?;
+                if matches.next().is_some() {
+                    return None;
+                }
+                Some(OkurPlace::Text {
+                    line: new_line,
+                    column,
+                })
+            })
+            .or(Some(OkurPlace::Retired));
+        self.route_awaits_screen = false;
+    }
+
+    /// Native GUI review is opt-in through the existing Okur cursor. No new
+    /// mode flag, document buffer, or native action authority.
+    pub fn structural_navigation_scope(&self) -> StructuralNavigationScope {
+        if self.quick_keys_suspended
+            || self.quick_keys != super::toggles::QuickKeys::On
+            || self.viewer.is_some()
+            || self.pending_viewer.is_some()
+            || self.menus.current().is_some()
+            || self.protected_edit()
+        {
+            return StructuralNavigationScope::Disabled;
+        }
+        if self.app_mode == super::AppMode::VirtualBuffer {
+            return if self.active_cursor == ActiveCursor::Pc
+                && !self.virtual_cursor_off
+                && !self.cursor.virtual_off
+                && !self.forms_mode
+                && !self.cursor.forms_mode_active
+                && !self.browser_address_input
+                && !self.page_stale
+                && self.web_application.is_none()
+            {
+                StructuralNavigationScope::Document
+            } else {
+                StructuralNavigationScope::Disabled
+            };
+        }
+        if self.app_mode == super::AppMode::NativeControl
+            && self.okur_place_active()
+            && self.last_window_title.is_some()
+            && self.okur_screen_lines().is_some()
+            && self.screen_model.as_ref().is_some_and(|model| {
+                model.layout() == crate::viewer_text::ViewerLayout::Elements
+                    && model.recognized().is_empty()
+            })
+        {
+            StructuralNavigationScope::NativeGui
+        } else {
+            StructuralNavigationScope::Disabled
+        }
+    }
+
+    /// Review a declared native role without moving focus, caret, mouse or
+    /// the document cursor. No guessed roles from OCR or labels.
+    fn native_structure_review(
+        &mut self,
+        element: crate::command::Element,
+        forward: bool,
+    ) -> Option<String> {
+        if self.structural_navigation_scope() != StructuralNavigationScope::NativeGui {
+            return None;
+        }
+        let from = match self.native_object_review.or(self.okur_place)? {
+            OkurPlace::Text { line, .. } => Some(line),
+            OkurPlace::Top if forward => None,
+            OkurPlace::Bottom | OkurPlace::AboveBottom if !forward => None,
+            _ => return None,
+        };
+        let model = self.screen_model.as_ref()?;
+        let next = model.native_structure_line(from, element, forward).ok()??;
+        let spoken = model.lines().get(next)?.spoken();
+        self.native_object_review = Some(OkurPlace::Text {
+            line: next,
+            column: None,
+        });
+        // Keep flat review and its pending explicit route unchanged.
+        self.say(spoken)
     }
 
     /// The lines the Okur cursor reads: the screen model's where it gives them
@@ -431,6 +569,7 @@ impl ScreenReaderEngine {
     /// window's top, its title: "sr-notepad-fixture.txt - Notepad" [obs, 752/s16].
     pub(super) fn okur_cursor_line(&self) -> Option<String> {
         Some(match self.okur_place? {
+            OkurPlace::Retired => return None,
             OkurPlace::Top => self.okur_top_line()?,
             OkurPlace::Bottom | OkurPlace::AboveBottom => String::new(),
             // An element's line with its role: "WPF ‹Button›" [obs, 1002/s11].
@@ -479,6 +618,25 @@ impl ScreenReaderEngine {
     pub(super) fn okur_cursor_key(&mut self, event: &crate::input::KeyEvent) -> Option<()> {
         if !self.okur_place_active() {
             return None;
+        }
+        // Native structural quick keys require explicit review mode and
+        // must not consume ordinary typing in an editor.
+        if self.structural_navigation_scope() == StructuralNavigationScope::NativeGui
+            && !self.editing_text()
+            && !event.modifiers.ctrl
+            && !event.modifiers.alt
+            && !event.modifiers.insert
+            && !event.modifiers.win
+        {
+            use crate::command::Command;
+            if let Some(command @ (Command::MoveToNext(element) | Command::MoveToPrior(element))) =
+                crate::command::command_for(event)
+            {
+                if crate::screen_model::supports_native_structure(element) {
+                    let _ = self.okur_cursor_command(&command);
+                    return Some(());
+                }
+            }
         }
         let moved = self.move_okur_cursor(event);
         if moved.is_some() {
@@ -639,7 +797,7 @@ impl ScreenReaderEngine {
                 line: line.saturating_sub(1),
                 column: first,
             },
-            (None, _) => return,
+            (None | Some(OkurPlace::Retired), _) => return,
         };
         self.okur_place = Some(next);
         let _ = self.say_okur_line();
@@ -652,7 +810,9 @@ impl ScreenReaderEngine {
                 let text = self.okur_lines().get(line)?.chars().collect();
                 Some((line, column, text))
             }
-            OkurPlace::Top | OkurPlace::Bottom | OkurPlace::AboveBottom => None,
+            OkurPlace::Retired | OkurPlace::Top | OkurPlace::Bottom | OkurPlace::AboveBottom => {
+                None
+            }
         }
     }
 
@@ -660,19 +820,20 @@ impl ScreenReaderEngine {
     /// [obs, 690/s7-s9, 752/s9, s10]); from before the line's first, Right says the first ("T"
     /// [obs, 753/s10]).
     fn move_okur_character(&mut self, right: bool) {
-        let Some((line, column, text)) = self.okur_text_place() else {
+        let Some(OkurPlace::Text { line, column }) = self.okur_place else {
             return;
         };
-        let last = text.len().checked_sub(1);
-        let next = match (column, right) {
-            (None, true) => last.map(|_| 0),
-            (None, false) => None,
-            (Some(c), true) => Some(last.map_or(c, |last| (c + 1).min(last))),
-            (Some(c), false) => Some(c.saturating_sub(1)),
+        let lines = self.okur_lines();
+        let Some(text) = lines.get(line) else {
+            return;
         };
-        self.okur_place = Some(OkurPlace::Text { line, column: next });
-        if let Some(c) = next.and_then(|c| text.get(c)) {
-            self.speech.speak_character(&c.to_string(), true);
+        let next = crate::editing::review_grapheme_step(text, column, right);
+        self.okur_place = Some(OkurPlace::Text {
+            line,
+            column: next.map(|(start, _)| start),
+        });
+        if let Some((_, grapheme)) = next {
+            self.speech.speak_character(grapheme, true);
             // The Scan Cursor names the element its character is in, a control's: "o ‹Edit›"
             // in "Focus here" [obs, 1152/s18, s19]; a text's character is itself ("i" [obs,
             // 1002/s13]).
@@ -786,6 +947,21 @@ impl ScreenReaderEngine {
         command: &crate::command::Command,
     ) -> Option<Option<String>> {
         use crate::command::Command;
+        // Explicit native review commands cannot fall through into an
+        // unrelated document buffer when the snapshot is unavailable.
+        if self.active_cursor == ActiveCursor::Okur
+            && self.app_mode != super::AppMode::VirtualBuffer
+        {
+            match command {
+                Command::MoveToNext(element) => {
+                    return Some(self.native_structure_review(*element, true));
+                }
+                Command::MoveToPrior(element) => {
+                    return Some(self.native_structure_review(*element, false));
+                }
+                _ => {}
+            }
+        }
         if !self.okur_place_active() {
             return None;
         }
@@ -826,9 +1002,17 @@ impl ScreenReaderEngine {
 
     /// The character the Okur cursor is at, said; before the line's first, nothing.
     pub(super) fn okur_character(&mut self) {
-        if let Some((_, Some(c), text)) = self.okur_text_place() {
-            if let Some(c) = text.get(c) {
-                self.speech.speak_character(&c.to_string(), true);
+        if let Some(OkurPlace::Text {
+            line,
+            column: Some(column),
+        }) = self.okur_place
+        {
+            let lines = self.okur_lines();
+            if let Some((_, grapheme)) = lines
+                .get(line)
+                .and_then(|text| crate::editing::grapheme_at_scalar(text, column))
+            {
+                self.speech.speak_character(grapheme, true);
             }
         }
     }

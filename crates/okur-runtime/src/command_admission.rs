@@ -470,6 +470,8 @@ enum ExecutionRoutes {
     Passive,
     DetachedFixture,
     TypedFocus,
+    /// Explicit host reading qualification only; never selected by legacy run.
+    TypedReading,
     #[cfg(test)]
     ContractTest,
 }
@@ -482,7 +484,10 @@ impl ExecutionRoutes {
                 command == &Command::PassKeyThrough
                     || crate::command_profile::fixture_read_command(command)
             }
-            Self::TypedFocus => {
+            Self::TypedReading if Self::reading_eligible(snapshot) => {
+                matches!(command, Command::SayAll | Command::PassKeyThrough)
+            }
+            Self::TypedFocus | Self::TypedReading => {
                 Self::focus_eligible(snapshot)
                     && match command {
                         Command::SayCurrentFocus => snapshot.eligibility.focus_read_supported,
@@ -494,6 +499,16 @@ impl ExecutionRoutes {
             #[cfg(test)]
             Self::ContractTest => true,
         }
+    }
+
+    fn reading_eligible(snapshot: EligibilitySnapshot) -> bool {
+        let resolved = snapshot.eligibility.lease.context.resolved;
+        snapshot.allows_browse()
+            && resolved.scope.root.is_some()
+            && resolved.object.is_some()
+            && resolved
+                .revision
+                .is_some_and(|r| Some(r.object) == resolved.object)
     }
 
     fn focus_eligible(snapshot: EligibilitySnapshot) -> bool {
@@ -511,7 +526,9 @@ impl ExecutionRoutes {
     fn ready(self, generation: u64, reducer_generation: u64) -> bool {
         match self {
             Self::Passive => false,
-            Self::DetachedFixture | Self::TypedFocus => generation == reducer_generation,
+            Self::DetachedFixture | Self::TypedFocus | Self::TypedReading => {
+                generation == reducer_generation
+            }
             #[cfg(test)]
             Self::ContractTest => true,
         }
@@ -619,8 +636,25 @@ impl CommandAdmission {
         Self::new_with_policy(sink, profile, ExecutionRoutes::TypedFocus)
     }
 
+    pub(crate) fn new_typed_reading(
+        sink: EventSink,
+        profile: CommandProfile,
+    ) -> Result<Self, LaneError> {
+        Self::new_with_policy(sink, profile, ExecutionRoutes::TypedReading)
+    }
+
     pub(crate) fn typed_focus(&self) -> bool {
-        self.0.routes == ExecutionRoutes::TypedFocus
+        matches!(
+            self.0.routes,
+            ExecutionRoutes::TypedFocus | ExecutionRoutes::TypedReading
+        )
+    }
+
+    fn native_route_eligible(&self, snapshot: EligibilitySnapshot) -> bool {
+        ExecutionRoutes::focus_eligible(snapshot)
+            || (self.0.routes == ExecutionRoutes::TypedReading
+                && self.0.fixture_browse_ready.load(Ordering::Acquire)
+                && ExecutionRoutes::reading_eligible(snapshot))
     }
 
     pub(crate) fn connect_emergency_exit(&self, exit: crate::host::ExitSender) {
@@ -646,7 +680,9 @@ impl CommandAdmission {
             output_word: AtomicU64::new(
                 if matches!(
                     routes,
-                    ExecutionRoutes::Passive | ExecutionRoutes::TypedFocus
+                    ExecutionRoutes::Passive
+                        | ExecutionRoutes::TypedFocus
+                        | ExecutionRoutes::TypedReading
                 ) {
                     3
                 } else {
@@ -716,6 +752,9 @@ impl CommandAdmission {
                 != okur_core::command::migration::SharedRoute::DetachedStatus
             || self.0.fixture_clock_ready.load(Ordering::Acquire))
             && self.0.routes.permits(command, snapshot)
+            && (self.0.routes != ExecutionRoutes::TypedReading
+                || !ExecutionRoutes::reading_eligible(snapshot)
+                || self.0.fixture_browse_ready.load(Ordering::Acquire))
             && self.ready_for_generation(snapshot.eligibility.lease.generation)
             && (self.0.routes != ExecutionRoutes::DetachedFixture
                 || command.migration_plan().route
@@ -895,7 +934,7 @@ impl CommandAdmission {
             || self.0.routes == ExecutionRoutes::Passive
             || (self.typed_focus()
                 && (!self.ready_for_generation(eligibility.lease.generation)
-                    || !ExecutionRoutes::focus_eligible(snapshot)
+                    || !self.native_route_eligible(snapshot)
                     || !eligibility.native.scope.provider.is_some_and(|provider| {
                         self.0.sink.native_broker().command_owner_ready(provider)
                     })))
@@ -2576,7 +2615,7 @@ pub(crate) mod tests {
         _receiver: EventReceiver,
         admission: CommandAdmission,
         owner: Box<InputOwner>,
-        reducer: CommandReducer,
+        pub(crate) reducer: CommandReducer,
         pub(crate) context: LiveContext,
         pub(crate) eligibility: Eligibility,
     }
@@ -3667,7 +3706,76 @@ pub(crate) mod tests {
         Ok((f, port))
     }
 
-    pub(crate) fn commit_reading(f: &mut Fixture) -> Result<CommandWork, String> {
+    pub(crate) fn typed_reading_fixture() -> Result<
+        (
+            Fixture,
+            crate::speech::output_port::FocusOutput,
+            crate::speech::output_port::OutputConnection,
+            crate::native_requests::NativeOwner,
+        ),
+        String,
+    > {
+        use crate::host::SharedFocusOutput;
+        use crate::speech::output_port::{FocusOutput, HealthEvidence, Route};
+        let (reference, source) = native_focus_fixture()?;
+        let (sink, receiver) = EventSink::bounded(256, || {});
+        let generation = sink
+            .publish_live_contexts(0, &[reference.context])
+            .checked()?;
+        sink.register_live_source(generation, source).checked()?;
+        let profile = CommandProfile::inherited(1, KeyboardSettings::default()).checked()?;
+        let admission = CommandAdmission::new_typed_reading(sink.clone(), profile).checked()?;
+        let owner = Box::new(admission.claim_input_owner().checked()?);
+        let reducer = admission.claim_reducer().checked()?;
+        let native = sink
+            .native_broker()
+            .register_owner(ProviderInstanceId::FIRST)
+            .checked()?;
+        native
+            .register_command_waker(std::task::Waker::noop())
+            .checked()?;
+        let (mut output, connection) = FocusOutput::new(
+            reference.context.resolved.scope.session,
+            Route {
+                backend_revision: 1,
+                settings_revision: 1,
+            },
+        );
+        output.attach(&admission).checked()?;
+        let port = connection.port().checked()?;
+        let ticket = port.health_ticket().checked()?;
+        port.report_health(
+            ticket,
+            HealthEvidence::SelectedUsable {
+                observed_at: Instant::now(),
+            },
+        )
+        .checked()?;
+        let lease = sink.live_lease(ProviderInstanceId::FIRST).checked()?;
+        let document_epoch = sink.document_epoch().current();
+        let expires_at = lease.expires_at.min(port.health_deadline().checked()?);
+        let mut f = Fixture {
+            sink,
+            _receiver: receiver,
+            admission,
+            owner,
+            reducer,
+            context: reference.context,
+            eligibility: Eligibility {
+                lease,
+                document_epoch,
+                expires_at,
+                mode: ReaderMode::BrowseDocument,
+                ..reference.eligibility
+            },
+        };
+        // Neither usable output nor registered native owner suffices
+        // without an actual original document and host readiness.
+        assert!(rearm(&mut f).is_err());
+        Ok((f, output, connection, native))
+    }
+
+    pub(crate) fn queue_reading(f: &mut Fixture) -> Result<CommandId, String> {
         let modifier = input(f, Key::Insert, 50, true);
         assert!(matches!(
             f.owner.offer(&modifier),
@@ -3675,12 +3783,18 @@ pub(crate) mod tests {
         ));
         let mut down = input(f, Key::DownArrow, 1, true);
         down.logical.modifiers.insert = true;
-        let (_, pair) = committed(f.owner.offer(&down))?;
+        let (id, pair) = committed(f.owner.offer(&down))?;
         let up = input(f, Key::DownArrow, 1, false);
         assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
         let up = input(f, Key::Insert, 50, false);
         assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+        Ok(id)
+    }
+
+    pub(crate) fn commit_reading(f: &mut Fixture) -> Result<CommandWork, String> {
+        let id = queue_reading(f)?;
         let work = f.reducer.take_next().checked()?;
+        assert_eq!(work.id(), id);
         assert_eq!(work.intent().command, &Command::SayAll);
         Ok(work)
     }
