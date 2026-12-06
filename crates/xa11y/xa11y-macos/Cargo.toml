@@ -13,6 +13,9 @@ serde_json = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 rayon = "1"
+objc2 = { version = "0.6.4", default-features = false, features = ["std", "exception"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWorkspace", "NSRunningApplication", "libc"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString"] }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"

@@ -67,3 +67,11 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
+
+# Review-only compile and native registration lifecycle harness.
+[[bin]]
+name = "macos-production-review"
+path = "src/bin/macos-production-review.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xa11y-macos.workspace = true

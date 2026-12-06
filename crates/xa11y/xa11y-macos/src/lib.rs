@@ -4,6 +4,10 @@
 //! macOS accessibility backend using AXUIElement API.
 
 #[cfg(target_os = "macos")]
+mod app_identity;
+#[cfg(target_os = "macos")]
+pub use app_identity::{reader_application_matches, reader_frontmost_pid};
+#[cfg(target_os = "macos")]
 mod ax;
 #[cfg(target_os = "macos")]
 mod input;
@@ -13,7 +17,11 @@ mod screenshot;
 #[cfg(target_os = "macos")]
 pub use ax::accessibility_grant_instructions;
 #[cfg(target_os = "macos")]
-pub use ax::MacOSProvider;
+pub use ax::{
+    reader_accessibility_trusted, FixtureRichRoot, MacOSProvider, ReaderAnchor, ReaderFocus,
+    ReaderNoticeFence, ReaderObservationReceipt, ReaderSession, ReaderStructure, ReaderText,
+    ReaderTextError,
+};
 #[cfg(target_os = "macos")]
 pub use input::MacOSInputProvider;
 #[cfg(target_os = "macos")]
@@ -209,7 +217,12 @@ mod tests {
     fn create_provider() {
         let result = MacOSProvider::new();
         #[cfg(target_os = "macos")]
-        assert!(result.is_ok());
+        {
+            // A permission-denied result is a supported constructor outcome,
+            // not evidence of live provider readiness. The AX module also
+            // checks the precise permission preflight contract.
+            assert!(result.is_ok() || matches!(result, Err(Error::PermissionDenied { .. })));
+        }
         #[cfg(not(target_os = "macos"))]
         assert!(result.is_err());
     }
