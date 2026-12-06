@@ -1,0 +1,26 @@
+--- a/src/connection/socket/mod.rs
++++ b/src/connection/socket/mod.rs
+@@ -86,0 +87 @@
++        _kind: crate::message::Type,
+@@ -210 +211 @@
+-        guard = self.reserve_receive_storage(total_len)?;
++        guard = self.reserve_receive_storage(total_len, primary_header.msg_type())?;
+@@ -422,0 +424 @@
++        kind: crate::message::Type,
+@@ -424 +426 @@
+-        (**self).reserve_receive_storage(bytes)
++        (**self).reserve_receive_storage(bytes, kind)
+@@ -468,0 +471,8 @@
++    /// The checked primary header type may choose a subordinate allowance.
++    /// Not authenticated sender, signal semantics, or authority. Existing
++    /// reservation implementations retain their original behavior.
++    fn reserve_typed(&self, bytes: usize, _kind: crate::message::Type)
++        -> crate::Result<Box<dyn std::fmt::Debug + Send + Sync>> {
++        self.reserve(bytes)
++    }
++
+@@ -486,0 +497 @@
++        kind: crate::message::Type,
+@@ -490 +501 @@
+-            .map(|r| r.reserve(bytes))
++            .map(|r| r.reserve_typed(bytes, kind))

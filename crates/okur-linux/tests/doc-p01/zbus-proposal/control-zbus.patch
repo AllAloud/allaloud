@@ -1,0 +1,65 @@
+--- a/src/connection/builder.rs
++++ b/src/connection/builder.rs
+@@ -91,0 +92,4 @@
++    // The caller owns accounting. Hold it through construction, connection
++    // state and the existing executor driver; no new task or budget.
++    lifetime_guard: Option<std::sync::Arc<dyn std::fmt::Debug + Send + Sync>>,
++
+@@ -404,0 +409,12 @@
++    /// Retain an already reserved caller-owned control lifetime guard.
++    /// The caller must separately account for every native allocation.
++    #[cfg(unix)]
++    pub fn connection_lifetime_guard(
++        mut self,
++        guard: std::sync::Arc<dyn std::fmt::Debug + Send + Sync>,
++    ) -> Result<Self> {
++        if self.receive_frame_limit.is_none() { return Err(Error::Unsupported); }
++        self.lifetime_guard = Some(guard);
++        Ok(self)
++    }
++
+@@ -603,0 +620,2 @@
++        #[cfg(feature = "async-io")]
++        let lifetime_guard = self.lifetime_guard.clone();
+@@ -612 +630 @@
+-        start_internal_executor(&executor, internal_executor)?;
++        start_internal_executor(&executor, internal_executor, lifetime_guard)?;
+@@ -635 +653,2 @@
+-        let mut conn = Connection::new(auth, is_bus_conn, executor, self.method_timeout).await?;
++        let mut conn = Connection::new(auth, is_bus_conn, executor, self.method_timeout,
++            self.lifetime_guard.take()).await?;
+@@ -685,0 +705 @@
++            lifetime_guard: None,
+@@ -842 +862,3 @@
+-fn start_internal_executor(executor: &Executor<'static>, internal_executor: bool) -> Result<()> {
++fn start_internal_executor(executor: &Executor<'static>, internal_executor: bool,
++    lifetime_guard: Option<std::sync::Arc<dyn std::fmt::Debug + Send + Sync>>,
++) -> Result<()> {
+@@ -854 +876,3 @@
+-                })
++                });
++                // The driver future and its executor clone have drained.
++                drop(lifetime_guard);
+--- a/src/blocking/connection/builder.rs
++++ b/src/blocking/connection/builder.rs
+@@ -240,0 +241,9 @@
++    /// Retain the caller-owned connection/control lifetime guard.
++    #[cfg(unix)]
++    pub fn connection_lifetime_guard(
++        self,
++        guard: std::sync::Arc<dyn std::fmt::Debug + Send + Sync>,
++    ) -> Result<Self> {
++        self.0.connection_lifetime_guard(guard).map(Self)
++    }
++
+--- a/src/connection/mod.rs
++++ b/src/connection/mod.rs
+@@ -83,0 +84,4 @@
++    // Last field: keep the caller's reservation through actual inner
++    // destruction, not just a close notification or drop_event.
++    _lifetime_guard: Option<Arc<dyn std::fmt::Debug + Send + Sync>>,
++
+@@ -1081,0 +1086 @@
++        lifetime_guard: Option<Arc<dyn std::fmt::Debug + Send + Sync>>,
+@@ -1129,0 +1135 @@
++                _lifetime_guard: lifetime_guard,

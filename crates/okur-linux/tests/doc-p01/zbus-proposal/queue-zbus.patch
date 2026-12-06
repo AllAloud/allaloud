@@ -1,0 +1,37 @@
+--- a/src/connection/builder.rs
++++ b/src/connection/builder.rs
+@@ -644,0 +645,13 @@
++        // The guarded path must allocate its requested initial queue
++        // directly: shrinking a default 64-slot VecDeque afterwards
++        // does not necessarily release its original backing allocation.
++        let initial_queue_slots = if self.lifetime_guard.is_some() {
++            let slots = self.max_queued.unwrap_or(DEFAULT_MAX_QUEUED);
++            if slots == 0 || slots > DEFAULT_MAX_QUEUED {
++                return Err(Error::Unsupported);
++            }
++            slots
++        } else {
++            DEFAULT_MAX_QUEUED
++        };
++
+@@ -654 +667 @@
+-            self.lifetime_guard.take()).await?;
++            self.lifetime_guard.take(), initial_queue_slots).await?;
+--- a/src/connection/mod.rs
++++ b/src/connection/mod.rs
+@@ -83,0 +84 @@
++    initial_queue_slots: usize,
+@@ -801,0 +803,6 @@
++    /// Requested slots passed to the original main queue constructor.
++    /// Diagnostic only, not the allocator's actual capacity or usable size.
++    pub fn initial_receive_queue_slots(&self) -> usize {
++        self.inner.initial_queue_slots
++    }
++
+@@ -1086,0 +1094 @@
++        initial_queue_slots: usize,
+@@ -1101 +1109 @@
+-        let (msg_sender, msg_receiver) = create_msg_broadcast_channel!(DEFAULT_MAX_QUEUED);
++        let (msg_sender, msg_receiver) = create_msg_broadcast_channel!(initial_queue_slots);
+@@ -1134,0 +1143 @@
++                initial_queue_slots,

@@ -1,0 +1,49 @@
+--- a/src/connection/socket/mod.rs
++++ b/src/connection/socket/mod.rs
+@@ -120 +120,30 @@
+-        let mut bytes = if already_received_bytes.len() < MIN_MESSAGE_SIZE {
++        let bounded = self.receive_frame_limit().is_some();
++        // Inline in the receive future: no temporary heap Vec or
++        // header-to-frame reallocation in bounded mode. Handshake
++        // leftovers remain in their separately owned buffer.
++        let mut bounded_header = [0u8; MIN_MESSAGE_SIZE];
++        let mut bytes = if bounded {
++            let initial = already_received_bytes.len().min(MIN_MESSAGE_SIZE);
++            bounded_header[..initial].copy_from_slice(&already_received_bytes[..initial]);
++            already_received_bytes.drain(..initial);
++            let mut pos = initial;
++            while pos < MIN_MESSAGE_SIZE {
++                let res = self.recvmsg(&mut bounded_header[pos..]).await?;
++                let count = {
++                    #[cfg(unix)]
++                    {
++                        if !res.1.is_empty() { return Err(crate::Error::ExcessData); }
++                        res.0
++                    }
++                    #[cfg(not(unix))]
++                    { res }
++                };
++                if count == 0 || count > MIN_MESSAGE_SIZE - pos {
++                    return Err(std::io::Error::new(
++                        std::io::ErrorKind::UnexpectedEof, "incomplete bounded header"
++                    ).into());
++                }
++                pos += count;
++            }
++            Vec::new()
++        } else if already_received_bytes.len() < MIN_MESSAGE_SIZE {
+@@ -161 +190,5 @@
+-        let (primary_header, fields_len) = PrimaryHeader::read(&bytes)?;
++        let (primary_header, fields_len) = PrimaryHeader::read(if bounded {
++            &bounded_header[..]
++        } else {
++            &bytes[..]
++        })?;
+@@ -178 +211 @@
+-        if self.receive_frame_limit().is_some() {
++        if bounded {
+@@ -180 +213 @@
+-                .try_reserve_exact(total_len.saturating_sub(bytes.len()))
++                .try_reserve_exact(total_len)
+@@ -184,0 +218 @@
++            bytes.extend_from_slice(&bounded_header);

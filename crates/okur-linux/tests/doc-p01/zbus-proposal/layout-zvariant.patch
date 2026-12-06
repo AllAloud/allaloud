@@ -1,0 +1,10 @@
+--- a/src/serialized/data.rs
++++ b/src/serialized/data.rs
+@@ -386,0 +387,7 @@
++    /// Inline payload size of the shared backing object, excluding serialized
++    /// buffer capacity, Arc bookkeeping, allocator rounding and owned children.
++    /// For callers accounting an already-reserved guarded native allocation.
++    pub fn guarded_inner_layout_bytes() -> usize {
++        std::mem::size_of::<Inner<'static, 'static>>()
++    }
++

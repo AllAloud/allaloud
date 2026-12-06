@@ -1,0 +1,133 @@
+--- a/w3-connection-binding-review.rs
++++ b/w3-connection-binding-review.rs
+@@ -5,0 +6 @@
++    NativeConnectionRetirement,
+@@ -116,0 +118 @@
++    retirement: Option<NativeConnectionRetirement>,
+@@ -150,0 +153,4 @@
++        // Reserve the actual original-transfer negative capability
++        // before Builder or any observer allocation. Never reconstruct
++        // it from a later event or replacement credit.
++        let retirement = pool.reserve_retirement(credit)?;
+@@ -180,0 +187 @@
++            retirement: Some(retirement),
+@@ -191,8 +198,4 @@
+-    // closes on delivery uncertainty; the original cancellation handle
+-    // is independent of the live-state read lock. Teardown charge and
+-    // existing worker are established BEFORE any retirement.
+-    fn observe_boundary(
+-        &mut self,
+-        original: &str,
+-        cancel: DocumentCancellation,
+-    ) -> Result<(), FixtureError> {
++    // closes on delivery uncertainty; the common original retirement
++    // capability closes both partitions and commits ProviderLost.
++    // Teardown and notification are reserved BEFORE native construction.
++    fn observe_boundary(&mut self, original: &str) -> Result<(), FixtureError> {
+@@ -208,0 +212 @@
++        let retirement = self.retirement.take().ok_or(FixtureError::Oracle)?;
+@@ -217 +221,2 @@
+-                cancel.cancel();
++                retirement.signal_loss();
++                // Native close/join is outside the original terminal fence.
+@@ -220,0 +226 @@
++                drop(retirement);
+@@ -291 +297 @@
+-    cancellation: Option<DocumentCancellation>,
++    watch_boundary: bool,
+@@ -312,2 +318,2 @@
+-            if let Some(cancel) = &self.cancellation {
+-                binding.observe_boundary(&self.native.owner, cancel.clone())?;
++            if self.watch_boundary {
++                binding.observe_boundary(&self.native.owner)?;
+@@ -383 +389 @@
+-        cancellation: None,
++        watch_boundary: false,
+@@ -561,0 +568,10 @@
++    shared_retirement_case(false)
++}
++
++#[test]
++#[ignore = "requires approved retirement interface; actual native pressure in both partitions"]
++fn native_w3_shared_retirement_full_partitions() -> Result<(), ErrorCode> {
++    shared_retirement_case(true)
++}
++
++fn shared_retirement_case(full: bool) -> Result<(), ErrorCode> {
+@@ -573 +589 @@
+-        cancellation: Some(t.cancellation()),
++        watch_boundary: true,
+@@ -581,5 +596,0 @@
+-    let lock = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+-    let pending = match accept(&mut t, &mut cursor, pending) {
+-        Acceptance::Retry(pending) => pending,
+-        _ => return Err(ErrorCode::Fault),
+-    };
+@@ -592,0 +604,40 @@
++    let fills = if full {
++        let (storage, control) = routing.pool.usage();
++        // Exact current shared lease accounting from the W3 test oracle.
++        let overhead =
++            std::mem::size_of::<NativeConnectionLease>() + 2 * std::mem::size_of::<usize>() + 32;
++        let storage = routing
++            .pool
++            .try_reserve_storage(
++                storage
++                    .1
++                    .checked_sub(storage.0 + overhead)
++                    .ok_or(ErrorCode::Fault)?,
++            )
++            .map_err(|_| ErrorCode::Fault)?;
++        let control = routing
++            .pool
++            .try_reserve_control(
++                control
++                    .1
++                    .checked_sub(control.0 + overhead)
++                    .ok_or(ErrorCode::Fault)?,
++            )
++            .map_err(|_| ErrorCode::Fault)?;
++        assert_eq!(
++            routing.pool.try_reserve_storage(0).err(),
++            Some(Rejection::WouldBlock)
++        );
++        assert_eq!(
++            routing.pool.try_reserve_control(0).err(),
++            Some(Rejection::WouldBlock)
++        );
++        Some((storage, control))
++    } else {
++        None
++    };
++    let lock = sink.live.write().map_err(|_| ErrorCode::Fault)?;
++    let pending = match accept(&mut t, &mut cursor, pending) {
++        Acceptance::Retry(pending) => pending,
++        _ => return Err(ErrorCode::Fault),
++    };
+@@ -594,3 +645,7 @@
+-    // Existing control reservation is not exhausted; actual live writer
+-    // contention must result in terminal transport delivery uncertainty.
+-    assert!(routing.pool.usage().1.0 < routing.pool.usage().1.1);
++    let (storage, control) = routing.pool.usage();
++    if full {
++        assert_eq!(storage.0, storage.1);
++        assert_eq!(control.0, control.1);
++    } else {
++        assert!(control.0 < control.1);
++    }
+@@ -606 +661,4 @@
+-    wait_until(|| t.terminal() == Some(DocumentTerminal::Cancelled))?;
++    wait_until(|| t.terminal() == Some(DocumentTerminal::Failed(ErrorCode::ProviderLost)))?;
++    // Common original connection owner is already terminal, even
++    // though the live writer remains held and native close may drain.
++    assert_eq!(routing.pool.validate(), Err(Rejection::Stale));
+@@ -623,0 +682,6 @@
++    if let Some(fills) = fills {
++        // Outstanding real charged child owners survive retirement and
++        // observer join, even after all page/connection handles drop.
++        assert!(cache(&sink)? > baseline);
++        drop(fills);
++    }
+@@ -629 +693 @@
+-        "PASS: actual control receive refusal during held live writer, original pre-reserved teardown observer independently cancels before lock release; retained Busy page rejected, final drain"
++        "PASS: actual control receive refusal during held live writer, full_partitions={full}; original common pre-reserved retirement closes provider and commits ProviderLost before lock release; retained Busy page rejected, final drain"

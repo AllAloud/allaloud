@@ -1,0 +1,11 @@
+--- a/src/message/mod.rs
++++ b/src/message/mod.rs
+@@ -67,0 +68,8 @@
++    /// Fixed inline layout of the Message and serialized Data backing objects.
++    /// Does not include buffer capacity, reference-count headers, allocator
++    /// rounding, dynamic signature children, queues or decoded values.
++    pub fn received_backing_layout_bytes() -> usize {
++        std::mem::size_of::<Inner>()
++            + serialized::Data::<'static, 'static>::guarded_inner_layout_bytes()
++    }
++
