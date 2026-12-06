@@ -1,0 +1,62 @@
+# Build-only qualification on hosted runners. Actual native reading and
+# interruption require the separate authorized interactive-host runbook.
+name: Windows native reading executable build only
+on:
+  push:
+    branches: ['review/windows-preview-common-7']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+jobs:
+  native-reading:
+    name: Native executable (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exact native toolchain
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
+      - name: Build explicit executable
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked -p okur --bin okur --features native-preview-qualification
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native execution explicitly blocked on hosted infrastructure
+        shell: pwsh
+        run: |
+          Write-Host "BUILD ONLY. Native START/END, active interruption, actual drain and acoustic evidence NOT tested."
+          Write-Host "Both hosted architectures previously had zero active render endpoints. Use the authorized interactive native qualification runbook."
+      - name: Exact source and architecture gates
+        if: always()
+        shell: pwsh
+        run: |
+          & ./.agents/scripts/check-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-crate-layers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-structure.ps1
+          exit $LASTEXITCODE
