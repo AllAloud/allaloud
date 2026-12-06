@@ -9,6 +9,7 @@ use okur_core::semantic_contract::{
     Capability, ErrorCode, Fact, LiveMetadata, ProviderFact, ProviderKind, ScopeState, Sensitivity,
     SessionId, SourceRef, SourceSequence,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::task::Waker;
 use std::time::{Duration, Instant};
@@ -18,6 +19,16 @@ pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub const MAX_UTTERANCE_BYTES: usize = 16 * 1024;
 pub const OUTPUT_HEALTH_LEASE: Duration = Duration::from_millis(250);
 const ENTRY_CHARGE: usize = std::mem::size_of::<Entry>() + 64;
+// Reserve two maximum-sized utterances and slots for each essential class.
+// These are shared accounting limits, not native buffer guarantees.
+const CRITICAL_RESERVED_SLOTS: usize = 2;
+const CRITICAL_RESERVED_BYTES: usize =
+    CRITICAL_RESERVED_SLOTS * (MAX_UTTERANCE_BYTES + ENTRY_CHARGE);
+const INTERACTIVE_RESERVED_SLOTS: usize = 2;
+const INTERACTIVE_RESERVED_BYTES: usize =
+    INTERACTIVE_RESERVED_SLOTS * (MAX_UTTERANCE_BYTES + ENTRY_CHARGE);
+const MAX_CRITICAL_BURST: usize = 4;
+static NEXT_PORT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Route {
@@ -36,6 +47,7 @@ pub enum Priority {
 /// Structural tag only; no native handle or private content.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutputTag {
+    port: u64,
     session: SessionId,
     id: u64,
     epoch: u64,
@@ -228,6 +240,8 @@ impl ObservationCapture {
 /// owner obtains this ticket before probing the actual selected route.
 #[derive(Clone, Copy)]
 pub struct HealthTicket {
+    port: u64,
+    probe: u64,
     issued_at: Instant,
     state: OutputState,
     route: Route,
@@ -350,6 +364,9 @@ pub struct Accounting {
 struct Ledger {
     route: Route,
     next_id: u64,
+    next_probe: u64,
+    last_reported_probe: u64,
+    critical_burst: usize,
     entries: Vec<Entry>,
     charged: usize,
     health: Option<Health>,
@@ -375,6 +392,7 @@ impl Ledger {
 }
 
 struct Inner {
+    incarnation: u64,
     admission: CommandAdmission,
     session: SessionId,
     ledger: Mutex<Ledger>,
@@ -443,15 +461,22 @@ impl OutputPort {
         if route.backend_revision == 0 || route.settings_revision == 0 {
             return Err(ErrorCode::InvalidVersion);
         }
+        let incarnation = NEXT_PORT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| ErrorCode::Fault)?;
         if !admission.claim_output_owner() {
             return Err(ErrorCode::Busy);
         }
         let port = Self(Arc::new(Inner {
+            incarnation,
             admission,
             session,
             ledger: Mutex::new(Ledger {
                 route,
                 next_id: 1,
+                next_probe: 1,
+                last_reported_probe: 0,
+                critical_burst: 0,
                 entries: Vec::with_capacity(MAX_OUTPUTS),
                 charged: 0,
                 health: None,
@@ -476,8 +501,12 @@ impl OutputPort {
     }
 
     pub fn health_ticket(&self) -> Result<HealthTicket, ErrorCode> {
-        let ledger = self.ledger()?;
+        let mut ledger = self.ledger()?;
+        let probe = ledger.next_probe;
+        ledger.next_probe = probe.checked_add(1).ok_or(ErrorCode::Fault)?;
         Ok(HealthTicket {
+            port: self.0.incarnation,
+            probe,
             issued_at: Instant::now(),
             state: self.0.admission.output_state(),
             route: ledger.route,
@@ -493,7 +522,11 @@ impl OutputPort {
         evidence: HealthEvidence,
     ) -> Result<OutputState, ErrorCode> {
         let mut ledger = self.ledger()?;
-        if ticket.route != ledger.route || ticket.state != self.0.admission.output_state() {
+        if ticket.port != self.0.incarnation
+            || ticket.probe <= ledger.last_reported_probe
+            || ticket.route != ledger.route
+            || ticket.state != self.0.admission.output_state()
+        {
             return Err(ErrorCode::Stale);
         }
         let (availability, proof) = match evidence {
@@ -515,7 +548,11 @@ impl OutputPort {
             HealthEvidence::Unavailable => (OutputAvailability::Unavailable, None),
             HealthEvidence::Unknown => (OutputAvailability::Unknown, None),
         };
-        let next = if availability == ticket.state.availability {
+        // A gap in verified usability is a revocation even when the new
+        // probe succeeds. Never resurrect the old native epoch.
+        let uninterrupted =
+            availability != OutputAvailability::Usable || self.health(&ledger).is_ok();
+        let next = if availability == ticket.state.availability && uninterrupted {
             ticket.state
         } else {
             self.0
@@ -538,6 +575,7 @@ impl OutputPort {
             ledger.health = None;
             return Err(ErrorCode::Stale);
         }
+        ledger.last_reported_probe = ticket.probe;
         drop(ledger);
         if next.epoch != ticket.state.epoch {
             self.0.work.wake();
@@ -728,12 +766,40 @@ impl OutputPort {
             .ok_or(ErrorCode::InvalidBudget)?;
         let mut ledger = self.ledger()?;
         self.reap_pending(&mut ledger);
-        if ledger.entries.len() >= MAX_OUTPUTS || ledger.charged + charge > MAX_OUTPUT_BYTES {
+        // Keep the unused part of each other essential class's reserve.
+        // Count retained native resources as well as pending output.
+        let (mut slots, mut bytes) = (MAX_OUTPUTS, MAX_OUTPUT_BYTES);
+        for (class, reserved_slots, reserved_bytes) in [
+            (
+                Priority::Critical,
+                CRITICAL_RESERVED_SLOTS,
+                CRITICAL_RESERVED_BYTES,
+            ),
+            (
+                Priority::Interactive,
+                INTERACTIVE_RESERVED_SLOTS,
+                INTERACTIVE_RESERVED_BYTES,
+            ),
+        ] {
+            if class != priority {
+                let (used_slots, used_bytes) = ledger
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.priority == class)
+                    .fold((0usize, 0usize), |(count, bytes), entry| {
+                        (count + 1, bytes + entry.charge)
+                    });
+                slots -= reserved_slots.saturating_sub(used_slots);
+                bytes -= reserved_bytes.saturating_sub(used_bytes);
+            }
+        }
+        if ledger.entries.len() >= slots || ledger.charged + charge > bytes {
             return Err(ErrorCode::Busy);
         }
         let id = ledger.next_id;
         let next = id.checked_add(1).ok_or(ErrorCode::Fault)?;
         let tag = OutputTag {
+            port: self.0.incarnation,
             session: self.0.session,
             id,
             epoch: origin.epoch,
@@ -769,9 +835,14 @@ impl OutputPort {
         if ledger.entries.iter().any(|e| e.stage != Stage::Pending) {
             return Ok(None);
         }
+        // Once a bounded urgent burst has been dispatched, service an
+        // admitted intentional command before the next urgent item.
+        // No preemption of native resources or text-based coalescing.
+        let interactive_due = ledger.critical_burst >= MAX_CRITICAL_BURST;
         let rank = |p| match p {
             Priority::Background => 0,
             Priority::Reading => 1,
+            Priority::Interactive if interactive_due => 4,
             Priority::Interactive => 2,
             Priority::Critical => 3,
         };
@@ -822,6 +893,12 @@ impl OutputPort {
             tag: entry.tag,
             identity: entry.origin.identity,
             text,
+        };
+        let priority = entry.priority;
+        ledger.critical_burst = if priority == Priority::Critical {
+            (ledger.critical_burst + 1).min(MAX_CRITICAL_BURST)
+        } else {
+            0
         };
         ledger.counts.attempted = ledger.counts.attempted.saturating_add(1);
         Ok(dispatch)
@@ -1441,15 +1518,269 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn critical_reserve_preserves_count_and_byte_headroom() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        for _ in 0..(MAX_OUTPUTS - CRITICAL_RESERVED_SLOTS - INTERACTIVE_RESERVED_SLOTS) {
+            f.port
+                .submit(&origin, Priority::Background, "background")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port.submit(&origin, Priority::Background, "ordinary"),
+            Err(ErrorCode::Busy)
+        );
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Interactive, "intentional")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port.submit(&origin, Priority::Interactive, "overflow"),
+            Err(ErrorCode::Busy)
+        );
+        let first = f
+            .port
+            .submit(&origin, Priority::Critical, "urgent one")
+            .map_err(|e| e.to_string())?;
+        let second = f
+            .port
+            .submit(&origin, Priority::Critical, "urgent two")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.submit(&origin, Priority::Critical, "overflow"),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(f.next().map_err(|e| e.to_string())?.tag(), first);
+        assert_ne!(first, second);
+
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let full = "x".repeat(MAX_UTTERANCE_BYTES);
+        let mut admitted = 0;
+        loop {
+            match f.port.submit(&origin, Priority::Reading, &full) {
+                Ok(_) => admitted += 1,
+                Err(ErrorCode::Busy) => break,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        assert!(admitted < MAX_OUTPUTS - CRITICAL_RESERVED_SLOTS - INTERACTIVE_RESERVED_SLOTS);
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Interactive, &full)
+                .map_err(|e| e.to_string())?;
+        }
+        for _ in 0..CRITICAL_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Critical, &full)
+                .map_err(|e| e.to_string())?;
+        }
+        assert!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes
+                <= MAX_OUTPUT_BYTES
+        );
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        loop {
+            match f.port.submit(&origin, Priority::Critical, &full) {
+                Ok(_) => {}
+                Err(ErrorCode::Busy) => break,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&origin, Priority::Interactive, &full)
+                .map_err(|e| e.to_string())?;
+        }
+        assert!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes
+                <= MAX_OUTPUT_BYTES
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn urgent_burst_does_not_starve_intentional_feedback() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let interactive = f
+            .port
+            .submit(&origin, Priority::Interactive, "intentional")
+            .map_err(|e| e.to_string())?;
+        let mut urgent = Vec::new();
+        for _ in 0..(MAX_CRITICAL_BURST + 1) {
+            urgent.push(
+                f.port
+                    .submit(&origin, Priority::Critical, "urgent")
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let last = urgent.pop().ok_or("urgent")?;
+        urgent.push(interactive);
+        urgent.push(last);
+        for tag in urgent {
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            assert_eq!(prepared.tag(), tag);
+            let native = f
+                .port
+                .begin_native_call(&prepared)
+                .map_err(|e| e.to_string())?;
+            drop(native);
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+        }
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn health_probe_order_and_port_incarnation_are_fenced() -> Result<(), String> {
+        let mut a = Fixture::new()?;
+        let mut b = Fixture::new()?;
+        let older = a.port.health_ticket().map_err(|e| e.to_string())?;
+        let newer = a.port.health_ticket().map_err(|e| e.to_string())?;
+        assert_eq!(
+            b.port.report_health(newer, HealthEvidence::Unavailable),
+            Err(ErrorCode::Stale)
+        );
+        a.port
+            .report_health(
+                newer,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            a.port.report_health(older, HealthEvidence::Unavailable),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            a.port.report_health(newer, HealthEvidence::Unavailable),
+            Err(ErrorCode::Stale)
+        );
+        let oa = a
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let ob = b
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let ta = a
+            .port
+            .submit(&oa, Priority::Interactive, "one")
+            .map_err(|e| e.to_string())?;
+        let tb = b
+            .port
+            .submit(&ob, Priority::Interactive, "two")
+            .map_err(|e| e.to_string())?;
+        assert_ne!(ta, tb);
+        let prepared = b.next().map_err(|e| e.to_string())?;
+        let native = b
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            b.port.callback(ta, NativeEvent::Failed),
+            Ok(CallbackDisposition::Stale)
+        );
+        assert_eq!(b.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        drop(native);
+        assert_eq!(
+            b.port.callback(tb, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_health_renewal_revokes_old_native_epoch_without_timer_poll(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "old")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        // Force the prior lease to expire without relying on wall-clock sleep.
+        {
+            let mut ledger = f.port.ledger().map_err(|e| e.to_string())?;
+            ledger.health.as_mut().ok_or("health")?.expires_at = Instant::now();
+        }
+        let ticket = f.port.health_ticket().map_err(|e| e.to_string())?;
+        let state = f
+            .port
+            .report_health(
+                ticket,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        assert!(state.epoch > tag.epoch());
+        assert_eq!(
+            f.port.submit(&origin, Priority::Interactive, "old"),
+            Err(ErrorCode::Stale)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn full_lane_emergency_and_document_revocation_are_independent() -> Result<(), String> {
         let mut f = Fixture::new()?;
         let a = f
             .origin(SourceSequence::FIRST)
             .await
             .map_err(|e| e.to_string())?;
-        for _ in 0..MAX_OUTPUTS {
+        for _ in 0..(MAX_OUTPUTS - INTERACTIVE_RESERVED_SLOTS) {
             f.port
-                .submit(&a, Priority::Background, "synthetic")
+                .submit(&a, Priority::Critical, "synthetic")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port.submit(&a, Priority::Critical, "overflow"),
+            Err(ErrorCode::Busy)
+        );
+        for _ in 0..INTERACTIVE_RESERVED_SLOTS {
+            f.port
+                .submit(&a, Priority::Interactive, "intentional")
                 .map_err(|e| e.to_string())?;
         }
         assert_eq!(
