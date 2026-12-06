@@ -1,9 +1,15 @@
-//! Test-only harness to be compiled in the isolated W3 review ref.
-//! Uses the real bounded EventSink and an independent immutable AppKit
-//! fixture. Never enables a command, output, or live document install.
-use super::*;
+//! Lab-only harness for the isolated W3 review ref. Obtains the real
+//! bounded EventSink through the existing host's EventSource port.
+//! Never enables native input, actions, output or live document install.
 use okur_core::semantic_contract::*;
+use okur_runtime::events::{LiveContext, ProviderHealth};
+use okur_runtime::host::{ExitReason, ExitSender};
+use okur_runtime::{EventSink, EventSource, RuntimeError};
 use std::io::Read;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU8, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 use xa11y_macos::{ReaderAnchor, ReaderSession};
 
@@ -65,9 +71,11 @@ fn native_error(error: DocumentAdmissionError) -> ErrorCode {
     }
 }
 
-#[test]
-#[ignore = "explicit independently authored native AppKit fixture only"]
-fn doc_p01_ax_native_credit_fixture() -> Result<(), ErrorCode> {
+fn doc_p01_ax_native_credit_fixture(
+    sink: &EventSink,
+    active: &AtomicBool,
+    exit: &ExitSender,
+) -> Result<(), ErrorCode> {
     use super::macos_fixture_adapter::{acquire_fixture_range, AxPageAcceptance, FixtureRange};
 
     let pid = std::env::var("ALLALOUD_DOC_P01_FIXTURE_PID")
@@ -82,13 +90,17 @@ fn doc_p01_ax_native_credit_fixture() -> Result<(), ErrorCode> {
         println!(
             r#"{{"event":"doc_p01_ax_shared_credit","status":"BLOCKED","permission":"accessibility"}}"#
         );
+        exit.send(ExitReason::Interrupted);
         return Ok(());
     }
+    let original_ticket = sink.live_generation().ok_or(ErrorCode::Stale)?;
     let witness = format!("{pid}:immutable-credit-root:1");
     let journal = directory.join("revision");
     let started = Instant::now();
     let basic = || {
-        started.elapsed() < Duration::from_secs(18)
+        active.load(Ordering::Acquire)
+            && !sink.is_closed()
+            && started.elapsed() < Duration::from_secs(18)
             && xa11y_macos::reader_accessibility_trusted()
             && !secure_input()
             && xa11y_macos::reader_application_matches(pid, &["org.allaloud.validation"])
@@ -125,7 +137,6 @@ fn doc_p01_ax_native_credit_fixture() -> Result<(), ErrorCode> {
     // One new isolated session; IDs FIRST map to this actual verified native
     // process, window, root and immutable provider witness only. They are
     // never a claim that arbitrary AX apps expose revisions.
-    let (sink, _receiver) = EventSink::bounded(256, || {});
     let scope = Scope {
         session: SessionId::FIRST,
         provider: Some(ProviderInstanceId::FIRST),
@@ -162,7 +173,7 @@ fn doc_p01_ax_native_credit_fixture() -> Result<(), ErrorCode> {
         editable: Fact::Known(false),
         health: ProviderHealth::Healthy,
     };
-    let generation = sink.publish_live_contexts(0, &[context])?;
+    let generation = sink.publish_live_contexts(original_ticket, &[context])?;
     let source = SourceRef {
         session: scope.session,
         provider: scope.provider,
@@ -295,15 +306,20 @@ fn doc_p01_ax_native_credit_fixture() -> Result<(), ErrorCode> {
             requested = next;
         }
     }
-    assert_eq!(pages, 270);
-    assert!(coverage.is_complete() && transaction.declared_end());
-    assert_eq!(coverage.utf8_end(), 1_100_005);
-    assert!(!transaction.terminate(DocumentTerminal::Complete));
-    assert!(transaction.terminate(DocumentTerminal::Cancelled));
+    if pages != 270
+        || !coverage.is_complete()
+        || !transaction.declared_end()
+        || coverage.utf8_end() != 1_100_005
+        || transaction.terminate(DocumentTerminal::Complete)
+        || !transaction.terminate(DocumentTerminal::Cancelled)
+    {
+        return Err(ErrorCode::Fault);
+    }
     drop(transaction);
     let (current, high_water) = sink.document_cache_usage().ok_or(ErrorCode::Fault)?;
-    assert_eq!(current, 0);
-    assert!(high_water <= DOCUMENT_CACHE_BYTES);
+    if current != 0 || high_water > DOCUMENT_CACHE_BYTES {
+        return Err(ErrorCode::Fault);
+    }
 
     // Independently revoke the fixture authorization after a native page
     // returns. Its acquired bytes must not advance shared page order.
@@ -336,19 +352,99 @@ fn doc_p01_ax_native_credit_fixture() -> Result<(), ErrorCode> {
     )
     .map_err(native_error)?;
     revocation.set(true);
-    assert!(matches!(
+    if !matches!(
         prepared.accept(&mut cancelled),
         AxPageAcceptance::Rejected(DocumentAdmissionError::Stale)
-    ));
-    assert!(!cancelled.declared_end());
-    assert!(cancelled.terminate(DocumentTerminal::Cancelled));
-    assert!(!cancelled.terminate(DocumentTerminal::Superseded));
+    ) || cancelled.declared_end()
+        || !cancelled.terminate(DocumentTerminal::Cancelled)
+        || cancelled.terminate(DocumentTerminal::Superseded)
+    {
+        return Err(ErrorCode::Fault);
+    }
     drop(cancelled);
-    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    if sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 != 0 {
+        return Err(ErrorCode::Fault);
+    }
     println!(
         r#"{{"event":"doc_p01_ax_shared_credit","status":"PASS","utf16_units":{extent},"utf8_bytes":{},"pages":{pages},"elapsed_ms":{},"max_page_us":{max_page_us},"cache_high_water":{high_water},"revoked_after_acquisition":true,"cache_drained":true,"complete_disabled":true,"synthetic_revision_only":true}}"#,
         coverage.utf8_end(),
         traversal.elapsed().as_millis()
     );
+    exit.send(ExitReason::Interrupted);
+    let shutdown = Instant::now();
+    while active.load(Ordering::Acquire) && !sink.is_closed() {
+        if shutdown.elapsed() >= Duration::from_secs(2) {
+            return Err(ErrorCode::Deadline);
+        }
+        reader.wait(Duration::from_millis(10));
+    }
     Ok(())
+}
+
+/// Existing host source port, no alternate event queue or scheduler.
+pub struct FixtureSource {
+    exit: ExitSender,
+    active: Arc<AtomicBool>,
+    status: Arc<AtomicU8>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FixtureSource {
+    pub fn new(exit: ExitSender, status: Arc<AtomicU8>) -> Self {
+        Self {
+            exit,
+            status,
+            active: Arc::new(AtomicBool::new(false)),
+            worker: None,
+        }
+    }
+}
+
+impl EventSource for FixtureSource {
+    fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
+        self.stop()?;
+        self.active.store(true, Ordering::Release);
+        let active = self.active.clone();
+        let status = self.status.clone();
+        let exit = self.exit.clone();
+        self.worker = Some(std::thread::spawn(move || {
+            let result = doc_p01_ax_native_credit_fixture(&sink, &active, &exit);
+            match result {
+                Ok(()) => status.store(1, Ordering::Release),
+                Err(code) => {
+                    eprintln!("DOC-P01 shared-credit fixture failed: {code:?}");
+                    status.store(2, Ordering::Release);
+                    exit.send(ExitReason::RuntimeFault);
+                }
+            }
+        }));
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), RuntimeError> {
+        self.active.store(false, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            if Instant::now() >= deadline {
+                return Err(RuntimeError::EventSource(
+                    "Fixture owner did not retire".into(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| RuntimeError::EventSource("Fixture owner failed".into()))?;
+        }
+        Ok(())
+    }
+
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
 }
