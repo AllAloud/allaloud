@@ -49,6 +49,12 @@ pub fn health(
     port.report_health(ticket, probe())
 }
 
+/// Independent timer, not the dispatch worker. A successful return
+/// does not prove native playback has stopped. No scheduler lock.
+pub fn health_tick(port: &OutputPort) -> Result<(), ErrorCode> {
+    port.expire_health()
+}
+
 /// W1 preparation must also cap its immutable eligibility expiry.
 /// This is not permission to activate native keyboard interception.
 pub fn cap_eligibility_deadline(
@@ -80,9 +86,8 @@ pub fn present_marked(
     port.submit_marked(original, Priority::Reading, rendered, marks)
 }
 
-/// The existing Say All producer retains its ORIGINAL OutputOrigin for
-/// each continuation. This advisory pre-acquisition check is not a
-/// cursor-mutation permit; marked submission still fences the origin.
+/// Short-lived ordinary reading observation only; actual Say All uses
+/// ReadingSession below. This is advisory, not a cursor-mutation permit.
 /// Never call command_origin again to refresh an interrupted producer.
 pub fn reading_may_continue(port: &OutputPort, original: &OutputOrigin) -> Result<bool, ErrorCode> {
     port.reading_is_current(original)
@@ -109,6 +114,9 @@ pub fn dispatch(
     port.begin_native_call(prepared)
 }
 
+/// On Busy retain this exact tag/event in bounded native ownership and
+/// retry it, without synthesizing another event or replaying speech.
+/// Actual retirement can still win while the C1 lifecycle is contended.
 pub fn callback(
     port: &OutputPort,
     tag: OutputTag,
@@ -182,6 +190,14 @@ pub fn start_reading(
     anchor: ObjectRef,
 ) -> Result<ReadingSession, ErrorCode> {
     port.start_reading(command, root, anchor)
+}
+
+/// Busy means retry, not retirement. False means stop acquiring.
+pub fn session_may_continue(
+    port: &OutputPort,
+    session: &ReadingSession,
+) -> Result<bool, ErrorCode> {
+    port.reading_session_current(session)
 }
 
 pub fn reading_unit(
