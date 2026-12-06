@@ -22,17 +22,11 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use windows::core::{implement, Interface, BSTR};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Accessibility::{
-    IUIAutomation5, IUIAutomationElement, IUIAutomationNotificationEventHandler,
-    IUIAutomationNotificationEventHandler_Impl, NotificationKind, NotificationKind_ActionCompleted,
-    NotificationProcessing, NotificationProcessing_ImportantMostRecent, TreeScope_Element,
-    UIA_ButtonControlTypeId,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, GA_ROOT,
 };
+use xa11y_windows::uia_notification_fixture::{ScopedNotification, ScopedNotificationRegistration};
 
 const TEXT: &str = "Synthetic upload completed";
 fn fail(e: impl std::fmt::Debug) -> String {
@@ -57,22 +51,12 @@ struct Slot {
     pending: Option<Pending>,
     delivered: Option<Delivered>,
 }
-#[implement(IUIAutomationNotificationEventHandler)]
 struct OwnedNotificationHandler {
     sink: EventSink,
     slot: Arc<Mutex<Slot>>,
-    pid: u32,
-    runtime_id: Vec<i32>,
 }
-impl IUIAutomationNotificationEventHandler_Impl for OwnedNotificationHandler_Impl {
-    fn HandleNotificationEvent(
-        &self,
-        sender: windows::core::Ref<IUIAutomationElement>,
-        kind: NotificationKind,
-        processing: NotificationProcessing,
-        display: &BSTR,
-        _activity: &BSTR,
-    ) -> windows::core::Result<()> {
+impl OwnedNotificationHandler {
+    fn receive(&self, notification: ScopedNotification<'_>) {
         // No new capture ticket, content queue or post-dequeue authority.
         // Never retry an ambiguous delivery or wait on another owner.
         let result = (|| -> Result<(), String> {
@@ -92,27 +76,9 @@ impl IUIAutomationNotificationEventHandler_Impl for OwnedNotificationHandler_Imp
                     .max(1),
             };
             pending.origin.validate().map_err(fail)?;
-            let sender = sender.as_ref().ok_or("native sender absent")?;
-            // SAFETY: read-only identity metadata of the exact scoped callback.
-            let pid = unsafe { sender.CurrentProcessId() }.map_err(fail)?;
-            if u32::try_from(pid).map_err(fail)? != self.pid
-                || xa11y_windows::uia_element::runtime_id(sender).as_ref() != Some(&self.runtime_id)
-                || unsafe { sender.CurrentIsPassword() }
-                    .map_err(fail)?
-                    .as_bool()
-                || unsafe { sender.CurrentControlType() }.map_err(fail)? != UIA_ButtonControlTypeId
-                || kind != NotificationKind_ActionCompleted
-                || processing != NotificationProcessing_ImportantMostRecent
-            {
-                return Err("unexpected native source or kind".into());
-            }
+            notification.verify_source()?;
             pending.origin.validate().map_err(fail)?;
-            // Provider already owns the incoming BSTR. Copy only the exact
-            // short synthetic payload, never an arbitrary display string.
-            if !display.iter().copied().eq(TEXT.encode_utf16()) {
-                return Err("native fixture payload mismatch".into());
-            }
-            let text = String::from_utf16(display).map_err(fail)?;
+            let text = notification.copy_exact_text(TEXT)?;
             let metadata = LiveMetadata {
                 observed_at,
                 enqueued_at: MonoInstant {
@@ -167,30 +133,17 @@ impl IUIAutomationNotificationEventHandler_Impl for OwnedNotificationHandler_Imp
             eprintln!("synthetic native notification: {error}");
             self.sink.fault("owned notification delivery uncertain");
         }
-        Ok(())
     }
 }
 
 struct Registration {
-    uia: IUIAutomation5,
-    root: IUIAutomationElement,
-    handler: IUIAutomationNotificationEventHandler,
+    native: ScopedNotificationRegistration,
     lifetime: NativeObservationLifetime,
-    active: bool,
 }
 impl Registration {
     fn close(&mut self) -> Result<(), String> {
         self.lifetime.retire();
-        if self.active {
-            // SAFETY: same original registration and installing MTA owner.
-            unsafe {
-                self.uia
-                    .RemoveNotificationEventHandler(&self.root, &self.handler)
-            }
-            .map_err(fail)?;
-            self.active = false;
-        }
-        Ok(())
+        self.native.close()
     }
 }
 impl Drop for Registration {
@@ -356,12 +309,6 @@ $form.Add_Shown({
         std::thread::sleep(Duration::from_millis(20));
     };
     let _apartment = crate::com::Mta::enter().map_err(fail)?;
-    let uia = crate::uia_capture::automation().map_err(fail)?;
-    // SAFETY: explicit, exact owned button handle, no desktop search.
-    let element = unsafe { uia.ElementFromHandle(button) }.map_err(fail)?;
-    let runtime_id =
-        xa11y_windows::uia_element::runtime_id(&element).ok_or("native runtime ID absent")?;
-    let uia5 = uia.cast::<IUIAutomation5>().map_err(fail)?;
     let mut reducer = IsolatedNotificationReduction::new(|| {});
     let sink = reducer.sink().clone();
     let scope = Scope {
@@ -420,23 +367,13 @@ $form.Add_Shown({
         TtsManager::new(Arc::new(Recording(calls.clone())), Synthesizer::Auto).map_err(fail)?;
     let slot = Arc::new(Mutex::new(Slot::default()));
     let lifetime = NativeObservationLifetime::new(Arc::new(AtomicBool::new(false)), sink.clone());
-    let handler: IUIAutomationNotificationEventHandler = OwnedNotificationHandler {
+    let handler = OwnedNotificationHandler {
         sink: sink.clone(),
         slot: slot.clone(),
-        pid,
-        runtime_id,
-    }
-    .into();
-    // SAFETY: register only on the exact privately owned synthetic button.
-    unsafe { uia5.AddNotificationEventHandler(&element, TreeScope_Element, None, &handler) }
-        .map_err(fail)?;
-    let mut registration = Registration {
-        uia: uia5,
-        root: element,
-        handler,
-        lifetime,
-        active: true,
     };
+    let native =
+        ScopedNotificationRegistration::open(button, pid, move |event| handler.receive(event))?;
+    let mut registration = Registration { native, lifetime };
     if !registration.lifetime.mark_ready() {
         return Err("original registration not ready".into());
     }
