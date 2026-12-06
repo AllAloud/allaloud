@@ -1024,3 +1024,56 @@ pressure validation, so measured high-water is exactly 33,554,432 B;
 no allocator RSS conclusion. Prior 47618361506 all seven standard
 jobs passed; optional stress/soak skipped. Server ~7.2GiB free.
 Fresh exact hosted CI requested.
+
+## Retained rich refetch result across late Busy — 2026-12-06
+
+Previous d319f780 exact hosted run 47619773996 passed. W1-MAC's
+production adapter review identified that the compatibility consuming
+ClosedRefetchCredit::finish/finish_table loses the original acquired
+result on late Busy. Added ClosedRefetchCredit::stage/stage_table
+returning ClosedRefetchWork, which retains actual original AOM root,
+optional original table column context, independently observed native
+source/range/revision and explicit Permission under the same original
+acquisition and build credit. No payload copy, new worker, transport,
+directory, or extra budget. Existing consuming fixture API delegates
+to the new implementation; its previous consuming Busy behavior
+is deliberately unchanged. Native callers requiring retry use stage.
+
+ClosedRefetchWork::prepare validates authority, bounded shape and
+actual retained capacity (including table context before hashing),
+original digest and exact global extent; invokes the same original
+closed block/list/region/table renderer once; stores the measured
+unique rendered result under original retained/build scratch credit.
+try_finish preserves original raw result on early Busy and rendered
+result on late Busy. No reread or rerender is required. The original
+bounded measurement and sealing logic is shared with ordinary build
+finish; sealing consumes the credit only after final live validation.
+Installation remains an independent original transfer/descriptor/
+serial fence, and its Retry retains the same sealed owner. Stale,
+protected, unsupported or invalid work is discarded, with payload
+released before original reservations; abandon the outstanding
+directory request explicitly. A staged result is not permission
+to speak or perform native calls. The owner must still independently
+validate its native revision witness before finish; this seam cannot
+prove an opaque provider revision or allocator bound. Original
+ClosedRefetchCredit::scratch_pool exposes only the existing scratch
+reservation; attach leases to actual backing owners until real release.
+revoked exposes the existing original transfer wake.
+
+Expanded actual admitted rich-directory regression exercises early
+Busy under live writer with unchanged cache and ingress charge,
+prepared result then late Busy, exact retry and installation Busy,
+explicit native Permission::Denied rejection and cancellation of a
+prepared result (retained charge until actual discard, no publication).
+Existing list/region/table replay and 100k-node/40MiB fixtures pass
+in targeted 43-case DOC-P01 suite. Tall-table regression additionally
+uses retained stage_table with the independently supplied original
+column context, no query or reconstruction on late Busy.
+Production adoption and native proof remain D0/platform-owner gates.
+No new approved pin, main merge, Complete, or activation.
+
+Final local runtime 211 passed / 2 ignored, DOC-P01 43/43,
+scoped strict Clippy, formatting/diff and OpenSpec 29/29 pass.
+Core unchanged from d319f780's 804 passing tests and successful
+hosted run. Server free space approximately 6.6 GiB; no unrelated
+cleanup or changes. Fresh exact hosted verification requested.

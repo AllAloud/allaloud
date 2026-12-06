@@ -1357,12 +1357,10 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
             64 * 1024,
         )
         .map_err(|_| ErrorCode::Fault)?;
-    let mut protected = observation();
-    protected.sensitivity = Sensitivity::Sensitive;
-    assert!(matches!(
-        credit.finish(protected, refetch_root.clone()),
-        Err(Rejection::Protected)
-    ));
+    let mut denied = credit.stage(observation(), Permission::Denied, refetch_root.clone());
+    assert!(matches!(denied.try_finish(), Err(Rejection::Protected)));
+    assert!(denied.request().is_none());
+    assert!(matches!(denied.try_finish(), Err(Rejection::Stale)));
     assert!(directory.abandon_closed_refetch(request));
     let request = directory
         .request_closed_refetch(consumer.transaction(), b)
@@ -1396,9 +1394,34 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
             64 * 1024,
         )
         .map_err(|_| ErrorCode::Fault)?;
-    let pending = credit
-        .finish(observation(), refetch_root.clone())
-        .map_err(|_| ErrorCode::Fault)?;
+    // No payload clone or second query when preflight or the final
+    // publication validation is contended. Retain the original credit
+    // and both its acquisition/build reservations across these retries.
+    let mut work = credit.stage(observation(), Permission::Granted, refetch_root.clone());
+    let charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(work.prepare(), Err(Rejection::WouldBlock)));
+    assert_eq!(work.request(), Some(request));
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charge
+    );
+    assert_eq!(ingress(&sink)?.1, DOCUMENT_PAGE_BYTES);
+    drop(held);
+    work.prepare().map_err(|_| ErrorCode::Fault)?;
+    let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(work.try_finish(), Err(Rejection::WouldBlock)));
+    assert_eq!(work.request(), Some(request));
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charge
+    );
+    assert_eq!(ingress(&sink)?.1, DOCUMENT_PAGE_BYTES);
+    drop(held);
+    let pending = work.try_finish().map_err(|_| ErrorCode::Fault)?;
+    assert!(work.request().is_none());
+    assert!(matches!(work.try_finish(), Err(Rejection::Stale)));
+    assert_eq!(ingress(&sink)?.1, 0);
     let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
     let pending = match directory.install_closed_refetch(consumer.transaction(), pending) {
         ClosedRefetchInstallation::Retry(pending) => pending,
@@ -1500,19 +1523,6 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
             64 * 1024,
         )
         .map_err(|_| ErrorCode::Fault)?;
-    let held_bytes = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
-    assert!(consumer.transaction().cancellation().cancel());
-    assert_eq!(
-        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
-        held_bytes
-    );
-    assert_eq!(credit.validate(), Err(Rejection::Stale));
-    assert!(matches!(
-        directory.closed_coverage_status(consumer.transaction(), &end),
-        Err(Rejection::Stale)
-    ));
-    drop(end);
-
     let first_observation = ClosedRefetchObservation {
         source: key.source,
         before: context.resolved,
@@ -1520,10 +1530,23 @@ fn shared_source_page_keeps_exact_window_extents_and_navigation_gaps() -> Result
         range: a.anchor.range,
         sensitivity: Sensitivity::Ordinary,
     };
+    let mut work = credit.stage(first_observation, Permission::Granted, first_root);
+    work.prepare().map_err(|_| ErrorCode::Fault)?;
+    let held_bytes = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    assert!(consumer.transaction().cancellation().cancel());
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        held_bytes
+    );
+    assert_eq!(work.validate(), Err(Rejection::Stale));
     assert!(matches!(
-        credit.finish(first_observation, first_root),
+        directory.closed_coverage_status(consumer.transaction(), &end),
         Err(Rejection::Stale)
     ));
+    drop(end);
+
+    assert!(matches!(work.try_finish(), Err(Rejection::Stale)));
+    assert!(work.request().is_none());
     assert!(directory.abandon_closed_refetch(request));
     assert_eq!(ingress(&sink)?.1, 0);
 
@@ -2456,9 +2479,22 @@ fn tall_table_streams_with_late_header_and_exact_row_refetch() -> Result<(), Err
             256 * 1024,
         )
         .map_err(|_| ErrorCode::Fault)?;
-    let pending = credit
-        .finish_table(observation(), fresh, TableColumnContext::new(columns)?)
-        .map_err(|_| ErrorCode::Fault)?;
+    let mut work = credit.stage_table(
+        observation(),
+        Permission::Granted,
+        fresh,
+        TableColumnContext::new(columns)?,
+    );
+    work.prepare().map_err(|_| ErrorCode::Fault)?;
+    let charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(work.try_finish(), Err(Rejection::WouldBlock)));
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charge
+    );
+    drop(held);
+    let pending = work.try_finish().map_err(|_| ErrorCode::Fault)?;
     assert!(matches!(
         directory.install_closed_refetch(consumer.transaction(), pending),
         ClosedRefetchInstallation::Installed
