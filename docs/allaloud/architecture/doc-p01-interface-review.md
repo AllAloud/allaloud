@@ -253,3 +253,41 @@ No production crate-layer/manifest changes or main merge approved.
 Continue actual shared native adapter and independent authority work;
 opaque AX/CF allocations, original provider registration, revision
 transitions, typed input/output, physical/acoustic gates still open.
+
+## W2 watchdog/rendering review and first combined engineering candidate
+
+Accept portable checkpoint 80d020ad4e448001f282d087dfcdb44c59c97f2e /
+a66ea3490ea3f9afc1e2c1056e68238db374e611. Exact failure claim competes
+with terminal release on native owner atomic; replacement blocked until
+claim resolves. Stale terminal does not invalidate unrelated alerts.
+Existing typed announcement measures before bounded render; provisional
+1024 items is a presentation work bound, not document limit. No physical
+output proof. Reported 788 core/211 runtime pass, five ignored; D0 did
+not rerun. Earlier 47591188927 at 43698654 all seven standard jobs passed.
+47592319523 at 6afea046 standard and command stress passed, ingress soak
+running at review. Latest 47593428387 at a66ea349 pending. W3 cbe8b4e3
+standard CI 47591510540 passed.
+
+D0 has CREATED AND PUBLISHED an isolated combined engineering candidate,
+not a production integration acceptance:
+integration/review-w2-w3-doc-p01 at 3a2cfd1139cb33ab3d867f15b34675748796ec3a.
+Parents preserved through two non-fast-forward merges from D0 bc581adf,
+W2 a66ea349 and W3 cbe8b4e3. The only conflict was events.rs.
+Merge c595d275 unifies DocumentEpoch in one atomic value and adds W3
+broadcast Notify alongside W2 AtomicWaker. Successful compare-and-retire
+and try_advance notify both after advancing; stale expected epoch does
+not mutate/wake. W3 waiter uses the shared state, preserving register-
+before-check. Added deterministic combined wake regression 3a2cfd11
+covers both transitions and stale rejection. W2 speech/command/renderer
+sources unchanged; W3 semantic/linearizer/coverage/segments sources
+unchanged (only wait path adapted in document_publication.rs). No
+native activation, manifests, corpus, CI assertion or budget changes.
+Format, diff and OpenSpec/reconciliation passed at merge; new test
+formatted, not yet compiled or run. Hosted CI with both optional
+extended stress/soak dispatched; strict OpenSpec dispatched separately.
+Do not adopt this branch as a new production baseline or merge into
+main pending exact combined verification. Original implementation
+lanes continue. Actual reducer cursor integration, committed retirement
+ownership, native adapters, full memory/coverage/physical gates open.
+No additional checkout or heavy local build; D0 original worktree
+restored to authoritative integration branch. Free space ~6.9 GiB.
