@@ -1719,6 +1719,13 @@ mod com {
                 Ok(())
             }
 
+            /// Retained ancestor and pending-child frame count. This is
+            /// structural evidence, not measurement of COM's opaque
+            /// backing allocations. It remains nonzero across page credits.
+            pub fn retained_frames(&self) -> usize {
+                self.depth
+            }
+
             pub fn accepted_nodes(&self) -> u64 {
                 self.next_occurrence
             }
@@ -1731,9 +1738,13 @@ mod com {
             fn drop(&mut self) {
                 // Release every retained COM reference even after a
                 // rejected/cancelled pending acquisition.
-                for slot in self.storage.iter_mut() {
+                // Retire deepest pending descendants before ancestors.
+                // Caller still owns the transfer storage reservation.
+                for slot in self.storage.iter_mut().rev() {
                     *slot = None;
                 }
+                self.depth = 0;
+                self.pending = None;
             }
         }
 

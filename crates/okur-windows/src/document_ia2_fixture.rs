@@ -513,9 +513,52 @@ pub(super) struct OwnedStructure<'a> {
     reopen_root: &'a dyn Fn() -> Result<FixtureIa2Node, Ia2RangeError>,
 }
 
+type OriginalRootOpener<'a> =
+    dyn Fn(&dyn Fn() -> bool) -> Result<FixtureIa2Node, Ia2RangeError> + 'a;
+
+/// A ready, privately owned fixture, without a retained COM root.
+/// Readiness is a separate short probe. The eventual shared transfer
+/// must reserve its native ownership storage before invoking open_original.
+pub(super) struct OwnedStructureOrigin<'a> {
+    pub current: &'a dyn Fn() -> bool,
+    pub cancel: &'a CancellationToken,
+    open: &'a OriginalRootOpener<'a>,
+}
+
+impl OwnedStructureOrigin<'_> {
+    /// The caller supplies validation of the actual transfer-lifetime
+    /// reservation. This is not a replacement for that reservation, and
+    /// does not grant permission to acquire arbitrary native objects.
+    pub(super) fn open_original(
+        &self,
+        reservation_current: &dyn Fn() -> bool,
+    ) -> Result<FixtureIa2Node, Ia2RangeError> {
+        (self.open)(reservation_current)
+    }
+}
+
 /// Only the owned synthetic document, with its original native root.
+/// Retain the previously accepted standalone fixture boundary; newer
+/// linked tests should use with_owned_structure_origin instead.
 pub(super) fn with_owned_structure(
     exercise: impl FnOnce(OwnedStructure<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    with_owned_structure_origin(|origin| {
+        let root = origin
+            .open_original(origin.current)
+            .map_err(|e| format!("root: {e:?}"))?;
+        let reopen_root = || origin.open_original(origin.current);
+        exercise(OwnedStructure {
+            root,
+            current: origin.current,
+            cancel: origin.cancel,
+            reopen_root: &reopen_root,
+        })
+    })
+}
+
+pub(super) fn with_owned_structure_origin(
+    exercise: impl FnOnce(OwnedStructureOrigin<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     use std::fmt::Write;
     let _fixture = FIXTURE_BROWSER_LOCK
@@ -533,7 +576,7 @@ pub(super) fn with_owned_structure(
     let journal = Cell::new(1u64);
     let original = journal.get();
     let deadline = Instant::now() + Duration::from_secs(30);
-    let render = loop {
+    let (render, original_id) = loop {
         if browser
             .process
             .as_mut()
@@ -548,7 +591,11 @@ pub(super) fn with_owned_structure(
             let current = || exact_render(pid, &title) == Some(render);
             if let Ok(root) = FixtureIa2Node::open_render(render, current) {
                 if root.child_count(current).is_ok_and(|count| count > 0) {
-                    break render;
+                    // Copy the bounded numeric identity only. Drop the
+                    // readiness COM object before the transfer is begun.
+                    let original_id = root.native_id();
+                    drop(root);
+                    break (render, original_id);
                 }
             }
         }
@@ -562,13 +609,22 @@ pub(super) fn with_owned_structure(
             && !cancel.is_cancelled()
             && journal.get() == original
     };
-    let root = FixtureIa2Node::open_render(render, current).map_err(|e| format!("root: {e:?}"))?;
-    let reopen_root = || FixtureIa2Node::open_render(render, current);
-    let result = exercise(OwnedStructure {
-        root,
+    let open = |reservation_current: &dyn Fn() -> bool| {
+        let valid = || current() && reservation_current();
+        if !valid() {
+            return Err(Ia2RangeError::Stale);
+        }
+        let root = FixtureIa2Node::open_render(render, valid)?;
+        // No rebinding to a different root on the same render HWND.
+        if root.native_id() != original_id || !valid() {
+            return Err(Ia2RangeError::Stale);
+        }
+        Ok(root)
+    };
+    let result = exercise(OwnedStructureOrigin {
         current: &current,
         cancel: &cancel,
-        reopen_root: &reopen_root,
+        open: &open,
     });
     drop(apartment);
     let cleanup = browser.close();
