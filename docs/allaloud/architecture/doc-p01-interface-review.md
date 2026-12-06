@@ -1243,3 +1243,93 @@ untouched. Root5.8GiB at D0 check, near5GiB floor; no heavy builds
 or additional worktrees. Original long-line provider failure,
 general authority, real table/host native refetch, genuine native
 release/acoustic and physical gates remain. No main merge/activation.
+
+## Third portable baseline and repeatable closed-unit input
+
+Exact corrected86d57c5e CI47651334389 all nine jobs green including
+extended ingress soak and command stress; OpenSpec47651336855 green.
+D0 promoted via d6c20810056d2b2555ec2e15845319a13c6dd4d0;
+crates/manifests/lock/CI/agents/tests exact qualified tree.
+Portable engineering baseline only, no native production activation.
+
+W2 6e55e1b60d6cf131de20f8e94de415a35fe12f11 CI47653313683
+all eight enabled jobs green. Reviewed b4cda9e1 fixed phrase-left
+barrier and 3660f4cd detached preflight/audible selection.
+Accept restricted phrase dictionary and silent-source milestone.
+Original matcher/renderer retained, conservative interior ASCII
+phrase boundaries, no edge whitespace/nonASCII phrase claims.
+Full preflight checks every candidate before first output; silent
+source attached to genuine completion checkpoints, wholly silent
+Partial, no empty invocation/fabricated terminal. No normalized
+text equivalence -> acoustic equivalence inference. Agent local
+809 core/286 runtime not independently rerun. Broader grammar,
+indivisible long runs and nonresident reading remain open.
+
+W3 b13f9cf278d2ad45b32cede6caabec3c1d60532f CI47651894914
+seven standard jobs green. Reviewed PlainUnitReader rewind,
+consume and original closure pin; one rewind only at exhausted
+first pass/no pending pin, exact transfer/lane, live+commit fence,
+Busy unchanged; input consumption not output progress. Accept
+isolated repeatable traversal interface, Word/Line only, Demand/
+Unknown remain explicit; forgotten interior needs separately
+qualified original native replay anchors, not invented ranges.
+Retained plain refetch freezes observation/reply length, preserves
+raw/rendered credit; nested mixed container changes require exact
+combined/native review, no arbitrary nesting claim.
+
+D0 merged both exact successors in
+integration/review-w2-w3-repeatable-input, preserved both sets of
+independent rich-pipeline tests (one append conflict, restored both
+function endings). W2 speech/pronounce and W3 coverage/refetch/
+linearize exact source checks pass; fmt/diff/OpenSpec29/reconciliation
+pass. Published42c7ca92d80e4fafd4a0938a43e5e936ac3dc35d.
+APPROVE for isolated W2/W3 nonresident input/grammar development
+pending combined CI; stress requested, OpenSpec dispatched.
+No mandatory platform repin or production adoption. Existing Mac
+attachment/qualification-only contention and same-ledger backing
+proposal authorization76629e43 unchanged. W2 owns native backing
+reservation implementation; D0 reviews exact allowance, W1-MAC
+selected main-thread integration. Root7.3GiB, no heavy build/new
+worktree, blocked publication retry, main merge or activation.
+
+## Complete nonresident two-pass recovery development approval
+
+D0 reviewed exact b3f44ca4dd08ca0624b7e163491a5c7eac3da1e8
+source, regression and handoff. APPROVE isolated W2/W3 development,
+pending full exact CI47655721393. At review four standard jobs
+green, Windows and two neutral suites pending; stress/soak skipped.
+Combined42c7ca92 seven enabled green, Windows pending, soak skipped.
+Existing common reference remains valid; no mandatory native repin.
+
+Separate fixed metadata and resident limits under original exclusive
+publisher and same cache. Cache reserve before Vec allocation,
+capacity checked; append and refetch install enforce resident count.
+Monotone lookup retains explicit Unknown for forgotten checkpoints.
+Exact fragment extent, raw SHA256, scanner state and normalized
+piece digest validated; Busy install retains same pending owner.
+Original PlainUnitReader closure pin and one pending input pin,
+one rewind only after full traversal; input consumption is NOT
+native effect or semantic cursor commitment.
+
+Agent fixture 40MiB each of two traversals, alternating source
+pages and numeric UTF16 oracle, 1920 checkpoints, 1812512B metadata
+charge, four resident directory slots, 3836 distinct replay demands.
+Reference rolling hash and byte count match; raw/piece digest checks.
+This is synthetic admitted source, not actual native provider calls,
+speech or throughput. Same-context freshness refresh during long
+fixture is not native revision/permission proof. Local217/49 tests,
+Clippy and OpenSpec29 reported, not independently rerun.
+
+Opt-in metadata cap16384 provisional, not default: at observed
+944B/entry max15466528B (~14.75MiB,46% cache); actual charge
+architecture-specific. Preserve existing32MiB ceiling and competing
+owner admission. Review compact per-fragment checkpoints and reuse
+of exact charged original raw fragment only after measurement;
+no duplicate cache or extra budget. Measure distinct native queries,
+bytes, preflight/rewind/first-audible latency, cancellation and drain.
+Qualify actual W2 grammar refusal, retained Busy at both passes,
+original revision/permission retirement, forgotten history, exact
+terminal/final native completion; do not infer pronunciation from
+input reconstruction. Oversized rich units, general provider authority
+and native output remain open. No default limit changes, activation,
+production adoption or main merge. Root7.1GiB at D0 check.

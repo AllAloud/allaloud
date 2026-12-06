@@ -133,6 +133,30 @@ impl LinkedDocumentConsumer<'_> {
         output_bytes: usize,
         capacity: usize,
     ) -> Result<DocumentPlainFieldBuilder, Rejection> {
+        if capacity > 256 {
+            return Err(Rejection::InvalidChunk);
+        }
+        self.reserve_published_plain_field_with_replay_history(
+            page,
+            enter_index,
+            output_bytes,
+            capacity,
+            capacity,
+        )
+    }
+
+    /// Optional bounded replay metadata for two-pass logical unit reading.
+    /// The resident owner limit stays at most 256; exact evicted
+    /// checkpoints may remain in the same charged ledger up to the
+    /// explicitly reserved metadata capacity. No guessed source ranges.
+    pub fn reserve_published_plain_field_with_replay_history(
+        &self,
+        page: &AdmittedDocumentPage,
+        enter_index: usize,
+        output_bytes: usize,
+        resident_capacity: usize,
+        metadata_capacity: usize,
+    ) -> Result<DocumentPlainFieldBuilder, Rejection> {
         if !Arc::ptr_eq(&self.transaction.state, page.state()) {
             return Err(Rejection::Stale);
         }
@@ -186,7 +210,11 @@ impl LinkedDocumentConsumer<'_> {
         }
         let mut builder =
             self.reserve_plain_field(enter.position.object, enter.occurrence, output_bytes)?;
-        let history = PlainHistory::new(&self.transaction.state, capacity)?;
+        let history = PlainHistory::new(
+            &self.transaction.state,
+            resident_capacity,
+            metadata_capacity,
+        )?;
         self.transaction
             .state
             .publication_created
