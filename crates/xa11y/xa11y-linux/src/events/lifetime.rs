@@ -716,7 +716,7 @@ mod processed_position_tests {
     // the same short mutex. Test both already-retired and concurrent
     // retirement/epoch invalidation, without requiring a native session.
     #[test]
-    fn negative_wake_before_or_during_wait() {
+    fn negative_wake_before_or_during_wait() -> std::result::Result<(), &'static str> {
         for terminal in [false, true] {
             for early in [false, true] {
                 for _ in 0..32 {
@@ -735,21 +735,22 @@ mod processed_position_tests {
                         invalidate();
                         assert!(!position.wait_through(5, &stop, &epoch, 7));
                     } else {
-                        std::thread::scope(|scope| {
+                        std::thread::scope(|scope| -> std::result::Result<(), &'static str> {
                             let (tx, rx) = std::sync::mpsc::sync_channel(0);
                             let (position, stop, epoch) = (&position, &stop, &epoch);
                             let waiting = scope.spawn(move || {
                                 let mut first = Some(tx);
                                 position.wait_through_inner(5, stop, epoch, 7, || {
                                     if let Some(tx) = first.take() {
-                                        tx.send(()).unwrap();
+                                        let _ = tx.send(());
                                     }
                                 })
                             });
-                            rx.recv().unwrap();
+                            rx.recv().map_err(|_| "waiter did not reach predicate")?;
                             invalidate();
-                            assert!(!waiting.join().unwrap());
-                        });
+                            assert!(!waiting.join().map_err(|_| "waiter failed")?);
+                            Ok(())
+                        })?;
                     }
                     assert!(
                         started.elapsed() < CALL_TIMEOUT / 2,
@@ -759,6 +760,7 @@ mod processed_position_tests {
                 }
             }
         }
+        Ok(())
     }
 
     #[test]
