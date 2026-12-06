@@ -1,0 +1,1534 @@
+//! W2 native output checkpoint. No native call, payload logging or second
+//! semantic reducer lives here. Native owners must drain/cancel independently.
+use crate::command_admission::{
+    CommandAdmission, CommandId, CommandOutputOrigin, OutputAvailability, OutputState,
+};
+use crate::events::{AdmittedObservation, LiveLease};
+use atomic_waker::AtomicWaker;
+use okur_core::semantic_contract::{
+    Capability, ErrorCode, Fact, LiveMetadata, ProviderFact, ProviderKind, ScopeState, Sensitivity,
+    SessionId, SourceRef, SourceSequence,
+};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::task::Waker;
+use std::time::{Duration, Instant};
+
+pub const MAX_OUTPUTS: usize = 64;
+pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+pub const MAX_UTTERANCE_BYTES: usize = 16 * 1024;
+pub const OUTPUT_HEALTH_LEASE: Duration = Duration::from_millis(250);
+const ENTRY_CHARGE: usize = std::mem::size_of::<Entry>() + 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Route {
+    pub backend_revision: u64,
+    pub settings_revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Priority {
+    Background,
+    Reading,
+    Interactive,
+    Critical,
+}
+
+/// Structural tag only; no native handle or private content.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OutputTag {
+    session: SessionId,
+    id: u64,
+    epoch: u64,
+    route: Route,
+}
+
+impl OutputTag {
+    pub fn session(self) -> SessionId {
+        self.session
+    }
+    pub fn id(self) -> u64 {
+        self.id
+    }
+    pub fn epoch(self) -> u64 {
+        self.epoch
+    }
+    pub fn route(self) -> Route {
+        self.route
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FactStatus {
+    Known,
+    Absent,
+    Unknown,
+    Unsupported,
+    Denied,
+    Protected,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScalarFactIdentity {
+    pub source: SourceRef,
+    pub provider_kind: ProviderKind,
+    pub capability: Capability,
+    pub status: FactStatus,
+}
+
+impl ScalarFactIdentity {
+    fn from_fact<T>(fact: &ProviderFact<T>) -> Self {
+        Self {
+            source: fact.source,
+            provider_kind: fact.provider_kind,
+            capability: fact.capability,
+            status: match &fact.fact {
+                Fact::Known(_) => FactStatus::Known,
+                Fact::Absent => FactStatus::Absent,
+                Fact::Unknown => FactStatus::Unknown,
+                Fact::Unsupported => FactStatus::Unsupported,
+                Fact::Denied => FactStatus::Denied,
+                Fact::Protected => FactStatus::Protected,
+                Fact::Unavailable => FactStatus::Unavailable,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FocusProvenance {
+    pub role: ScalarFactIdentity,
+    pub name: ScalarFactIdentity,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OriginIdentity {
+    pub scope: ScopeState,
+    pub generation: u64,
+    pub command: Option<CommandId>,
+    pub observation: Option<LiveMetadata>,
+    pub correlated_observation: Option<LiveMetadata>,
+    pub focus: Option<FocusProvenance>,
+    pub sensitivity: Sensitivity,
+}
+
+#[derive(Clone)]
+enum Authority {
+    Command(CommandOutputOrigin),
+    Observation {
+        lease: LiveLease,
+        document_epoch: u64,
+        paired: Option<LiveLease>,
+    },
+}
+
+/// Original authority and immutable output context. No public field may
+/// be refreshed from the currently focused object.
+#[derive(Clone)]
+pub struct OutputOrigin {
+    owner: Weak<Inner>,
+    authority: Authority,
+    epoch: u64,
+    route: Route,
+    expires_at: Instant,
+    identity: OriginIdentity,
+}
+
+impl OutputOrigin {
+    pub fn identity(&self) -> OriginIdentity {
+        self.identity
+    }
+}
+
+/// Obtained BEFORE independently reading native facts. The original
+/// lease and output epoch survive acquisition, admission and reduction.
+pub struct ObservationCapture {
+    owner: Weak<Inner>,
+    lease: LiveLease,
+    document_epoch: u64,
+    source: SourceRef,
+    sequence: SourceSequence,
+    epoch: u64,
+    route: Route,
+    expires_at: Instant,
+}
+
+impl ObservationCapture {
+    fn validate(
+        &self,
+        generation: u64,
+        document_epoch: u64,
+        metadata: LiveMetadata,
+    ) -> Result<(), ErrorCode> {
+        if metadata.sensitivity != Sensitivity::Ordinary
+            || self.lease.context.sensitivity != Sensitivity::Ordinary
+        {
+            return Err(ErrorCode::Protected);
+        }
+        if metadata.source != self.source
+            || metadata.source_seq != self.sequence
+            || generation != self.lease.generation
+            || document_epoch != self.document_epoch
+        {
+            return Err(ErrorCode::Stale);
+        }
+        metadata.validate(&self.lease.context.resolved)
+    }
+
+    /// Consume actual C1 reduction receipt and original capture ticket(s).
+    /// A positively paired observation must carry both original tickets
+    /// with the same epoch and route. Text and timing are never proof.
+    pub fn admitted(
+        self,
+        receipt: AdmittedObservation,
+        correlated: Option<Self>,
+    ) -> Result<OutputOrigin, ErrorCode> {
+        let (generation, document_epoch, metadata, paired_metadata) = receipt.parts();
+        self.validate(generation, document_epoch, metadata)?;
+        let mut expires_at = self.expires_at.min(self.lease.expires_at);
+        let paired = match (paired_metadata, correlated) {
+            (Some(metadata), Some(other)) => {
+                other.validate(generation, document_epoch, metadata)?;
+                if !self.owner.ptr_eq(&other.owner)
+                    || self.epoch != other.epoch
+                    || self.route != other.route
+                {
+                    return Err(ErrorCode::Stale);
+                }
+                expires_at = expires_at.min(other.expires_at).min(other.lease.expires_at);
+                Some(other.lease)
+            }
+            (None, None) => None,
+            _ => return Err(ErrorCode::Stale),
+        };
+        Ok(OutputOrigin {
+            owner: self.owner,
+            identity: OriginIdentity {
+                scope: self.lease.context.resolved,
+                generation: self.lease.generation,
+                command: None,
+                observation: Some(metadata),
+                correlated_observation: paired_metadata,
+                focus: None,
+                sensitivity: metadata.sensitivity,
+            },
+            authority: Authority::Observation {
+                lease: self.lease,
+                document_epoch: self.document_epoch,
+                paired,
+            },
+            epoch: self.epoch,
+            route: self.route,
+            expires_at,
+        })
+    }
+}
+
+/// Health evidence is acquired independently of queue activity. A native
+/// owner obtains this ticket before probing the actual selected route.
+#[derive(Clone, Copy)]
+pub struct HealthTicket {
+    issued_at: Instant,
+    state: OutputState,
+    route: Route,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HealthEvidence {
+    SelectedUsable { observed_at: Instant },
+    Muted,
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+struct Health {
+    epoch: u64,
+    observed_at: Instant,
+    expires_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Stage {
+    Pending,
+    Prepared,
+    Attempted,
+    Accepted,
+    Started,
+    Paused,
+}
+
+struct Entry {
+    tag: OutputTag,
+    origin: OutputOrigin,
+    priority: Priority,
+    stage: Stage,
+    last_mark: Option<u64>,
+    charge: usize,
+    text: Option<Box<str>>,
+}
+
+/// A prepared token exposes no text; the final dispatch fence transfers
+/// text only after current authority wins. Keep this token on Busy.
+pub struct PreparedDispatch {
+    owner: Weak<Inner>,
+    tag: OutputTag,
+}
+
+impl PreparedDispatch {
+    pub fn tag(&self) -> OutputTag {
+        self.tag
+    }
+}
+
+/// Text is intentionally not Debug or Clone. A native adapter owns it
+/// only after the dispatch fence and must account additional native copies.
+pub struct NativeDispatch {
+    tag: OutputTag,
+    identity: OriginIdentity,
+    text: Box<str>,
+}
+
+impl NativeDispatch {
+    pub fn tag(&self) -> OutputTag {
+        self.tag
+    }
+    pub fn origin(&self) -> OriginIdentity {
+        self.identity
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeEvent {
+    Accepted,
+    Started,
+    Mark(u64),
+    Paused,
+    Resumed,
+    Completed,
+    Cancelled,
+    Failed,
+    Unknown,
+}
+
+impl NativeEvent {
+    fn terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Cancelled | Self::Failed | Self::Unknown
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CallbackDisposition {
+    Current,
+    Stale,
+    StaleRetired,
+    InvalidOrder,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Accounting {
+    pub committed: u64,
+    pub retired: u64,
+    pub attempted: u64,
+    pub accepted: u64,
+    pub started: u64,
+    pub completed: u64,
+    pub cancelled_before_dispatch: u64,
+    pub interrupted: u64,
+    pub failed: u64,
+    pub unknown: u64,
+    pub entries: usize,
+    pub charged_bytes: usize,
+}
+
+struct Ledger {
+    route: Route,
+    next_id: u64,
+    entries: Vec<Entry>,
+    charged: usize,
+    health: Option<Health>,
+    counts: Accounting,
+}
+
+impl Ledger {
+    fn retire(&mut self, index: usize, event: NativeEvent) {
+        let entry = self.entries.remove(index);
+        self.charged -= entry.charge;
+        self.counts.retired = self.counts.retired.saturating_add(1);
+        let counter = match event {
+            NativeEvent::Completed => &mut self.counts.completed,
+            NativeEvent::Cancelled if matches!(entry.stage, Stage::Pending | Stage::Prepared) => {
+                &mut self.counts.cancelled_before_dispatch
+            }
+            NativeEvent::Cancelled => &mut self.counts.interrupted,
+            NativeEvent::Failed => &mut self.counts.failed,
+            _ => &mut self.counts.unknown,
+        };
+        *counter = counter.saturating_add(1);
+    }
+}
+
+struct Inner {
+    admission: CommandAdmission,
+    session: SessionId,
+    ledger: Mutex<Ledger>,
+    work: AtomicWaker,
+}
+
+/// One W2-owned output port for the shared session. The checkpoint
+/// supports one selected speech route and one native in-flight utterance.
+/// Braille must later have an independent native lane and health lease.
+#[derive(Clone)]
+pub struct OutputPort(Arc<Inner>);
+
+/// Independent control: no ledger lock, engine, ordinary slot or backend
+/// invocation. The native cancellation owner must observe the new epoch.
+#[derive(Clone)]
+pub struct OutputControl(Arc<Inner>);
+
+impl OutputControl {
+    pub fn epoch(&self) -> u64 {
+        self.0.admission.output_state().epoch
+    }
+    pub fn register_cancel_waker(&self, waker: &Waker) {
+        self.0.admission.register_output_cancel_waker(waker);
+    }
+    pub fn interrupt(&self) -> Result<u64, ErrorCode> {
+        self.revoke(OutputAvailability::Unknown)
+    }
+    pub fn mute(&self) -> Result<u64, ErrorCode> {
+        self.revoke(OutputAvailability::MutedWithoutAlternative)
+    }
+    pub fn backend_lost(&self) -> Result<u64, ErrorCode> {
+        self.revoke(OutputAvailability::Unavailable)
+    }
+    pub fn emergency_stop(&self) -> Result<u64, ErrorCode> {
+        self.0.admission.emergency_stop();
+        Ok(self.epoch())
+    }
+    fn revoke(&self, availability: OutputAvailability) -> Result<u64, ErrorCode> {
+        loop {
+            let expected = self.0.admission.output_state();
+            match self
+                .0
+                .admission
+                .advance_output_state(expected, availability)
+            {
+                Ok(next) => {
+                    self.0.work.wake();
+                    return Ok(next.epoch);
+                }
+                Err(crate::command_admission::ActivationError::Stale) => continue,
+                Err(_) => {
+                    self.0.admission.emergency_stop();
+                    return Err(ErrorCode::Fault);
+                }
+            }
+        }
+    }
+}
+
+impl OutputPort {
+    pub fn new(
+        admission: CommandAdmission,
+        session: SessionId,
+        route: Route,
+    ) -> Result<Self, ErrorCode> {
+        if route.backend_revision == 0 || route.settings_revision == 0 {
+            return Err(ErrorCode::InvalidVersion);
+        }
+        if !admission.claim_output_owner() {
+            return Err(ErrorCode::Busy);
+        }
+        let port = Self(Arc::new(Inner {
+            admission,
+            session,
+            ledger: Mutex::new(Ledger {
+                route,
+                next_id: 1,
+                entries: Vec::with_capacity(MAX_OUTPUTS),
+                charged: 0,
+                health: None,
+                counts: Accounting::default(),
+            }),
+            work: AtomicWaker::new(),
+        }));
+        port.control().interrupt()?;
+        Ok(port)
+    }
+
+    pub fn control(&self) -> OutputControl {
+        OutputControl(self.0.clone())
+    }
+
+    fn ledger(&self) -> Result<MutexGuard<'_, Ledger>, ErrorCode> {
+        self.0.ledger.try_lock().map_err(|_| ErrorCode::Busy)
+    }
+
+    pub fn register_work_waker(&self, waker: &Waker) {
+        self.0.work.register(waker);
+    }
+
+    pub fn health_ticket(&self) -> Result<HealthTicket, ErrorCode> {
+        let ledger = self.ledger()?;
+        Ok(HealthTicket {
+            issued_at: Instant::now(),
+            state: self.0.admission.output_state(),
+            route: ledger.route,
+        })
+    }
+
+    /// A stale probe cannot restore an interrupted/replaced route. Usability
+    /// must come from a native health probe, not configuration or acceptance.
+    /// Renewal changes only the lease, never the original origin deadline.
+    pub fn report_health(
+        &self,
+        ticket: HealthTicket,
+        evidence: HealthEvidence,
+    ) -> Result<OutputState, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if ticket.route != ledger.route || ticket.state != self.0.admission.output_state() {
+            return Err(ErrorCode::Stale);
+        }
+        let (availability, proof) = match evidence {
+            HealthEvidence::SelectedUsable { observed_at } => {
+                let now = Instant::now();
+                let expires_at = observed_at
+                    .checked_add(OUTPUT_HEALTH_LEASE)
+                    .ok_or(ErrorCode::Deadline)?;
+                if observed_at < ticket.issued_at
+                    || observed_at > now
+                    || expires_at <= now
+                    || ledger.health.is_some_and(|h| observed_at <= h.observed_at)
+                {
+                    return Err(ErrorCode::Stale);
+                }
+                (OutputAvailability::Usable, Some((observed_at, expires_at)))
+            }
+            HealthEvidence::Muted => (OutputAvailability::MutedWithoutAlternative, None),
+            HealthEvidence::Unavailable => (OutputAvailability::Unavailable, None),
+            HealthEvidence::Unknown => (OutputAvailability::Unknown, None),
+        };
+        let next = if availability == ticket.state.availability {
+            ticket.state
+        } else {
+            self.0
+                .admission
+                .advance_output_state(ticket.state, availability)
+                .map_err(|_| ErrorCode::Stale)?
+        };
+        if let Some((_, expires_at)) = proof {
+            self.0
+                .admission
+                .record_output_health_deadline(next, expires_at)
+                .map_err(|_| ErrorCode::Stale)?;
+        }
+        ledger.health = proof.map(|(observed_at, expires_at)| Health {
+            epoch: next.epoch,
+            observed_at,
+            expires_at,
+        });
+        if self.0.admission.output_state() != next {
+            ledger.health = None;
+            return Err(ErrorCode::Stale);
+        }
+        drop(ledger);
+        if next.epoch != ticket.state.epoch {
+            self.0.work.wake();
+        }
+        Ok(next)
+    }
+
+    /// The native monitor must call on its independent timer, even when no
+    /// semantic work arrives. W1 preparation must cap eligibility by this
+    /// lease; W1 rejects an eligibility deadline beyond the recorded proof.
+    pub fn health_deadline(&self) -> Result<Instant, ErrorCode> {
+        let ledger = self.ledger()?;
+        self.health(&ledger).map(|h| h.expires_at)
+    }
+
+    pub fn expire_health(&self) -> Result<(), ErrorCode> {
+        let mut ledger = self.ledger()?;
+        let state = self.0.admission.output_state();
+        if state.availability == OutputAvailability::Usable && self.health(&ledger).is_err() {
+            self.0
+                .admission
+                .advance_output_state(state, OutputAvailability::Unknown)
+                .map_err(|_| ErrorCode::Stale)?;
+            ledger.health = None;
+            drop(ledger);
+            self.0.work.wake();
+        }
+        Ok(())
+    }
+
+    pub fn replace_route(&self, route: Route) -> Result<(), ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if route.backend_revision < ledger.route.backend_revision
+            || route.settings_revision < ledger.route.settings_revision
+            || route == ledger.route
+        {
+            return Err(ErrorCode::InvalidVersion);
+        }
+        self.control().interrupt()?;
+        ledger.route = route;
+        ledger.health = None;
+        drop(ledger);
+        Ok(())
+    }
+
+    fn health(&self, ledger: &Ledger) -> Result<Health, ErrorCode> {
+        let state = self.0.admission.output_state();
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        ledger
+            .health
+            .filter(|h| {
+                h.epoch == state.epoch
+                    && state.availability == OutputAvailability::Usable
+                    && Instant::now() < h.expires_at
+            })
+            .ok_or(ErrorCode::Stale)
+    }
+
+    pub fn command_origin(&self, command: &CommandOutputOrigin) -> Result<OutputOrigin, ErrorCode> {
+        let ledger = self.ledger()?;
+        let health = self.health(&ledger)?;
+        if command.sensitivity() != Sensitivity::Ordinary {
+            return Err(ErrorCode::Protected);
+        }
+        if command.scope().session != self.0.session || command.output_epoch() != health.epoch {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(OutputOrigin {
+            owner: Arc::downgrade(&self.0),
+            identity: OriginIdentity {
+                scope: command.scope_state(),
+                generation: command.generation(),
+                command: Some(command.command_id()),
+                observation: None,
+                correlated_observation: None,
+                focus: None,
+                sensitivity: command.sensitivity(),
+            },
+            authority: Authority::Command(command.clone()),
+            epoch: health.epoch,
+            route: ledger.route,
+            expires_at: health.expires_at.min(command.expires_at()),
+        })
+    }
+
+    pub fn begin_observation(
+        &self,
+        source: SourceRef,
+        sequence: SourceSequence,
+    ) -> Result<ObservationCapture, ErrorCode> {
+        let ledger = self.ledger()?;
+        let health = self.health(&ledger)?;
+        if source.session != self.0.session {
+            return Err(ErrorCode::Stale);
+        }
+        let (lease, document_epoch) = self
+            .0
+            .admission
+            .output_capture_lease(source)
+            .ok_or(ErrorCode::Stale)?;
+        Ok(ObservationCapture {
+            owner: Arc::downgrade(&self.0),
+            lease,
+            document_epoch,
+            source,
+            sequence,
+            epoch: health.epoch,
+            route: ledger.route,
+            expires_at: health.expires_at,
+        })
+    }
+
+    /// Last authority read at the bounded logical commitment/dispatch
+    /// boundary. Caller owns the exclusive ledger and all reservations.
+    fn authority(&self, ledger: &Ledger, origin: &OutputOrigin) -> bool {
+        if !origin.owner.ptr_eq(&Arc::downgrade(&self.0))
+            || origin.identity.scope.scope.session != self.0.session
+            || origin.identity.sensitivity != Sensitivity::Ordinary
+            || origin.route != ledger.route
+            || Instant::now() >= origin.expires_at
+            || self.health(ledger).is_err()
+        {
+            return false;
+        }
+        let current = match &origin.authority {
+            Authority::Command(command) => self
+                .0
+                .admission
+                .output_commit_command(command, origin.epoch),
+            Authority::Observation {
+                lease,
+                document_epoch,
+                paired,
+            } => {
+                self.0
+                    .admission
+                    .output_commit_observation(*lease, *document_epoch, origin.epoch)
+                    && paired.is_none_or(|other| {
+                        self.0.admission.output_commit_observation(
+                            other,
+                            *document_epoch,
+                            origin.epoch,
+                        )
+                    })
+            }
+        };
+        current && Instant::now() < origin.expires_at
+    }
+
+    fn reap_pending(&self, ledger: &mut Ledger) {
+        let mut index = 0;
+        while let Some(entry) = ledger.entries.get(index) {
+            if entry.stage == Stage::Pending && !self.authority(ledger, &entry.origin) {
+                ledger.retire(index, NativeEvent::Cancelled);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    /// Reserve capacity invisibly, allocate bounded text, validate original
+    /// authority at the last fallible step, then infallibly commit the entry.
+    /// No string equality deduplication; C1 owns positive causal pairing.
+    pub fn submit(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_at_boundary(origin, priority, text, || {})
+    }
+
+    fn submit_at_boundary(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+        before_commit: impl FnOnce(),
+    ) -> Result<OutputTag, ErrorCode> {
+        if text.is_empty() || text.len() > MAX_UTTERANCE_BYTES {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        let charge = text
+            .len()
+            .checked_add(ENTRY_CHARGE)
+            .ok_or(ErrorCode::InvalidBudget)?;
+        let mut ledger = self.ledger()?;
+        self.reap_pending(&mut ledger);
+        if ledger.entries.len() >= MAX_OUTPUTS || ledger.charged + charge > MAX_OUTPUT_BYTES {
+            return Err(ErrorCode::Busy);
+        }
+        let id = ledger.next_id;
+        let next = id.checked_add(1).ok_or(ErrorCode::Fault)?;
+        let tag = OutputTag {
+            session: self.0.session,
+            id,
+            epoch: origin.epoch,
+            route: origin.route,
+        };
+        let entry = Entry {
+            tag,
+            origin: origin.clone(),
+            priority,
+            stage: Stage::Pending,
+            last_mark: None,
+            charge,
+            text: Some(text.into()),
+        };
+        before_commit();
+        if !self.authority(&ledger, origin) {
+            return Err(ErrorCode::Stale);
+        }
+        ledger.next_id = next;
+        ledger.charged += charge;
+        ledger.counts.committed = ledger.counts.committed.saturating_add(1);
+        ledger.entries.push(entry);
+        drop(ledger);
+        self.0.work.wake();
+        Ok(tag)
+    }
+
+    /// Only one in-flight native utterance in this checkpoint. A stopped
+    /// or lost backend retains its charge until independently retired.
+    pub fn take_dispatch(&self) -> Result<Option<PreparedDispatch>, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        self.reap_pending(&mut ledger);
+        if ledger.entries.iter().any(|e| e.stage != Stage::Pending) {
+            return Ok(None);
+        }
+        let rank = |p| match p {
+            Priority::Background => 0,
+            Priority::Reading => 1,
+            Priority::Interactive => 2,
+            Priority::Critical => 3,
+        };
+        let Some(index) = ledger
+            .entries
+            .iter()
+            .enumerate()
+            .max_by_key(|(i, e)| (rank(e.priority), std::cmp::Reverse(*i)))
+            .map(|(i, _)| i)
+        else {
+            return Ok(None);
+        };
+        let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
+        entry.stage = Stage::Prepared;
+        Ok(Some(PreparedDispatch {
+            owner: Arc::downgrade(&self.0),
+            tag: entry.tag,
+        }))
+    }
+
+    /// Invoke immediately before native submission. The final logical
+    /// dispatch fence transfers payload after current authority wins.
+    /// Native acceptance and acoustic delivery are separate outcomes.
+    pub fn begin_native_call(
+        &self,
+        prepared: &PreparedDispatch,
+    ) -> Result<NativeDispatch, ErrorCode> {
+        if !prepared.owner.ptr_eq(&Arc::downgrade(&self.0)) {
+            return Err(ErrorCode::Stale);
+        }
+        let mut ledger = self.ledger()?;
+        let index = ledger
+            .entries
+            .iter()
+            .position(|e| e.tag == prepared.tag)
+            .ok_or(ErrorCode::Stale)?;
+        let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+        if entry.stage != Stage::Prepared {
+            return Err(ErrorCode::Stale);
+        }
+        if !self.authority(&ledger, &entry.origin) {
+            return Err(ErrorCode::CancelledBeforeDispatch);
+        }
+        let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
+        let text = entry.text.take().ok_or(ErrorCode::Fault)?;
+        entry.stage = Stage::Attempted;
+        let dispatch = NativeDispatch {
+            tag: entry.tag,
+            identity: entry.origin.identity,
+            text,
+        };
+        ledger.counts.attempted = ledger.counts.attempted.saturating_add(1);
+        Ok(dispatch)
+    }
+
+    /// Terminal acknowledgement releases only this exact native inventory
+    /// entry. Stale terminal events cannot continue reading or affect health.
+    /// A terminal must mean the native owner released its retained resource.
+    pub fn callback(
+        &self,
+        tag: OutputTag,
+        event: NativeEvent,
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        let Some(index) = ledger.entries.iter().position(|e| e.tag == tag) else {
+            return Ok(CallbackDisposition::Stale);
+        };
+        let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+        let current = self.authority(&ledger, &entry.origin);
+        let next = match (entry.stage, event) {
+            (Stage::Attempted, NativeEvent::Accepted) => Some(Stage::Accepted),
+            (Stage::Attempted | Stage::Accepted, NativeEvent::Started) => Some(Stage::Started),
+            (Stage::Started, NativeEvent::Mark(mark))
+                if entry.last_mark.is_none_or(|old| mark > old) =>
+            {
+                Some(Stage::Started)
+            }
+            (Stage::Started, NativeEvent::Paused) => Some(Stage::Paused),
+            (Stage::Paused, NativeEvent::Resumed) => Some(Stage::Started),
+            (Stage::Prepared, NativeEvent::Cancelled)
+            | (
+                Stage::Attempted | Stage::Accepted | Stage::Started | Stage::Paused,
+                NativeEvent::Completed
+                | NativeEvent::Cancelled
+                | NativeEvent::Failed
+                | NativeEvent::Unknown,
+            ) => None,
+            _ => return Ok(CallbackDisposition::InvalidOrder),
+        };
+        if event.terminal() {
+            ledger.retire(index, event);
+            if matches!(event, NativeEvent::Failed | NativeEvent::Unknown) {
+                let state = self.0.admission.output_state();
+                if state.epoch == tag.epoch {
+                    let _ = self
+                        .0
+                        .admission
+                        .advance_output_state(state, OutputAvailability::Unavailable);
+                    ledger.health = None;
+                }
+            }
+            drop(ledger);
+            self.0.work.wake();
+            return Ok(if current {
+                CallbackDisposition::Current
+            } else {
+                CallbackDisposition::StaleRetired
+            });
+        }
+        if !current {
+            return Ok(CallbackDisposition::Stale);
+        }
+        if let Some(stage) = next {
+            let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
+            entry.stage = stage;
+            if let NativeEvent::Mark(mark) = event {
+                entry.last_mark = Some(mark);
+            }
+            match event {
+                NativeEvent::Accepted => {
+                    ledger.counts.accepted = ledger.counts.accepted.saturating_add(1)
+                }
+                NativeEvent::Started => {
+                    ledger.counts.started = ledger.counts.started.saturating_add(1)
+                }
+                _ => {}
+            }
+        }
+        Ok(CallbackDisposition::Current)
+    }
+
+    pub fn accounting(&self) -> Result<Accounting, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        self.reap_pending(&mut ledger);
+        Ok(Accounting {
+            entries: ledger.entries.len(),
+            charged_bytes: ledger.charged,
+            ..ledger.counts
+        })
+    }
+}
+
+/// A native owner obtains the exact host-attached W2 port, never creates
+/// another scheduler or claims usability before the route is probed.
+#[derive(Clone, Default)]
+pub struct OutputConnection(Arc<OnceLock<OutputPort>>);
+
+impl OutputConnection {
+    pub fn port(&self) -> Option<OutputPort> {
+        self.0.get().cloned()
+    }
+}
+
+/// Implements the existing W1 scalar focus port. This is not full focus
+/// reporting: the two independently obtained role/name facts have no
+/// value, state, selection, hint or context payload.
+pub struct FocusOutput {
+    session: SessionId,
+    route: Route,
+    connection: OutputConnection,
+}
+
+impl FocusOutput {
+    pub fn new(session: SessionId, route: Route) -> (Self, OutputConnection) {
+        let connection = OutputConnection::default();
+        (
+            Self {
+                session,
+                route,
+                connection: connection.clone(),
+            },
+            connection,
+        )
+    }
+}
+
+impl crate::host::SharedFocusOutput for FocusOutput {
+    fn attach(&mut self, admission: &CommandAdmission) -> Result<(), crate::RuntimeError> {
+        let port = OutputPort::new(admission.clone(), self.session, self.route)
+            .map_err(|error| crate::RuntimeError::Speech(error.to_string()))?;
+        self.connection
+            .0
+            .set(port)
+            .map_err(|_| crate::RuntimeError::Speech("shared output already attached".into()))
+    }
+
+    fn submit(
+        &mut self,
+        command: &CommandOutputOrigin,
+        role: &ProviderFact<okur_core::Role>,
+        name: &ProviderFact<String>,
+    ) -> Result<(), ErrorCode> {
+        let port = self.connection.port().ok_or(ErrorCode::ProviderLost)?;
+        let mut origin = port.command_origin(command)?;
+        let scope = command.scope();
+        for (source, capability, expected) in [
+            (role.source, role.capability, Capability::Role),
+            (name.source, name.capability, Capability::Name),
+        ] {
+            if source.session != scope.session
+                || source.provider != scope.provider
+                || capability != expected
+            {
+                return Err(ErrorCode::Stale);
+            }
+        }
+        let provenance = FocusProvenance {
+            role: ScalarFactIdentity::from_fact(role),
+            name: ScalarFactIdentity::from_fact(name),
+        };
+        if matches!(provenance.role.status, FactStatus::Protected)
+            || matches!(provenance.name.status, FactStatus::Protected)
+        {
+            return Err(ErrorCode::Protected);
+        }
+        if matches!(provenance.role.status, FactStatus::Denied)
+            || matches!(provenance.name.status, FactStatus::Denied)
+        {
+            return Err(ErrorCode::PermissionDenied);
+        }
+        origin.identity.focus = Some(provenance);
+        let name = match &name.fact {
+            Fact::Known(name) => name.as_str(),
+            _ => "",
+        };
+        let role = match &role.fact {
+            Fact::Known(role) => okur_core::native_focus::role_word(role).unwrap_or(""),
+            _ => "",
+        };
+        let bytes = name
+            .len()
+            .checked_add(role.len())
+            .and_then(|n| n.checked_add(1))
+            .ok_or(ErrorCode::InvalidBudget)?;
+        if bytes > MAX_UTTERANCE_BYTES {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        if name.is_empty() && role.is_empty() {
+            return Err(ErrorCode::Partial);
+        }
+        // Use inherited role vocabulary, but no synthesized missing states.
+        let mut rendered = String::with_capacity(bytes);
+        rendered.push_str(name);
+        if !name.is_empty() && !role.is_empty() {
+            rendered.push(' ');
+        }
+        rendered.push_str(role);
+        port.submit(&origin, Priority::Interactive, &rendered)
+            .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command_profile::CommandProfile;
+    use crate::events::{EventReceiver, LiveContext, ProviderHealth};
+    use crate::EventSink;
+    use okur_core::semantic_contract::*;
+    use okur_core::settings::KeyboardSettings;
+
+    struct Fixture {
+        sink: EventSink,
+        receiver: EventReceiver,
+        admission: CommandAdmission,
+        port: OutputPort,
+        source: SourceRef,
+        context: LiveContext,
+    }
+
+    impl Fixture {
+        fn new() -> Result<Self, String> {
+            let (sink, receiver) = EventSink::bounded(8, || {});
+            let scope = Scope {
+                provider: Some(ProviderInstanceId::FIRST),
+                process: Some(ProcessIncarnation::FIRST),
+                window: Some(WindowIncarnation::FIRST),
+                root: Some(RootIncarnation::FIRST),
+                document: Some(DocumentGeneration::FIRST),
+                focus: Some(FocusGeneration::FIRST),
+                ..Scope::session(SessionId::FIRST)
+            };
+            let target = ObjectRef {
+                scope: ObjectScope {
+                    session: scope.session,
+                    provider: ProviderInstanceId::FIRST,
+                    process: ProcessIncarnation::FIRST,
+                    window: WindowIncarnation::FIRST,
+                    root: scope.root,
+                    generation: ObjectGeneration::FIRST,
+                },
+                token: ObjectToken::FIRST,
+            };
+            let context = LiveContext {
+                resolved: ScopeState {
+                    scope,
+                    object: Some(target),
+                    revision: Some(RevisionRef {
+                        object: target,
+                        revision: Revision::FIRST,
+                    }),
+                    text_revision: None,
+                },
+                permission: Permission::Granted,
+                sensitivity: Sensitivity::Ordinary,
+                editable: Fact::Known(false),
+                health: ProviderHealth::Healthy,
+            };
+            let source = SourceRef {
+                session: scope.session,
+                provider: scope.provider,
+                source: SourceId::FIRST,
+            };
+            let generation = sink
+                .publish_live_contexts(0, &[context])
+                .map_err(|e| e.to_string())?;
+            sink.register_live_source(generation, source)
+                .map_err(|e| e.to_string())?;
+            let profile = CommandProfile::inherited(1, KeyboardSettings::default())
+                .map_err(|e| format!("{e:?}"))?;
+            let admission =
+                CommandAdmission::new(sink.clone(), profile).map_err(|e| format!("{e:?}"))?;
+            let port = OutputPort::new(
+                admission.clone(),
+                scope.session,
+                Route {
+                    backend_revision: 1,
+                    settings_revision: 1,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            let f = Self {
+                sink,
+                receiver,
+                admission,
+                port,
+                source,
+                context,
+            };
+            assert_eq!(
+                f.admission.output_state().availability,
+                OutputAvailability::Unknown
+            );
+            f.ready()?;
+            Ok(f)
+        }
+        fn ready(&self) -> Result<(), String> {
+            let ticket = self.port.health_ticket().map_err(|e| e.to_string())?;
+            self.port
+                .report_health(
+                    ticket,
+                    HealthEvidence::SelectedUsable {
+                        observed_at: Instant::now(),
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        fn metadata(&self, sequence: SourceSequence) -> LiveMetadata {
+            LiveMetadata {
+                schema: LIVE_VERSION,
+                source: self.source,
+                source_seq: sequence,
+                scope: self.context.resolved.scope,
+                matching: ScopeMatch::Window,
+                observed_at: MonoInstant {
+                    clock: ClockId::FIRST,
+                    nanos: sequence.get(),
+                },
+                enqueued_at: MonoInstant {
+                    clock: ClockId::FIRST,
+                    nanos: sequence.get(),
+                },
+                causal: None,
+                target: None,
+                revision: None,
+                text_revision: None,
+                sensitivity: Sensitivity::Ordinary,
+            }
+        }
+        async fn origin(&mut self, sequence: SourceSequence) -> Result<OutputOrigin, ErrorCode> {
+            let capture = self.port.begin_observation(self.source, sequence)?;
+            let metadata = self.metadata(sequence);
+            let envelope = crate::events::LiveEnvelope::new(
+                capture.lease.generation,
+                metadata,
+                okur_core::event::AccessibilityEvent::AppNotification {
+                    text: "synthetic notification".into(),
+                    politeness: okur_core::event::Politeness::Assertive,
+                    app: None,
+                },
+            )?;
+            if !matches!(
+                self.sink.send_live(
+                    envelope,
+                    &self.context.resolved,
+                    Some(capture.document_epoch)
+                ),
+                Admission::Accepted(_)
+            ) {
+                return Err(ErrorCode::Fault);
+            }
+            let mut item = self.receiver.recv_scoped().await.ok_or(ErrorCode::Fault)?;
+            capture.admitted(item.take_output_receipt().ok_or(ErrorCode::Fault)?, None)
+        }
+        fn next(&self) -> Result<PreparedDispatch, ErrorCode> {
+            self.port.take_dispatch()?.ok_or(ErrorCode::Stale)
+        }
+    }
+
+    #[tokio::test]
+    async fn reservation_is_invisible_when_stop_wins_before_commit() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                assert!(control.interrupt().is_ok());
+                barrier.wait();
+            });
+            assert_eq!(
+                f.port
+                    .submit_at_boundary(&origin, Priority::Interactive, "synthetic", || {
+                        barrier.wait();
+                        barrier.wait();
+                    }),
+                Err(ErrorCode::Stale)
+            );
+        });
+        assert_eq!(
+            f.port.accounting().map_err(|e| e.to_string())?,
+            Accounting::default()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commit_wins_then_stop_prevents_dispatch_and_cancels_prepared() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "one")
+            .map_err(|e| e.to_string())?;
+        let dispatch = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(tag, dispatch.tag());
+        f.port.control().interrupt().map_err(|e| e.to_string())?;
+        assert!(matches!(
+            f.port.begin_native_call(&dispatch),
+            Err(ErrorCode::CancelledBeforeDispatch)
+        ));
+        assert!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes
+                > 0
+        );
+        drop(dispatch);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::Stale)
+        );
+        let a = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(
+            (a.committed, a.retired, a.entries, a.charged_bytes),
+            (1, 1, 0, 0)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stale_native_callbacks_cannot_resume_or_clear_new_output() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Reading, "old")
+            .map_err(|e| e.to_string())?;
+        let dispatch = f.next().map_err(|e| e.to_string())?;
+        let dispatch = f
+            .port
+            .begin_native_call(&dispatch)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Started),
+            Ok(CallbackDisposition::Current)
+        );
+        let stale_probe = f.port.health_ticket().map_err(|e| e.to_string())?;
+        f.port.control().interrupt().map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.report_health(
+                stale_probe,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now()
+                }
+            ),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(1)),
+            Ok(CallbackDisposition::Stale)
+        );
+        drop(dispatch);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        f.ready()?;
+        let fresh = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let newer = f
+            .port
+            .submit(&fresh, Priority::Interactive, "new")
+            .map_err(|e| e.to_string())?;
+        assert_ne!(tag, newer);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Failed),
+            Ok(CallbackDisposition::Stale)
+        );
+        assert_eq!(
+            f.admission.output_state().availability,
+            OutputAvailability::Usable
+        );
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn independent_equal_text_is_not_deduplicated() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let a = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let b = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let t1 = f
+            .port
+            .submit(&a, Priority::Interactive, "same move")
+            .map_err(|e| e.to_string())?;
+        let t2 = f
+            .port
+            .submit(&b, Priority::Interactive, "same move")
+            .map_err(|e| e.to_string())?;
+        assert_ne!(t1, t2);
+        for expected in [t1, t2] {
+            let dispatch = f.next().map_err(|e| e.to_string())?;
+            assert_eq!(dispatch.tag(), expected);
+            let dispatch = f
+                .port
+                .begin_native_call(&dispatch)
+                .map_err(|e| e.to_string())?;
+            assert_eq!(dispatch.text(), "same move");
+            drop(dispatch);
+            assert_eq!(
+                f.port.callback(expected, NativeEvent::Completed),
+                Ok(CallbackDisposition::Current)
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn attested_same_action_pair_retains_both_original_observations() -> Result<(), String> {
+        use crate::events::LiveEnvelope;
+        use okur_core::event::{AccessibilityEvent, LiveRegionEvent, Politeness};
+        let mut f = Fixture::new()?;
+        let first = SourceSequence::FIRST;
+        let second = first.checked_next().ok_or("sequence")?;
+        let a = f
+            .port
+            .begin_observation(f.source, first)
+            .map_err(|e| e.to_string())?;
+        let b = f
+            .port
+            .begin_observation(f.source, second)
+            .map_err(|e| e.to_string())?;
+        let mut ma = f.metadata(first);
+        ma.matching = ScopeMatch::ObjectRevision;
+        ma.target = f.context.resolved.object;
+        ma.revision = f.context.resolved.revision;
+        ma.causal = Some(CausalId::FIRST);
+        let mb = LiveMetadata {
+            source_seq: second,
+            observed_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: second.get(),
+            },
+            enqueued_at: MonoInstant {
+                clock: ClockId::FIRST,
+                nanos: second.get(),
+            },
+            ..ma
+        };
+        let mut region = LiveRegionEvent::new("same move", Politeness::Assertive);
+        region.atomic = true;
+        region.region_id = Some("synthetic".into());
+        let e1 = LiveEnvelope::new(
+            a.lease.generation,
+            ma,
+            AccessibilityEvent::LiveRegion(region),
+        )
+        .map_err(|e| e.to_string())?;
+        let e2 = LiveEnvelope::new(
+            b.lease.generation,
+            mb,
+            AccessibilityEvent::AppNotification {
+                text: "same move".into(),
+                politeness: Politeness::Assertive,
+                app: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let pair = LiveEnvelope::owner_attested_pair(e1, e2).map_err(|_| "pair rejected")?;
+        assert!(matches!(
+            f.sink
+                .send_live(pair, &f.context.resolved, Some(b.document_epoch)),
+            Admission::Accepted(_)
+        ));
+        let mut item = f.receiver.recv_scoped().await.ok_or("missing item")?;
+        let origin = b
+            .admitted(
+                item.take_output_receipt().ok_or("missing receipt")?,
+                Some(a),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(origin.identity().observation, Some(mb));
+        assert_eq!(origin.identity().correlated_observation, Some(ma));
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "same move")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(native.tag(), tag);
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn full_lane_emergency_and_document_revocation_are_independent() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let a = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        for _ in 0..MAX_OUTPUTS {
+            f.port
+                .submit(&a, Priority::Background, "synthetic")
+                .map_err(|e| e.to_string())?;
+        }
+        assert_eq!(
+            f.port.submit(&a, Priority::Critical, "overflow"),
+            Err(ErrorCode::Busy)
+        );
+        let ledger = f.port.ledger().map_err(|e| e.to_string())?;
+        let before = f.port.control().epoch();
+        f.admission.emergency_control().stop();
+        assert!(f.port.control().epoch() > before);
+        drop(ledger);
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        let mut f = Fixture::new()?;
+        let a = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        f.sink.document_epoch().advance();
+        assert_eq!(
+            f.port.submit(&a, Priority::Reading, "stale document"),
+            Err(ErrorCode::Stale)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn backend_failure_and_protected_origin_are_rejected() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let mut metadata = f.metadata(SourceSequence::FIRST);
+        metadata.sensitivity = Sensitivity::Protected;
+        assert!(matches!(
+            crate::events::LiveEnvelope::new(
+                f.sink.live_generation().ok_or("generation")?,
+                metadata,
+                okur_core::event::AccessibilityEvent::AppNotification {
+                    text: "synthetic protected canary".into(),
+                    politeness: okur_core::event::Politeness::Assertive,
+                    app: None,
+                }
+            ),
+            Err(ErrorCode::Protected)
+        ));
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&origin, Priority::Interactive, "ordinary")
+            .map_err(|e| e.to_string())?;
+        let dispatch = f.next().map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(1)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        let dispatch = f
+            .port
+            .begin_native_call(&dispatch)
+            .map_err(|e| e.to_string())?;
+        drop(dispatch);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Failed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.admission.output_state().availability,
+            OutputAvailability::Unavailable
+        );
+        assert_eq!(
+            f.port.submit(&origin, Priority::Critical, "old"),
+            Err(ErrorCode::Stale)
+        );
+        Ok(())
+    }
+}

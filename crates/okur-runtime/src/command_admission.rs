@@ -438,6 +438,11 @@ struct Inner {
     state: Mutex<State>,
     activation: AtomicU64,
     output_word: AtomicU64,
+    output_owner_claimed: AtomicBool,
+    output_cancel_waker: atomic_waker::AtomicWaker,
+    output_health_clock: Instant,
+    output_health_epoch: AtomicU64,
+    output_health_deadline: AtomicU64,
     sleeping: AtomicBool,
     resync_word: AtomicU64,
     resync_owner: Mutex<()>,
@@ -556,6 +561,8 @@ impl CommandOrigin {
                     == self.snapshot.preparation.resync_word
                 && admission.0.output_word.load(Ordering::Acquire)
                     == self.snapshot.preparation.output_word
+                && admission
+                    .output_health_covers(self.snapshot.preparation.output_word, e.expires_at)
                 && now < e.expires_at
                 && now < e.lease.expires_at
         })
@@ -636,6 +643,11 @@ impl CommandAdmission {
                     4
                 },
             ),
+            output_owner_claimed: AtomicBool::new(false),
+            output_cancel_waker: atomic_waker::AtomicWaker::new(),
+            output_health_clock: Instant::now(),
+            output_health_epoch: AtomicU64::new(0),
+            output_health_deadline: AtomicU64::new(0),
             sleeping: AtomicBool::new(false),
             resync_word: AtomicU64::new(0),
             resync_owner: Mutex::new(()),
@@ -762,6 +774,16 @@ impl CommandAdmission {
             .activation
             .fetch_or(INVALID | STOPPED, Ordering::AcqRel);
         if previous & STOPPED == 0 {
+            // Invalidate the original output epoch even when the emergency
+            // path originated in C1/W1, not in W2's adapter.
+            loop {
+                let expected = self.output_state();
+                match self.advance_output_state(expected, OutputAvailability::Unavailable) {
+                    Err(ActivationError::Stale) => continue,
+                    _ => break,
+                }
+            }
+            self.0.output_cancel_waker.wake();
             // The dedicated exit lane is independent of semantic capacity.
             if let Some(exit) = self.0.emergency_exit.get() {
                 exit.send(crate::host::ExitReason::EmergencyStop);
@@ -916,6 +938,7 @@ impl CommandAdmission {
         ) && !self.0.sleeping.load(Ordering::Acquire)
             && snapshot.preparation.resync_word & 1 == 0
             && self.0.resync_word.load(Ordering::Acquire) == snapshot.preparation.resync_word
+            && self.output_health_covers(snapshot.preparation.output_word, e.expires_at)
             && self.0.output_word.load(Ordering::Acquire) == snapshot.preparation.output_word
             && self.0.activation.load(Ordering::Acquire) == expected
     }
@@ -1009,6 +1032,7 @@ impl CommandAdmission {
     pub fn sleep(&self) {
         self.0.sleeping.store(true, Ordering::Release);
         self.disarm();
+        self.revoke_output_for_lifecycle(OutputAvailability::Unknown);
     }
 
     /// Clears only the sleep flag; a new preparation and independent
@@ -1049,11 +1073,187 @@ impl CommandAdmission {
             ) {
                 Ok(_) => {
                     self.disarm();
+                    self.0.output_cancel_waker.wake();
                     return Ok(());
                 }
                 Err(changed) => old = changed,
             }
         }
+    }
+
+    fn output_ticks(&self, time: Instant) -> Option<u64> {
+        u64::try_from(
+            time.checked_duration_since(self.0.output_health_clock)?
+                .as_nanos(),
+        )
+        .ok()
+    }
+
+    /// Single W2 writer under its bounded ledger. The epoch is published
+    /// after the deadline; readers also recheck the monotonic output word.
+    pub(crate) fn record_output_health_deadline(
+        &self,
+        expected: OutputState,
+        deadline: Instant,
+    ) -> Result<(), ActivationError> {
+        if expected.availability != OutputAvailability::Usable
+            || self.output_state() != expected
+            || !self.output_session_alive()
+            || deadline <= Instant::now()
+        {
+            return Err(ActivationError::Stale);
+        }
+        let ticks = self
+            .output_ticks(deadline)
+            .ok_or(ActivationError::Exhausted)?;
+        self.0
+            .output_health_deadline
+            .store(ticks, Ordering::Release);
+        self.0
+            .output_health_epoch
+            .store(expected.epoch, Ordering::Release);
+        if self.output_state() != expected || !self.output_session_alive() {
+            return Err(ActivationError::Stale);
+        }
+        Ok(())
+    }
+
+    fn output_health_covers(&self, expected_word: u64, requested_deadline: Instant) -> bool {
+        if !self.0.output_owner_claimed.load(Ordering::Acquire) {
+            // Historical detached/contract fixtures retain their qualified
+            // synthetic epochs. Production W2 claims this owner at attach.
+            return true;
+        }
+        let epoch = expected_word >> 2;
+        let health_epoch = self.0.output_health_epoch.load(Ordering::Acquire);
+        let deadline = self.0.output_health_deadline.load(Ordering::Acquire);
+        health_epoch == epoch
+            && self
+                .output_ticks(requested_deadline)
+                .is_some_and(|ticks| ticks <= deadline)
+            && self
+                .output_ticks(Instant::now())
+                .is_some_and(|now| now < deadline)
+            && self.0.output_word.load(Ordering::Acquire) == expected_word
+    }
+
+    pub(crate) fn output_session_alive(&self) -> bool {
+        self.0.activation.load(Ordering::Acquire) & STOPPED == 0 && !self.0.sink.is_closed()
+    }
+
+    /// C1 lifecycle authority loss also revokes selected native output
+    /// independently of queue or engine progress. Keep the existing exit
+    /// reason: this is cancellation, not a competing session stop.
+    pub(crate) fn revoke_output_for_lifecycle(&self, availability: OutputAvailability) {
+        if !self.0.output_owner_claimed.load(Ordering::Acquire) {
+            return;
+        }
+        loop {
+            let expected = self.output_state();
+            if expected.availability == availability {
+                break;
+            }
+            match self.advance_output_state(expected, availability) {
+                Err(ActivationError::Stale) => continue,
+                _ => break,
+            }
+        }
+    }
+
+    pub(crate) fn claim_output_owner(&self) -> bool {
+        !self.0.output_owner_claimed.swap(true, Ordering::AcqRel)
+    }
+
+    pub(crate) fn register_output_cancel_waker(&self, waker: &std::task::Waker) {
+        self.0.output_cancel_waker.register(waker);
+    }
+
+    /// Proposed W2 checkpoint: compare-and-advance the one shared output
+    /// epoch. A stale health result cannot overwrite a concurrent stop.
+    /// Non-usable transitions remain possible after terminal stop so that
+    /// the independent native cancellation lane can still revoke callbacks.
+    pub(crate) fn advance_output_state(
+        &self,
+        expected: OutputState,
+        availability: OutputAvailability,
+    ) -> Result<OutputState, ActivationError> {
+        if availability == OutputAvailability::Usable
+            && (self.0.activation.load(Ordering::Acquire) & STOPPED != 0 || self.0.sink.is_closed())
+        {
+            return Err(ActivationError::Stopped);
+        }
+        let old = expected.word().unwrap_or(3);
+        let next = OutputState {
+            epoch: expected
+                .epoch
+                .checked_add(1)
+                .ok_or(ActivationError::Exhausted)?,
+            availability,
+        };
+        let word = next.word().ok_or(ActivationError::Exhausted)?;
+        self.0
+            .output_word
+            .compare_exchange(old, word, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ActivationError::Stale)?;
+        self.disarm();
+        self.0.output_cancel_waker.wake();
+        Ok(next)
+    }
+
+    /// The output owner already holds its invisible reservation and
+    /// exclusive publication ledger. This first epoch read is the logical
+    /// commit point *if* the subsequent monotonic C1/W1 checks all succeed.
+    /// Nothing fallible may intervene before making the reservation visible.
+    /// A later revocation cancels that original identity, never retags it.
+    pub(crate) fn output_commit_command(&self, original: &CommandOutputOrigin, epoch: u64) -> bool {
+        let word = self.0.output_word.load(Ordering::Acquire);
+        let state = OutputState::from_word(word);
+        state.epoch == epoch
+            && state.availability == OutputAvailability::Usable
+            && original.output_epoch() == epoch
+            && original.origin.admission.upgrade().is_some_and(|owner| {
+                Arc::ptr_eq(&self.0, &owner.0)
+                    && owner.authority(
+                        original.origin.snapshot,
+                        original.origin.snapshot.armed_token(),
+                    )
+            })
+    }
+
+    /// Same commitment rule for C1-acquired observations (not keyboard
+    /// commands). A passive observation need not possess an armed key token.
+    pub(crate) fn output_commit_observation(
+        &self,
+        lease: LiveLease,
+        document_epoch: u64,
+        epoch: u64,
+    ) -> bool {
+        let state = OutputState::from_word(self.0.output_word.load(Ordering::Acquire));
+        state.epoch == epoch
+            && state.availability == OutputAvailability::Usable
+            && self.0.activation.load(Ordering::Acquire) & STOPPED == 0
+            && !self.0.sleeping.load(Ordering::Acquire)
+            && self
+                .0
+                .sink
+                .output_observation_authority(lease, document_epoch)
+            && self.output_state() == state
+    }
+
+    pub(crate) fn output_capture_lease(
+        &self,
+        source: okur_core::semantic_contract::SourceRef,
+    ) -> Option<(LiveLease, u64)> {
+        let document_epoch = self.0.sink.document_epoch().current();
+        let lease = self.0.sink.live_lease(source.provider?)?;
+        (lease.context.resolved.scope.session == source.session
+            && lease.context.sensitivity == Sensitivity::Ordinary
+            && self.0.sink.registered_query_source(source, lease.context)
+            && self
+                .0
+                .sink
+                .output_observation_authority(lease, document_epoch))
+        .then_some((lease, document_epoch))
     }
 
     pub fn claim_input_owner(&self) -> Result<InputOwner, ActivationError> {
@@ -1299,6 +1499,21 @@ impl CommandOutputOrigin {
     }
     pub fn is_current(&self) -> bool {
         self.origin.current()
+    }
+    pub fn scope_state(&self) -> okur_core::semantic_contract::ScopeState {
+        self.origin.snapshot.eligibility.lease.context.resolved
+    }
+
+    pub fn expires_at(&self) -> Instant {
+        self.origin
+            .snapshot
+            .eligibility
+            .expires_at
+            .min(self.origin.snapshot.eligibility.lease.expires_at)
+    }
+
+    pub fn sensitivity(&self) -> Sensitivity {
+        self.origin.snapshot.eligibility.lease.context.sensitivity
     }
 }
 
@@ -3330,6 +3545,71 @@ mod tests {
             capability: Capability::Name,
             fact: Fact::Known(name),
         })
+    }
+
+    #[test]
+    fn w2_shared_focus_port_preserves_command_and_health_lease() -> Result<(), String> {
+        use crate::host::SharedFocusOutput;
+        use crate::speech::output_port::{
+            CallbackDisposition, FocusOutput, HealthEvidence, NativeEvent, Route,
+        };
+        let (mut f, source) = native_focus_fixture()?;
+        let (mut focus, connection) = FocusOutput::new(
+            f.context.resolved.scope.session,
+            Route {
+                backend_revision: 1,
+                settings_revision: 1,
+            },
+        );
+        focus.attach(&f.admission).checked()?;
+        let port = connection.port().checked()?;
+        assert_eq!(
+            f.admission.output_state().availability,
+            OutputAvailability::Unknown
+        );
+        let ticket = port.health_ticket().checked()?;
+        port.report_health(
+            ticket,
+            HealthEvidence::SelectedUsable {
+                observed_at: Instant::now(),
+            },
+        )
+        .checked()?;
+        let deadline = port.health_deadline().checked()?;
+        f.eligibility.expires_at = deadline + std::time::Duration::from_millis(1);
+        assert!(rearm(&mut f).is_err());
+        f.eligibility.expires_at = f.eligibility.lease.expires_at.min(deadline);
+        rearm(&mut f)?;
+        let work = commit_focus(&mut f)?;
+        let origin = work.output_origin();
+        let role = ProviderFact {
+            source,
+            provider_kind: ProviderKind::Application,
+            capability: Capability::Role,
+            fact: Fact::Known(okur_core::Role::Button),
+        };
+        let name = ProviderFact {
+            source,
+            provider_kind: ProviderKind::Application,
+            capability: Capability::Name,
+            fact: Fact::Known("Synthetic button".into()),
+        };
+        focus.submit(&origin, &role, &name).checked()?;
+        let prepared = port.take_dispatch().checked()?.checked()?;
+        let native = port.begin_native_call(&prepared).checked()?;
+        assert_eq!(native.origin().command, Some(work.id()));
+        assert_eq!(native.origin().scope, origin.scope_state());
+        assert_eq!(native.origin().focus.checked()?.role.source, source);
+        assert!(native.text().contains("Synthetic button"));
+        let tag = native.tag();
+        drop(native);
+        assert_eq!(
+            port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        f.admission.disarm();
+        assert_eq!(focus.submit(&origin, &role, &name), Err(ErrorCode::Stale));
+        Ok(())
     }
 
     #[test]

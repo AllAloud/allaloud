@@ -433,6 +433,42 @@ pub(crate) struct QueuedEvent {
     mouse: Option<MouseCell>,
 }
 
+/// Opaque, single-use C1 reduction receipt. It contains only structural
+/// identities from the actual receiver-validated item. Native adapters
+/// cannot construct it from a guessed event or a matching string.
+pub struct AdmittedObservation {
+    generation: u64,
+    document_epoch: u64,
+    metadata: LiveMetadata,
+    paired: Option<LiveMetadata>,
+}
+
+impl AdmittedObservation {
+    pub(crate) fn parts(self) -> (u64, u64, LiveMetadata, Option<LiveMetadata>) {
+        (
+            self.generation,
+            self.document_epoch,
+            self.metadata,
+            self.paired,
+        )
+    }
+}
+
+impl QueuedEvent {
+    /// W2 reducer integration seam, pending D0 review. Only call on a
+    /// receiver-returned item, before discarding its original metadata.
+    /// Legacy replay and presentation do not take this receipt.
+    #[allow(dead_code)]
+    pub(crate) fn take_output_receipt(&mut self) -> Option<AdmittedObservation> {
+        Some(AdmittedObservation {
+            generation: self.live_generation?,
+            document_epoch: self.scope?,
+            metadata: self.live_metadata.take()?,
+            paired: self.paired_region.as_ref().map(|pair| pair.first),
+        })
+    }
+}
+
 type ReductionFault = Arc<dyn Fn(&'static str) + Send + Sync>;
 
 fn fault_bounded(
@@ -848,6 +884,20 @@ impl EventSink {
             && now < expires_at
     }
 
+    /// W2 observation publication watermark. Only a lease validated at
+    /// original acquisition may be used; the W2 epoch was sampled first.
+    pub(crate) fn output_observation_authority(
+        &self,
+        original: LiveLease,
+        document_epoch: u64,
+    ) -> bool {
+        self.command_generation.load(Ordering::Acquire) == original.generation
+            && !self.is_closed()
+            && self.document.accepts(Some(document_epoch))
+            && std::time::Instant::now() < original.expires_at
+            && original.context.sensitivity == Sensitivity::Ordinary
+    }
+
     /// Logical dispatch fence, not an OS effect guarantee. Only bounded C0
     /// validation/permit creation runs under the lifecycle read lock. Stop
     /// can fault independently of this lock; the final health read is the
@@ -1032,6 +1082,11 @@ impl EventSink {
                 let generation = state.generation;
                 drop(state);
                 if changed {
+                    if let Some(admission) = self.command_admission() {
+                        admission.revoke_output_for_lifecycle(
+                            crate::command_admission::OutputAvailability::Unknown,
+                        );
+                    }
                     self.requests.reconcile(|| self.current_live_generation());
                 }
                 Ok(generation)
@@ -1646,6 +1701,11 @@ impl EventSink {
     /// Close typed authority on normal host shutdown without inventing a
     /// runtime fault or replacing the already selected exit reason.
     pub(crate) fn retire_on_shutdown(&self) {
+        if let Some(admission) = self.command_admission() {
+            admission.revoke_output_for_lifecycle(
+                crate::command_admission::OutputAvailability::Unavailable,
+            );
+        }
         if let EventSender::Bounded { failed, .. } = &self.sender {
             self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
             if !failed.swap(true, Ordering::AcqRel) {
@@ -1659,6 +1719,11 @@ impl EventSink {
     /// releases keyboard interception instead of continuing with missing actions.
     pub fn fault(&self, boundary: &'static str) {
         self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
+        if let Some(admission) = self.command_admission() {
+            admission.revoke_output_for_lifecycle(
+                crate::command_admission::OutputAvailability::Unavailable,
+            );
+        }
         if let EventSender::Bounded {
             failed,
             on_overflow,

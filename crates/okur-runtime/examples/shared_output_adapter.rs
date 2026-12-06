@@ -1,0 +1,114 @@
+//! Compile-checked W2 adapter pattern, not native/acoustic qualification.
+//! Each native owner supplies real selected route health and independent
+//! cancellation. No native API may execute inside a shared ledger lock.
+use okur_core::semantic_contract::{ErrorCode, SessionId};
+use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
+use okur_runtime::speech::output_port::{
+    CallbackDisposition, HealthEvidence, NativeDispatch, NativeEvent, OutputControl, OutputPort,
+    OutputTag, Priority, Route,
+};
+use std::task::Waker;
+use std::time::Instant;
+
+pub fn connect(
+    admission: CommandAdmission,
+    session: SessionId,
+    route: Route,
+    work: &Waker,
+    cancellation: &Waker,
+) -> Result<(OutputPort, OutputControl), ErrorCode> {
+    let port = OutputPort::new(admission, session, route)?;
+    port.register_work_waker(work);
+    let control = port.control();
+    control.register_cancel_waker(cancellation);
+    Ok((port, control))
+}
+
+/// Native host wiring uses the existing SharedFocusOutput interface;
+/// a platform supplies this object to run_with_shared_focus_output and
+/// uses the connection only after the host attaches it.
+pub fn host_port(
+    session: SessionId,
+    route: Route,
+) -> (
+    Box<dyn okur_runtime::host::SharedFocusOutput>,
+    okur_runtime::speech::output_port::OutputConnection,
+) {
+    let (focus, connection) = okur_runtime::speech::output_port::FocusOutput::new(session, route);
+    (Box::new(focus), connection)
+}
+
+/// Probe must independently verify that the selected backend/route
+/// can provide feedback. A configured voice or successful enqueue is
+/// not proof. Timer owner calls expire_health even with no reader work.
+pub fn health(
+    port: &OutputPort,
+    probe: impl FnOnce() -> HealthEvidence,
+) -> Result<OutputState, ErrorCode> {
+    let ticket = port.health_ticket()?;
+    port.report_health(ticket, probe())
+}
+
+/// W1 preparation must also cap its immutable eligibility expiry.
+/// This is not permission to activate native keyboard interception.
+pub fn cap_eligibility_deadline(
+    port: &OutputPort,
+    native_deadline: Instant,
+) -> Result<Instant, ErrorCode> {
+    Ok(native_deadline.min(port.health_deadline()?))
+}
+
+pub fn present_command(
+    port: &OutputPort,
+    original: &CommandOutputOrigin,
+    rendered: &str,
+) -> Result<OutputTag, ErrorCode> {
+    let origin = port.command_origin(original)?;
+    port.submit(&origin, Priority::Interactive, rendered)
+}
+
+/// One owner calls this. Native submission follows the final logical
+/// check immediately, outside the ledger. The adapter retains original
+/// dispatch until it can independently confirm release of native resources.
+/// No retry of an uncertain native effect.
+pub fn next(
+    port: &OutputPort,
+) -> Result<Option<okur_runtime::speech::output_port::PreparedDispatch>, ErrorCode> {
+    port.take_dispatch()
+}
+
+/// The owner retains the prepared token on Busy. On
+/// CancelledBeforeDispatch, acknowledge cancellation without native
+/// submission. NativeDispatch owns text only after this succeeds.
+pub fn dispatch(
+    port: &OutputPort,
+    prepared: &okur_runtime::speech::output_port::PreparedDispatch,
+) -> Result<NativeDispatch, ErrorCode> {
+    port.begin_native_call(prepared)
+}
+
+pub fn callback(
+    port: &OutputPort,
+    tag: OutputTag,
+    event: NativeEvent,
+) -> Result<CallbackDisposition, ErrorCode> {
+    port.callback(tag, event)
+}
+
+/// Independent owner compares the epoch with the one attached to the
+/// actual native utterance and invokes the backend-specific stop. Return
+/// means only request, not physical silence. Register the waker again
+/// before checking epoch to avoid lost wakes.
+pub fn cancel_if_obsolete(
+    control: &OutputControl,
+    active: OutputTag,
+    waker: &Waker,
+    request_native_stop: impl FnOnce(),
+) {
+    control.register_cancel_waker(waker);
+    if control.epoch() != active.epoch() {
+        request_native_stop();
+    }
+}
+
+fn main() {}
