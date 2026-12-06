@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Isolated exact-pin native/credit fixture only. No workspace dependency edits.
+# Requires cached pinned Cargo sources, GIO headers, gdbus, dbus-run-session.
+# Use hosted qualification or explicit D0-approved local build headroom.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo=$(git -C "$here" rev-parse --show-toplevel)
+pin=${ALLALOUD_FIXTURE_PIN:-dc09f2af5f0670b5d8563754414ea9f21badbe7a}
+case "$pin" in
+    62065fc8cff060c7174cc7310ab471265203ae24|dc09f2af5f0670b5d8563754414ea9f21badbe7a) ;;
+    *) echo "Unapproved shared fixture pin" >&2; exit 2 ;;
+esac
+target=${CARGO_TARGET_DIR:-"$repo/target"}
+mkdir -p "$target"
+test "$(df -Pk "$target" | awk 'NR==2{print $4}')" -ge 6291456
+if test "$target" = "$repo/target"; then
+    test "$(du -sk "$target" | awk '{print $1}')" -lt 1258291
+fi
+lab=$(mktemp -d "$target/doc-p01-native-credit.XXXXXX")
+trap 'rm -rf -- "$lab"' EXIT
+# No large corpus, no additional Git worktree. Exact source tree + fixture delta.
+git -C "$repo" archive "$pin" Cargo.toml Cargo.lock rust-toolchain.toml crates | tar -xf - -C "$lab"
+p="$here/zbus-proposal"
+sources=("$HOME"/.cargo/registry/src/*/zbus-5.19.0)
+test "${#sources[@]}" -eq 1 && test -d "${sources[0]}"
+cp -a "${sources[0]}" "$lab/zbus"
+(cd "$lab/zbus"; sha256sum -c "$p/source.sha256")
+patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/preallocation-limit.patch"
+(cd "$lab/zbus"; sha256sum -c "$p/aggregate-zbus-source.sha256")
+patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/aggregate-zbus.patch"
+sources=("$HOME"/.cargo/registry/src/*/zvariant-5.15.0)
+test "${#sources[@]}" -eq 1 && test -d "${sources[0]}"
+cp -a "${sources[0]}" "$lab/zvariant"
+(cd "$lab/zvariant"; sha256sum -c "$p/aggregate-zvariant-source.sha256")
+patch --fuzz=0 -d "$lab/zvariant" -p1 < "$p/aggregate-zvariant.patch"
+cp "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$lab/crates/okur-runtime/src/events/"
+cp "$here/native-command-review.rs" "$lab/crates/okur-runtime/src/"
+cat >> "$lab/crates/okur-runtime/src/events/shared-credit-review.rs" <<'RS'
+
+mod native {
+    include!("native-credit-review.rs");
+}
+RS
+python3 - "$lab" <<'PY'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])
+p=root/"crates/okur-runtime/src/events/document_publication.rs"
+s=p.read_text()
+needle="    use okur_core::semantic_contract::*;\n"
+assert s.count(needle)==1
+p.write_text(s.replace(needle,needle+'''
+    mod linux_fixture_review {
+        include!("shared-credit-review.rs");
+    }
+'''))
+p=root/"crates/okur-runtime/src/command_admission.rs"
+s=p.read_text()
+needle="mod tests {\n    use super::*;\n"
+assert s.count(needle)==1
+p.write_text(s.replace(needle,needle+"""
+    mod linux_native_command_review {
+        include!("native-command-review.rs");
+    }
+"""))
+p=root/"Cargo.toml"
+s=p.read_text()
+assert "[patch.crates-io]" not in s
+p.write_text(s+'''
+[patch.crates-io]
+zbus = { path = "zbus" }
+zvariant = { path = "zvariant" }
+''')
+p=root/"crates/okur-runtime/Cargo.toml"
+s=p.read_text()
+assert "[dev-dependencies]" not in s
+p.write_text(s+'''
+[dev-dependencies]
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+''')
+PY
+printf 'Shared pin: %s\n' "$pin"
+sha256sum "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$here/native-command-review.rs" "$p/"*.patch
+export CARGO_TARGET_DIR="$target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+# Only this temporary lockfile resolves the exact source-verified patches.
+cargo test --offline --manifest-path "$lab/Cargo.toml" -p okur-runtime --lib -j 1 --no-run --message-format=json > "$lab/build.json"
+binary=$(python3 - "$lab/build.json" <<'PY'
+import json,sys
+bins=[]
+for line in open(sys.argv[1]):
+    event=json.loads(line)
+    if event.get("reason")=="compiler-artifact" and event.get("target",{}).get("name")=="okur_runtime" and event.get("profile",{}).get("test") and event.get("executable"):
+        bins.append(event["executable"])
+assert len(bins)==1,bins
+print(bins[0])
+PY
+)
+test -x "$binary"
+if test "$target" = "$repo/target"; then
+    test "$(du -sk "$target" | awk '{print $1}')" -le 1572864
+fi
+if test "${ALLALOUD_ATOMIC_SCRATCH_ONLY:-0}" != 1; then
+    "$binary" linux_fixture_ --nocapture
+fi
+bash "$here/check-native-credit.sh" "$binary"

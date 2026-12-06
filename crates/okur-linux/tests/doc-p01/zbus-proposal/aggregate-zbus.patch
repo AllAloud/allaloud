@@ -1,0 +1,158 @@
+diff -r -U0 a/src/blocking/connection/builder.rs b/src/blocking/connection/builder.rs
+--- a/src/blocking/connection/builder.rs
++++ b/src/blocking/connection/builder.rs
+@@ -240,0 +241,9 @@
++    /// Attach the caller-owned backing storage reservation.
++    #[cfg(unix)]
++    pub fn receive_storage_reservation(
++        self,
++        reservation: std::sync::Arc<dyn crate::connection::socket::ReceiveStorageReservation>,
++    ) -> Result<Self> {
++        self.0.receive_storage_reservation(reservation).map(Self)
++    }
++
+diff -r -U0 a/src/connection/builder.rs b/src/connection/builder.rs
+--- a/src/connection/builder.rs
++++ b/src/connection/builder.rs
+@@ -91,0 +92,3 @@
++    #[cfg(unix)]
++    receive_storage_reservation:
++        Option<std::sync::Arc<dyn super::socket::ReceiveStorageReservation>>,
+@@ -401,0 +405,14 @@
++    /// Attach a caller-owned backing storage reservation to bounded frames.
++    /// This prototype accounts serialized frame bytes, not decoded values.
++    #[cfg(unix)]
++    pub fn receive_storage_reservation(
++        mut self,
++        reservation: std::sync::Arc<dyn super::socket::ReceiveStorageReservation>,
++    ) -> Result<Self> {
++        if self.receive_frame_limit.is_none() {
++            return Err(Error::Unsupported);
++        }
++        self.receive_storage_reservation = Some(reservation);
++        Ok(self)
++    }
++
+@@ -668,0 +686,2 @@
++            #[cfg(unix)]
++            receive_storage_reservation: None,
+@@ -703 +722,5 @@
+-                Box::new(super::socket::BoundedUnixRead { inner: read, limit }),
++                Box::new(super::socket::BoundedUnixRead {
++                    inner: read,
++                    limit,
++                    reservation: self.receive_storage_reservation.take(),
++                }),
+diff -r -U0 a/src/connection/socket/mod.rs b/src/connection/socket/mod.rs
+--- a/src/connection/socket/mod.rs
++++ b/src/connection/socket/mod.rs
+@@ -81,0 +82,9 @@
++    /// Optional caller-backed reservation for serialized receive storage.
++    /// The guard is transferred to Data and shared by its slices and clones.
++    fn reserve_receive_storage(
++        &self,
++        _bytes: usize,
++    ) -> crate::Result<Option<Box<dyn std::fmt::Debug + Send + Sync>>> {
++        Ok(None)
++    }
++
+@@ -107,0 +117,3 @@
++        // Declare the guard before the backing Vec so error unwinding
++        // drops the Vec before releasing its reservation.
++        let guard;
+@@ -164,0 +177 @@
++        guard = self.reserve_receive_storage(total_len)?;
+@@ -169 +182 @@
+-            if bytes.capacity() > limit {
++            if bytes.capacity() > limit || (guard.is_some() && bytes.capacity() > total_len) {
+@@ -239,0 +253,7 @@
++        if let Some(guard) = guard {
++            #[cfg(unix)]
++            if !fds.is_empty() {
++                return Err(crate::Error::ExcessData);
++            }
++            return Message::from_raw_parts(serialized::Data::new_guarded(bytes, ctxt, guard), seq);
++        }
+@@ -365,0 +386,7 @@
++    fn reserve_receive_storage(
++        &self,
++        bytes: usize,
++    ) -> crate::Result<Option<Box<dyn std::fmt::Debug + Send + Sync>>> {
++        (**self).reserve_receive_storage(bytes)
++    }
++
+@@ -402,0 +430,7 @@
++/// Caller-provided, nonblocking backing-storage reservation. This is not
++/// a queue or a new memory budget; it must be backed by the owner's allowance.
++/// The guard must remain valid through final Data destruction.
++pub trait ReceiveStorageReservation: std::fmt::Debug + Send + Sync {
++    fn reserve(&self, bytes: usize) -> crate::Result<Box<dyn std::fmt::Debug + Send + Sync>>;
++}
++
+@@ -407,0 +442 @@
++    pub(crate) reservation: Option<std::sync::Arc<dyn ReceiveStorageReservation>>,
+@@ -414,0 +450,10 @@
++    fn reserve_receive_storage(
++        &self,
++        bytes: usize,
++    ) -> crate::Result<Option<Box<dyn std::fmt::Debug + Send + Sync>>> {
++        self.reservation
++            .as_ref()
++            .map(|r| r.reserve(bytes))
++            .transpose()
++    }
++
+diff -r -U0 a/src/connection/socket_reader.rs b/src/connection/socket_reader.rs
+--- a/src/connection/socket_reader.rs
++++ b/src/connection/socket_reader.rs
+@@ -76,0 +77,37 @@
++            // Bounded mode must not wait on a held subscriber before publishing
++            // retirement. Full delivery is a terminal failure, not silent loss.
++            if self.socket.receive_frame_limit().is_some() {
++                if let Err(e) = &msg {
++                    self.retire_bounded(e.clone()).await;
++                    return;
++                }
++                let senders = self.senders.lock().await;
++                let mut full = false;
++                for (rule, sender) in &*senders {
++                    if let (Some(rule), Ok(message)) = (rule, &msg) {
++                        match rule.matches(message) {
++                            Ok(true) => (),
++                            Ok(false) => continue,
++                            Err(_) => {
++                                full = true;
++                                break;
++                            }
++                        }
++                    }
++                    match sender.try_broadcast(msg.clone()) {
++                        Ok(None)
++                        | Err(async_broadcast::TrySendError::Inactive(_))
++                        | Err(async_broadcast::TrySendError::Closed(_)) => (),
++                        Ok(Some(_)) | Err(async_broadcast::TrySendError::Full(_)) => {
++                            full = true;
++                            break;
++                        }
++                    }
++                }
++                drop(senders);
++                if full {
++                    self.retire_bounded(crate::Error::ExcessData).await;
++                    return;
++                }
++                continue;
++            }
+@@ -119,0 +157,12 @@
++    }
++
++    async fn retire_bounded(&self, error: crate::Error) {
++        self.socket_status.closed.store(true, Ordering::Release);
++        self.socket_status.closed_event.notify(usize::MAX);
++        self.fail_pending_method_calls(error.clone());
++        let mut senders = self.senders.lock().await;
++        for sender in senders.values() {
++            let _ = sender.try_broadcast(Err(error.clone()));
++            sender.close();
++        }
++        senders.clear();
