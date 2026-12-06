@@ -41,6 +41,17 @@ patch --fuzz=0 -d "$lab/zvariant" -p1 < "$p/layout-zvariant.patch"
 patch --fuzz=0 -d "$lab/zbus" -p1 < "$p/header-zbus.patch"
 cp "$here/shared-credit-review.rs" "$here/native-credit-review.rs" "$lab/crates/okur-runtime/src/events/"
 cp "$here/native-command-review.rs" "$lab/crates/okur-runtime/src/"
+# The measurement allocator is test-only and lives in the temporary
+# binary. Ordinary historical fixtures can omit it.
+cp "$here/native-heap-observation.rs" "$lab/crates/okur-runtime/src/"
+cat >> "$lab/crates/okur-runtime/src/lib.rs" <<'RS'
+
+#[cfg(test)]
+mod linux_fixture_heap {
+    include!("native-heap-observation.rs");
+}
+RS
+
 cat >> "$lab/crates/okur-runtime/src/events/shared-credit-review.rs" <<'RS'
 
 mod native {

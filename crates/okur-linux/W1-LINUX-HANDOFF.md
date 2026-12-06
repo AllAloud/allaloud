@@ -571,3 +571,40 @@ D0 explicitly gates dependency adoption and positive authority;
 do not enable either. Inotify still errno24 with prior documented
 orphan session evidence; shared host owner remediation required.
 Original GTK failure remains as executable assertion. No main merge.
+
+## Completion disposition: measured native ownership vs production gates
+
+All prior native isolated milestones remain recorded and preserved.
+The consolidated review d7292328 / 47604886272 covers linked real
+GTK/XRes observation and bounded primary header, with both dedicated
+jobs still running at this check. New test-only native allocation
+diagnostic measures actual requested Rust layouts through native
+scope construction, acquisition, retained backing and final shared
+drain. Standalone observer allocation/reallocation/high-water/final
+release test passed. Actual exact-pin measurement awaits dedicated
+hosted run. It is observational, not a second budget, and cannot
+prove total native allocation bounds.
+
+The Linux lane cannot be declared production-complete under the
+binding approvals. Remaining acceptance decisions must not be
+replaced by additional equivalent synthetic milestones:
+- D0 review and adoption of reproducible bounded zbus/zvariant
+  patches, with complete same-ledger connection-lifetime/control
+  accounting (handshake, queues, executor, ancillary and decoded
+  metadata) and retirement/publication ordering.
+- Generic native object-to-X11-window identity and original
+  process/window incarnation, event continuity and independent
+  composition/security evidence; unknown remains ineligible.
+  No positive C1 grant is currently authorized.
+- Original GTK 600k long-line rendering regression remains a
+  third-party provider failure. Actual local failure retirement
+  is qualified, remote opaque work and upstream fix are not.
+- Shared-host inotify exhaustion requires host-owner coordinated
+  remediation; do not terminate unrelated daemon sessions or
+  change kernel-wide settings without explicit host authorization.
+- Final hosted native review and actual provider/hardware acceptance
+  remain required, including Qt/standalone browser/Wayland where
+  not available in the authorized lab. No main merge or activation.
+
+These are concrete acceptance gates, not permission to weaken tests.
+No production-ready or all-work-complete claim is made.

@@ -260,3 +260,25 @@ charge retained, final drain, then distinct fresh test registration.
 New exact compile/run pending. This narrows peak frame allocation
 accounting; no full allocator, dynamic metadata, queue, ancillary,
 handshake, executor or provider-memory proof and no production adoption.
+
+## Actual requested-layout heap diagnostic
+
+The isolated exact-pin test binary can run a process-wide Rust
+System allocator observer, with the original allocator delegated
+unchanged. It records requested live/peak layout bytes and allocation
+operation counts through actual shared-scratch transport construction,
+bounded receive, borrowed Unicode decoding, retained backing, close
+and final shared drain. It is not a resource-admission mechanism and
+does not authorize increasing the original cache or scratch allowance.
+The diagnostic reports whether sampled peak delta exceeds the
+original 16 KiB scratch reservation, rather than hiding a discrepancy
+or claiming that a successful diagnostic is a memory-bound pass.
+The measurement includes Rust test/runtime/executor activity and
+has concurrent sampling limitations; excludes allocator rounding,
+internal realloc transient peaks, C/native/OS/provider memory.
+Independent standalone allocation/reallocation/peak/final-release
+observer test passed on aiserver. Actual exact-pin native measurement
+requires hosted compilation and execution. Use the result to establish
+whether control/executor allocations require separate same-ledger
+connection-lifetime ownership, coordinated with D0/W3; no unapproved
+new shared API or allowance. Historical exact evidence remains intact.

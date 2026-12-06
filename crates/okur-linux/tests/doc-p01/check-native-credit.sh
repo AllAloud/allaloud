@@ -15,6 +15,9 @@ fi
 if test "${ALLALOUD_HEADER_REVIEW:-0}" = 1; then
     cases=(native_shared_retained_cancel_pressure native_shared_header_refusal_recovery native_shared_cancel_inflight)
 fi
+if test "${ALLALOUD_HEAP_OBSERVATION_ONLY:-0}" = 1; then
+    cases=(native_shared_heap_observation)
+fi
 for case in "${cases[@]}"; do
     mkdir -m 700 "$lab/$case" "$lab/$case/cache"
     env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS \

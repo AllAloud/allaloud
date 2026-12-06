@@ -768,3 +768,76 @@ fn native_shared_header_refusal_recovery() -> Result<(), ErrorCode> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "private single-test process; diagnostic requested-layout measurement, not a memory bound"]
+fn native_shared_heap_observation() -> Result<(), ErrorCode> {
+    use crate::linux_fixture_heap as heap;
+    let source = NativeSource::isolated(false)?;
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut transaction, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = cache(&sink)?;
+    let mut credit = reserve(&transaction)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let start = heap::begin();
+    let mut scope = Scope::new(pool.clone()).map_err(|_| ErrorCode::Fault)?;
+    let connected = heap::sample();
+    let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
+    source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
+    let frame = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
+    let text_body = frame.body();
+    let text: &str = text_body.deserialize().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(text.chars().count(), UNITS as usize);
+    let held = frame.data().slice(..);
+    let frame_bytes = frame.data().len();
+    let retained = heap::sample();
+    let (pool_used, pool_limit) = pool.usage();
+    drop(text_body);
+    drop(frame);
+    assert!(transaction.terminate(DocumentTerminal::Cancelled));
+    scope.close();
+    drop(scope);
+    drop(credit);
+    drop(pool);
+    assert_eq!(cache(&sink)?, baseline + SCRATCH);
+    let closed_with_slice = heap::sample();
+    drop(held);
+    wait_until(|| {
+        cache(&sink).ok() == Some(baseline)
+            && !transaction
+                .state
+                .worker_active
+                .load(std::sync::atomic::Ordering::Acquire)
+    })?;
+    drop(transaction);
+    final_drain(&sink)?;
+    let drained = heap::sample();
+    eprintln!(
+        "HEAP_OBSERVATION requested-layout process-wide baseline={} connected_live={} connected_peak={} retained_live={} retained_peak={} closed_with_slice_live={} drained_live={} peak={} calls_delta={} frame={} pool_sample={}/{} scratch={} shared_final=0",
+        start.live,
+        connected.live,
+        connected.peak,
+        retained.live,
+        retained.peak,
+        closed_with_slice.live,
+        drained.live,
+        drained.peak,
+        drained.calls.saturating_sub(start.calls),
+        frame_bytes,
+        pool_used,
+        pool_limit,
+        SCRATCH
+    );
+    // A positive diagnostic result means measurement and shared ownership
+    // checks executed, NOT that actual allocations fit the shared charge.
+    // Compare requested-layout peak with the provisional scratch allowance
+    // explicitly; process-wide concurrency and native non-Rust allocations
+    // prevent this observation from establishing a complete memory bound.
+    let delta = drained.peak.saturating_sub(start.live);
+    eprintln!(
+        "HEAP_OBSERVATION peak_delta={delta} exceeds_original_scratch={}",
+        delta > SCRATCH
+    );
+    assert!(drained.calls > start.calls);
+    Ok(())
+}
