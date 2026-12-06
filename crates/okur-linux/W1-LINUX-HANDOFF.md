@@ -405,3 +405,16 @@ consecutive runs pass; ordinary and action fixture regressions pass.
 Own-app XID journal is a controlled oracle, not general window/client
 identity; XRes development support absent, unobserved A-B-A and
 composition/secure evidence not qualified. No positive C1 publication.
+
+Approved 62065fc8 exact review 75666f82 native job 145915877604: direct
+completed-job log retrieved and inspected while Windows job remained
+running. Three controlled tests plus nine individually executed native
+tests passed: six document tests and three C1 command tests. Full Unicode
+and retry 0.69s, provider retirement 0.03s; retained pressure sampled
+15791/16104 B shared pool, original scratch charge 16384 B survived
+parent/owner/pool drop, final zero. Parent-close race, post-close denial,
+independent remote pending/drain at cancellation, rejected late receive,
+independent native owner absence, and one-call observed/receipt-only
+action supervisor assertions passed. This qualifies isolated backing
+ownership, not all native allocation costs or production dependency
+adoption. Windows standard job still pending at log inspection.
