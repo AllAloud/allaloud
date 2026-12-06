@@ -1453,6 +1453,49 @@ mod com {
                 Ok(role)
             }
 
+            /// Finer native IA2 role for a controlled rich fixture. This
+            /// avoids inferring paragraph/heading semantics from an MSAA
+            /// grouping role or a caller-supplied requested role.
+            pub fn semantic_role(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {
+                self.validate(&current)?;
+                let ia2 = fixture_ia2(&self.acc, &current)?;
+                let mut role = 0;
+                // SAFETY: role-only query on the original exact interface.
+                unsafe {
+                    ia2.role(&mut role).ok()?;
+                }
+                fixture_current(&current)?;
+                self.validate(&current)?;
+                if role <= 0 {
+                    return Err(Ia2RangeError::Unsupported);
+                }
+                Ok(role)
+            }
+
+            /// Exact independently known name extent of a private synthetic
+            /// fixture. BSTR allocation itself remains provider-controlled;
+            /// this is not a production bounded name-acquisition primitive.
+            pub fn fixture_exact_name(
+                &self,
+                expected_units: usize,
+                current: impl Fn() -> bool,
+            ) -> Result<BSTR, Ia2RangeError> {
+                if expected_units == 0 || expected_units > 128 {
+                    return Err(Ia2RangeError::InvalidBudget);
+                }
+                self.validate(&current)?;
+                // SAFETY: metadata/text from the original owned fixture only.
+                let name = unsafe { self.acc.get_accName(&self_child()) }?;
+                fixture_current(&current)?;
+                if name.len() != expected_units
+                    || char::decode_utf16(name.iter().copied()).any(|scalar| scalar.is_err())
+                {
+                    return Err(Ia2RangeError::InvalidBoundary);
+                }
+                self.validate(&current)?;
+                Ok(name)
+            }
+
             /// Exact owned synthetic button name. This is deliberately
             /// fixture-only: a provider-allocated BSTR is not a bounded
             /// production name-acquisition primitive. No truncation or
@@ -1468,17 +1511,7 @@ mod com {
                 if self.role(&current)? != 0x2b {
                     return Err(Ia2RangeError::Unsupported);
                 }
-                self.validate(&current)?;
-                // SAFETY: read-only name query on the original owned fixture.
-                let name = unsafe { self.acc.get_accName(&self_child()) }?;
-                fixture_current(&current)?;
-                if name.len() != expected_units
-                    || char::decode_utf16(name.iter().copied()).any(|scalar| scalar.is_err())
-                {
-                    return Err(Ia2RangeError::InvalidBoundary);
-                }
-                self.validate(&current)?;
-                Ok(name)
+                self.fixture_exact_name(expected_units, current)
             }
 
             pub fn child_count(&self, current: impl Fn() -> bool) -> Result<i32, Ia2RangeError> {

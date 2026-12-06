@@ -8,10 +8,17 @@ use crate::document_ia2_fixture::STRUCTURAL_FIELDS;
 use crate::document_text_probe::{decode_fixture_utf8, MAX_PROBE_UTF16};
 use okur_core::semantic_contract::{DocumentTextField, FragmentCoordinate, OffsetUnit};
 use okur_runtime::events::document_publication::{
-    DocumentAcquisitionRequest, NativeTraversalCommit,
+    ClosedBlockInstallation, ClosedCoverageStatus, ClosedPageProgress,
+    ClosedProviderEndObservation, DocumentAcquisitionRequest, DocumentAomHeader,
+    DocumentWindowLookup, NativeTraversalCommit,
 };
 use std::time::Instant;
 
+const RICH_PARAGRAPHS: [&str; 3] = [
+    "Alpha e\u{301} document",
+    "Beta native 😀 text",
+    "Gamma final paragraph",
+];
 const ORACLE_NODES: usize = 2048;
 type Ancestor = (i32, u64, ObjectRef);
 
@@ -44,6 +51,7 @@ struct Projection {
     header: DocumentPageHeader,
     structural: DocumentPageRecord,
     fragment: Option<DocumentPageRecord>,
+    aom_header: Option<DocumentAomHeader>,
     bytes: usize,
 }
 
@@ -86,6 +94,7 @@ impl ChargedWalk<'_> {
         destination: &mut [u8],
         current: &dyn Fn() -> bool,
         cancel: &okur_core::semantic_contract::CancellationToken,
+        rich_title: Option<&str>,
     ) -> Result<Projection, String> {
         if self.pending.is_some() || !current() {
             return Err("pending or retired original native traversal".into());
@@ -99,6 +108,7 @@ impl ChargedWalk<'_> {
         assert_eq!(walker.accepted_nodes(), progress.nodes);
         let absent = DocumentFieldPresence::Absent;
         let mut fragment = None;
+        let mut aom_header = None;
         let mut bytes = 0usize;
         let mut field = false;
         let (structural, update) = match record {
@@ -135,51 +145,117 @@ impl ChargedWalk<'_> {
                     token,
                     ..request.key.root.object
                 };
-                field = entry.role == 0x2a;
-                if field {
-                    let node = walker.pending_node().ok_or("original field missing")?;
-                    // Exact independent ASCII field oracle; native calls
-                    // still require the current original page credit.
-                    // Independently derive the exact fixture bytes without
-                    // allocating an extra String on each acquired page.
-                    let mut expected = *b"field-0000";
-                    let mut ordinal = progress.fields;
-                    for digit in expected.iter_mut().skip(6).rev() {
-                        *digit = b'0' + u8::try_from(ordinal % 10).map_err(failure)?;
-                        ordinal /= 10;
-                    }
-                    if ordinal != 0 {
-                        return Err("fixture ordinal overflow".into());
-                    }
-                    let expected = std::str::from_utf8(&expected).map_err(failure)?;
-                    let extent = node.text_extent(current).map_err(failure)?;
-                    assert_eq!(
-                        usize::try_from(extent).map_err(failure)?,
-                        expected.encode_utf16().count()
-                    );
-                    let reply = node.read_utf16_range(0, extent, current).map_err(failure)?;
-                    assert!(reply.iter().copied().eq(expected.encode_utf16()));
-                    let stats =
-                        decode_fixture_utf8(&reply, destination, cancel).map_err(failure)?;
-                    bytes = stats.utf8_bytes;
-                    assert_eq!(destination.get(..bytes), Some(expected.as_bytes()));
-                    // Release provider BSTR before any admission or retry.
-                    drop(reply);
-                    fragment = Some(DocumentPageRecord::Fragment {
+                let mut field_kind = DocumentTextField::Text;
+                if let Some(title) = rich_title {
+                    use okur_core::{AomNode, Role};
+                    use xa11y_windows::ia2::roles::IA2_ROLE_PARAGRAPH;
+                    let node = walker.pending_node().ok_or("original rich node missing")?;
+                    let native_role = node.semantic_role(current).map_err(failure)?;
+                    let (role, expected) = match (entry.role, native_role, entry.depth) {
+                        (0x0f, 0x0f, 1) if entry.child_count == RICH_PARAGRAPHS.len() as i32 => {
+                            field_kind = DocumentTextField::Name;
+                            (Role::Document, Some(title))
+                        }
+                        (_, IA2_ROLE_PARAGRAPH, 2) if entry.child_count <= 1 => {
+                            let expected = if entry.child_count == 0 {
+                                Some(*RICH_PARAGRAPHS.get(progress.fields.checked_sub(1).ok_or("paragraph before document title")?).ok_or("extra paragraph")?)
+                            } else { None };
+                            (Role::Paragraph, expected)
+                        }
+                        (0x29, _, 3) if entry.child_count == 0 => {
+                            (Role::Text, Some(*RICH_PARAGRAPHS.get(progress.fields.checked_sub(1).ok_or("text before document title")?).ok_or("extra text")?))
+                        }
+                        _ => return Err(format!("unsupported owned rich role: msaa={} ia2={native_role} depth={} children={}", entry.role, entry.depth, entry.child_count)),
+                    };
+                    aom_header = Some(DocumentAomHeader {
                         object,
                         occurrence: entry.occurrence,
-                        field: DocumentTextField::Text,
-                        utf8_start: 0,
-                        coordinate: FragmentCoordinate::Numeric {
-                            unit: OffsetUnit::Utf16,
-                            start: 0,
-                            end: stats.utf16_units as u64,
-                        },
-                        page_start: 0,
-                        page_end: bytes,
-                        last: true,
-                        native_continuity_attested: false,
+                        node: AomNode::new(
+                            usize::try_from(entry.occurrence).map_err(failure)?,
+                            role,
+                        ),
                     });
+                    if let Some(expected) = expected {
+                        let units = expected.encode_utf16().count();
+                        let reply = if field_kind == DocumentTextField::Name {
+                            node.fixture_exact_name(units, current).map_err(failure)?
+                        } else {
+                            let extent = node.text_extent(current).map_err(failure)?;
+                            if usize::try_from(extent).map_err(failure)? != units {
+                                return Err("original rich field extent mismatch".into());
+                            }
+                            node.read_utf16_range(0, extent, current).map_err(failure)?
+                        };
+                        assert!(reply.iter().copied().eq(expected.encode_utf16()));
+                        let stats =
+                            decode_fixture_utf8(&reply, destination, cancel).map_err(failure)?;
+                        bytes = stats.utf8_bytes;
+                        assert_eq!(destination.get(..bytes), Some(expected.as_bytes()));
+                        drop(reply);
+                        field = true;
+                        fragment = Some(DocumentPageRecord::Fragment {
+                            object,
+                            occurrence: entry.occurrence,
+                            field: field_kind,
+                            utf8_start: 0,
+                            coordinate: FragmentCoordinate::Numeric {
+                                unit: OffsetUnit::Utf16,
+                                start: 0,
+                                end: stats.utf16_units as u64,
+                            },
+                            page_start: 0,
+                            page_end: bytes,
+                            last: true,
+                            native_continuity_attested: false,
+                        });
+                    }
+                } else {
+                    field = entry.role == 0x2a;
+                    if field {
+                        let node = walker.pending_node().ok_or("original field missing")?;
+                        // Exact independent ASCII field oracle; native calls
+                        // still require the current original page credit.
+                        // Independently derive the exact fixture bytes without
+                        // allocating an extra String on each acquired page.
+                        let mut expected = *b"field-0000";
+                        let mut ordinal = progress.fields;
+                        for digit in expected.iter_mut().skip(6).rev() {
+                            *digit = b'0' + u8::try_from(ordinal % 10).map_err(failure)?;
+                            ordinal /= 10;
+                        }
+                        if ordinal != 0 {
+                            return Err("fixture ordinal overflow".into());
+                        }
+                        let expected = std::str::from_utf8(&expected).map_err(failure)?;
+                        let extent = node.text_extent(current).map_err(failure)?;
+                        assert_eq!(
+                            usize::try_from(extent).map_err(failure)?,
+                            expected.encode_utf16().count()
+                        );
+                        let reply = node.read_utf16_range(0, extent, current).map_err(failure)?;
+                        assert!(reply.iter().copied().eq(expected.encode_utf16()));
+                        let stats =
+                            decode_fixture_utf8(&reply, destination, cancel).map_err(failure)?;
+                        bytes = stats.utf8_bytes;
+                        assert_eq!(destination.get(..bytes), Some(expected.as_bytes()));
+                        // Release provider BSTR before any admission or retry.
+                        drop(reply);
+                        fragment = Some(DocumentPageRecord::Fragment {
+                            object,
+                            occurrence: entry.occurrence,
+                            field: DocumentTextField::Text,
+                            utf8_start: 0,
+                            coordinate: FragmentCoordinate::Numeric {
+                                unit: OffsetUnit::Utf16,
+                                start: 0,
+                                end: stats.utf16_units as u64,
+                            },
+                            page_start: 0,
+                            page_end: bytes,
+                            last: true,
+                            native_continuity_attested: false,
+                        });
+                    }
                 }
                 (
                     DocumentPageRecord::Enter(DocumentNodeEnter {
@@ -192,9 +268,13 @@ impl ChargedWalk<'_> {
                         parent_occurrence: entry.parent_occurrence,
                         known_children: Some(u64::try_from(entry.child_count).map_err(failure)?),
                         fields: DocumentFieldDeclarations {
-                            name: absent,
+                            name: if field && field_kind == DocumentTextField::Name {
+                                DocumentFieldPresence::Present
+                            } else {
+                                absent
+                            },
                             value: absent,
-                            text: if field {
+                            text: if field && field_kind == DocumentTextField::Text {
                                 DocumentFieldPresence::Present
                             } else {
                                 absent
@@ -250,6 +330,7 @@ impl ChargedWalk<'_> {
             header,
             structural,
             fragment,
+            aom_header,
             bytes,
         })
     }
@@ -336,6 +417,7 @@ fn acknowledged_walk(
     sink: &EventSink,
     case: OwnedStructureOrigin<'_>,
     cancel_staged: bool,
+    rich: bool,
 ) -> Result<(), String> {
     let (context, key) = fixture_context();
     let generation = sink.publish_live_contexts(0, &[context]).map_err(failure)?;
@@ -356,6 +438,15 @@ fn acknowledged_walk(
     let baseline_ingress = ingress()?;
     let mut transaction = begin(sink, generation, epoch, key)?;
     let cancel = transaction.cancellation();
+    let mut rich_pipeline = if rich {
+        let mut directory = transaction.reserve_directory(4).map_err(failure)?;
+        let assembly = directory
+            .reserve_closed_assembly(&transaction)
+            .map_err(failure)?;
+        Some((directory, assembly))
+    } else {
+        None
+    };
     let original_local = || {
         !case.cancel.is_cancelled()
             && sink.document_epoch().current() == epoch
@@ -430,6 +521,10 @@ fn acknowledged_walk(
     let mut continuation = ContinuationId::FIRST;
     let start = Instant::now();
     let mut peak = cache()?;
+    let mut final_structural = None;
+    let mut rich_position = okur_core::linearize::ClosedBlockPosition::default();
+    let mut next_resident = 0u64;
+    let mut observed_text = String::new(); // Independent small fixture oracle, never provider staging.
     loop {
         let before = progress.get();
         // Allocate the actual reserved destination first. No second
@@ -443,13 +538,24 @@ fn acknowledged_walk(
                 || original_local() && (case.current)() && original_credit.validate().is_ok();
             let request = original_credit.request();
             let native = owner.native_mut(original_credit).map_err(failure)?;
-            native.acquire(request, continuation, destination, &current, case.cancel)?
+            native.acquire(
+                request,
+                continuation,
+                destination,
+                &current,
+                case.cancel,
+                rich.then_some(case.expected_title),
+            )?
         };
         acquired.set_reply_len(projection.bytes).map_err(failure)?;
         let mut page = acquired
             .allocate_records(if projection.fragment.is_some() { 2 } else { 1 })
             .map_err(failure)?;
         page.push(projection.structural).map_err(failure)?;
+        if let Some(aom_header) = projection.aom_header {
+            page.reserve_aom_headers(1).map_err(failure)?;
+            page.push_aom_header(aom_header).map_err(failure)?;
+        }
         if let Some(fragment) = projection.fragment {
             page.push(fragment).map_err(failure)?;
         }
@@ -536,24 +642,74 @@ fn acknowledged_walk(
             owner.acknowledge_accepted(receipt),
             Err(DocumentAdmissionError::Stale)
         );
+        if let Some((directory, assembly)) = rich_pipeline.as_mut() {
+            loop {
+                match assembly
+                    .ingest_page(consumer.transaction(), &retained)
+                    .map_err(failure)?
+                {
+                    ClosedPageProgress::NeedPage | ClosedPageProgress::End => break,
+                    ClosedPageProgress::UnitReady => {
+                        assembly
+                            .prepare_staged(consumer.transaction(), directory)
+                            .map_err(failure)?;
+                        match assembly.install(consumer.transaction(), directory) {
+                            ClosedBlockInstallation::Installed { retired } => drop(retired),
+                            _ => return Err("rich semantic installation did not complete".into()),
+                        }
+                        let pin = match directory
+                            .lookup(consumer.transaction(), next_resident)
+                            .map_err(failure)?
+                        {
+                            DocumentWindowLookup::Resident(pin) => pin,
+                            _ => return Err("installed native semantic window absent".into()),
+                        };
+                        assert_eq!(pin.range().logical_start, next_resident);
+                        next_resident = pin.range().logical_end;
+                        let position = rich_position.append(pin.buffer()).map_err(failure)?;
+                        assert_eq!(pin.closed_position(), Some(position));
+                        if !observed_text.is_empty() && !pin.buffer().text.is_empty() {
+                            observed_text.push('\n');
+                        }
+                        observed_text.push_str(&pin.buffer().text);
+                        if !assembly.needs_same_page() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         drop(retained);
         assert_eq!(ingress()?, baseline_ingress);
-        assert_eq!(cache()?, steady);
+        if rich {
+            assert!(cache()? >= owner_charge);
+        } else {
+            assert_eq!(cache()?, steady);
+        }
         assert!(!drained.get());
         if projection.header.next.is_none() {
             let final_state = progress.get();
             assert!(final_state.end);
             assert_eq!(final_state.frames, 0);
-            assert_eq!(final_state.fields, STRUCTURAL_FIELDS);
-            assert_eq!(
-                final_state.bytes,
-                (STRUCTURAL_FIELDS * "field-0000".len()) as u64
-            );
+            let expected_fields = if rich {
+                RICH_PARAGRAPHS.len() + 1
+            } else {
+                STRUCTURAL_FIELDS
+            };
+            let expected_bytes = if rich {
+                case.expected_title.len()
+                    + RICH_PARAGRAPHS.iter().map(|text| text.len()).sum::<usize>()
+            } else {
+                STRUCTURAL_FIELDS * "field-0000".len()
+            };
+            assert_eq!(final_state.fields, expected_fields);
+            assert_eq!(final_state.bytes, expected_bytes as u64);
             let accepted_coverage = consumer.accepted_coverage().map_err(failure)?;
             assert_eq!(
                 accepted_coverage.final_sequence(),
                 projection.header.sequence
             );
+            final_structural = Some(accepted_coverage);
             let proof = accepted_coverage.proof();
             assert_eq!(proof.key(), key);
             assert_eq!(proof.nodes(), final_state.nodes);
@@ -571,6 +727,65 @@ fn acknowledged_walk(
             .map_err(failure)?;
     }
     drop(consumer);
+    // The original native end is checked independently of the shared
+    // structural and semantic receipts, while the owner still exists.
+    if let Some((directory, assembly)) = rich_pipeline.take() {
+        use okur_core::{AomNode, Role, VirtualBuffer};
+        let structural = final_structural.ok_or("rich structural proof absent")?;
+        let end = progress.get();
+        assert!(end.end && end.frames == 0 && (case.current)());
+        assert_eq!(next_resident, end.nodes);
+        let native_end = ClosedProviderEndObservation {
+            source: key.source,
+            before: context.resolved,
+            after: context.resolved,
+            permission: context.permission,
+            sensitivity: context.sensitivity,
+            final_sequence: structural.final_sequence(),
+            observed_nodes: end.nodes,
+            observed_utf8_bytes: end.bytes,
+            root_exhausted: true,
+        };
+        assert!(matches!(
+            assembly.confirm_provider_end(&transaction, structural, native_end),
+            Err(DocumentAdmissionError::WouldBlock)
+        ));
+        drop(owner);
+        assert!(drained.get() && (case.current)());
+        let receipt = assembly
+            .confirm_provider_end(&transaction, structural, native_end)
+            .map_err(failure)?;
+        assert!(matches!(
+            directory.closed_coverage_status(&transaction, &receipt),
+            Ok(ClosedCoverageStatus::AllResident)
+        ));
+        // Independent bounded DOM oracle, not reconstructed from provider
+        // fragments; same existing linearizer, no alternate cursor model.
+        let expected = AomNode::new(0, Role::Document)
+            .with_name(case.expected_title)
+            .with_children(
+                RICH_PARAGRAPHS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| AomNode::new(i + 1, Role::Paragraph).with_text(*text))
+                    .collect(),
+            );
+        let expected_buffer = VirtualBuffer::from_aom(&expected);
+        assert_eq!(observed_text, expected_buffer.text);
+        assert_eq!(receipt.coverage().position(), rich_position);
+        drop(receipt);
+        drop(assembly);
+        drop(directory);
+        assert!(!transaction.terminate(DocumentTerminal::Complete));
+        drop(coverage);
+        drop(cancel);
+        drop(transaction);
+        assert_eq!(cache()?, baseline_cache);
+        assert_eq!(ingress()?, baseline_ingress);
+        sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
+        assert!(sink.is_closed());
+        return Ok(());
+    }
     assert!(!transaction.terminate(DocumentTerminal::Complete));
     drop(coverage);
     drop(cancel);
@@ -589,11 +804,16 @@ fn acknowledged_walk(
 struct AcknowledgedSource {
     complete: Arc<AtomicBool>,
     cancel_staged: bool,
+    rich: bool,
 }
 impl EventSource for AcknowledgedSource {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
-        with_owned_structure_origin(|case| acknowledged_walk(&sink, case, self.cancel_staged))
-            .map_err(RuntimeError::EventSource)?;
+        if self.rich {
+            let body = "<p>Alpha e&#x301; document</p><p>Beta native &#x1f600; text</p><p>Gamma final paragraph</p>";
+            crate::document_ia2_fixture::with_owned_document_origin(body, |case| acknowledged_walk(&sink, case, false, true))
+        } else {
+            with_owned_structure_origin(|case| acknowledged_walk(&sink, case, self.cancel_staged, false))
+        }.map_err(RuntimeError::EventSource)?;
         self.complete.store(true, Ordering::Release);
         Ok(())
     }
@@ -604,7 +824,7 @@ impl EventSource for AcknowledgedSource {
         false
     }
 }
-async fn run_acknowledged(cancel_staged: bool) -> Result<(), String> {
+async fn run_acknowledged(cancel_staged: bool, rich: bool) -> Result<(), String> {
     use okur_core::settings::{Settings, Synthesizer};
     use okur_core::settings_layers::SettingsLayers;
     use okur_core::{AomNode, Role, VirtualBuffer};
@@ -617,6 +837,7 @@ async fn run_acknowledged(cancel_staged: bool) -> Result<(), String> {
         event_source: Box::new(AcknowledgedSource {
             complete: complete.clone(),
             cancel_staged,
+            rich,
         }),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
@@ -652,9 +873,14 @@ async fn run_acknowledged(cancel_staged: bool) -> Result<(), String> {
 }
 #[tokio::test(flavor = "current_thread")]
 async fn chromium_ia2_charged_final_acknowledgement() -> Result<(), String> {
-    run_acknowledged(false).await
+    run_acknowledged(false, false).await
 }
 #[tokio::test(flavor = "current_thread")]
 async fn chromium_ia2_charged_staged_child_cancellation() -> Result<(), String> {
-    run_acknowledged(true).await
+    run_acknowledged(true, false).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn chromium_ia2_closed_rich_semantic_publication() -> Result<(), String> {
+    run_acknowledged(false, true).await
 }

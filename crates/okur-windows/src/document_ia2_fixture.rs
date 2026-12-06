@@ -662,6 +662,8 @@ type OriginalRootOpener<'a> =
 pub(super) struct OwnedStructureOrigin<'a> {
     pub current: &'a dyn Fn() -> bool,
     pub cancel: &'a CancellationToken,
+    // The expected title is synthetic oracle data, not a native claim.
+    pub expected_title: &'a str,
     open: &'a OriginalRootOpener<'a>,
 }
 
@@ -684,6 +686,9 @@ pub(super) fn with_owned_structure(
     exercise: impl FnOnce(OwnedStructure<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     with_owned_structure_origin(|origin| {
+        if origin.expected_title.is_empty() {
+            return Err("fixture title unavailable".into());
+        }
         let root = origin
             .open_original(origin.current)
             .map_err(|e| format!("root: {e:?}"))?;
@@ -701,16 +706,26 @@ pub(super) fn with_owned_structure_origin(
     exercise: impl FnOnce(OwnedStructureOrigin<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     use std::fmt::Write;
-    let _fixture = FIXTURE_BROWSER_LOCK
-        .lock()
-        .map_err(|_| "previous owned fixture failed")?;
     let mut body = String::new();
     for index in 0..STRUCTURAL_FIELDS {
         write!(&mut body,
             "<textarea aria-label='Synthetic field {index:04}' rows=1 cols=24>field-{index:04}</textarea>"
         ).map_err(|_| "fixture HTML construction")?;
     }
-    let (mut browser, pid, title) = launch_owned_browser(&body)?;
+    with_owned_document_origin(&body, exercise)
+}
+
+/// Same original native fixture lifetime and reservation boundary for
+/// small closed rich HTML documents. No second provider or scheduler.
+pub(super) fn with_owned_document_origin(
+    body: &str,
+    exercise: impl FnOnce(OwnedStructureOrigin<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let _fixture = FIXTURE_BROWSER_LOCK
+        .lock()
+        .map_err(|_| "previous owned fixture failed")?;
+    let (mut browser, pid, title) = launch_owned_browser(body)?;
+    let expected_title = String::from_utf16(&title).map_err(|e| format!("fixture title: {e}"))?;
     let apartment = crate::com::Mta::enter().map_err(|e| format!("COM: {e}"))?;
     let cancel = CancellationToken::new();
     let journal = Cell::new(1u64);
@@ -764,6 +779,7 @@ pub(super) fn with_owned_structure_origin(
     let result = exercise(OwnedStructureOrigin {
         current: &current,
         cancel: &cancel,
+        expected_title: &expected_title,
         open: &open,
     });
     drop(apartment);
