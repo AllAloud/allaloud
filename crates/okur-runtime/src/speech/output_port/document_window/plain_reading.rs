@@ -61,6 +61,14 @@ struct PendingPlainFragment {
     tag: OutputTag,
 }
 
+// Optional reuse owns the same already charged W3 acquisition,
+// never a copied reply or another worker. Retain only across adjacent
+// original input demands in this active unit and traversal.
+struct RetainedPlainFragment {
+    credit: PlainRefetchCredit,
+    observation: PlainRefetchObservation,
+}
+
 pub struct BoundPlainUnitReading<'a> {
     owner: &'a mut BoundDocumentReading,
     session: &'a ReadingSession,
@@ -77,6 +85,7 @@ pub struct BoundPlainUnitReading<'a> {
     audible_seen: u64,
     next_mark: u64,
     pending: Option<PendingPlainFragment>,
+    retained_fragment: Option<RetainedPlainFragment>,
     // These allocations live only inside the one existing render
     // reservation. Destroy them before the worker/permit on Drop.
     source: String,
@@ -200,6 +209,7 @@ impl BoundDocumentReading {
             audible_seen: 0,
             next_mark,
             pending: None,
+            retained_fragment: None,
             source: String::new(),
             selected: None,
             prepared: None,
@@ -283,6 +293,7 @@ impl BoundPlainUnitReading<'_> {
     fn fail(&mut self) {
         self.phase = Phase::Failed;
         self.owner.revocation.cancel();
+        drop(self.retained_fragment.take());
         drop(std::mem::take(&mut self.source));
         drop(self.selected.take());
         drop(self.prepared.take());
@@ -366,6 +377,16 @@ impl BoundPlainUnitReading<'_> {
                 });
             }
             PlainUnitInput::Slice { text, start, end } => {
+                // A resident piece other than the last recovered piece
+                // breaks adjacency. The next demand must use a fresh
+                // original query, never this unrelated retained reply.
+                if self
+                    .retained_fragment
+                    .as_ref()
+                    .is_some_and(|raw| raw.credit.request().descriptor().utf8_start != start)
+                {
+                    drop(self.retained_fragment.take());
+                }
                 let relative = self
                     .scan
                     .checked_sub(start)
@@ -432,6 +453,9 @@ impl BoundPlainUnitReading<'_> {
     }
 
     fn freeze_fragment(&mut self, to: u64) -> Result<(), ErrorCode> {
+        // No native document acquisition owner is retained while
+        // an audible output is published or awaiting its terminal.
+        drop(self.retained_fragment.take());
         let binding = PlainFragmentBinding {
             extent: self.extent(),
             from: self.completed,
@@ -539,6 +563,7 @@ impl BoundPlainUnitReading<'_> {
         }
         self.reserve_worker(port, manager)?;
         if self.phase == Phase::Rewind {
+            drop(self.retained_fragment.take());
             self.owner
                 .binding
                 .rewind_plain_unit(&port.0.admission, transaction, &mut self.reader)
@@ -550,7 +575,10 @@ impl BoundPlainUnitReading<'_> {
         match self.fill(port, transaction, builder)? {
             InputStep::Working => Ok(PlainReadingStep::Working),
             InputStep::Demand(desc) => Ok(PlainReadingStep::Demand(desc)),
-            InputStep::Unknown(offset) => Ok(PlainReadingStep::Unknown { offset }),
+            InputStep::Unknown(offset) => {
+                drop(self.retained_fragment.take());
+                Ok(PlainReadingStep::Unknown { offset })
+            }
             InputStep::Candidate => {
                 // Input consumption is not a new authorization.
                 self.owner.check(port, self.session, transaction)?;
@@ -579,6 +607,7 @@ impl BoundPlainUnitReading<'_> {
                 Ok(PlainReadingStep::Working)
             }
             InputStep::Exhausted => {
+                drop(self.retained_fragment.take());
                 if self.phase == Phase::Preflight {
                     if self.audible_count == 0 {
                         return Err(ErrorCode::Partial);
@@ -619,6 +648,8 @@ pub struct FencedPlainRefetch<'a, 'session> {
     reported_len: Option<usize>,
     installed: bool,
     validated: bool,
+    reuse_slot: Option<&'a mut Option<RetainedPlainFragment>>,
+    reused: bool,
 }
 
 impl BoundDocumentReading {
@@ -654,6 +685,7 @@ impl BoundDocumentReading {
             descriptor,
             allowance,
             scratch_bytes,
+            None,
         )
     }
 }
@@ -670,6 +702,53 @@ impl<'session> BoundPlainUnitReading<'session> {
         allowance: DocumentPageAllowance,
         scratch_bytes: usize,
     ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
+        self.reserve_refetch_impl(
+            port,
+            transaction,
+            builder,
+            descriptor,
+            allowance,
+            scratch_bytes,
+            false,
+        )
+    }
+
+    /// Opt in to W3's adjacent exact-source replay optimization. A
+    /// reused request never permits native_destination or a new reply.
+    /// Finish/install it using the original frozen observation; Busy
+    /// preserves the same W3 owner. At a traversal/output boundary or
+    /// a different source record the original charge is released.
+    pub fn reserve_refetch_reusing_fragment<'a>(
+        &'a mut self,
+        port: &'a OutputPort,
+        transaction: &'a DocumentTransaction,
+        builder: &'a mut DocumentPlainFieldBuilder,
+        descriptor: PlainPieceDescriptor,
+        allowance: DocumentPageAllowance,
+        scratch_bytes: usize,
+    ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
+        self.reserve_refetch_impl(
+            port,
+            transaction,
+            builder,
+            descriptor,
+            allowance,
+            scratch_bytes,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_refetch_impl<'a>(
+        &'a mut self,
+        port: &'a OutputPort,
+        transaction: &'a DocumentTransaction,
+        builder: &'a mut DocumentPlainFieldBuilder,
+        descriptor: PlainPieceDescriptor,
+        allowance: DocumentPageAllowance,
+        scratch_bytes: usize,
+        reuse: bool,
+    ) -> Result<FencedPlainRefetch<'a, 'session>, ErrorCode> {
         self.owner.check(port, self.session, transaction)?;
         if !matches!(self.phase, Phase::Preflight | Phase::Rendering)
             || self.pending.is_some()
@@ -683,6 +762,12 @@ impl<'session> BoundPlainUnitReading<'session> {
         {
             return Err(ErrorCode::Stale);
         }
+        let reuse_slot = if reuse {
+            Some(&mut self.retained_fragment)
+        } else {
+            drop(self.retained_fragment.take());
+            None
+        };
         FencedPlainRefetch::reserve(
             self.owner,
             self.session,
@@ -692,6 +777,7 @@ impl<'session> BoundPlainUnitReading<'session> {
             descriptor,
             allowance,
             scratch_bytes,
+            reuse_slot,
         )
     }
 }
@@ -707,12 +793,30 @@ impl<'a, 'session> FencedPlainRefetch<'a, 'session> {
         descriptor: PlainPieceDescriptor,
         allowance: DocumentPageAllowance,
         scratch_bytes: usize,
+        mut reuse_slot: Option<&'a mut Option<RetainedPlainFragment>>,
     ) -> Result<Self, ErrorCode> {
         owner.check(port, session, transaction)?;
-        let credit = builder
-            .reserve_plain_refetch(transaction, descriptor, allowance, scratch_bytes)
-            .map_err(rejection)?;
+        let mut reused = None;
+        if let Some(slot) = reuse_slot.as_deref_mut() {
+            if let Some(raw) = slot.as_mut() {
+                match builder.reuse_plain_fragment(transaction, &mut raw.credit, descriptor) {
+                    Ok(()) => reused = slot.take(),
+                    Err(Rejection::Unsupported) => drop(slot.take()),
+                    Err(error) => return Err(rejection(error)),
+                }
+            }
+        }
+        let (credit, observation) = match reused {
+            Some(raw) => (raw.credit, Some(raw.observation)),
+            None => (
+                builder
+                    .reserve_plain_refetch(transaction, descriptor, allowance, scratch_bytes)
+                    .map_err(rejection)?,
+                None,
+            ),
+        };
         let request = credit.request();
+        let reused = observation.is_some();
         Ok(Self {
             owner,
             session,
@@ -722,11 +826,13 @@ impl<'a, 'session> FencedPlainRefetch<'a, 'session> {
             request,
             credit: Some(credit),
             pending: None,
-            observation: None,
-            acquisition_started: false,
-            reported_len: None,
+            observation,
+            acquisition_started: reused,
+            reported_len: reused.then_some(request.fragment().utf8_bytes),
             installed: false,
             validated: false,
+            reuse_slot,
+            reused,
         })
     }
 }
@@ -734,6 +840,13 @@ impl<'a, 'session> FencedPlainRefetch<'a, 'session> {
 impl FencedPlainRefetch<'_, '_> {
     pub fn request(&self) -> PlainRefetchRequest {
         self.request
+    }
+
+    /// True only when the original W3 reply was retargeted to the
+    /// exact adjacent descriptor. No native query or new reply length
+    /// is permitted. Call finish/install on this same owner.
+    pub fn reuses_original_fragment(&self) -> bool {
+        self.reused
     }
 
     fn check(&self) -> Result<(), ErrorCode> {
@@ -765,7 +878,8 @@ impl FencedPlainRefetch<'_, '_> {
     /// Even contention in the reading fence must not reopen a
     /// destination after the original native owner reports its reply.
     pub fn set_reply_len(&mut self, initialized: usize) -> Result<(), ErrorCode> {
-        if !self.acquisition_started
+        if self.reused
+            || !self.acquisition_started
             || self
                 .reported_len
                 .is_some_and(|original| original != initialized)
@@ -814,14 +928,17 @@ impl FencedPlainRefetch<'_, '_> {
             .observation
             .as_ref()
             .ok_or(ErrorCode::InvalidBoundary)?;
-        let pending = self
-            .credit
-            .as_mut()
-            .ok_or(ErrorCode::Stale)?
-            .finish(observation)
-            .map_err(rejection)?;
+        let credit = self.credit.as_mut().ok_or(ErrorCode::Stale)?;
+        let pending = if self.reuse_slot.is_some() && !self.request.descriptor().fragment_done {
+            credit.finish_retaining_fragment(observation)
+        } else {
+            credit.finish(observation)
+        }
+        .map_err(rejection)?;
         self.pending = Some(pending);
-        drop(self.credit.take());
+        if self.reuse_slot.is_none() || self.request.descriptor().fragment_done {
+            drop(self.credit.take());
+        }
         Ok(())
     }
 
@@ -851,7 +968,17 @@ impl FencedPlainRefetch<'_, '_> {
             drop(self.pending.take());
         }
         self.check()?;
-        self.validated = true;
+        if !self.validated {
+            if let (Some(slot), Some(credit)) = (self.reuse_slot.as_deref_mut(), self.credit.take())
+            {
+                let observation = self.observation.ok_or(ErrorCode::Fault)?;
+                *slot = Some(RetainedPlainFragment {
+                    credit,
+                    observation,
+                });
+            }
+            self.validated = true;
+        }
         Ok(())
     }
 }

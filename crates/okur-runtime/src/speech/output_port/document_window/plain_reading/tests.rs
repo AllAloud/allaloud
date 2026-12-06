@@ -84,6 +84,8 @@ enum Case {
     Complete,
     NumberWords,
     BoundedHistory,
+    ReusedHistory,
+    RetireReused,
     Sequential,
     AbandonAcquisition,
     RetireRefetch,
@@ -99,7 +101,8 @@ fn closed_plain_line_commits_only_on_native_terminal() -> Result<(), String> {
 
 #[test]
 fn closed_plain_line_recovers_evicted_closure_and_full_replay_history() -> Result<(), String> {
-    run_case(Case::BoundedHistory)
+    run_case(Case::BoundedHistory)?;
+    run_case(Case::ReusedHistory)
 }
 
 #[test]
@@ -114,6 +117,7 @@ fn closed_plain_line_retirement_and_unknown_do_not_commit() -> Result<(), String
         Case::RetireTerminal,
         Case::Forgotten,
         Case::AbandonAcquisition,
+        Case::RetireReused,
     ] {
         run_case(case)?;
     }
@@ -270,7 +274,8 @@ fn run_case(case: Case) -> Result<(), String> {
         StructuredAdmission::Accepted(page) => page,
         _ => return Err("actual page not admitted".into()),
     };
-    let bounded = case == Case::BoundedHistory;
+    let reuse = matches!(case, Case::ReusedHistory | Case::RetireReused);
+    let bounded = case == Case::BoundedHistory || reuse;
     let resident_limit = if bounded { 4 } else { 64 };
     let mut builder = linked
         .reserve_published_plain_field_with_replay_history(&page, 1, 7, resident_limit, 64)
@@ -411,6 +416,8 @@ fn run_case(case: Case) -> Result<(), String> {
     let mut final_seen = false;
     let mut retained_busy = 0;
     let mut demands = 0;
+    let mut acquisitions = 0;
+    let mut reused = 0;
     let mut rewind_eviction = false;
     let start = Instant::now();
     let mut first_publication = None;
@@ -467,9 +474,41 @@ fn run_case(case: Case) -> Result<(), String> {
                     Err(ErrorCode::Stale)
                 ));
                 let before = port.accounting().map_err(error)?;
-                let mut recovery = reading
-                    .reserve_refetch(&port, tx, &mut builder, descriptor, allowance, 64 * 1024)
-                    .map_err(error)?;
+                let mut recovery = if reuse {
+                    // Contention before retarget must retain any exact
+                    // original raw credit and cannot mint another query.
+                    let cache_before = f.sink.document_cache_usage();
+                    f.sink
+                        .with_live_write_held(|| {
+                            assert!(matches!(
+                                reading.reserve_refetch_reusing_fragment(
+                                    &port,
+                                    tx,
+                                    &mut builder,
+                                    descriptor,
+                                    allowance,
+                                    64 * 1024
+                                ),
+                                Err(ErrorCode::Busy)
+                            ));
+                        })
+                        .map_err(error)?;
+                    assert_eq!(f.sink.document_cache_usage(), cache_before);
+                    reading
+                        .reserve_refetch_reusing_fragment(
+                            &port,
+                            tx,
+                            &mut builder,
+                            descriptor,
+                            allowance,
+                            64 * 1024,
+                        )
+                        .map_err(error)?
+                } else {
+                    reading
+                        .reserve_refetch(&port, tx, &mut builder, descriptor, allowance, 64 * 1024)
+                        .map_err(error)?
+                };
                 let observation = PlainRefetchObservation {
                     source: key.source,
                     before: f.context.resolved,
@@ -479,25 +518,38 @@ fn run_case(case: Case) -> Result<(), String> {
                     extent: recovery.request().fragment(),
                 };
                 assert_eq!(recovery.request().descriptor(), descriptor);
-                {
-                    let (_, reply) = recovery.native_destination().map_err(error)?;
-                    reply.copy_from_slice(text.as_bytes());
+                let replayed = recovery.reuses_original_fragment();
+                if replayed {
+                    reused += 1;
+                    assert!(matches!(
+                        recovery.native_destination(),
+                        Err(ErrorCode::Stale)
+                    ));
+                    assert_eq!(recovery.set_reply_len(text.len()), Err(ErrorCode::Stale));
+                    // The original frozen observation is retained; no
+                    // new provider sample or native acquisition.
+                } else {
+                    acquisitions += 1;
+                    {
+                        let (_, reply) = recovery.native_destination().map_err(error)?;
+                        reply.copy_from_slice(text.as_bytes());
+                    }
+                    assert!(matches!(
+                        recovery.native_destination(),
+                        Err(ErrorCode::Stale)
+                    ));
+                    f.sink
+                        .with_live_write_held(|| {
+                            assert_eq!(recovery.set_reply_len(text.len()), Err(ErrorCode::Busy));
+                        })
+                        .map_err(error)?;
+                    assert_eq!(
+                        recovery.set_reply_len(text.len() + 1),
+                        Err(ErrorCode::Stale)
+                    );
+                    recovery.set_reply_len(text.len()).map_err(error)?;
+                    recovery.prepare(&observation).map_err(error)?;
                 }
-                assert!(matches!(
-                    recovery.native_destination(),
-                    Err(ErrorCode::Stale)
-                ));
-                f.sink
-                    .with_live_write_held(|| {
-                        assert_eq!(recovery.set_reply_len(text.len()), Err(ErrorCode::Busy));
-                    })
-                    .map_err(error)?;
-                assert_eq!(
-                    recovery.set_reply_len(text.len() + 1),
-                    Err(ErrorCode::Stale)
-                );
-                recovery.set_reply_len(text.len()).map_err(error)?;
-                recovery.prepare(&observation).map_err(error)?;
                 f.sink
                     .with_live_write_held(|| {
                         assert_eq!(recovery.finish(), Err(ErrorCode::Busy));
@@ -515,7 +567,7 @@ fn run_case(case: Case) -> Result<(), String> {
                     retired = true;
                     break;
                 }
-                if case == Case::RetireRefetch {
+                if case == Case::RetireRefetch || (case == Case::RetireReused && replayed) {
                     assert!(session.revocation().cancel());
                     assert_eq!(recovery.install(), Err(ErrorCode::Stale));
                     drop(recovery);
@@ -549,6 +601,9 @@ fn run_case(case: Case) -> Result<(), String> {
                 drop(recovery);
                 assert_eq!(port.accounting().map_err(error)?, before);
                 assert_eq!(reading.completed_through(), prior);
+                if reuse && !descriptor.fragment_done {
+                    assert!(reading.retained_fragment.is_some());
+                }
             }
             PlainReadingStep::Unknown { offset } => {
                 assert_eq!(case, Case::Forgotten);
@@ -558,6 +613,7 @@ fn run_case(case: Case) -> Result<(), String> {
                 break;
             }
             PlainReadingStep::Published(tag) => {
+                assert!(reading.retained_fragment.is_none());
                 first_publication.get_or_insert_with(|| start.elapsed());
                 assert_eq!(reading.completed_through(), prior);
                 let ready = port.take_dispatch().map_err(error)?.ok_or("prepared")?;
@@ -681,7 +737,11 @@ fn run_case(case: Case) -> Result<(), String> {
     }
     if matches!(
         case,
-        Case::Complete | Case::NumberWords | Case::BoundedHistory | Case::Sequential
+        Case::Complete
+            | Case::NumberWords
+            | Case::BoundedHistory
+            | Case::ReusedHistory
+            | Case::Sequential
     ) {
         assert!(final_seen);
         assert!(spoken.len() > 1);
@@ -692,8 +752,16 @@ fn run_case(case: Case) -> Result<(), String> {
         } else {
             assert_eq!(demands, 2);
         }
-        eprintln!("portable plain-line: {} source bytes, {} fragments, {} demands, first publication {:?}, max advance {:?}, total {:?}",
-            text.len(), spoken.len(), demands, first_publication, largest_step, start.elapsed());
+        assert_eq!(demands, acquisitions + reused);
+        if reuse {
+            assert!(reused > 0);
+            assert!(acquisitions < demands);
+        } else {
+            assert_eq!(reused, 0);
+        }
+        assert!(reading.retained_fragment.is_none());
+        eprintln!("portable plain-line: {} source bytes, {} fragments, {} demands ({} original queries, {} reused), first publication {:?}, max advance {:?}, total {:?}",
+            text.len(), spoken.len(), demands, acquisitions, reused, first_publication, largest_step, start.elapsed());
     } else if case == Case::Forgotten {
         assert!(!final_seen);
         assert!(spoken.is_empty());
@@ -701,6 +769,11 @@ fn run_case(case: Case) -> Result<(), String> {
     } else {
         assert!(retired);
         assert!(!final_seen);
+        if case == Case::RetireReused {
+            assert!(reused > 0);
+            assert!(reading.retained_fragment.is_none());
+            assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
+        }
     }
     drop(reading);
     if case == Case::Sequential {
