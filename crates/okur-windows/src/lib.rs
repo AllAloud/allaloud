@@ -8,6 +8,12 @@ pub mod actions;
 pub mod clock;
 pub mod com;
 pub mod desktop;
+pub mod doc_p01_fixture_adapter;
+#[cfg(test)]
+mod doc_p01_ia2_shared_fixture;
+#[cfg(test)]
+mod document_ia2_fixture;
+pub mod document_text_probe;
 pub mod ease_of_access;
 pub mod elevation;
 pub mod error;
