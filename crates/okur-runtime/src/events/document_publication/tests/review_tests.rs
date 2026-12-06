@@ -935,3 +935,394 @@ fn scratch_close_reserve_race_keeps_won_backing_and_never_reopens() -> Result<()
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }
+
+#[test]
+fn published_oversized_plain_field_has_exact_ranges_and_owned_retry() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut storage = t
+        .reserve_coverage_storage(4)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    let child = ObjectRef {
+        token: root.token.checked_next().ok_or(ErrorCode::Fault)?,
+        ..root
+    };
+    let mut builder = None;
+    let mut first_pin: Option<Arc<PublishedPlainPiece>> = None;
+    let mut final_pin: Option<Arc<PublishedPlainPiece>> = None;
+    let mut ordinal = 0u64;
+    let mut raw_published = 0u64;
+    let text = "😀".repeat(1024);
+    let mut id = ContinuationId::FIRST;
+    let mut raw_end = 0u64;
+    let mut native_end = 0u64;
+    let mut normalized_end = 0u64;
+    let mut boundaries = 0;
+    let mut word_count = 0;
+    let mut hash = 0u64;
+    let mut reference_hash = 0u64;
+    let mut field_end = None;
+    for n in 0..300 {
+        assert_eq!(
+            sink.publish_live_contexts(generation, &[context])?,
+            generation
+        );
+        let last = n == 299;
+        let credit = consumer
+            .reserve_page(page_allowance()?, 64 * 1024)
+            .map_err(|_| ErrorCode::Fault)?;
+        let request = credit.request();
+        let mut acquired = credit
+            .allocate_bytes(text.len())
+            .map_err(|_| ErrorCode::Fault)?;
+        acquired.bytes_mut().copy_from_slice(text.as_bytes());
+        let mut page = acquired.allocate_records(4).map_err(|_| ErrorCode::Fault)?;
+        if n == 0 {
+            page.push(DocumentPageRecord::Enter(DocumentNodeEnter {
+                position: DocumentNodePosition {
+                    object: root,
+                    parent: None,
+                    ordinal: 0,
+                },
+                occurrence: 0,
+                parent_occurrence: None,
+                known_children: Some(1),
+                fields: absent_fields(),
+            }))
+            .map_err(|_| ErrorCode::Fault)?;
+            page.push(DocumentPageRecord::Enter(DocumentNodeEnter {
+                position: DocumentNodePosition {
+                    object: child,
+                    parent: Some(root),
+                    ordinal: 0,
+                },
+                occurrence: 1,
+                parent_occurrence: Some(0),
+                known_children: Some(0),
+                fields: DocumentFieldDeclarations {
+                    text: DocumentFieldPresence::Present,
+                    ..absent_fields()
+                },
+            }))
+            .map_err(|_| ErrorCode::Fault)?;
+            page.reserve_aom_headers(2).map_err(|_| ErrorCode::Fault)?;
+            page.push_aom_header(DocumentAomHeader {
+                occurrence: 0,
+                object: root,
+                node: AomNode::new(0, Role::Document),
+            })
+            .map_err(|_| ErrorCode::Fault)?;
+            page.push_aom_header(DocumentAomHeader {
+                occurrence: 1,
+                object: child,
+                node: AomNode::new(1, Role::Paragraph),
+            })
+            .map_err(|_| ErrorCode::Fault)?;
+        }
+        let fragment_index = 2 * usize::from(n == 0);
+        let next_native = native_end + document_fragment_units(&text, OffsetUnit::Utf16)?;
+        page.push(DocumentPageRecord::Fragment {
+            object: child,
+            occurrence: 1,
+            field: DocumentTextField::Text,
+            utf8_start: raw_end,
+            coordinate: FragmentCoordinate::Numeric {
+                unit: OffsetUnit::Utf16,
+                start: native_end,
+                end: next_native,
+            },
+            page_start: 0,
+            page_end: text.len(),
+            last,
+            native_continuity_attested: false,
+        })
+        .map_err(|_| ErrorCode::Fault)?;
+        let header = DocumentPageHeader {
+            key,
+            sequence: request.sequence,
+            requested: request.continuation,
+            next: Some(DocumentContinuation {
+                key,
+                id,
+                native_range: None,
+            }),
+        };
+        if last {
+            field_end = Some(header.sequence);
+        }
+        assert!(matches!(
+            consumer.stage(header, page),
+            StructuredStage::Ready
+        ));
+        let page = match consumer.accept_pending() {
+            StructuredAdmission::Accepted(page) => page,
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(page.header(), header);
+        assert!(!page.records().is_empty());
+        assert_eq!(
+            page.fragment_at(fragment_index)
+                .map_err(|_| ErrorCode::Fault)?
+                .0,
+            1
+        );
+        if n == 0 {
+            builder = Some(
+                consumer
+                    .reserve_published_plain_field(&page, 1, 127)
+                    .map_err(|_| ErrorCode::Fault)?,
+            );
+            assert_eq!(
+                consumer.reserve_published_plain_field(&page, 1, 127).err(),
+                Some(Rejection::InvalidChunk)
+            );
+        }
+        if n == 0 {
+            assert_eq!(
+                consumer.transaction().reserve_directory(2).err(),
+                Some(Rejection::InvalidChunk)
+            );
+        }
+        let builder = builder.as_mut().ok_or(ErrorCode::Fault)?;
+        let before = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        if n == 0 {
+            builder
+                .prepare_piece(&page, fragment_index)
+                .map_err(|_| ErrorCode::Fault)?;
+            let pressure = CacheBudget::reserve(
+                &consumer.transaction().state._lease.0,
+                DOCUMENT_CACHE_BYTES - before,
+            )
+            .map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(
+                builder.publish_next_piece(&page, fragment_index).err(),
+                Some(Rejection::WouldBlock)
+            );
+            drop(pressure);
+            // Hold the existing commit guard, NOT the live read guard:
+            // preparation consumes source once, then retains immutable
+            // pending storage through an actual commit retry.
+            let guard = consumer
+                .transaction()
+                .state
+                .commit
+                .lock()
+                .map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(
+                builder.publish_next_piece(&page, fragment_index).err(),
+                Some(Rejection::WouldBlock)
+            );
+            let held = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+            assert!(held > before);
+            assert_eq!(
+                builder.publish_next_piece(&page, fragment_index).err(),
+                Some(Rejection::WouldBlock)
+            );
+            assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, held);
+            assert_eq!(
+                builder.published_progress(),
+                Some(PlainFieldProgress::default())
+            );
+            assert_eq!(
+                builder.prepare_piece(&page, fragment_index),
+                Err(Rejection::WouldBlock)
+            );
+            drop(guard);
+        }
+        loop {
+            let piece = builder
+                .publish_next_piece(&page, fragment_index)
+                .map_err(|_| ErrorCode::Fault)?;
+            let desc = piece.descriptor();
+            assert_eq!(desc.ordinal, ordinal);
+            ordinal += 1;
+            assert_eq!(piece.key(), key);
+            assert_eq!(desc.source_page, header);
+            assert_eq!(desc.source_record, fragment_index);
+            assert_eq!(desc.raw_start, raw_published);
+            assert!(desc.raw_end >= desc.raw_start);
+            raw_published = desc.raw_end;
+            assert_eq!(desc.utf8_start, normalized_end);
+            assert_eq!(desc.line_ordinal, 0);
+            assert_eq!(desc.line_start, 0);
+            assert!(piece.text().len() <= 127);
+            assert!(piece.text().chars().all(|ch| ch == '😀'));
+            assert_eq!(piece.validate(consumer.transaction()), Ok(()));
+            normalized_end += piece.text().len() as u64;
+            boundaries += usize::from(desc.line_end);
+            for &(start, end) in piece.words() {
+                assert_eq!((start, end), (0, 1_228_800));
+                word_count += 1;
+            }
+            for byte in piece.text().bytes() {
+                hash = hash.wrapping_mul(31).wrapping_add(u64::from(byte));
+            }
+            if first_pin.is_none() {
+                first_pin = Some(piece.clone());
+            }
+            if desc.field_done {
+                final_pin = Some(piece.clone());
+            }
+            if desc.fragment_done {
+                assert_eq!(desc.field_done, last);
+                break;
+            }
+        }
+        assert_eq!(
+            builder.publish_next_piece(&page, fragment_index).err(),
+            Some(Rejection::InvalidChunk)
+        );
+        drop(page);
+        for byte in text.bytes() {
+            reference_hash = reference_hash
+                .wrapping_mul(31)
+                .wrapping_add(u64::from(byte));
+        }
+        raw_end += text.len() as u64;
+        native_end = next_native;
+        id = id.checked_next().ok_or(ErrorCode::Fault)?;
+    }
+    assert_eq!(normalized_end, 1_228_800);
+    assert_eq!(raw_published, raw_end);
+    assert_eq!(boundaries, 1);
+    assert_eq!(word_count, 1);
+    assert_eq!(hash, reference_hash);
+    assert!(!consumer.transaction().declared_end());
+    assert!(builder
+        .as_ref()
+        .ok_or(ErrorCode::Fault)?
+        .published_coverage(&consumer)
+        .is_err());
+    let credit = consumer
+        .reserve_page(page_allowance()?, 64 * 1024)
+        .map_err(|_| ErrorCode::Fault)?;
+    let request = credit.request();
+    let mut closing = credit
+        .allocate_bytes(0)
+        .map_err(|_| ErrorCode::Fault)?
+        .allocate_records(2)
+        .map_err(|_| ErrorCode::Fault)?;
+    closing
+        .push(DocumentPageRecord::Leave {
+            object: child,
+            occurrence: 1,
+        })
+        .map_err(|_| ErrorCode::Fault)?;
+    closing
+        .push(DocumentPageRecord::Leave {
+            object: root,
+            occurrence: 0,
+        })
+        .map_err(|_| ErrorCode::Fault)?;
+    let header = DocumentPageHeader {
+        key,
+        sequence: request.sequence,
+        requested: request.continuation,
+        next: None,
+    };
+    assert!(matches!(
+        consumer.stage(header, closing),
+        StructuredStage::Ready
+    ));
+    let closed = match consumer.accept_pending() {
+        StructuredAdmission::Accepted(page) => page,
+        _ => return Err(ErrorCode::Fault),
+    };
+    drop(closed);
+    let proof = consumer.accepted_coverage().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(proof.proof().utf8_bytes(), raw_end);
+    let coverage = builder
+        .as_ref()
+        .ok_or(ErrorCode::Fault)?
+        .published_coverage(&consumer)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(coverage.key(), key);
+    assert_eq!(coverage.final_sequence(), proof.final_sequence());
+    assert_ne!(Some(coverage.final_sequence()), field_end);
+    assert_eq!(
+        coverage.progress(),
+        PlainFieldProgress {
+            pieces: ordinal,
+            raw_bytes: raw_end,
+            normalized_bytes: normalized_end,
+            lines: 1,
+            words: 1,
+            final_sequence: field_end,
+        }
+    );
+    let builder_ref = builder.as_ref().ok_or(ErrorCode::Fault)?;
+    let observation = ClosedProviderEndObservation {
+        source: key.source,
+        before: context.resolved,
+        after: context.resolved,
+        permission: Permission::Granted,
+        sensitivity: Sensitivity::Ordinary,
+        final_sequence: coverage.final_sequence(),
+        observed_nodes: 2,
+        observed_utf8_bytes: raw_end,
+        root_exhausted: true,
+    };
+    let wrong = ClosedProviderEndObservation {
+        final_sequence: field_end.ok_or(ErrorCode::Fault)?,
+        ..observation
+    };
+    assert!(matches!(
+        builder_ref.confirm_published_provider_end(&consumer, wrong),
+        Err(Rejection::InvalidChunk)
+    ));
+    let wrong = ClosedProviderEndObservation {
+        root_exhausted: false,
+        ..observation
+    };
+    assert!(matches!(
+        builder_ref.confirm_published_provider_end(&consumer, wrong),
+        Err(Rejection::InvalidChunk)
+    ));
+    let wrong = ClosedProviderEndObservation {
+        sensitivity: Sensitivity::Sensitive,
+        ..observation
+    };
+    assert!(matches!(
+        builder_ref.confirm_published_provider_end(&consumer, wrong),
+        Err(Rejection::Protected)
+    ));
+    let guard = consumer
+        .transaction()
+        .state
+        .commit
+        .lock()
+        .map_err(|_| ErrorCode::Fault)?;
+    assert!(matches!(
+        builder_ref.confirm_published_provider_end(&consumer, observation),
+        Err(Rejection::WouldBlock)
+    ));
+    drop(guard);
+    let end = builder_ref
+        .confirm_published_provider_end(&consumer, observation)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(end.coverage(), coverage);
+    assert_eq!(end.validate(consumer.transaction()), Ok(()));
+    drop(consumer);
+    assert!(t.cancellation().cancel());
+    let first = first_pin.ok_or(ErrorCode::Fault)?;
+    let last = final_pin.ok_or(ErrorCode::Fault)?;
+    assert_eq!(first.validate(&t), Err(Rejection::Stale));
+    assert_eq!(last.validate(&t), Err(Rejection::Stale));
+    assert_eq!(end.validate(&t), Err(Rejection::Stale));
+    drop(end);
+    assert!(last.descriptor().field_done && last.descriptor().line_end);
+    assert_eq!(last.words(), &[(0, 1_228_800)]);
+    let (_, high) = sink.document_cache_usage().ok_or(ErrorCode::Fault)?;
+    drop((builder, storage, t));
+    assert!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0
+            >= first.charged_bytes() + last.charged_bytes()
+    );
+    drop((first, last));
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    assert!(high <= DOCUMENT_CACHE_BYTES);
+    eprintln!("published oversized field: {ordinal} immutable pieces, {normalized_end} bytes, {high} B peak charged");
+    Ok(())
+}

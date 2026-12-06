@@ -189,3 +189,103 @@ async fn connection_owner_ceiling_includes_retired_backing_and_epoch_revocation(
     assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn pre_reserved_retirement_rejects_busy_original_reply_without_live_lock(
+) -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let allowance =
+        NativeConnectionAllowance::new(16 * 1024, 4096).map_err(|_| ErrorCode::Fault)?;
+    let owner = sink
+        .reserve_native_connection(
+            key.source,
+            generation,
+            sink.document_epoch().current(),
+            allowance,
+        )
+        .map_err(|_| ErrorCode::Fault)?;
+    let pool = owner.pool();
+    let credit = reserve(&t)?;
+    let retirement = pool
+        .reserve_retirement(&credit)
+        .map_err(|_| ErrorCode::Fault)?;
+    let cancel = t.cancellation();
+    let request = credit.request();
+    let mut acquired = credit.allocate_bytes(2).map_err(|_| ErrorCode::Fault)?;
+    acquired.bytes_mut().copy_from_slice(b"ab");
+    let header = DocumentPageHeader {
+        key,
+        sequence: request.sequence,
+        requested: request.continuation,
+        next: None,
+    };
+    let data = pool
+        .try_reserve_storage(15 * 1024)
+        .map_err(|_| ErrorCode::Fault)?;
+    let backing = Arc::new((vec![0u8; data.payload_bytes()], data));
+    let clone = backing.clone();
+    // Consume the remainder of both partitions; notification is already
+    // charged and cannot be prevented by later allocation pressure.
+    let overhead = arc_charge_for_test();
+    let (storage, control) = pool.usage();
+    let fill_storage = pool
+        .try_reserve_storage(storage.1 - storage.0 - overhead)
+        .map_err(|_| ErrorCode::Fault)?;
+    let fill_control = pool
+        .try_reserve_control(control.1 - control.0 - overhead)
+        .map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(
+        pool.try_reserve_storage(0).err(),
+        Some(Rejection::WouldBlock)
+    );
+    assert_eq!(
+        pool.try_reserve_control(0).err(),
+        Some(Rejection::WouldBlock)
+    );
+    let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+    let acquired = match t.accept_bytes(&header, 1, acquired) {
+        PageAcceptance::Retry(acquired) => acquired,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(
+        pool.try_reserve_control(0).err(),
+        Some(Rejection::WouldBlock)
+    );
+    assert!(retirement.signal_loss());
+    assert!(!retirement.signal_loss());
+    assert_eq!(
+        t.terminal(),
+        Some(DocumentTerminal::Failed(ErrorCode::ProviderLost))
+    );
+    assert_eq!(pool.validate(), Err(Rejection::Stale));
+    assert!(matches!(
+        t.accept_bytes(&header, 1, acquired),
+        PageAcceptance::Rejected(Rejection::Stale)
+    ));
+    assert!(!t.declared_end());
+    drop(held);
+    assert_eq!(
+        cancel.revoked().await,
+        DocumentTerminal::Failed(ErrorCode::ProviderLost)
+    );
+    assert_eq!(pool.revoked().await, Rejection::Stale);
+    drop((
+        backing,
+        fill_storage,
+        fill_control,
+        pool,
+        owner,
+        t,
+        cancel,
+        retirement,
+    ));
+    assert!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 > 0);
+    drop(clone);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+fn arc_charge_for_test() -> usize {
+    std::mem::size_of::<NativeConnectionLease>() + 2 * std::mem::size_of::<usize>() + 32
+}

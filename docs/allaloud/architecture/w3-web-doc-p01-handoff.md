@@ -884,3 +884,68 @@ lease extension or health rule change. Final runtime 208 passed,
 OpenSpec 29/29. Server ~14 GiB available. D0 independently accepted
 restricted Mac native traversal/refetch at 259aaee0; W2 portable
 combined reference qualified separately. Neither is repinned here.
+
+## Oversized plain-field publication and negative native retirement — 2026-12-06
+
+Prior a8c3f47f exact hosted CI47615987636 all seven standard jobs
+green. D0 b46d5ab3 approved 0c4a876f for isolated Linux connection
+binding and authorized a narrow pre-reserved content-free retirement
+notification; retained-window compaction still separately reviewed.
+
+The original linked consumer can now reserve_published_plain_field
+from actual admitted root/child headers and declared fields. Restricted
+shape: unnamed document with exactly one ordinary plain paragraph,
+no formatting/attributes, no other fields/children. It consumes the
+same one-shot publication claim as the rich directory, not a parallel
+publisher of the same transfer. The existing PlainParagraphStream and
+WordBoundaryStream produce immutable, charged PublishedPlainPiece
+owners with exact original page/record and raw byte intervals, logical
+line ordinal and normalized field-local byte intervals. Normalized
+field coordinates intentionally exclude inter-line separators. A
+word can extend across any number of pieces. Reserve actual bounded
+text/vector capacity before copying; no whole logical word allocation.
+Commit Busy preserves the exact pending piece and advances published
+progress only after the common C1/terminal fence. Incomplete publisher
+drop retires the original transfer. The restricted path is not a
+complete VirtualBuffer line, native text-position conversion,
+resident directory/refetch or authorization to speak a fragment.
+
+The 1,228,800-byte Unicode fixture publishes 10,200 immutable pieces,
+one exact logical line/word, 300 data pages plus separate closing
+page. Pressure fills the existing cache to 33,554,432 B; same pending
+piece survives Busy with unchanged charge and no progress. Original
+accepted structural proof is obtained directly from the same linked
+consumer (not a caller-supplied equal-key proof). Distinguish field
+end sequence from actual document closing sequence. Retained pins
+remain charged through cancellation and drain to zero. Shared
+confirm_observed_end validates original source/revision, permission,
+sensitivity, final sequence, actual counts, exhaustion and native
+owner/worker drain under the existing short commit/live fence.
+Worker acquisition claim now serializes with this fence, never
+holding it across allocation or native work. Plain and rich modes
+reuse the same check. Exact plain end receipt rejects incorrect
+field-end-as-document-end, nonexhaustion, protected content, Busy
+commit and post-cancel authority. No Complete terminal.
+
+NativeConnectionPool::reserve_retirement(&original_credit)
+pre-reserves fixed content-free NativeConnectionRetirement metadata
+from the existing control partition after exact page validation.
+signal_loss() closes original connection reservations and commits
+ProviderLost on original TransferState, independent of live-state
+writer contention. It grants no positive authority, no new native
+call, no new budget, no post-retirement allocation, and does not
+close/join native objects under the commit fence or certify their
+drain. Real observer/teardown owner must retain the handle until
+actual drain. Regression fills both original partitions, forces
+actual Busy page acceptance under live writer, signals loss twice,
+rejects original pending page without advancing, verifies independent
+terminal and connection revocation and final retained backing drain.
+Native Linux attachment and actual event-loss qualification are
+still required; do not change approved pin without D0.
+
+Final local runtime 210 passed / 2 ignored, all 42 DOC-P01 tests,
+strict scoped runtime Clippy, fmt/diff/OpenSpec 29/29 pass. No new
+core changes. Free storage ~8.9 GiB. Fresh hosted CI requested.
+Arbitrary nested rich units, huge-line directory/refetch and reading
+dispatch, native allocation/owner authority/host and physical
+qualification remain open. No production activation or main merge.

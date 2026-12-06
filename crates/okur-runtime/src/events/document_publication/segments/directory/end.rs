@@ -56,58 +56,13 @@ impl ClosedDocumentAssembly {
             return Err(Rejection::Stale);
         }
         let coverage = self.coverage(transaction, structural)?;
-        let key = coverage.key();
-        if observation.source != key.source {
-            return Err(Rejection::Stale);
-        }
-        if observation.permission != Permission::Granted
-            || observation.sensitivity != Sensitivity::Ordinary
-        {
-            return Err(Rejection::Protected);
-        }
-        for resolved in [&observation.before, &observation.after] {
-            key.validate(resolved, observation.sensitivity)
-                .map_err(|_| Rejection::Stale)?;
-        }
-        if !observation.root_exhausted
-            || observation.final_sequence != coverage.final_sequence()
-            || observation.observed_nodes != coverage.nodes()
-            || observation.observed_utf8_bytes != coverage.source_utf8_bytes()
-        {
-            return Err(Rejection::InvalidChunk);
-        }
-        if transaction.state.worker_active.load(Ordering::Acquire) {
-            return Err(Rejection::WouldBlock);
-        }
-        let lease = CacheBudget::reserve(
-            &transaction.state._lease.0,
+        let lease = transaction.confirm_observed_end(
+            observation,
+            coverage.final_sequence(),
+            coverage.nodes(),
+            coverage.source_utf8_bytes(),
             std::mem::size_of::<ClosedEndReceipt>() + 32,
         )?;
-        let state = transaction
-            .sink
-            .live
-            .try_read()
-            .map_err(|_| Rejection::WouldBlock)?;
-        validate_locked(
-            &transaction.sink,
-            &state,
-            key,
-            transaction.state.generation,
-            transaction.state.epoch,
-        )?;
-        let _commit = transaction
-            .state
-            .commit
-            .try_lock()
-            .map_err(|_| Rejection::WouldBlock)?;
-        if transaction.terminal().is_some() {
-            return Err(Rejection::Stale);
-        }
-        match transaction.state.native_traversal.load(Ordering::Acquire) {
-            native_traversal::OWNED => return Err(Rejection::WouldBlock),
-            native_traversal::DRAINED => return Err(Rejection::InvalidChunk),
-            _ => {}
-        }
         Ok(ClosedEndReceipt {
             state: transaction.state.clone(),
             coverage,

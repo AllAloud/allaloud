@@ -311,7 +311,42 @@ impl NativeConnectionOwner {
         self.backing.validate()
     }
 }
+/// Pre-reserved content-free notification for the exact original transfer.
+/// A negative event or uncertainty in control delivery can retire it even
+/// while live metadata is writer-locked or data/control capacity exhausted.
+/// This handle cannot access payloads, acquire resources, or renew authority.
+pub struct NativeConnectionRetirement {
+    state: Arc<TransferState>,
+    _control: Arc<NativeConnectionLease>,
+}
+impl NativeConnectionRetirement {
+    /// Signal loss using the existing terminal fence, independently of the
+    /// live-state lock. Call off the native keyboard callback. No native
+    /// close/join occurs under this fence; actual backing must drain later.
+    pub fn signal_loss(&self) -> bool {
+        self._control.backing.retire();
+        self.state
+            .terminate(DocumentTerminal::Failed(ErrorCode::ProviderLost))
+    }
+}
+
 impl NativeConnectionPool {
+    /// Allocate this fixed-size negative-only capability before native work
+    /// and retain it with the original observer until its actual drain.
+    /// No allocation or live-state read is needed to signal later.
+    pub fn reserve_retirement(
+        &self,
+        credit: &DocumentCredit,
+    ) -> Result<NativeConnectionRetirement, Rejection> {
+        self.validate_page(credit)?;
+        let control = self.try_reserve_control(std::mem::size_of::<NativeConnectionRetirement>())?;
+        self.validate_page(credit)?;
+        Ok(NativeConnectionRetirement {
+            state: credit.worker.0.clone(),
+            _control: control,
+        })
+    }
+
     /// Reject a credit from a different runtime, source or original epoch.
     pub fn validate_page(&self, credit: &DocumentCredit) -> Result<(), Rejection> {
         self.backing.validate_page(credit)
