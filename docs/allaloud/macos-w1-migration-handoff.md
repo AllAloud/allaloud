@@ -196,3 +196,49 @@ cancellation after acquisition and full independent coverage. Existing
 W1 migration and native tests remain separate; DOC-P01 remains OPEN.
 Portable classifier 8/8 and strict OpenSpec 29/29 passed; new native
 capability scenario not yet executed.
+
+## Checkpoint 5 — native C1 and DOC-P01 range evidence
+
+Native ARM64 run 47586578244 at e4ec8940241a87cf4a90a0784e024f786b1ed299
+completed successfully. Downloaded and inspected diagnostic artifact
+15960703387; all 13 synthetic capabilities PASS, including the native
+C1 focus transition, duplicate rejection, owner registration and independent
+fixture switch journal. DOC-P01 initial range capability PASS: extent
+1,100,000 UTF-16 units, extent acquisition 1032 us, bounded child request
+1408 us, max sampled short text fragment 1961 us, max returned string
+capacity 14 bytes; invalid split, oversize and pre-acquisition cancellation
+rejected. These are short-range samples, not full coverage, allocator
+high-water, revision authority, or complete document qualification.
+Physical acceptance remains NOT RUN. Package artifact 15960104308.
+Workspace CI 47586105773 at fe8d02c7 passed all seven executed jobs;
+two extended workloads skipped. Previous e6f6cbce workspace CI
+47585187589 also successful. OpenSpec 47586579599 passed.
+
+After preserving this exact evidence, pushed ba0e34be, which extends
+the fixture with full-size samples, post-return cancellation and an
+independent same-length mutation to distinguish identity from revision.
+Hosted run 47587391961 pending at this writing.
+
+9b10347c85cb6d85b51b6993f5925c7ae077d934 extends the synthetic oracle
+to verify every UTF-16 unit and original byte count with one bounded
+fragment at a time, intentionally encountering a split surrogate,
+rejecting it and reslicing without skipping units. No accumulated
+document or structural index. Expected 1,100,000 UTF-16 units and
+1,100,005 UTF-8 bytes. Reports actual returned string capacity, page
+count, maximum sample latency and elapsed traversal. This is full
+coverage of a single immutable synthetic text field only. The test
+does not attest a native revision or verify arbitrary document coverage.
+New hosted native execution pending. Classifier 9/9, OpenSpec 29/29,
+formatting and whitespace passed. Commit held locally until the current
+useful native verification completes to avoid workflow auto-cancellation.
+
+Reviewed W3-WEB's preliminary 167c0b33 contract proposal, explicitly
+not yet D0-approved. Its numeric UTF-16 half-open coordinates and
+logical UTF-8 offsets are compatible with strict AX scalar-safe fragments.
+The proposed allowance is not a reservation; do not use it to authorize
+production acquisition. Need shared actual reservations, terminal
+lifecycle, original independently established document/root/revision,
+and cancellation binding before converging live AX. Unsupported arbitrary
+AX revision-pinned refetch must stay explicit. No shared interface
+edits or separate transport. Wide/deep structural fixtures, full native
+memory/accounting and request servicing still open.
