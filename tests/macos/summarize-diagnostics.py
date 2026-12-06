@@ -132,6 +132,22 @@ def document_range_status(rows):
     ) else "FAIL"
 
 
+def document_field_coverage_status(rows):
+    status = event_status(rows, "doc_p01_full_field_coverage")
+    if status != "PASS":
+        return status
+    evidence = next(row for row in reversed(rows)
+                    if row.get("event") == "doc_p01_full_field_coverage")
+    return "PASS" if (
+        evidence.get("utf16_units") == 1100000
+        and evidence.get("utf8_bytes") == 1100005
+        and isinstance(evidence.get("pages"), int)
+        and evidence["pages"] >= 269
+        and evidence.get("surrogate_resliced") is True
+        and evidence.get("revision_pinned") is False
+    ) else "FAIL"
+
+
 def summarize(directory):
     fixture = records(directory / "macos-fixture.jsonl")
     tap = records(directory / "macos-tap.jsonl")
@@ -143,6 +159,9 @@ def summarize(directory):
         ),
         "Listen-only tap lifecycle": tap_status(tap),
         "DOC-P01 AX range capability (not document completion)": document_range_status(
+            records(directory / "macos-document-ranges.jsonl")
+        ),
+        "DOC-P01 synthetic text field full coverage (not revision authority)": document_field_coverage_status(
             records(directory / "macos-document-ranges.jsonl")
         ),
         "Passive C1 native focus ingress": typed_focus_status(

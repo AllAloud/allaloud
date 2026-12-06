@@ -762,6 +762,66 @@ fn fixture_document_ranges(pid: i32, directory: &std::path::Path) -> i32 {
         _ => false,
     };
     println!("{{\"event\":\"doc_p01_child_probe\",\"passed\":{children},\"first_page_us\":{child_us},\"max_requested_handles\":1}}");
+    // Full sequential coverage of this immutable synthetic field only.
+    // Each page is verified against an independent offset oracle and
+    // released before the next acquisition. No accumulated text or index.
+    let traversal_start = Instant::now();
+    let mut covered = 0usize;
+    let mut covered_bytes = 0usize;
+    let mut pages = 0usize;
+    let mut peak_capacity = 0usize;
+    let mut slowest_us = 0u128;
+    let mut resliced = false;
+    while covered < extent {
+        if traversal_start.elapsed() >= Duration::from_secs(10) {
+            eprintln!("DOC-P01 full field coverage exceeded acquisition deadline");
+            return 1;
+        }
+        let mut length = (extent - covered).min(4096);
+        // Deliberately encounter a page boundary inside the known fixture
+        // surrogate pair. Reject it, then request a valid smaller range,
+        // never skip a unit. This is not a generic native revision token.
+        if !resliced && covered < 550002 && covered + length >= 550002 {
+            let split_length = 550002 - covered;
+            if session
+                .fixture_text_fragment(pid, generation, extent, covered, split_length, allowed)
+                .is_ok()
+            {
+                return 1;
+            }
+            length = split_length - 1;
+            resliced = true;
+        }
+        if length == 0 {
+            return 1;
+        }
+        let began = Instant::now();
+        let fragment = match session
+            .fixture_text_fragment(pid, generation, extent, covered, length, allowed)
+        {
+            Ok(fragment) => fragment,
+            Err(error) => {
+                eprintln!("DOC-P01 full field fragment: {error:?}");
+                return 1;
+            }
+        };
+        if !okur_macos::lab::document_fixture_matches(covered, length, &fragment) {
+            return 1;
+        }
+        slowest_us = slowest_us.max(began.elapsed().as_micros());
+        peak_capacity = peak_capacity.max(fragment.capacity());
+        covered_bytes += fragment.len();
+        covered += length;
+        pages += 1;
+    }
+    let complete_field = covered == extent && covered_bytes == extent + 5 && resliced;
+    println!(
+        r#"{{"event":"doc_p01_full_field_coverage","passed":{complete_field},"utf16_units":{covered},"utf8_bytes":{covered_bytes},"pages":{pages},"max_fragment_capacity":{peak_capacity},"max_fragment_us":{slowest_us},"elapsed_ms":{},"surrogate_resliced":{resliced},"revision_pinned":false}}"#,
+        traversal_start.elapsed().as_millis()
+    );
+    if !complete_field {
+        return 1;
+    }
     // Independent provider-side mutation exposes why focus + extent
     // equality is insufficient for revision-pinned refetch.
     if std::fs::write(directory.join("mutate"), b"ready").is_err() {

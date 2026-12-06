@@ -88,3 +88,56 @@ mod tests {
         assert!(!evidence.passed());
     }
 }
+
+/// Independent expected UTF-16 units for the synthetic AppKit document.
+/// No complete document allocation, normalization, or shared coverage authority.
+pub const DOCUMENT_FIXTURE_UNITS: usize = 1_100_000;
+
+pub fn document_fixture_matches(start: usize, units: usize, text: &str) -> bool {
+    let Some(end) = start.checked_add(units) else {
+        return false;
+    };
+    if end > DOCUMENT_FIXTURE_UNITS || text.encode_utf16().count() != units {
+        return false;
+    }
+    let middle = [0x0041, 0xd83d, 0xde00, 0x0065, 0x0301, 0x05d0, 0x05d1];
+    text.encode_utf16().enumerate().all(|(i, unit)| {
+        let offset = start + i;
+        let expected = if offset < 5 {
+            b"BEGIN".get(offset).map(|v| u16::from(*v))
+        } else if (550000..550007).contains(&offset) {
+            middle.get(offset - 550000).copied()
+        } else if offset >= DOCUMENT_FIXTURE_UNITS - 3 {
+            b"END"
+                .get(offset - (DOCUMENT_FIXTURE_UNITS - 3))
+                .map(|v| u16::from(*v))
+        } else {
+            Some(u16::from(b'x'))
+        };
+        expected == Some(unit)
+    })
+}
+
+#[cfg(test)]
+mod document_fixture_tests {
+    use super::*;
+
+    #[test]
+    fn document_oracle_requires_exact_units_and_original_offsets() {
+        assert!(document_fixture_matches(0, 5, "BEGIN"));
+        assert!(document_fixture_matches(550000, 7, "A😀e\u{301}אב"));
+        assert!(document_fixture_matches(550003, 2, "e\u{301}"));
+        assert!(document_fixture_matches(550004, 1, "\u{301}"));
+        assert!(document_fixture_matches(
+            DOCUMENT_FIXTURE_UNITS - 3,
+            3,
+            "END"
+        ));
+        assert!(!document_fixture_matches(0, 5, "AFTER"));
+        assert!(!document_fixture_matches(550000, 6, "A😀éאב"));
+        assert!(!document_fixture_matches(550001, 1, "\u{fffd}"));
+        assert!(!document_fixture_matches(usize::MAX, 2, "xx"));
+        assert!(!document_fixture_matches(DOCUMENT_FIXTURE_UNITS, 1, "x"));
+        assert!(!document_fixture_matches(5, 5, "xxxx"));
+    }
+}

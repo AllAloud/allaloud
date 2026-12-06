@@ -113,6 +113,20 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(summary.document_range_status(
             [{"event": "doc_p01_range_probe", "status": "UNSUPPORTED"}]), "UNSUPPORTED")
 
+    def test_document_field_coverage_requires_all_units_and_reslice(self):
+        row = {"event": "doc_p01_full_field_coverage", "passed": True,
+               "utf16_units": 1100000, "utf8_bytes": 1100005,
+               "pages": 270, "surrogate_resliced": True,
+               "revision_pinned": False}
+        self.assertEqual(summary.document_field_coverage_status([row]), "PASS")
+        for field, wrong in (("utf16_units", 1099999), ("utf8_bytes", 1100004),
+                             ("pages", 268), ("surrogate_resliced", False),
+                             ("revision_pinned", True)):
+            self.assertEqual(summary.document_field_coverage_status(
+                [dict(row, **{field: wrong})]), "FAIL")
+        self.assertEqual(summary.document_field_coverage_status([]), "FAIL")
+        self.assertEqual(summary.document_field_coverage_status(None), "NOT RUN")
+
     def test_report_never_promotes_physical_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
