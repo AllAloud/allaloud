@@ -572,3 +572,64 @@ approval for any repin. Local formatting, shell syntax, classifier
 13/13, strict OpenSpec29/29, diff check passed. Hosted tests pending.
 Root free 6.3 GiB; no local heavy build, physical Mac or production
 activation/main merge.
+
+## Checkpoint 14 — provider lifecycle passes, native range failure isolated
+
+Exact isolated 9720ae58 CI47596038077 completed with macOS native
+workspace failure only at full shared-credit scenario. Inspected
+diagnostic artifact15965355512. Independent provider exit-only PASS;
+demand/revision step PASS including actual bounded owner join and
+cooperative original provider process exit. Three requested ranges
+9992/12716/9199us; first exact range including setup628534us;
+retirement check101us; old page rejected, original C1 retired, cache
+drained, published=false. Revision-started/returned and exit-observed/
+terminating PID-bound receipts true, original process gone true.
+The earlier self-exit failure remains preserved; exact prior cause
+not proven. No forced termination or cleanup deadline change.
+
+Full mode failed native range Stale after 26 accepted pages, elapsed
+1366ms, shared sink open, lease_current=true, epoch_current=true.
+Native owner join and cooperative exit PASS in this failure case.
+This rejects lease expiry as the explanation for THIS observed
+failure, not all earlier failures. Exact native substage unresolved.
+e349b817 preserves native lookup/identity/extent error stage and
+parameterized AX native status, without any native content logging
+or retarget/retry. d3e6940b services the existing owner run loop
+between successful full-mode pages; no new scheduler or lease renewal
+from wait. Next page must independently validate original identity.
+Isolated d6436c143af3db3895b42e3acc1a1fc60aa12eee / 47597080771
+published, original core/runtime trees exact 0321f2cc. No repeat
+exhaustive standalone milestone.
+
+Exact targeted owner a99d2a05 CI47596150985 SUCCESS, all seven
+standard jobs including native strict lint and adapter unit tests.
+Extended stress/soak not run. This qualifies c61c7c7d owner-local
+retirement and original structural scope regressions, not native
+command-origin servicing.
+
+ed402646 introduces FixtureScalarService with actual existing
+NativeOwner::query_command dispatch for an already admitted
+SayCurrentFocus object-scoped role/name request. It requires
+independently established original object/revision witness, exact
+original request target/scope/revision/generation/source, ordinary
+context and current native owner; generic passive scalar probes
+reuse the same permit-bound acquisition implementation. Passive
+loop still rejects unexpected commands; no new binding or input
+activation. 598dd5be explicitly discards cancelled/late results and
+adds deterministic original object/revision/request matching tests.
+General AX object revision and ordinary authority remain unproven.
+Native command-origin service not yet exercised; D0-reviewed
+test-only admission and independent scalar fixture revision witness
+needed, not invented from request fields. Targeted native review
+ad6d8746fe97797ab0b70e1c8fae158fd3e0e11a / 47597085713 published.
+No new exhaustive native workflow dispatch, main merge or W2 change.
+
+D0 9d460f99 approves 62065fc8 subordinate scratch pin specifically
+for Linux isolated fixture; not a mandatory MAC repin. Retain MAC
+0321f2cc until specifically approved; coordinate rich directory and
+scratch backing conservation with W3. No opaque allocation claim.
+Local classifier13/13, strict OpenSpec29/29, format/diff/shell pass.
+Hosted latest candidates pending. Root free ~6.3GiB, no heavy local
+build or physical Mac use. W1 source commits published through
+review refs; authoritative W1 branch remains local ahead to avoid
+unnecessary accepted exhaustive rerun.
