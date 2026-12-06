@@ -501,12 +501,14 @@ fn admitted_records_feed_oversized_plain_field_under_same_cache_ledger() -> Resu
                 .prepare_piece(&page, fragment_index)
                 .map_err(|_| ErrorCode::Fault)?;
             let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+            let mut emitted_while_busy = false;
             assert!(matches!(
-                builder.take_piece_with_words(&page, fragment_index, |_, _, _| panic!(
-                    "busy must not emit words"
-                )),
+                builder.take_piece_with_words(&page, fragment_index, |_, _, _| {
+                    emitted_while_busy = true;
+                }),
                 Err(Rejection::WouldBlock)
             ));
+            assert!(!emitted_while_busy, "busy must not emit words");
             drop(held);
         }
         loop {
