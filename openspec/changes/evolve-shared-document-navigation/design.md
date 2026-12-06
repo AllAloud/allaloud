@@ -22,3 +22,11 @@ Normative decisions and migration: docs/allaloud/architecture/contracts.md; safe
 
 ## Canonical implementation boundaries
 The normative detailed interface, budget and migration decisions are in docs/allaloud/architecture/contract-implementation.md, contracts.md, safety-performance.md, work-packages.csv and qualification-protocol.md. Follow the concrete acceptance.md for this change; do not redefine shared ports or duplicate existing runtime implementation.
+
+## D0 binding large-document correction
+
+Follow docs/allaloud/architecture/bounded-document-publication.md (DOC-P01).
+It extends the existing partial document contract with bounded acquisition,
+credit-based incremental transfer, scoped atomic publication and resident
+resource accounting. The narrow correction is authorized ahead of the
+broader W3-WEB release; all normal native/output prerequisites still apply.

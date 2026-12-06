@@ -23,3 +23,10 @@
 - [ ] Implement only assigned scope using contract-implementation.md; preserve legacy adapters and corpus.
 - [ ] Run every applicable concrete case and distinct source obligation in acceptance.md; record exact result per provider.
 - [ ] Verify rollback, performance and privacy gates; no unsupported feature counts as pass.
+
+## DOC-P01 — bounded incremental publication (D0-authorized early slice)
+- [ ] Reproduce and instrument single-event versus aggregate exhaustion; audit all build and cache allocation ownership.
+- [ ] Review shared credit, authority, terminal and fragment interfaces with D0, W3-TEXT and W2; compile-check native adapter examples.
+- [ ] Implement bounded resumable capture/transfer and segmented revision-fenced VirtualBuffer publication; preserve memory limits and legacy replay.
+- [ ] Qualify saturation, priority, cancellation, protection, stale generations, lossless traversal beyond ingress/cache limits and exact resource release.
+- [ ] Integrate W1 platform adapters and run original Windows LargeDocument plus cross-platform independent native regressions; retain red product gate until evidence passes.
