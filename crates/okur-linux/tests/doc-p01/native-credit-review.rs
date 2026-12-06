@@ -16,7 +16,13 @@ const FRAME: usize = 4096;
 // Conservative fixture allowance, taken from the SAME pool. Not a
 // measured upper bound on all native metadata or allocator rounding.
 const CONTROL_HEADROOM: usize = 8192;
+// Additional conservative fixture allowance for Arc counters, alignment
+// and wrapper allocation overhead. Not an allocator-size proof.
 const FRAME_WRAPPER: usize = 64;
+
+fn frame_metadata_bytes() -> usize {
+    zbus::Message::received_backing_layout_bytes() + std::mem::size_of::<Guard>() + FRAME_WRAPPER
+}
 
 struct Guard {
     _lease: Arc<DocumentScratchLease>,
@@ -39,7 +45,7 @@ impl std::fmt::Debug for Reservation {
 impl ReceiveStorageReservation for Reservation {
     fn reserve(&self, bytes: usize) -> zbus::Result<Box<dyn std::fmt::Debug + Send + Sync>> {
         let charge = bytes
-            .checked_add(FRAME_WRAPPER)
+            .checked_add(frame_metadata_bytes())
             .ok_or(zbus::Error::ExcessData)?;
         let lease = self
             .pool
@@ -392,6 +398,9 @@ fn native_shared_retained_cancel_pressure() -> Result<(), ErrorCode> {
     let conn = scope.conn().map_err(|_| ErrorCode::Fault)?;
     source.check_bus(conn).map_err(|_| ErrorCode::Fault)?;
     let first = source.range(conn, 0..UNITS).map_err(|_| ErrorCode::Fault)?;
+    let frame_bytes = first.data().len();
+    let metadata = frame_metadata_bytes();
+    assert!(metadata > FRAME_WRAPPER);
     let held = first.data().slice(..);
     let clone = held.clone();
     drop(first);
@@ -408,7 +417,11 @@ fn native_shared_retained_cancel_pressure() -> Result<(), ErrorCode> {
     }
     assert!(rejected && !more.is_empty());
     let (used, limit) = pool.usage();
-    assert!(used > CONTROL_HEADROOM && used <= limit);
+    assert!(used >= CONTROL_HEADROOM + frame_bytes + metadata && used <= limit);
+    eprintln!(
+        "ACCOUNTING: fixed native backing/guard layout plus allowance {metadata} bytes per frame; first serialized frame {frame_bytes} bytes; sampled shared pool {used}/{limit}"
+    );
+
     // The original receive connection must independently retire under pressure.
     conn.closed();
     assert!(transaction.terminate(DocumentTerminal::Cancelled));

@@ -209,3 +209,41 @@ lease while a clone, queued reply or owner connection still retains it;
 if overlapping retained storage is required, D0/W3 must approve a
 mechanically charged subordinate lease. No native credit integration or
 new shared ABI is claimed. Complete DOC-P01 remains gated.
+
+## Fixed backing layout accounting follow-up
+
+The approved dc09f2af atomic scratch correction passed its targeted
+actual native job (7b5df04d, run 47600467958, job 145927259825).
+The job log shows retained backing pressure sampled 15791/16112 B,
+16 independent native parent-close/reservation race rounds and
+independently pending cancellation/remote drain with refused late
+receive. Original 16384 B scratch survived final backing ownership;
+zero after release. Standard workflow completion still pending at
+inspection. This is prior fixed-64-byte fixture allowance evidence.
+
+New additive layout-zbus.patch and layout-zvariant.patch provide
+read-only layout-size diagnostics for the actual compiled inline
+Message::Inner and guarded Data::Inner types. Source hashes verify
+the exact post-aggregate sources; both deltas apply without fuzz.
+The native shared-credit fixture now reserves serialized frame bytes
+PLUS both actual inline sizes, sizeof(Guard) and the previous
+64-byte additional allowance from the same DocumentScratchPool.
+This charges the known fixed backing metadata before allocating the
+full frame; guard lifetime still follows the final Data owner.
+It conservatively retains the Message portion even if a Data slice
+alone survives. No second budget, no changed native queue, no
+production dependency adoption. New pressure output records the
+fixed charge and sampled pool usage; compile/run pending hosted.
+
+IMPORTANT: size_of is not allocator usable-size, nor a peak memory
+bound. The 64-byte extra allowance does not establish Arc internals
+or allocator rounding. 8192-byte control reservation remains an
+unqualified fixture allowance: pre-frame primary header storage,
+handshake recv buffer/scratch/commands, transient reallocations,
+Unix ancillary storage, dynamic Signature/Fields/QuickFields
+children and header conversion, pending requests/outgoing messages,
+queue slots/match rules/error ownership and connection/executor
+metadata still require explicit bounded accounting. Decoded values
+and native provider-owned memory are separate. Do not claim full
+native accounting from this change. All source/lock/adoption
+decisions remain with D0.

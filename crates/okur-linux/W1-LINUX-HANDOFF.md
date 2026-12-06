@@ -468,3 +468,17 @@ GTK 600k unbroken mutation still failed; own provider symbol-only
 sample shows GTK/Pango rendering stack, incomplete unwind. Character
 wrap layout-only variant also failed; no content or deadline change.
 Original unresolved regression preserved. Inotify still warns.
+
+## Atomic scratch qualification and next backing layout proposal
+
+Exact 7b5df04d native job 145927259825 log inspected: all three
+targeted native cases pass, including 16 independent parent-close
+races, actual pressure 15791/16112 B and original 16384 B retained,
+late-frame refusal after cancellation with remote drain, final zero.
+Standard workflow still pending at inspection. Prior accepted
+62065fc8 remains intact. New isolated dependency layout proposal
+charges actual inline Message/Data backing layouts and Guard plus
+existing allowance before full frame allocation via the same shared
+pool; source hashes and zero-fuzz reapplication pass. Dynamic native
+allocations/allocator/queue/handshake remain unqualified. No production
+adoption or budget increase. New hosted qualification pending.
