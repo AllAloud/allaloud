@@ -197,3 +197,78 @@ short original publication deadline, including how direct document/stop
 revocation independently reaches the actual native cancellation owner.
 Do not claim the 250 ms publication lease is a physical audio timeout.
 No native acoustic, platform, full scheduler, or LAB-P02 closure.
+
+### DOC-P01 — W2/W3 coordination proposal, 2026-12-06
+
+Binding D0 contract:
+4366c9f0c33423074961c8d6c831540131ab0634,
+docs/allaloud/architecture/bounded-document-publication.md.
+W2 portable test candidate: 8811ffca963e5ca75d3cc99e64c80637d7aea889.
+W3-WEB branch at inspection: openspec/implement-bounded-document-publication,
+4366c9f0. No new document representation or scheduler added. No changes to
+C0/C1/W1 or host interfaces in this checkpoint.
+
+Proposed integration requirements for D0 and W3 owners:
+
+1. Carry the original document transfer key and revision/base revision
+   through acquisition, build and install. W3 owns validation of the
+   actual transfer and its continuation, not W2. A compatibility
+   DocumentEpoch is only an additional monotonic fence, never evidence of
+   native document identity. Do not create output origins from completed
+   document chunks, new revision IDs, current focus or rendered strings.
+2. Same-revision partial commits are coverage updates, not a new speech
+   authorization. An explicit navigation request may publish only a
+   separately validated original W1 command or C1 observation origin,
+   with proof that its requested anchor/range belongs to the committed
+   revision. A continuation must retain its original authority and never
+   silently rebind to a newly installed revision. D0/W3 must review how
+   the original revision-bound proof accompanies that request through
+   the existing reducer; no new W2-side document cache or transfer IDs.
+3. For a current revision replacement or retirement, revoke the original
+   C1 generation/document authority before making the replacement
+   available to the reducer, and independently advance the W2 epoch
+   and notify the cancellation owner. Existing W2 commit and dispatch
+   fences reject the old origin; native inventory remains charged until
+   actual release. Old marks cannot authorize cursor movement. A late
+   cancellation for a previously retired transfer must not revoke a
+   newer current transfer. A cancelled unpublished staging transfer
+   must not automatically invalidate unrelated valid committed coverage;
+   W3/C1 determine which authority was retired.
+4. Existing changed C1 context publication already advances document
+   and W2 epochs in the W2 candidate. Direct DocumentEpoch::advance
+   rejects stale submissions/dispatch/callbacks but does not itself
+   signal native cancellation. Do not rely on it alone. Request D0 to
+   serialize the authoritative document retirement notification through
+   the existing C1 lifecycle control and W2 epoch/cancel wake mechanism.
+   Review the order against concurrent native health recovery and C1
+   resynchronization: no usable new input/output authority during a
+   pending transition; no health report or successful document install
+   may implicitly rearm. Reuse the same control lane, not a second
+   cancellation queue. A native call already logically dispatched can
+   race actual stop; physical stop remains a separate native gate.
+5. W3-TEXT owns native offsets and Unicode-safe fragmented logical units.
+   W2 consumes only validated logical output units, not raw chunks;
+   do not fabricate whitespace or marks at chunk boundaries. The existing
+   W2 utterance byte bound is not a document length limit. Large speech
+   units need separately qualified revision-pinned continuation, preserving
+   original authority and explicit unsupported/partial outcomes.
+
+Evidence: three additional portable tests in W2 output_port.rs:
+- Same-root revision change during invisible reservation: stale output
+  rejected, no committed inventory, output health Unknown.
+- Document generation replacement with prepared or attempted output:
+  old epoch revoked, no dispatch/marks, charge retired only on terminal
+  acknowledgment, no fresh output without new health and original origin.
+- Direct compatibility epoch retirement with prepared or attempted
+  output: stale admission/dispatch/marks rejected; existing independent
+  interrupt works with the ledger held. This test explicitly invokes
+  that interrupt, not proof of automatic C1 wiring or physical stop.
+
+Full runtime library suite: 182 passed, zero failed, two existing opt-in
+soaks ignored (1.47 s). Strict runtime Clippy all-targets/all-features,
+workspace formatting, OpenSpec strict 29/29, reference separation and
+diff checks passed. Local target 818 MiB, free root 9.6 GiB, aiserver only.
+No W3 transfer implementation, native LargeDocument, Unicode acquisition,
+physical audio, or end-to-end DOC-P01 qualification asserted. D0 must
+review the overlapping integration requirements above and coordinate
+with W3-WEB/W3-TEXT before changing shared interfaces.
