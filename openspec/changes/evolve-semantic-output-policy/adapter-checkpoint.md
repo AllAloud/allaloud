@@ -494,3 +494,63 @@ targets/features including adapter example, workspace fmt, OpenSpec
 29/29, reference separation and diff checks PASS. Target 819 MiB,
 root free 7.6 GiB. No native, acoustic, full historical replay or
 end-to-end DOC-P01 acceptance inferred. No main merge or release.
+
+### Selective reading continuation generation — 2026-12-06
+
+Candidate 6be186ac19f8000cc2acb6b3922515c8664a6bf8; previous
+handoff 1c2e5669. D0 integration inspected through f06d8fc9; no approval
+yet for overlapping C1/W1/host seams. W2-owned output_port.rs and
+compile-checked adapter example only.
+
+- A monotonic reading generation is stored in the existing W2 ledger.
+  Each original OutputOrigin retains it; C1 ObservationCapture records
+  it before native acquisition. When a positive C1 pair spans a
+  selective interruption, its reading generation is the older one.
+  No correlation or non-reading presentation permission is fabricated.
+- Successful selective interrupting submission advances the generation
+  within the same final commitment/ledger transaction and retires
+  existing Reading inventory. Even if no reading has been queued, an
+  older retained producer origin cannot commit a subsequent reading unit.
+  Pending, prepared, and callback checks preserve the additional fence.
+  Plain, marked and history-eligible Reading all use that same rule.
+  A stale/unsupported/Busy interrupt cannot advance the generation;
+  checked exhaustion is a failure, not wrap or partial mutation.
+- Existing independent non-reading observations are not revoked by this
+  reading-only transition. Global stop, provider/document invalidation,
+  health loss and route replacement retain their original authority
+  requirements. No new scheduler, semantic model, producer queue or
+  native calls.
+- reading_is_current is only an advisory pre-acquisition check. The
+  existing producer must retain its original W2 origin, never derive
+  another command_origin from a retained W1 command as a refresh and
+  never change a Reading continuation into another priority to bypass
+  this fence. Native marks still require exact utterance identity and
+  reducer-side final cursor mutation authority.
+- IMPORTANT remaining D0 dependency: command_origin currently captures
+  reading generation when W1 command output is derived, not at W1's
+  earlier command admission. Thus re-derivation from a retained W1
+  command, or delayed first derivation across a selective interrupt,
+  is not mechanically prevented by this slice. Request D0 review of
+  carrying original reading generation with the existing command
+  commitment/origin and revision-pinned producer lifecycle. No new
+  command route, no deadline extension or live Say All activation until
+  approved. The existing legacy Say All refresh/replay path remains
+  unchanged. Complete long-lived producer/playback authority, actual
+  native stop and automatic document retirement notification are open.
+
+Four new deterministic regressions: old origin and clones cannot
+resume Reading after successful interruption with zero queued reading;
+delayed acquisition/reduction retains old reading generation but
+independent critical feedback remains eligible; rejected and overflow
+interruptions do not advance generation; actual C1 attested pair across
+a reading cut cannot refresh older capture, still delivers its legitimate
+non-reading feedback. Prior saturation, LAB-P02 synthetic independent
+repeat, marker, privacy, lifecycle and W1 tests pass.
+
+Exact candidate verification on aiserver: runtime lib 200 passed, zero
+failed, two existing opt-in soaks ignored (3.47s execution); strict
+runtime Clippy all targets/features, workspace fmt, OpenSpec strict
+29/29, reference separation and diff checks PASS. Target 819 MiB,
+root free approximately 7.5 GiB. No native/acoustic, full historical
+parity, actual Say All integration or DOC-P01 closure. No main merge,
+release or modification to another lane.
