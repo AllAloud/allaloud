@@ -438,8 +438,12 @@ impl ClosedRefetchWork {
             }
             (window.buffer, None)
         } else if let Some(piece) = request.descriptor.region_path_request {
-            let window = okur_core::linearize::build_region_path_window(root, piece)
-                .map_err(|_| Rejection::Unsupported)?;
+            let window = okur_core::linearize::build_region_path_window_with_table(
+                root,
+                piece,
+                context.as_ref(),
+            )
+            .map_err(|_| Rejection::Unsupported)?;
             let extents = request
                 .descriptor
                 .region_path_closed
@@ -461,7 +465,39 @@ impl ClosedRefetchWork {
                     _ => return Err(Rejection::Stale),
                 }
             }
-            (window.buffer, None)
+            let row = if let Some(row) = window.table {
+                let table = request
+                    .descriptor
+                    .table_request
+                    .ok_or(Rejection::InvalidChunk)?;
+                if piece.table != Some(table) || row.table_id != table.table_id {
+                    return Err(Rejection::InvalidChunk);
+                }
+                match (row.close, request.descriptor.table_closed) {
+                    (Some((line, end)), Some(closed))
+                        if closed.table_id == table.table_id
+                            && closed.rows == table.rows
+                            && closed.cols == table.cols
+                            && request.descriptor.start.utf8.checked_add(line as u64)
+                                == Some(closed.end_line)
+                            && request.descriptor.start.utf8.checked_add(end as u64)
+                                == Some(closed.end) => {}
+                    (None, None) => {}
+                    _ => return Err(Rejection::Stale),
+                }
+                Some(PublishedTableRow {
+                    table_id: row.table_id,
+                    aria_grid: row.aria_grid,
+                    caption: row.caption,
+                    cells: row.cells,
+                })
+            } else {
+                if request.descriptor.table_request.is_some() {
+                    return Err(Rejection::InvalidChunk);
+                }
+                None
+            };
+            (window.buffer, row)
         } else if let Some(piece) = request.descriptor.region_request {
             let window = okur_core::linearize::build_region_window(root, piece)
                 .map_err(|_| Rejection::Unsupported)?;

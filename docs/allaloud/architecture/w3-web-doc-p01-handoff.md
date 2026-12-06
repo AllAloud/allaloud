@@ -1168,3 +1168,95 @@ passed, 3 / 2 existing ignored, zero failures. All 45 DOC-P01 cases
 pass. Strict scoped core/runtime Clippy, fmt, diff and OpenSpec
 29/29 pass. Server ~6.7 GiB free, no unrelated cleanup. New hosted
 verification requested. Exact approved db35c0be remains separate.
+
+## Mixed streamed lists/tables, narrow ancestor attestation and two-pass input
+
+Prior 892e33b2 exact CI47623121589 all seven standard jobs passed.
+D0's separate combined W2/W3 isolated reference 86d57c5e corrects
+the unified DocumentEpoch watcher in c0a33a0f; W3 has not edited or
+repinned that authoritative integration branch.
+
+The original bounded region path now supports a terminal streamed
+List (one actual complete item) or Table (one actual complete row).
+List uses the same announced list start/end, real independently
+observed item count, and original list-item renderer/depth. Table
+shares render_table_row_into with the existing top-level table
+renderer; TableWindowProgress checks original dimensions, row order,
+first column header/absence, and maximum columns in both paths.
+A table closing extent ends at its actual closing line, before any
+enclosing region's closing announcements. The original row metadata,
+directory cell navigation and digest-bound table context are
+preserved. Absolute ordered span projection interleaves each real
+list/table enclosure with its actual closing line and enclosing
+region closures. No synthetic complete TableGrid is published.
+The current terminal list/row must still be a bounded complete
+semantic leaf; arbitrary split list items, inline flows and tables
+with oversized individual cells are explicitly unsupported.
+
+New explicit attest_streamed_region/attest_streamed_list_items/
+attest_streamed_table methods permit independently observed
+nonempty narrow direct-child extents when total subtree size exceeds
+one closed window. Existing wide methods preserve their old count
+threshold. Without explicit observation, ordinary narrow subtrees
+retain the existing whole-block path. One container observation per
+original page, charged in existing page layout, actual Enter object/
+occurrence/count/role required, original coverage verifier still
+checks actual structural order and children. No new cache budget.
+Native owners must independently establish the direct-child
+eligibility/context before announcement; attestation is not proof
+that an arbitrary native shape can be safely streamed.
+
+New mixed fixtures use the same original admitted records and
+full-reference oracle: 1,126 nodes with 1,024 list items; 3,174
+nodes with 1,024 table rows and late column header; 99 nodes with
+two narrow ancestors and 20-row table (total subtree exceeds
+closed-window node limit). Exact normalized text, line speech,
+words, paragraphs, sentence positions, original spans and bounded
+closures, landmarks/list items; table cell offsets/header values
+and exact row lookup/demand/refetch. Each retains three directory
+slots, exact fresh nested-path recovery on Busy, original epoch
+retirement with retained raw result, final drain zero. All three
+new cases peak ledger 9,783,904 bytes (not RSS). Narrow fixture
+initially used hardcoded wide last-row index; corrected test
+parameter rather than weakening navigation semantics.
+
+W2 requested repeatable original unit traversal. PlainUnitReader
+now supports one rewind_after_preflight only after the complete
+original unit has been consumed and no input pin is pending. The
+same closure pin, state, range and original commit fence remain.
+DocumentReadingBinding adds rewind_plain_unit and consume_plain_input
+with exact original registered lane/transaction validation. Preflight
+and render are distinct logical passes, not repeated acquisition
+on Busy or native completion; no speech/cursor authority is granted.
+The complete resident line/word fixture compares both passes to
+the original reference, rejects premature/repeated rewind, preserves
+the end cursor on Busy, and rejects retired authority. Unknown
+interior remains Unknown on either pass. Need D0/W2 review for
+authenticated bounded replay anchors spanning forgotten intervals;
+do not infer original source ranges from normalized byte offsets
+or introduce a second budget/cache.
+
+PlainRefetchCredit now freezes the original reply when its
+initialized length is reported (Busy allows retrying that length
+acknowledgment, not reopening native destination), freezes the
+original independent observation, and supports prepare/finish with
+a retained immutable rendered piece. Early Busy preserves raw
+input, late Busy preserves both raw and rendered owner and charges,
+nonretryable rejection discards both, final installation retains
+its independent exact descriptor/serial fence. The affected
+1.17/40MiB tests check no writable reply after length, actual
+pressure, live writer Busy after preparation, exact recovery and
+drain. No repeated acquisition or render under late contention.
+
+All 48 DOC-P01 tests and strict scoped core/runtime Clippy passed
+on aiserver. Provisional sealed-window charge reduction unchanged;
+larger descriptor sizes are included in existing checked capacity
+measurement. New exact hosted verification required. No native
+successor pin, production activation, Complete, or main merge.
+
+Final exact local qualification: 804 core / 216 runtime passed,
+3 / 2 existing ignored, zero failures. DOC-P01 48/48, strict
+core/runtime Clippy, fmt/diff and OpenSpec 29/29 passed. Initial
+OpenSpec invocation lacked npm-global PATH; reran successfully
+with pipefail. Server approximately 6.6 GiB free. All work on
+aiserver; no other worktrees or native pins changed.

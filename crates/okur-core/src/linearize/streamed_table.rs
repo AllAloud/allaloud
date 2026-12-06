@@ -70,14 +70,43 @@ pub struct TableRowWindow {
     pub open: Option<usize>,
     pub close: Option<usize>,
     request: TableWindowRequest,
+    close_end: Option<usize>,
 }
 
-pub fn build_table_row_window(
-    root: AomNode,
+/// Shared row rendering result before the surrounding path is sealed.
+/// Offsets are relative to the same builder as the enclosing regions.
+pub struct RenderedTableRow {
+    pub cells: Vec<TableCellInfo>,
+    pub caption: Option<String>,
+    pub table_id: usize,
+    pub aria_grid: bool,
+    pub open: Option<usize>,
+    pub close: Option<(usize, usize)>,
+    request: TableWindowRequest,
+}
+
+impl RenderedTableRow {
+    pub fn into_window(self, buffer: VirtualBuffer) -> TableRowWindow {
+        TableRowWindow {
+            buffer,
+            cells: self.cells,
+            caption: self.caption,
+            table_id: self.table_id,
+            aria_grid: self.aria_grid,
+            open: self.open,
+            close: self.close.map(|(line, _)| line),
+            close_end: self.close.map(|(_, end)| end),
+            request: self.request,
+        }
+    }
+}
+
+pub(super) fn render_table_row_into(
+    builder: &mut Builder<'_>,
+    table: &AomNode,
     request: TableWindowRequest,
     context: &TableColumnContext,
-) -> Result<TableRowWindow, ErrorCode> {
-    inspect_closed_document_block(&root)?;
+) -> Result<RenderedTableRow, ErrorCode> {
     if request.rows == 0
         || request.ordinal >= request.rows
         || request.cols == 0
@@ -87,7 +116,6 @@ pub fn build_table_row_window(
     {
         return Err(ErrorCode::InvalidBoundary);
     }
-    let table = root.children.first().ok_or(ErrorCode::InvalidBoundary)?;
     if table.id != request.table_id
         || table.role != Role::Table
         || table.states.hidden
@@ -97,18 +125,15 @@ pub fn build_table_row_window(
         return Err(ErrorCode::Unsupported);
     }
     let row = table.children.first().ok_or(ErrorCode::InvalidBoundary)?;
-    if row.role != Role::TableRow || row.children.is_empty() || row.children.len() > request.cols {
+    if row.role != Role::TableRow
+        || row.children.is_empty()
+        || row.children.len() > request.cols
+        || row.children.iter().any(|cell| cell.role != Role::TableCell)
+    {
         return Err(ErrorCode::Unsupported);
     }
-    let mut builder = page_builder(&root);
     if !builder.announces(WebStructure::TableOrGrid) {
         return Err(ErrorCode::Unsupported);
-    }
-    if request.include_title {
-        let title = root.name.as_deref().map(squash).unwrap_or_default();
-        if !title.is_empty() {
-            builder.emit_boundary(root.id, Role::Document, &title);
-        }
     }
     let first = request.ordinal == 0;
     let last = request.ordinal + 1 == request.rows;
@@ -127,14 +152,40 @@ pub fn build_table_row_window(
     let mut cells = builder.visit_table_row(table, row, request.ordinal + 1);
     Builder::resolve_table_row_headers(&mut cells, context.headers());
     builder.flush();
-    let close = last.then(|| builder.emit_table_end(table, aria_grid));
+    let close = last.then(|| {
+        let line = builder.emit_table_end(table, aria_grid);
+        (line, builder.offset())
+    });
     if let Some(open) = open {
         builder.buffer.table_offsets.push(open);
     }
-    let table_id = table.id;
+    Ok(RenderedTableRow {
+        cells,
+        caption,
+        table_id: table.id,
+        aria_grid,
+        open,
+        close,
+        request,
+    })
+}
+
+pub fn build_table_row_window(
+    root: AomNode,
+    request: TableWindowRequest,
+    context: &TableColumnContext,
+) -> Result<TableRowWindow, ErrorCode> {
+    inspect_closed_document_block(&root)?;
+    let table = root.children.first().ok_or(ErrorCode::InvalidBoundary)?;
+    let mut builder = page_builder(&root);
+    if request.include_title {
+        let title = root.name.as_deref().map(squash).unwrap_or_default();
+        if !title.is_empty() {
+            builder.emit_boundary(root.id, Role::Document, &title);
+        }
+    }
+    let row = render_table_row_into(&mut builder, table, request, context)?;
     let (buffer, annotations) = finish_builder(builder);
-    // Legacy flat text has special handling of a leading empty line.
-    // Do not publish a false offset for that unsupported boundary.
     if buffer
         .lines
         .first()
@@ -144,16 +195,7 @@ pub fn build_table_row_window(
     }
     let buffer = seal_page(root, buffer, annotations);
     buffer.prepare_segment_indices();
-    Ok(TableRowWindow {
-        buffer,
-        cells,
-        caption,
-        table_id,
-        aria_grid,
-        open,
-        close,
-        request,
-    })
+    Ok(row.into_window(buffer))
 }
 
 /// Constant-sized sequence and global extent for installed rows. This
@@ -288,7 +330,10 @@ impl TableWindowProgress {
                 rows: self.rows,
                 cols: self.cols,
                 start: open.ok_or(ErrorCode::InvalidBoundary)?,
-                end: position.utf8,
+                end: start
+                    .utf8
+                    .checked_add(window.close_end.ok_or(ErrorCode::InvalidBoundary)? as u64)
+                    .ok_or(ErrorCode::InvalidBoundary)?,
                 end_line: start
                     .utf8
                     .checked_add(offset as u64)

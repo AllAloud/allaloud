@@ -163,4 +163,29 @@ impl DocumentReadingBinding {
         self.validate(admission)?;
         Ok(result)
     }
+    /// W2 grammar preflight to render transition on the exact original
+    /// reader. Busy does not advance or reset it.
+    pub fn rewind_plain_unit(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        reader: &mut PlainUnitReader,
+    ) -> Result<(), Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        reader.rewind_after_preflight(transaction)
+    }
+
+    /// Input consumption is not native speech progress. W2 must commit
+    /// actual output separately under its original session authority.
+    pub fn consume_plain_input(
+        &self,
+        admission: &CommandAdmission,
+        transaction: &DocumentTransaction,
+        reader: &mut PlainUnitReader,
+        start: u64,
+        end: u64,
+    ) -> Result<(), Rejection> {
+        self.validate_transaction(admission, transaction)?;
+        reader.consume(transaction, start, end)
+    }
 }

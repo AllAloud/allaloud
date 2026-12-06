@@ -169,6 +169,7 @@ struct RegionFrame {
     ordinal: usize,
     closed: bool,
     start: Option<u64>,
+    table: Option<TableWindowProgress>,
 }
 
 #[derive(Clone)]
@@ -183,6 +184,22 @@ impl OpenContainer {
         match &self.progress {
             ContainerProgress::List(_) => *role == Role::ListItem,
             ContainerProgress::Table(_) => *role == Role::TableRow,
+            ContainerProgress::Region(path)
+                if path
+                    .nested
+                    .last()
+                    .is_some_and(|f| f.node.role == Role::Table) =>
+            {
+                *role == Role::TableRow
+            }
+            ContainerProgress::Region(path)
+                if path
+                    .nested
+                    .last()
+                    .is_some_and(|f| f.node.role == Role::List) =>
+            {
+                *role == Role::ListItem
+            }
             ContainerProgress::Region(_) => matches!(
                 role,
                 Role::Paragraph
@@ -202,10 +219,15 @@ impl OpenContainer {
                     .capacity()
                     .checked_mul(std::mem::size_of::<RegionFrame>())?,
                 |total, frame| {
-                    total.checked_add(crate::event_budget::retained_aom_bytes(
-                        &frame.node,
-                        ROOT_CONTEXT_BYTES,
-                    )?)
+                    total
+                        .checked_add(crate::event_budget::retained_aom_bytes(
+                            &frame.node,
+                            ROOT_CONTEXT_BYTES,
+                        )?)?
+                        .checked_add(match &frame.table {
+                            Some(table) => table.context().retained_heap_bytes()?,
+                            None => 0,
+                        })
                 },
             ),
             ContainerProgress::Table(table) => table.context().retained_heap_bytes(),
@@ -247,6 +269,7 @@ impl OpenContainer {
         object: ObjectRef,
         occurrence: u64,
         total: usize,
+        table: Option<TableWindowProgress>,
     ) -> Result<(), Rejection> {
         if self.depth() >= REGION_PATH_MAX || total == 0 {
             return Err(Rejection::Unsupported);
@@ -265,6 +288,7 @@ impl OpenContainer {
             ordinal: 0,
             closed: false,
             start: None,
+            table,
         });
         Ok(())
     }
@@ -325,6 +349,41 @@ struct StagedUnit {
     stack: Vec<(u64, AomNode)>,
     root_left: bool,
     _lease: CacheLease,
+}
+
+// An explicit original owner observation permits narrow but oversized
+// containers. Without it, preserve the existing small-subtree path.
+fn streamed_container(
+    page: &AdmittedDocumentPage,
+    enter: &okur_core::semantic_contract::DocumentNodeEnter,
+    role: &okur_core::Role,
+) -> bool {
+    let Some(count) = enter.known_children.filter(|n| *n > 0) else {
+        return false;
+    };
+    if !matches!(
+        role,
+        okur_core::Role::List
+            | okur_core::Role::Table
+            | okur_core::Role::Landmark { .. }
+            | okur_core::Role::BlockQuote
+    ) {
+        return false;
+    }
+    count >= CLOSED_BLOCK_MAX_NODES as u64
+        || match role {
+            okur_core::Role::List => {
+                page.attested_wide_list_items(enter.occurrence, enter.position.object)
+                    == Some(count)
+            }
+            okur_core::Role::Table => page
+                .attested_wide_table(enter.occurrence, enter.position.object)
+                .is_some_and(|(rows, _)| rows == count),
+            _ => {
+                page.attested_streamed_region(enter.occurrence, enter.position.object)
+                    == Some(count)
+            }
+        }
 }
 
 impl StagedUnit {
@@ -432,22 +491,46 @@ impl StagedUnit {
                                 return Err(Rejection::Unsupported);
                             }
                             self.first_object.get_or_insert(enter.position.object);
-                            // Stream another actual wide announced region inside
-                            // an already streamed region. Small ordinary units
-                            // keep their existing complete-subtree path.
+                            // Original independently attested direct item
+                            // count is required before a nested list start.
                             if matches!(&list.progress, ContainerProgress::Region(_))
-                                && matches!(
-                                    node.role,
-                                    okur_core::Role::Landmark { .. } | okur_core::Role::BlockQuote
-                                )
-                                && enter
-                                    .known_children
-                                    .is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
+                                && streamed_container(page, &enter, &node.role)
                             {
+                                if node.role == okur_core::Role::List
+                                    && page.attested_wide_list_items(
+                                        enter.occurrence,
+                                        enter.position.object,
+                                    ) != enter.known_children
+                                {
+                                    return Err(Rejection::Unsupported);
+                                }
                                 let total = usize::try_from(
                                     enter.known_children.ok_or(Rejection::InvalidChunk)?,
                                 )
                                 .map_err(|_| Rejection::Unsupported)?;
+                                let table = if node.role == okur_core::Role::Table {
+                                    let (rows, context) = page
+                                        .attested_wide_table(
+                                            enter.occurrence,
+                                            enter.position.object,
+                                        )
+                                        .ok_or(Rejection::Unsupported)?;
+                                    if Some(rows) != enter.known_children {
+                                        return Err(Rejection::InvalidChunk);
+                                    }
+                                    Some(
+                                        TableWindowProgress::new(
+                                            node.id,
+                                            total,
+                                            context.headers().len(),
+                                            position,
+                                            context.clone(),
+                                        )
+                                        .map_err(|_| Rejection::Unsupported)?,
+                                    )
+                                } else {
+                                    None
+                                };
                                 self.list
                                     .as_mut()
                                     .ok_or(Rejection::InvalidChunk)?
@@ -456,6 +539,7 @@ impl StagedUnit {
                                         enter.position.object,
                                         enter.occurrence,
                                         total,
+                                        table,
                                     )?;
                                 self.end = end;
                                 self.last_header = Some(page.header());
@@ -474,16 +558,7 @@ impl StagedUnit {
                             self.first_object = Some(enter.position.object);
                             // Only attested large top-level containers use
                             // the streamed path. Keep small closed units intact.
-                            if matches!(
-                                node.role,
-                                okur_core::Role::List
-                                    | okur_core::Role::Table
-                                    | okur_core::Role::BlockQuote
-                                    | okur_core::Role::Landmark { .. }
-                            ) && enter
-                                .known_children
-                                .is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
-                            {
+                            if streamed_container(page, &enter, &node.role) {
                                 let total = usize::try_from(
                                     enter.known_children.ok_or(Rejection::InvalidChunk)?,
                                 )
@@ -905,26 +980,40 @@ impl ClosedDocumentAssembly {
                         )
                     }
                     ContainerProgress::Region(path) => {
-                        let digest = super::refetch::closed_digest(&root)?;
+                        let table = path.nested.last().and_then(|frame| frame.table.as_ref());
+                        let context = table.map(|table| table.context().clone());
+                        let digest = match &context {
+                            Some(context) => super::refetch::table_digest(&root, context)?,
+                            None => super::refetch::closed_digest(&root)?,
+                        };
+                        let table_piece = table.and_then(|table| table.request(false));
                         let mut steps = [None; REGION_PATH_MAX];
                         *steps.first_mut().ok_or(Rejection::InvalidChunk)? = Some(RegionPathStep {
                             region_id: list.node.id,
                             open: path.start.is_none(),
                             close: list.closed,
+                            list_items: None,
                         });
                         for (slot, frame) in steps.iter_mut().skip(1).zip(path.nested.iter()) {
                             *slot = Some(RegionPathStep {
                                 region_id: frame.node.id,
                                 open: frame.start.is_none(),
                                 close: frame.closed,
+                                list_items: (frame.node.role == okur_core::Role::List)
+                                    .then_some(frame.total),
                             });
                         }
                         let piece = RegionPathRequest {
                             steps,
                             include_title: first,
+                            table: table_piece,
                         };
-                        let window = okur_core::linearize::build_region_path_window(root, piece)
-                            .map_err(|_| Rejection::Unsupported)?;
+                        let mut window = okur_core::linearize::build_region_path_window_with_table(
+                            root,
+                            piece,
+                            context.as_ref(),
+                        )
+                        .map_err(|_| Rejection::Unsupported)?;
                         let start = position
                             .append(&window.buffer)
                             .map_err(|_| Rejection::Unsupported)?;
@@ -966,6 +1055,47 @@ impl ClosedDocumentAssembly {
                                 });
                             }
                         }
+                        let segment = if let Some(request) = table_piece {
+                            let table = path
+                                .nested
+                                .last_mut()
+                                .and_then(|frame| frame.table.as_mut())
+                                .ok_or(Rejection::InvalidChunk)?;
+                            let row = window
+                                .table
+                                .take()
+                                .ok_or(Rejection::InvalidChunk)?
+                                .into_window(window.buffer);
+                            let placement = table
+                                .installed(
+                                    request,
+                                    &row,
+                                    context.as_ref().ok_or(Rejection::InvalidChunk)?,
+                                )
+                                .map_err(|_| Rejection::InvalidChunk)?;
+                            if placement.start != start || placement.end != position {
+                                return Err(Rejection::InvalidChunk);
+                            }
+                            table_request = Some(request);
+                            table_closed = placement.closed;
+                            let row_data = PublishedTableRow {
+                                table_id: row.table_id,
+                                aria_grid: row.aria_grid,
+                                caption: row.caption,
+                                cells: row.cells,
+                            };
+                            let pending = build.credit.finish_with_row(
+                                build.request.anchor.range,
+                                row.buffer,
+                                Some(row_data),
+                            )?;
+                            RequestedDocumentSegment {
+                                request: build.request,
+                                pending,
+                            }
+                        } else {
+                            build.finish(window.buffer)?
+                        };
                         region_closed = extents.first().copied().flatten();
                         if path.nested.is_empty() {
                             // Preserve the original single-region descriptor for
@@ -993,7 +1123,7 @@ impl ClosedDocumentAssembly {
                         } else if !list.closed {
                             // Outer ordinal advances in the common branch below.
                         }
-                        (build.finish(window.buffer)?, start, digest, list.closed)
+                        (segment, start, digest, list.closed)
                     }
                     ContainerProgress::Table(progress) => {
                         let piece = progress.request(first).ok_or(Rejection::InvalidChunk)?;
@@ -1144,10 +1274,15 @@ impl ClosedDocumentAssembly {
                 DocumentPageRecord::Enter(enter) if enter.parent_occurrence == Some(0))
                 })
                 .count();
-            let streamed = page.records().iter().any(|record| matches!(record,
-                DocumentPageRecord::Enter(enter) if enter.parent_occurrence == Some(0)
-                && enter.known_children.is_some_and(|n| n >= CLOSED_BLOCK_MAX_NODES as u64)
-                && page.aom_headers().iter().any(|header| header.occurrence == enter.occurrence && matches!(header.node.role, okur_core::Role::List | okur_core::Role::Table | okur_core::Role::BlockQuote | okur_core::Role::Landmark { .. }))));
+            let streamed = page.records().iter().any(|record| match record {
+                DocumentPageRecord::Enter(enter) if enter.parent_occurrence == Some(0) => {
+                    page.aom_headers().iter().any(|header| {
+                        header.occurrence == enter.occurrence
+                            && streamed_container(page, enter, &header.node.role)
+                    })
+                }
+                _ => false,
+            });
             if !complete || units != 1 || streamed {
                 return Err(Rejection::Unsupported);
             }

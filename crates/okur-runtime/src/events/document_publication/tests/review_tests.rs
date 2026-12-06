@@ -1365,7 +1365,22 @@ fn qualify_published_plain_history(
             sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
             before
         );
-        // Retry does not call native_destination again.
+        // The native reply is frozen even before rendering. Preserve both
+        // its original charge and the measured rendered piece on late Busy.
+        assert!(matches!(credit.native_destination(), Err(Rejection::Stale)));
+        credit.prepare(&observation).map_err(|_| ErrorCode::Fault)?;
+        let prepared_charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        let guard = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+        assert!(matches!(
+            credit.finish(&observation),
+            Err(Rejection::WouldBlock)
+        ));
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            prepared_charge
+        );
+        assert!(matches!(credit.native_destination(), Err(Rejection::Stale)));
+        drop(guard);
         let pending = credit.finish(&observation).map_err(|_| ErrorCode::Fault)?;
         drop(credit);
         let guard = consumer
@@ -1775,25 +1790,54 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
             PlainUnitOpen::Ready(reader) => reader,
             _ => return Err(ErrorCode::Fault),
         };
-        let mut actual = String::new();
-        loop {
-            let (start, end) = match binding
-                .plain_input(&lane, consumer.transaction(), &builder, &mut reader)
-                .map_err(|_| ErrorCode::Fault)?
-            {
-                PlainUnitInput::Slice { text, start, end } => {
-                    actual.push_str(text);
-                    (start, end)
-                }
-                PlainUnitInput::Exhausted => break,
-                _ => return Err(ErrorCode::Fault),
-            };
-            reader
-                .consume(consumer.transaction(), start, end)
-                .map_err(|_| ErrorCode::Fault)?;
+        assert_eq!(
+            binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
+            Err(Rejection::InvalidChunk)
+        );
+        for pass in 0..2 {
+            let mut actual = String::new();
+            loop {
+                let (start, end) = match binding
+                    .plain_input(&lane, consumer.transaction(), &builder, &mut reader)
+                    .map_err(|_| ErrorCode::Fault)?
+                {
+                    PlainUnitInput::Slice { text, start, end } => {
+                        actual.push_str(text);
+                        (start, end)
+                    }
+                    PlainUnitInput::Exhausted => break,
+                    _ => return Err(ErrorCode::Fault),
+                };
+                binding
+                    .consume_plain_input(&lane, consumer.transaction(), &mut reader, start, end)
+                    .map_err(|_| ErrorCode::Fault)?;
+            }
+            assert_eq!(actual, expected);
+            assert_eq!(reader.next_offset(), reader.extent().end);
+            if pass == 0 {
+                let guard = consumer
+                    .transaction()
+                    .state
+                    .commit
+                    .lock()
+                    .map_err(|_| ErrorCode::Fault)?;
+                assert_eq!(
+                    binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
+                    Err(Rejection::WouldBlock)
+                );
+                assert_eq!(reader.next_offset(), reader.extent().end);
+                drop(guard);
+                binding
+                    .rewind_plain_unit(&lane, consumer.transaction(), &mut reader)
+                    .map_err(|_| ErrorCode::Fault)?;
+                assert_eq!(reader.next_offset(), reader.extent().start);
+            } else {
+                assert_eq!(
+                    binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
+                    Err(Rejection::InvalidChunk)
+                );
+            }
         }
-        assert_eq!(actual, expected);
-        assert_eq!(reader.next_offset(), reader.extent().end);
     }
     let mut reader = match binding
         .open_plain_unit(
@@ -1831,6 +1875,11 @@ fn plain_unit_reader_delivers_exact_original_word_and_line_without_false_boundar
         Err(Rejection::Stale)
     );
     assert_eq!(reader.next_offset(), 0);
+    assert_eq!(
+        binding.rewind_plain_unit(&lane, consumer.transaction(), &mut reader),
+        Err(Rejection::Stale)
+    );
+
     assert!(matches!(
         reader.input(consumer.transaction(), &builder),
         Err(Rejection::Stale)

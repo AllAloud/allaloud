@@ -36,12 +36,15 @@ pub struct RegionPathStep {
     pub region_id: usize,
     pub open: bool,
     pub close: bool,
+    /// Independently attested original item count for a terminal list frame.
+    pub list_items: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RegionPathRequest {
     pub steps: [Option<RegionPathStep>; REGION_PATH_MAX],
     pub include_title: bool,
+    pub table: Option<TableWindowRequest>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -54,6 +57,7 @@ pub struct RegionLocalBoundary {
 pub struct RegionPathWindow {
     pub buffer: VirtualBuffer,
     pub boundaries: [RegionLocalBoundary; REGION_PATH_MAX],
+    pub table: Option<RenderedTableRow>,
 }
 
 /// One original leaf block and its actual enclosing path. Only explicit
@@ -63,10 +67,21 @@ pub fn build_region_path_window(
     root: AomNode,
     request: RegionPathRequest,
 ) -> Result<RegionPathWindow, ErrorCode> {
+    build_region_path_window_with_table(root, request, None)
+}
+
+pub fn build_region_path_window_with_table(
+    root: AomNode,
+    request: RegionPathRequest,
+    context: Option<&TableColumnContext>,
+) -> Result<RegionPathWindow, ErrorCode> {
+    if request.table.is_some() != context.is_some() {
+        return Err(ErrorCode::InvalidBoundary);
+    }
     inspect_closed_document_block(&root)?;
     let mut nodes = [None; REGION_PATH_MAX];
     let mut parent = &root;
-    let mut depth = 0;
+    let mut depth = 0usize;
     let mut gap = false;
     for (slot, step) in nodes.iter_mut().zip(request.steps.iter()) {
         let Some(step) = step else {
@@ -78,13 +93,20 @@ pub fn build_region_path_window(
         }
         let node = parent.children.first().ok_or(ErrorCode::InvalidBoundary)?;
         if node.id != step.region_id
-            || !matches!(node.role, Role::Landmark { .. } | Role::BlockQuote)
+            || match step.list_items {
+                Some(items) => items == 0 || node.role != Role::List,
+                None if request.table.is_some_and(|t| t.table_id == node.id) => {
+                    node.role != Role::Table
+                }
+                None => !matches!(node.role, Role::Landmark { .. } | Role::BlockQuote),
+            }
             || is_hidden(node)
             || node.states.focusable == Some(true)
-            || node
-                .attributes
-                .keys()
-                .any(|key| key != crate::aom::UNIQUE_ID_ATTR)
+            || (node.role != Role::Table
+                && node
+                    .attributes
+                    .keys()
+                    .any(|key| key != crate::aom::UNIQUE_ID_ATTR))
         {
             return Err(ErrorCode::Unsupported);
         }
@@ -107,10 +129,44 @@ pub fn build_region_path_window(
         closing |= step.close;
     }
     let child = parent.children.first().ok_or(ErrorCode::InvalidBoundary)?;
+    // A streamed list is the final path frame and contains exactly
+    // one original complete item. Do not split a list item at a region.
+    let mut list_seen = false;
+    for step in request.steps.iter().flatten() {
+        if list_seen {
+            return Err(ErrorCode::Unsupported);
+        }
+        list_seen = step.list_items.is_some();
+    }
+    let table_seen = request.table.is_some();
+    if let Some(table) = request.table {
+        if list_seen
+            || parent.role != Role::Table
+            || parent.id != table.table_id
+            || child.role != Role::TableRow
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        let step = request
+            .steps
+            .iter()
+            .flatten()
+            .last()
+            .ok_or(ErrorCode::InvalidBoundary)?;
+        if step.open != (table.ordinal == 0) || step.close != (table.ordinal + 1 == table.rows) {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+    }
+    if list_seen != (child.role == Role::ListItem) {
+        return Err(ErrorCode::Unsupported);
+    }
+
     if is_hidden(child)
         || !matches!(
             child.role,
-            Role::Paragraph
+            Role::TableRow
+                | Role::ListItem
+                | Role::Paragraph
                 | Role::Heading { .. }
                 | Role::List
                 | Role::Table
@@ -147,6 +203,25 @@ pub fn build_region_path_window(
         let (Some(node), Some(step)) = (node, step) else {
             break;
         };
+        if node.role == Role::Table {
+            if !table_seen {
+                return Err(ErrorCode::Unsupported);
+            }
+            parent = node;
+            continue;
+        }
+        if let Some(items) = step.list_items {
+            if !builder.announces(WebStructure::List) {
+                return Err(ErrorCode::Unsupported);
+            }
+            builder.buffer.mark_readable(node.id);
+            if step.open {
+                boundary.open = Some(builder.emit_list_start(node, items));
+            }
+            builder.list_depth = 1;
+            parent = node;
+            continue;
+        }
         let Class::Container { start, end } = builder.classify(node, Some(parent)) else {
             return Err(ErrorCode::Unsupported);
         };
@@ -157,21 +232,47 @@ pub fn build_region_path_window(
         *end_slot = Some(end);
         parent = node;
     }
-    let first_line = builder.buffer.lines.len();
-    if !matches!(
-        builder.classify(child, Some(parent)),
-        Class::Block | Class::Heading(_) | Class::List | Class::Table | Class::Container { .. }
-    ) {
-        return Err(ErrorCode::Unsupported);
-    }
-    builder.visit(child, Some(parent));
-    if builder.buffer.lines.len() == first_line
-        || !builder.run.text.is_empty()
-        || builder.absorb_punctuation_into.is_some()
-        || !builder.pending_marks.is_empty()
-        || builder.paragraph_ends.last() != Some(&true)
-    {
-        return Err(ErrorCode::Unsupported);
+    let mut table = None;
+    if let Some(request) = request.table {
+        let row = super::streamed_table::render_table_row_into(
+            &mut builder,
+            parent,
+            request,
+            context.ok_or(ErrorCode::InvalidBoundary)?,
+        )?;
+        let index = depth.checked_sub(1).ok_or(ErrorCode::InvalidBoundary)?;
+        let boundary = boundaries
+            .get_mut(index)
+            .ok_or(ErrorCode::InvalidBoundary)?;
+        boundary.open = row.open;
+        boundary.close = row.close;
+        table = Some(row);
+    } else {
+        let first_line = builder.buffer.lines.len();
+        if !matches!(
+            builder.classify(child, Some(parent)),
+            Class::Block
+                | Class::Heading(_)
+                | Class::List
+                | Class::ListItem
+                | Class::Table
+                | Class::Container { .. }
+        ) {
+            return Err(ErrorCode::Unsupported);
+        }
+        builder.visit(child, Some(parent));
+        if list_seen {
+            builder.flush();
+            builder.list_depth = 0;
+        }
+        if builder.buffer.lines.len() == first_line
+            || !builder.run.text.is_empty()
+            || builder.absorb_punctuation_into.is_some()
+            || !builder.pending_marks.is_empty()
+            || builder.paragraph_ends.last() != Some(&true)
+        {
+            return Err(ErrorCode::Unsupported);
+        }
     }
     for (((node, step), boundary), end) in nodes
         .iter()
@@ -180,11 +281,22 @@ pub fn build_region_path_window(
         .zip(ends.iter())
         .rev()
     {
-        let (Some(node), Some(step), Some(end)) = (node, step, end) else {
+        let (Some(node), Some(step)) = (node, step) else {
             continue;
         };
+        if node.role == Role::Table {
+            continue;
+        }
         if step.close {
-            let line = builder.emit_boundary(node.id, node.role.clone(), end);
+            let line = if step.list_items.is_some() {
+                builder.emit_list_end(node, 0)
+            } else {
+                builder.emit_boundary(
+                    node.id,
+                    node.role.clone(),
+                    end.as_deref().ok_or(ErrorCode::InvalidBoundary)?,
+                )
+            };
             boundary.close = Some((line, builder.offset()));
         }
     }
@@ -198,7 +310,11 @@ pub fn build_region_path_window(
     }
     let buffer = seal_page(root, buffer, annotations);
     buffer.prepare_segment_indices();
-    Ok(RegionPathWindow { buffer, boundaries })
+    Ok(RegionPathWindow {
+        buffer,
+        boundaries,
+        table,
+    })
 }
 
 pub fn build_region_window(
@@ -216,12 +332,14 @@ pub fn build_region_window(
         region_id: request.region_id,
         open: request.ordinal == 0,
         close: request.ordinal + 1 == request.children,
+        list_items: None,
     });
     let result = build_region_path_window(
         root,
         RegionPathRequest {
             steps,
             include_title: request.include_title,
+            table: None,
         },
     )?;
     let boundary = result.boundaries.first().ok_or(ErrorCode::Fault)?;

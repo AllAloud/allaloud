@@ -52,6 +52,7 @@ pub struct PlainUnitReader {
     state: Arc<TransferState>,
     extent: PlainUnitExtent,
     next: u64,
+    rewound: bool,
     closure: Arc<PublishedPlainPiece>,
     pending: Option<(Arc<PublishedPlainPiece>, u64)>,
     _lease: CacheLease,
@@ -123,6 +124,7 @@ impl DocumentPlainFieldBuilder {
                 end,
             },
             next: start,
+            rewound: false,
             closure: pin,
             pending: None,
             _lease: lease,
@@ -214,6 +216,44 @@ impl PlainUnitReader {
             end: *end,
         })
     }
+    /// W2 may perform one full grammar preflight followed by one
+    /// rendering traversal over this exact closed original unit. Rewind
+    /// only after exhausting the first traversal, without renewing any
+    /// native/reading authority or retaining a second whole-unit buffer.
+    /// Missing history remains Demand/Unknown on the second traversal.
+    pub fn rewind_after_preflight(
+        &mut self,
+        transaction: &DocumentTransaction,
+    ) -> Result<(), Rejection> {
+        self.validate(transaction)?;
+        if self.rewound || self.next != self.extent.end || self.pending.is_some() {
+            return Err(Rejection::InvalidChunk);
+        }
+        let live = transaction
+            .sink
+            .live
+            .try_read()
+            .map_err(|_| Rejection::WouldBlock)?;
+        validate_locked(
+            &transaction.sink,
+            &live,
+            self.state.key,
+            self.state.generation,
+            self.state.epoch,
+        )?;
+        let _commit = self
+            .state
+            .commit
+            .try_lock()
+            .map_err(|_| Rejection::WouldBlock)?;
+        if self.state.terminal.get().is_some() {
+            return Err(Rejection::Stale);
+        }
+        self.next = self.extent.start;
+        self.rewound = true;
+        Ok(())
+    }
+
     /// Only exact pending input consumption advances this internal
     /// renderer cursor. W2 independently commits actual native progress.
     pub fn consume(
