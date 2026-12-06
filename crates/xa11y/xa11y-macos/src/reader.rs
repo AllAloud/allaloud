@@ -9,6 +9,9 @@ extern "C" {
         focus: *mut CFTypeRef,
         window: *mut CFTypeRef,
     ) -> i32;
+    fn safe_reader_wake_source_create(loop_ref: *mut CFTypeRef, source: *mut CFTypeRef) -> bool;
+    fn safe_reader_wake_source_signal(loop_ref: CFTypeRef, source: CFTypeRef) -> bool;
+    fn safe_reader_wake_source_retire(source: CFTypeRef);
     fn safe_reader_child_count(element: AXUIElementRef, count: *mut isize) -> i32;
     fn safe_reader_child_page(
         element: AXUIElementRef,
@@ -64,6 +67,7 @@ pub struct ReaderSession {
     focus_generation: u64,
     window_generation: u64,
     observations: ObservationLifetime,
+    command_wake: Option<ReaderCommandWake>,
     _thread_affinity: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -227,6 +231,99 @@ impl ReaderNoticeFence<'_> {
     }
 }
 
+// The shared request ledger is the only queue. A CF source signal is
+// merely a wake hint, with no native provider calls or original authority.
+struct CommandWakeState {
+    loop_ref: CFTypeRef,
+    source: CFTypeRef,
+    live: std::sync::atomic::AtomicBool,
+    signals: std::sync::atomic::AtomicU64,
+}
+
+// SAFETY: only retained CFRunLoop/CFRunLoopSource references cross threads.
+// Their signal/wake and retain/release operations are thread-safe. The
+// owner-confined ReaderCommandWake invalidates its source before dropping
+// its ownership; no AX handles, raw Rust callback context or content cross.
+unsafe impl Send for CommandWakeState {}
+unsafe impl Sync for CommandWakeState {}
+
+impl std::task::Wake for CommandWakeState {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.live.load(Ordering::Acquire)
+            && unsafe { safe_reader_wake_source_signal(self.loop_ref, self.source) }
+        {
+            // Diagnostic only, never used to authorize or count commands.
+            let _ = self
+                .signals
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                    Some(count.saturating_add(1))
+                });
+        }
+    }
+}
+
+impl Drop for CommandWakeState {
+    fn drop(&mut self) {
+        // Owner already invalidated the source; last shared waker only
+        // releases retained CF wake objects, not native AX ownership.
+        unsafe {
+            safe_cf_release(self.source);
+            safe_cf_release(self.loop_ref);
+        }
+    }
+}
+
+struct ReaderCommandWake {
+    shared: std::sync::Arc<CommandWakeState>,
+    _owner: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl ReaderCommandWake {
+    fn new() -> std::result::Result<Self, ReaderTextError> {
+        let mut loop_ref = std::ptr::null();
+        let mut source = std::ptr::null();
+        if !unsafe { safe_reader_wake_source_create(&mut loop_ref, &mut source) }
+            || loop_ref.is_null()
+            || source.is_null()
+        {
+            return Err(ReaderTextError::Unavailable);
+        }
+        Ok(Self {
+            shared: std::sync::Arc::new(CommandWakeState {
+                loop_ref,
+                source,
+                live: std::sync::atomic::AtomicBool::new(true),
+                signals: std::sync::atomic::AtomicU64::new(0),
+            }),
+            _owner: std::marker::PhantomData,
+        })
+    }
+
+    fn waker(&self) -> std::task::Waker {
+        std::task::Waker::from(self.shared.clone())
+    }
+
+    fn signal_count(&self) -> u64 {
+        self.shared
+            .signals
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for ReaderCommandWake {
+    fn drop(&mut self) {
+        self.shared
+            .live
+            .store(false, std::sync::atomic::Ordering::Release);
+        unsafe { safe_reader_wake_source_retire(self.shared.source) };
+    }
+}
+
 impl ReaderSession {
     pub fn new() -> Result<Self> {
         // Initialize the owner-thread counter before any native observer
@@ -270,6 +367,7 @@ impl ReaderSession {
             focus_generation: 0,
             window_generation: 0,
             observations: ObservationLifetime::new(),
+            command_wake: None,
             _thread_affinity: std::marker::PhantomData,
         })
     }
@@ -400,8 +498,33 @@ impl ReaderSession {
     }
 
     /// Sleep at most one poll interval; notifications can wake it earlier.
+    /// Bind the actual owner's existing C1 wake port. The waker cannot
+    /// admit commands or acquire native facts. Always inspect the original
+    /// shared ledger after registering and waking; signals may coalesce.
+    pub fn command_waker(&mut self) -> std::result::Result<std::task::Waker, ReaderTextError> {
+        if self.command_wake.is_none() {
+            self.command_wake = Some(ReaderCommandWake::new()?);
+        }
+        self.command_wake
+            .as_ref()
+            .map(ReaderCommandWake::waker)
+            .ok_or(ReaderTextError::Unavailable)
+    }
+
+    /// Content-free diagnostic count of successful native wake signals.
+    /// Not a command count, a delivery receipt, or a provider witness.
+    pub fn command_wake_signal_count(&self) -> Option<u64> {
+        self.command_wake
+            .as_ref()
+            .map(ReaderCommandWake::signal_count)
+    }
+
+    pub fn retire_command_waker(&mut self) {
+        self.command_wake = None;
+    }
+
     pub fn wait(&self, interval: Duration) {
-        if self.observer.is_some() {
+        if self.observer.is_some() || self.command_wake.is_some() {
             let start = Instant::now();
             let result = CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, interval, true);
             if matches!(
@@ -724,6 +847,7 @@ impl ReaderSession {
     }
 
     fn retire_local_observation(&mut self) {
+        self.retire_command_waker();
         self.observations.advance();
         self.previous_focus = None;
         self.previous_window = None;
@@ -2457,6 +2581,7 @@ impl ReaderSession {
 
 impl Drop for ReaderSession {
     fn drop(&mut self) {
+        self.retire_command_waker();
         self.remove_observer();
     }
 }
@@ -2739,6 +2864,47 @@ fn bounded_children(ptr: AXUIElementRef, limit: usize) -> Option<Vec<AXElement>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_source_wakes_owner_for_pre_wait_signal_and_retires_old_waker(
+    ) -> std::result::Result<(), &'static str> {
+        use core_foundation::runloop::CFRunLoopRunResult;
+        use std::sync::atomic::Ordering;
+        let owner = ReaderCommandWake::new().map_err(|_| "native wake source creation")?;
+        let shared = owner.shared.clone();
+        let old_waker = owner.waker();
+        let worker_waker = old_waker.clone();
+        std::thread::spawn(move || worker_waker.wake())
+            .join()
+            .map_err(|_| "wake thread")?;
+        assert_eq!(owner.signal_count(), 1);
+        // Signal happened before the owner entered the native wait.
+        assert!(matches!(
+            CFRunLoop::run_in_mode(
+                unsafe { kCFRunLoopDefaultMode },
+                Duration::from_millis(500),
+                true
+            ),
+            CFRunLoopRunResult::HandledSource
+        ));
+        drop(owner);
+        assert!(!shared.live.load(Ordering::Acquire));
+        let count = shared.signals.load(Ordering::Relaxed);
+        let replacement = ReaderCommandWake::new().map_err(|_| "replacement source")?;
+        old_waker.wake_by_ref();
+        assert_eq!(shared.signals.load(Ordering::Relaxed), count);
+        assert_eq!(replacement.signal_count(), 0);
+        replacement.waker().wake();
+        assert!(matches!(
+            CFRunLoop::run_in_mode(
+                unsafe { kCFRunLoopDefaultMode },
+                Duration::from_millis(500),
+                true
+            ),
+            CFRunLoopRunResult::HandledSource
+        ));
+        Ok(())
+    }
 
     #[test]
     fn fixed_child_storage_rejects_out_of_capacity_before_native_acquisition() {

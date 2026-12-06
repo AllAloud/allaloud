@@ -151,32 +151,21 @@ jobs:
           test "$(uname -m)" = arm64
           cargo clippy --locked -p okur-macos -p xa11y-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
           cargo test --locked -p okur-macos -p xa11y-macos --lib
-      - name: Original structural demand and refetch through real native provider
+      - name: Passive registered native wake through packaged host
         if: runner.os == 'macOS'
-        timeout-minutes: 10
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p okur-macos --bin macos-lab
-          mkdir -p dist/receipt-fixture diagnostics
-          bash tests/macos/build-fixture.sh dist/receipt-fixture/AllAloudValidation.app
-          cp target/debug/macos-lab dist/receipt-fixture/macos-lab
-          codesign --force --sign - dist/receipt-fixture/macos-lab
+          cargo build --locked --release -p okur --bin okur
+          bash tests/macos/build-fixture.sh
+          bash tests/macos/package.sh
+          mkdir -p diagnostics
           set +e
-          bash tests/macos/run-typed-focus-scenario.sh dist/receipt-fixture --receipt-only >diagnostics/receipt-structural.log 2>&1
-          receipt_status=$?
-          set -e
-          cat diagnostics/receipt-structural.log
-          case "$receipt_status" in
-            0) ;;
-            77) echo 'BLOCKED: native Accessibility permission unavailable; not a pass'; exit 0;;
-            *) exit "$receipt_status";;
-          esac
-          set +e
-          bash tests/macos/run-typed-focus-scenario.sh dist/receipt-fixture --structure-demand >diagnostics/structure-demand.log 2>&1
+          bash tests/macos/run-typed-focus-scenario.sh dist/allaloud-macos-arm64 >diagnostics/typed-native-wake.log 2>&1
           status=$?
           set -e
-          cat diagnostics/structure-demand.log
+          cat diagnostics/typed-native-wake.log
           case "$status" in
             0) ;;
             77) echo 'BLOCKED: native Accessibility permission unavailable; not a pass';;
@@ -185,10 +174,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'macOS'
         with:
-          name: native-structure-demand-fixture
-          path: |
-            diagnostics/receipt-structural.log
-            diagnostics/structure-demand.log
+          name: typed-native-wake-fixture
+          path: diagnostics/typed-native-wake.log
           if-no-files-found: warn
 
   advisory:
