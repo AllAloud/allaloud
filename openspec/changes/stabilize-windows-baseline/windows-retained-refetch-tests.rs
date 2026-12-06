@@ -34,16 +34,23 @@ fn exercise_refetch(sink: &EventSink, case: Case) -> Result<(), String> {
     let assembly = directory
         .reserve_closed_assembly(&transaction)
         .map_err(failure)?;
+    // Measure the persistent owner reservation independently of any page.
+    // The earlier fixture accidentally included first-page scratch and
+    // worker credit in its lifetime floor. Those must drain between pages.
+    let before_owner = cache()?;
     let permit = transaction
         .reserve_native_traversal(DocumentTraversalAllowance::new(4096, 16).map_err(failure)?)
         .map_err(failure)?;
+    let floor = cache()?;
+    let owner_charge = floor.checked_sub(before_owner).ok_or("owner charge")?;
+    assert!(owner_charge >= permit.allowance().bytes());
     let allowance = DocumentPageAllowance::new(3, 32 * 1024).map_err(failure)?;
     let first = transaction
         .reserve_page_with_scratch(allowance, 16 * 1024)
         .map_err(failure)?;
     let acknowledged = Cell::new(0);
     let drained = Cell::new(false);
-    let floor = cache()?;
+    assert!(cache()? > floor, "the first page has its own reservation");
     let owner = permit
         .bind(&first, |_| {
             Ok(Producer {
@@ -64,6 +71,12 @@ fn exercise_refetch(sink: &EventSink, case: Case) -> Result<(), String> {
         .map_err(failure)?;
     let final_header = page(&mut consumer, credit, key, false)?;
     assert_eq!(run_steps(&mut consumer)?, PublicationStep::ForwardEnd);
+    // Keep the original Producer::drop floor assertion, and independently
+    // observe exact release of the traversal permit after final ack.
+    // The two resident semantic windows and coverage remain charged.
+    let before_drain = cache()?;
+    assert!(!drained.get());
+    assert_eq!(acknowledged.get(), 2);
     consumer
         .drain_at_end(ClosedProviderEndObservation {
             source: key.source,
@@ -78,6 +91,12 @@ fn exercise_refetch(sink: &EventSink, case: Case) -> Result<(), String> {
         })
         .map_err(failure)?;
     assert!(drained.get());
+    assert_eq!(
+        cache()?,
+        before_drain
+            .checked_sub(owner_charge)
+            .ok_or("owner drain")?
+    );
     assert_eq!(acknowledged.get(), 2);
     let (mut directory, end, original) = consumer.take_installation().map_err(failure)?;
     drop(consumer);
