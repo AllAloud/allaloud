@@ -623,3 +623,85 @@ test stale outstanding page, cancellation and replacement. No
 production grant or whole-rich-pipeline acceptance. Continue actual
 shared native adapters and W3 demand/cursor integration. No main
 merge, activation, release or budget increase. Root free ~6.0 GiB.
+
+## Windows cancellation/teardown and corrected native traversal pin
+
+Reviewed 6e7658c931fa46c46b842050fdf983ae1a65f6e8: accept
+between-call original-ticket checks, explicit unregistration results,
+sticky cleanup failure and no process-slot reuse on unproven teardown.
+An already executing COM call may block; successful removal alone is
+not remote drain proof. Require callback/worker drain, partial
+registration failure, repeated stop/start negative controls and no
+stale publication. Role-completed/Name-cancelled regression must prove
+one native call, zero output, unique terminal and balanced broker.
+Previous eb24b9f1 standard 47604927295 and OpenSpec 47604929662 green.
+Latest 47605643740/47605646066 target immediate successor
+c743200cb14499ca33ae1f3a723b1745440eec35. Windows job145943496935
+failed no-unwrap/expect/panicking-macros gate; new worker test includes
+explicit panic macro; exact gate log unavailable at review. Correct
+test construction without weakening gate. Native jobs running.
+ARM64 startup latency unresolved; no relaxed deadline.
+
+D0 approves exact W3 259aaee0c09eaaa18e75807a6f481404a4ee2966
+for isolated WINDOWS AND MAC native linked rich/demand/scratch/
+transfer-lifetime integration. Exact 47603508242 seven standard jobs
+green. This supersedes 3cb47061 for new Windows work and permits Mac
+repin from 0321f2cc. Private accepted receipt binds original transfer
+Arc, page header, unique acquisition serial; native_destination borrows
+original credit and bounded bytes. Local native commit only after
+exact admitted receipt, including final page; failure poisons rather
+than replaying. No new queries/actions from commit, no uncharged
+native clones, owner-local release before reservation drain, original
+credit pre/post on subsequent work. End requires final acknowledgment
+and actual owner drain; not native provider-end proof or Complete.
+Preserve earlier evidence and neutral source trees. No production ABI
+or automatic other-lane repin. W3 94a31455 reading binding still needs
+separate reconciliation; latest 47605345433 Windows source gate failed.
+
+## macOS owner-stop and receipt-bound demand evidence
+
+D0 independently archived run47604273363 artifact15968054612
+(SHA256 bb3cb4588ef466ef4d3bbc26d4cbc7092d4e30ed62bfff908a8a771719ec0c00)
+and run47605138696 artifact15969370917, both SHA256/ZIP verified.
+Exact 11bc1c03471ebe0ee4e1611414345a5fdd9717e8 targeted native
+job145939213647 passed. Normal role/name 5159us, revision retirement
+286us, owner-stop 15us. All three report terminal_once and
+reservations_drained; normal one reducer delivery, both retirement
+cases zero; owner-stop original revision unchanged and original
+observation retired. Accept isolated native command/owner-stop
+milestone. Revision journal used, AX notification NOT_OBSERVED;
+simulated input, native_effect=false, speech=false. Not positive
+production event authority or acoustic qualification.
+
+Long-line artifact confirms two exact 4096-unit ranges at 38513/
+40081us, native focused pair -25204, current original lease/epoch,
+owner join true. Provider main-loop gap3021.734ms, CPU4337.19ms,
+peakRSS463650816 B (~442.2MiB), not reader heap. Evidence supports
+provider unresponsiveness, not exact internal cause or lease expiry.
+Keep long-line scenario failed; equal-extent line-broken control
+b5e6a960 is a differential control, not replacement acceptance.
+Reviewed 8003f9b2 original receipt checks, d0cbe318 actual CF source
+validity/runloop membership checks, b5e6a960 early failure retirement/
+cache+ingress drain. Approve fixture direction, negative-only observer
+evidence; ensure teardown/source replacement cannot revive receipt,
+bounded wake and no further content acquisition after retirement.
+Missing/unsupported subrole exception only for controlled fixture.
+Latest targeted95b11d0b 47605650173 and owner4634c20e 47605654391
+running; 95b11d0b core/runtime exact0321f2cc. No extra exhaustive
+standalone acquisition or physical Mac work. Actual native linked
+publication, general authority, opaque resources and recovery open.
+
+## Corrected second combined review candidate
+
+cc052a64 run47603125973 three standard jobs failed catalog
+no_words_outside_the_catalog (802 core library tests passed on
+inspected Linux/Windows jobs); other standard jobs/stress green,
+soak running at review. W3 259aaee0 adds exact grid/true per-file
+nonspoken identifiers, no catalog gate weakening. D0 merged that
+qualified correction into review branch integration/review-w2-w3-native-ready
+at cc742fd23c11e135471dcffdcc918416f8cbcd6e, preserving W2 sources,
+W3 updated document/linearizer sources and unified epoch wake.
+Format/diff/OpenSpec29/reconciliation passed. Fresh exact hosted
+CI with stress/soak and OpenSpec dispatched; not yet qualified.
+First accepted combined baseline remains authoritative; no main
+merge, active interception, budget change or heavy local build.
