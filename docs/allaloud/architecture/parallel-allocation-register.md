@@ -138,3 +138,69 @@ and failed suites, distinguishes hosted from actual audible/physical/manual
 tests, and delivers Windows architecture-specific evidence first.
 
 Latest independent engineering evidence: [developer-preview-evidence.md](developer-preview-evidence.md).
+
+## D0 coordinated delivery checkpoint — 2026-12-06 (second integration)
+
+Binding cross-owner assignments and dependency order:
+https://github.com/AllAloud/allaloud/issues/6
+
+Prior isolated 88d6ac5845cf0896e40bd6e66e2af26e6cb262f8 is now
+independently verified all nine CI jobs green in 47671491316 (including
+command stress and controlled extended ingress soak). Native product
+matrix 47671617288 remains red. Accept portable foundation only.
+
+New isolated common reference f5276bf28ad80840affb066307a08740cc39c0a4
+on integration/review-developer-preview-2 merges exactly:
+- W2 b27019d69e6ebd131feca8bbdf51a64ab34812f3: CI 47674038243
+  eight enabled jobs green, OpenSpec 47674041158 green; controlled
+  nonresident two-pass reading, delayed backing, number words and
+  explicit speech forms. No actual native effect or global cursor claim.
+- W1-HOST d0cb332ba5b744d04cc7794176063fde3171d2d1: CI 47673692703
+  seven enabled jobs green, resolving earlier lint/companion changes.
+  Exact initial demand issued once, retained retry, selected unit;
+  attachment still cfg(test), not executable composition.
+- W3-TEXT 3a03e819e1dc518ab22344f281d7d1c0be352c72: CI 47672382294
+  and OpenSpec 47672385631 green; selected Backspace only with exact
+  scalar snapshot and collapsed caret. Actual native editing remains open.
+
+All merges clean; exact formatting and diff checks pass. Combined CI
+47678222935 (command stress enabled) and OpenSpec 47678231448 dispatched.
+Approve compatible isolated development against this candidate, not
+production adoption or mandatory repin before exact combined CI.
+Preserve 88d6ac58 and accepted 86d57c5e ancestry.
+
+W3-WEB d955bad7 is NOT merged: 47673668973 fails repository no-panic
+source policy at review_tests.rs:2081 .expect("original word line").
+Owner to replace with fallible assertion retaining exact oracle, run
+full strict CI, then submit semantic anchors/forms to D0. Global
+coordinate mapping remains restricted to supported original shapes.
+
+W1-WINDOWS 03e6d20a: exact isolated 0db8b47d strict 47673819062 and
+both native workspace jobs in 47673821750 green, overall native red.
+No conflation of verifier-injected Busy with actual shared writer
+contention. Both architectures still fail notifications and LargeDocument;
+ARM64 EdgeAddress passed this run, intermittent failure remains open.
+W1-MAC 7a500f7f: isolated tag inventory/retirement fixture portable
+evidence, native engine and host composition not compiled/qualified.
+W1-LINUX b6502bf8: isolated native milestones; independent actual owner
+and host integration required. W3-APP 679ed81d: both hosted application
+jobs and harness green in 47673659891, full native matrix red. New file
+save/rename and untouched sibling checks to be independently inspected.
+W5-QUALIFY branch 88d6ac58 ready; no executed W5 checkpoint yet.
+
+Owner directives posted in existing coordination threads:
+- Notification #2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7461500070
+- Document #3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7461501190
+- Text #4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7461502325
+- App/browser #5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7461503654
+
+W1-HOST owns actual executable composition and coordinates original
+transaction/directory/native output ownership with platform lanes.
+W5 owns independent per-architecture evidence and safe manual protocols.
+Prioritize Windows but qualify Mac and Linux independently. No redundant
+full legacy matrices before material integration; no oracle relaxation,
+budget increase, second owner, activation, main merge or release.
+Root free approximately 11 GiB at recovery; existing local generated
+budgets unchanged, all new lane heavy verification on hosted CI.
+No new agent sessions launched; assignments are published coordination,
+not proof of subsequent execution or acknowledgment.
