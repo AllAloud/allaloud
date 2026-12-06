@@ -1762,6 +1762,221 @@ mod tests {
         Ok(())
     }
 
+    // DOC-P01 portable boundary fixtures: C1 original document identity,
+    // not a new W3 transfer model. Actual document transport is owned by W3.
+    #[tokio::test]
+    async fn document_revision_replacement_during_reservation_rejects_publication(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let old_generation = origin.identity().generation;
+        let mut replacement = f.context;
+        let revision = replacement.resolved.revision.as_mut().ok_or("revision")?;
+        revision.revision = revision
+            .revision
+            .checked_next()
+            .ok_or("revision exhausted")?;
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                let result = f.sink.publish_live_contexts(old_generation, &[replacement]);
+                barrier.wait();
+                assert!(result.is_ok_and(|generation| generation > old_generation));
+            });
+            assert_eq!(
+                f.port.submit_at_boundary(
+                    &origin,
+                    Priority::Interactive,
+                    "retired revision",
+                    || {
+                        barrier.wait();
+                        barrier.wait();
+                    }
+                ),
+                Err(ErrorCode::Stale)
+            );
+        });
+        assert_eq!(
+            f.port.accounting().map_err(|e| e.to_string())?,
+            Accounting::default()
+        );
+        assert_eq!(
+            f.admission.output_state().availability,
+            OutputAvailability::Unknown
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn document_generation_replacement_revokes_prepared_and_active_output(
+    ) -> Result<(), String> {
+        for dispatched in [false, true] {
+            let mut f = Fixture::new()?;
+            let origin = f
+                .origin(SourceSequence::FIRST)
+                .await
+                .map_err(|e| e.to_string())?;
+            let old = f
+                .port
+                .submit(&origin, Priority::Reading, "old document")
+                .map_err(|e| e.to_string())?;
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = if dispatched {
+                let dispatch = f
+                    .port
+                    .begin_native_call(&prepared)
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(
+                    f.port.callback(old, NativeEvent::Started),
+                    Ok(CallbackDisposition::Current)
+                );
+                Some(dispatch)
+            } else {
+                None
+            };
+            let old_generation = origin.identity().generation;
+            f.context.resolved.scope.document = Some(
+                f.context
+                    .resolved
+                    .scope
+                    .document
+                    .ok_or("document")?
+                    .checked_next()
+                    .ok_or("generation exhausted")?,
+            );
+            let generation = f
+                .sink
+                .publish_live_contexts(old_generation, &[f.context])
+                .map_err(|e| e.to_string())?;
+            assert!(generation > old_generation);
+            assert!(f.port.control().epoch() > old.epoch());
+            assert_eq!(
+                f.admission.output_state().availability,
+                OutputAvailability::Unknown
+            );
+            // Document readiness does not establish native output health.
+            assert!(matches!(
+                f.port.begin_observation(f.source, SourceSequence::FIRST),
+                Err(ErrorCode::Stale)
+            ));
+            if dispatched {
+                assert_eq!(
+                    f.port.callback(old, NativeEvent::Mark(1)),
+                    Ok(CallbackDisposition::Stale)
+                );
+            } else {
+                assert!(matches!(
+                    f.port.begin_native_call(&prepared),
+                    Err(ErrorCode::CancelledBeforeDispatch)
+                ));
+            }
+            drop(native);
+            assert_eq!(
+                f.port.callback(old, NativeEvent::Cancelled),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            assert_eq!(
+                f.port
+                    .accounting()
+                    .map_err(|e| e.to_string())?
+                    .charged_bytes,
+                0
+            );
+
+            f.ready()?;
+            assert_eq!(
+                f.port
+                    .submit(&origin, Priority::Reading, "old document after recovery"),
+                Err(ErrorCode::Stale)
+            );
+            let fresh = f
+                .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+                .await
+                .map_err(|e| e.to_string())?;
+            let new = f
+                .port
+                .submit(&fresh, Priority::Interactive, "new document")
+                .map_err(|e| e.to_string())?;
+            assert_ne!(old, new);
+            assert_eq!(
+                f.port.callback(old, NativeEvent::Completed),
+                Ok(CallbackDisposition::Stale)
+            );
+            assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 1);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn direct_document_epoch_retirement_fences_prepared_payload_and_marks(
+    ) -> Result<(), String> {
+        for dispatched in [false, true] {
+            let mut f = Fixture::new()?;
+            let origin = f
+                .origin(SourceSequence::FIRST)
+                .await
+                .map_err(|e| e.to_string())?;
+            let tag = f
+                .port
+                .submit(&origin, Priority::Reading, "retired document")
+                .map_err(|e| e.to_string())?;
+            let prepared = f.next().map_err(|e| e.to_string())?;
+            let native = if dispatched {
+                let dispatch = f
+                    .port
+                    .begin_native_call(&prepared)
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Started),
+                    Ok(CallbackDisposition::Current)
+                );
+                Some(dispatch)
+            } else {
+                None
+            };
+            f.sink.document_epoch().advance();
+            assert_eq!(
+                f.port.submit(&origin, Priority::Interactive, "old"),
+                Err(ErrorCode::Stale)
+            );
+            if dispatched {
+                assert_eq!(
+                    f.port.callback(tag, NativeEvent::Mark(1)),
+                    Ok(CallbackDisposition::Stale)
+                );
+            } else {
+                assert!(matches!(
+                    f.port.begin_native_call(&prepared),
+                    Err(ErrorCode::CancelledBeforeDispatch)
+                ));
+            }
+            // D0 must wire this independent revocation into the actual
+            // authoritative document retirement transaction. A bare
+            // compatibility epoch advance does not wake native stop.
+            let control = f.port.control();
+            let ledger = f.port.ledger().map_err(|e| e.to_string())?;
+            assert!(control.interrupt().map_err(|e| e.to_string())? > tag.epoch());
+            drop(ledger);
+            drop(native);
+            assert_eq!(
+                f.port.callback(tag, NativeEvent::Cancelled),
+                Ok(CallbackDisposition::StaleRetired)
+            );
+            assert_eq!(
+                f.port
+                    .accounting()
+                    .map_err(|e| e.to_string())?
+                    .charged_bytes,
+                0
+            );
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn full_lane_emergency_and_document_revocation_are_independent() -> Result<(), String> {
         let mut f = Fixture::new()?;
