@@ -1,0 +1,5175 @@
+{
+  "successors_observed": [
+    {
+      "run_id": 47701051383,
+      "reader_sha": "8de611840fbd54922145f63e94c24be6856d5860",
+      "attempt": 1,
+      "status": "in_progress",
+      "conclusion": null,
+      "metadata_sha256": "aa9bf01362bc61335b6e1306babbe01df5219b346704a9f61598b84b12798f4a",
+      "jobs": [
+        {
+          "id": 146244991582,
+          "name": "Application effects (arm64)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": null
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": null
+            },
+            {
+              "name": "Chess action with notation",
+              "conclusion": null
+            },
+            {
+              "name": "Chess action without notation",
+              "conclusion": null
+            },
+            {
+              "name": "Chrome native form and action effects",
+              "conclusion": null
+            },
+            {
+              "name": "Edge native form and action effects",
+              "conclusion": null
+            },
+            {
+              "name": "Reconciled Unicode text and review effects",
+              "conclusion": null
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": null
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244991878,
+          "name": "Application effects (x64)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": null
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": null
+            },
+            {
+              "name": "Chess action with notation",
+              "conclusion": null
+            },
+            {
+              "name": "Chess action without notation",
+              "conclusion": null
+            },
+            {
+              "name": "Chrome native form and action effects",
+              "conclusion": null
+            },
+            {
+              "name": "Edge native form and action effects",
+              "conclusion": null
+            },
+            {
+              "name": "Reconciled Unicode text and review effects",
+              "conclusion": null
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": null
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run_id": 47701074529,
+      "reader_sha": "8de611840fbd54922145f63e94c24be6856d5860",
+      "attempt": 1,
+      "status": "in_progress",
+      "conclusion": null,
+      "metadata_sha256": "0b16919232f853f764af2c0b16c7b5389364ea5214febe3ec05aabf6f58f8a8a",
+      "jobs": [
+        {
+          "id": 146245071878,
+          "name": "validate",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "conclusion": null
+            },
+            {
+              "name": "Install pinned OpenSpec CLI",
+              "conclusion": null
+            },
+            {
+              "name": "Validate baseline specifications and proposals",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run_id": 47701014309,
+      "reader_sha": "f22616a8087206d78f7f5ecb731bb812d9c3f964",
+      "attempt": 1,
+      "status": "in_progress",
+      "conclusion": null,
+      "metadata_sha256": "7d23783828cfa9e21fcfe41edc24fd8dfc03d9f64b9346090a67bb42f5f9a974",
+      "jobs": [
+        {
+          "id": 146244866808,
+          "name": "Native executable (x64)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Build explicit executable",
+              "conclusion": null
+            },
+            {
+              "name": "Original native provider through existing host",
+              "conclusion": null
+            },
+            {
+              "name": "Exact source and architecture gates",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244867065,
+          "name": "Native executable (arm64)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Build explicit executable",
+              "conclusion": null
+            },
+            {
+              "name": "Original native provider through existing host",
+              "conclusion": null
+            },
+            {
+              "name": "Exact source and architecture gates",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run_id": 47701013986,
+      "reader_sha": "19e36d980fdb21a4cea644b49baea8d593635b57",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "metadata_sha256": "b9bdaa07397a4626ca618297691d4ddcb4b56f410f99984f06623e2d8996fba1",
+      "jobs": [
+        {
+          "id": 146244869327,
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install pinned OpenSpec CLI",
+              "conclusion": "success"
+            },
+            {
+              "name": "Validate baseline specifications and proposals",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run_id": 47701010936,
+      "reader_sha": "19e36d980fdb21a4cea644b49baea8d593635b57",
+      "attempt": 1,
+      "status": "in_progress",
+      "conclusion": null,
+      "metadata_sha256": "97c48b1636ccaa395e34b9fb1867d97a5fbecf6f205d36b2b509c7cd38a0e027",
+      "jobs": [
+        {
+          "id": 146244860051,
+          "name": "macos-latest (platform-neutral crates)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Tests of the engine, the accessibility types and parity replay",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244860288,
+          "name": "Windows (gate, clippy, tests)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "No unwrap, expect or panicking macros",
+              "conclusion": "success"
+            },
+            {
+              "name": "Crate layers and structure ratchets",
+              "conclusion": "success"
+            },
+            {
+              "name": "Clippy (warnings, indexing and string slicing denied)",
+              "conclusion": null
+            },
+            {
+              "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244860294,
+          "name": "Shared command admission stress",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run rustup toolchain install",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Extended actual shared admission offers",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244860301,
+          "name": "ubuntu-24.04 (platform-neutral crates)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Tests of the engine, the accessibility types and parity replay",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244860315,
+          "name": "Format and reference data",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Formatting",
+              "conclusion": "success"
+            },
+            {
+              "name": "Reference data and engine code in separate commits",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244860322,
+          "name": "RustSec advisories",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify and run pinned cargo-audit binary",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244860381,
+          "name": "macos-latest (experimental native workspace)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Linux native UI and input build dependencies",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "The whole workspace builds",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244860498,
+          "name": "ubuntu-24.04 (experimental native workspace)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Linux native UI and input build dependencies",
+              "conclusion": "success"
+            },
+            {
+              "name": "The whole workspace builds",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244861743,
+          "name": "Controlled synthetic ingress soak",
+          "status": "completed",
+          "conclusion": "skipped",
+          "steps": []
+        }
+      ]
+    },
+    {
+      "run_id": 47701035558,
+      "reader_sha": "ba19d7b5babfb1e57622b6d9be63fa39f66ebf92",
+      "attempt": 1,
+      "status": "in_progress",
+      "conclusion": null,
+      "metadata_sha256": "4b738501e9d75f1f83949e8e51f60bcff58c1750bf80b18a6406c3f7fecb4765",
+      "jobs": [
+        {
+          "id": 146244940658,
+          "name": "ubuntu-24.04 (experimental native workspace)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Linux native UI and input build dependencies",
+              "conclusion": "success"
+            },
+            {
+              "name": "The whole workspace builds",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244940823,
+          "name": "macos-latest (experimental native workspace)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Linux native UI and input build dependencies",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "The whole workspace builds",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244940899,
+          "name": "Windows (gate, clippy, tests)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "No unwrap, expect or panicking macros",
+              "conclusion": "success"
+            },
+            {
+              "name": "Crate layers and structure ratchets",
+              "conclusion": "success"
+            },
+            {
+              "name": "Clippy (warnings, indexing and string slicing denied)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244940907,
+          "name": "macos-latest (platform-neutral crates)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Tests of the engine, the accessibility types and parity replay",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244940951,
+          "name": "ubuntu-24.04 (platform-neutral crates)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": null
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": null
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Tests of the engine, the accessibility types and parity replay",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244940964,
+          "name": "Format and reference data",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Formatting",
+              "conclusion": "success"
+            },
+            {
+              "name": "Reference data and engine code in separate commits",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244940994,
+          "name": "RustSec advisories",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify and run pinned cargo-audit binary",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244941731,
+          "name": "Controlled synthetic ingress soak",
+          "status": "completed",
+          "conclusion": "skipped",
+          "steps": []
+        },
+        {
+          "id": 146244941881,
+          "name": "Shared command admission stress",
+          "status": "completed",
+          "conclusion": "skipped",
+          "steps": []
+        }
+      ]
+    }
+  ],
+  "fifth_ci": {
+    "run_id": 47697901736,
+    "reader_sha": "ce3c240ea7d4f4b3494a9b78779221b465006f75",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "metadata_sha256": "215849720b9734a277d60947370c9edd48a3e1487d36732fa84e245064fa6dbe",
+    "jobs": [
+      {
+        "id": 146235026249,
+        "name": "RustSec advisories",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify and run pinned cargo-audit binary",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146235026391,
+        "name": "Shared command admission stress",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run rustup toolchain install",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Extended actual shared admission offers",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146235026428,
+        "name": "ubuntu-24.04 (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146235026434,
+        "name": "Format and reference data",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Formatting",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reference data and engine code in separate commits",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146235026468,
+        "name": "macos-latest (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146235026519,
+        "name": "Windows (gate, clippy, tests)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "No unwrap, expect or panicking macros",
+            "conclusion": "success"
+          },
+          {
+            "name": "Crate layers and structure ratchets",
+            "conclusion": "success"
+          },
+          {
+            "name": "Clippy (warnings, indexing and string slicing denied)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146235026568,
+        "name": "macos-latest (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146235026716,
+        "name": "ubuntu-24.04 (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "success"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146235027458,
+        "name": "Controlled synthetic ingress soak",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      }
+    ]
+  },
+  "fifth_openspec": {
+    "run_id": 47697911726,
+    "reader_sha": "ce3c240ea7d4f4b3494a9b78779221b465006f75",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "metadata_sha256": "34a8e1f77b7745b18dcad5101676cf3b585a5f0f1cb1de7f6a7e033c0efc7a25",
+    "jobs": [
+      {
+        "id": 146235055776,
+        "name": "validate",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/setup-node@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install pinned OpenSpec CLI",
+            "conclusion": "success"
+          },
+          {
+            "name": "Validate baseline specifications and proposals",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/setup-node@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ]
+  },
+  "windows_executable_failure": {
+    "run_id": 47695995520,
+    "reader_sha": "cf80cb02bd21153e67af64a746b55a7ae5766544",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "metadata_sha256": "2f78a048a73a1619bdd5a16a8bf0a553aefbc115e399a12e90f73c6be41adfc3",
+    "jobs": [
+      {
+        "id": 146228983345,
+        "name": "Native executable (arm64)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Exact native toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build explicit executable",
+            "conclusion": "success"
+          },
+          {
+            "name": "Original native provider through existing host",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Exact source and architecture gates",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146228983613,
+        "name": "Native executable (x64)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Exact native toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build explicit executable",
+            "conclusion": "success"
+          },
+          {
+            "name": "Original native provider through existing host",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Exact source and architecture gates",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ],
+    "observations": [
+      {
+        "job": 146228983345,
+        "log_sha256": "96a7613eeb759ec2b829b602c61cbf2b47ae9e85a126175d7e677a844fef3485",
+        "observed": [
+          "default render endpoint query failed: Element not found. (0x80070490)",
+          "original ISpVoice::GetOutputStream failed: 0x8004503A",
+          "started=false ended=false stream=1 status=Ok(()) native_result=HRESULT(0x00000000) running=0 queued=1 done=WAIT_EVENT(0) before=0 position=Ok(136536)"
+        ]
+      },
+      {
+        "job": 146228983613,
+        "log_sha256": "78e212d1459cd259546616ab72c4b788c8987360d1fa522116e973a392ce3f2a",
+        "observed": [
+          "default render endpoint query failed: Element not found. (0x80070490)",
+          "original ISpVoice::GetOutputStream failed: 0x8004503A",
+          "started=false ended=false stream=1 status=Ok(()) native_result=HRESULT(0x00000000) running=0 queued=1 done=WAIT_EVENT(0) before=0 position=Ok(136536)"
+        ]
+      }
+    ],
+    "classification": "Actual executable FAIL: native START/END absent on controlled file route despite position advance and native success status. Default render endpoint absent; physical acoustics NOT RUN. No terminal inferred."
+  },
+  "typed_text_lint_failure": {
+    "run_id": 47696162514,
+    "reader_sha": "df26202913c3a4f4c2341fbbb419c7c70383550e",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "metadata_sha256": "68c3903cb68ed53719c048b5ad3b67203dfa30579d3747c4ad3b816acaad7a4f",
+    "jobs": [
+      {
+        "id": 146229516254,
+        "name": "Format and reference data",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Formatting",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reference data and engine code in separate commits",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146229516416,
+        "name": "ubuntu-24.04 (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "success"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146229516426,
+        "name": "Windows (gate, clippy, tests)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "No unwrap, expect or panicking macros",
+            "conclusion": "success"
+          },
+          {
+            "name": "Crate layers and structure ratchets",
+            "conclusion": "success"
+          },
+          {
+            "name": "Clippy (warnings, indexing and string slicing denied)",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146229516450,
+        "name": "RustSec advisories",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify and run pinned cargo-audit binary",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146229516547,
+        "name": "macos-latest (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146229516573,
+        "name": "ubuntu-24.04 (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146229516615,
+        "name": "macos-latest (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146229517765,
+        "name": "Shared command admission stress",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      },
+      {
+        "id": 146229517909,
+        "name": "Controlled synthetic ingress soak",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      }
+    ],
+    "failure": {
+      "job": 146229516426,
+      "file": "crates/xa11y/xa11y-windows/src/uia_text.rs",
+      "line": 82,
+      "lint": "cmp_owned",
+      "log_sha256": "5a4b2d07276ef1d59b83e4f058fbc61cfe635b2919b709fdf3b429017a28498c"
+    }
+  },
+  "native_artifacts": [
+    {
+      "run_id": 47696148162,
+      "reader_sha": "df26202913c3a4f4c2341fbbb419c7c70383550e",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "failure",
+      "metadata_sha256": "3aa274bed90d248ad842a97fb93a4826444e8bfc14c1978f5c9a6e4d1426c9dd",
+      "jobs": [
+        {
+          "id": 146229467260,
+          "name": "Text review (arm64)",
+          "status": "completed",
+          "conclusion": "failure",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual registered C0/C1 UIA text actions and composition",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": "success"
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": "success"
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": "success"
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146229467378,
+          "name": "Text review (x64)",
+          "status": "completed",
+          "conclusion": "failure",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual registered C0/C1 UIA text actions and composition",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": "success"
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": "success"
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": "success"
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ],
+      "architectures": {
+        "x64": {
+          "manifest_sha256": "d778ae3cdf9fd05c6898b4d56b080088908c471e9dcb18c433b6676edb95f5a6",
+          "verified_files": 46,
+          "build_inputs": "41a99c0f24ecc892f8e82db4a5ff489939e29f8ec1cb474447d02aad67d64292",
+          "compiled_commit": "df26202913c3a4f4c2341fbbb419c7c70383550e",
+          "executable_hashes": {
+            "okur.exe": "ca48640dafa77817dbc74b18306703e0d365caf7fd87780573941af1edf5f1bf",
+            "okur-ui.exe": "d2e33ca3400659f25dfbddbee17e23c4a5be94eae10d763da680957ffed238a6",
+            "okur-lab.exe": "d6f3229cbd7a0f24daf133151245d2adb47ce6ace3d4c59195d2d31e7cb4913c"
+          },
+          "os_build": "26100",
+          "os_architecture": "x64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261129.326.1",
+          "artifact": {
+            "id": 16007212024,
+            "name": "text-review-x64",
+            "digest": "sha256:4b0930b5ea011ceae0200b4386285f90cc69da640df55e0f1a21eb71debc6525",
+            "size_in_bytes": 35379
+          },
+          "suites": {
+            "ChromeModes": {
+              "counts": {
+                "passed": 6
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 168
+                  }
+                },
+                {
+                  "name": "forms-edit-navigation",
+                  "status": "passed",
+                  "detail": "Indigo field \u001d Edit \u001e \nblank",
+                  "metrics": {
+                    "cpu_seconds": 0.3125,
+                    "matching_entries": 1,
+                    "foreground_changed_during_observation": false,
+                    "fixture_matching_focus_events": 0,
+                    "working_set_bytes": 29806592,
+                    "elapsed_ms": 1668.0352,
+                    "command_to_speech_log_ms": 14,
+                    "speech_entries": 1,
+                    "runner_repair_during_action": false,
+                    "fixture_focus_to_speech_log_ms": null
+                  }
+                },
+                {
+                  "name": "dynamic-live-region",
+                  "status": "passed",
+                  "detail": "Cobalt update q",
+                  "metrics": {
+                    "cpu_seconds": 0.328125,
+                    "matching_entries": 1,
+                    "foreground_changed_during_observation": false,
+                    "fixture_matching_focus_events": 0,
+                    "working_set_bytes": 29990912,
+                    "elapsed_ms": 1801.7113,
+                    "command_to_speech_log_ms": 42,
+                    "speech_entries": 1,
+                    "runner_repair_during_action": false,
+                    "fixture_focus_to_speech_log_ms": null
+                  }
+                },
+                {
+                  "name": "forms-input-delivered",
+                  "status": "passed",
+                  "detail": "DOM input handler updated synthetic window title",
+                  "metrics": {}
+                },
+                {
+                  "name": "browse-mode-restored",
+                  "status": "passed",
+                  "detail": "Orchard heading\n \u001d heading level 1 \u001e",
+                  "metrics": {
+                    "cpu_seconds": 0.359375,
+                    "matching_entries": 1,
+                    "foreground_changed_during_observation": false,
+                    "fixture_matching_focus_events": 0,
+                    "working_set_bytes": 30068736,
+                    "elapsed_ms": 2550.2871,
+                    "command_to_speech_log_ms": 14,
+                    "speech_entries": 1,
+                    "runner_repair_during_action": false,
+                    "fixture_focus_to_speech_log_ms": null
+                  }
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "Notepad": {
+              "counts": {
+                "passed": 5
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 183
+                  }
+                },
+                {
+                  "name": "application-startup",
+                  "status": "passed",
+                  "detail": "AllAloudSyntheticDocument",
+                  "metrics": {}
+                },
+                {
+                  "name": "application-title",
+                  "status": "passed",
+                  "detail": "Title is\nAllAloudSyntheticDocument.txt - Notepad",
+                  "metrics": {
+                    "foreground_changed_during_observation": false,
+                    "matching_entries": 1,
+                    "working_set_bytes": 28422144,
+                    "cpu_seconds": 0.171875,
+                    "command_to_speech_log_ms": 27,
+                    "runner_repair_during_action": false,
+                    "elapsed_ms": 2496.3721,
+                    "speech_entries": 1,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "fixture_matching_focus_events": 0
+                  }
+                },
+                {
+                  "name": "notepad-line",
+                  "status": "passed",
+                  "detail": "Second synthetic sentence.",
+                  "metrics": {
+                    "foreground_changed_during_observation": false,
+                    "matching_entries": 1,
+                    "working_set_bytes": 28626944,
+                    "cpu_seconds": 0.203125,
+                    "command_to_speech_log_ms": 38,
+                    "runner_repair_during_action": false,
+                    "elapsed_ms": 2610.8739,
+                    "speech_entries": 1,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "fixture_matching_focus_events": 0
+                  }
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "Protected": {
+              "counts": {
+                "passed": 9
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 150
+                  }
+                },
+                {
+                  "name": "protected-fixture-ready",
+                  "status": "passed",
+                  "detail": "Synthetic fixture journal ready",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-ordinary-before",
+                  "status": "passed",
+                  "detail": "Fixture confirmed ordinary text",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-focus",
+                  "status": "passed",
+                  "detail": "Fixture confirmed protected focus",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-input-delivered",
+                  "status": "passed",
+                  "detail": "Fixture local equality oracle verified protected input",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-speech-redaction",
+                  "status": "passed",
+                  "detail": "No contiguous or individual synthetic canary speech in bounded observation",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-ordinary-after",
+                  "status": "passed",
+                  "detail": "Fixture verified ordinary editing resumed",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-diagnostic-redaction",
+                  "status": "passed",
+                  "detail": "No contiguous canary in inspected diagnostics; raw reader logs discarded",
+                  "metrics": {}
+                }
+              ]
+            },
+            "TextReview": {
+              "counts": {
+                "passed": 24
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 281
+                  }
+                },
+                {
+                  "name": "text-review-ready",
+                  "status": "passed",
+                  "detail": "Independent native RichEdit and read-only fixture ready",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-start",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:3",
+                    "text_utf16": 32,
+                    "start_utf16": 0,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-end",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:4",
+                    "text_utf16": 32,
+                    "start_utf16": 32,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-unicode-select",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:5",
+                    "text_utf16": 32,
+                    "start_utf16": 0,
+                    "active_endpoint_known": false,
+                    "length_utf16": 32
+                  }
+                },
+                {
+                  "name": "text-review-unicode-delete",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:6",
+                    "text_utf16": 0,
+                    "start_utf16": 0,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-undo",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:7",
+                    "text_utf16": 32,
+                    "start_utf16": 0,
+                    "active_endpoint_known": false,
+                    "length_utf16": 32
+                  }
+                },
+                {
+                  "name": "text-review-redo",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:8",
+                    "text_utf16": 0,
+                    "start_utf16": 0,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-replace",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:9",
+                    "text_utf16": 4,
+                    "start_utf16": 4,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-extend",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:10",
+                    "text_utf16": 4,
+                    "start_utf16": 2,
+                    "active_endpoint_known": false,
+                    "length_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-reduce",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:11",
+                    "text_utf16": 4,
+                    "start_utf16": 2,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-reverse",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:12",
+                    "text_utf16": 4,
+                    "start_utf16": 1,
+                    "active_endpoint_known": false,
+                    "length_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-copy",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:15",
+                    "text_utf16": 4,
+                    "start_utf16": 1,
+                    "active_endpoint_known": false,
+                    "length_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-cut",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:18",
+                    "text_utf16": 3,
+                    "start_utf16": 1,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-paste",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:21",
+                    "text_utf16": 4,
+                    "start_utf16": 2,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-delete-forward",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:22",
+                    "text_utf16": 3,
+                    "start_utf16": 2,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-backward-range",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:23",
+                    "text_utf16": 3,
+                    "start_utf16": 1,
+                    "active_endpoint_known": false,
+                    "length_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-delete-backward",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:24",
+                    "text_utf16": 2,
+                    "start_utf16": 1,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-deletion-feedback",
+                  "status": "passed",
+                  "detail": "Matching fresh reader speech record after independently observed deletion; not acoustic proof",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-before-review",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:25",
+                    "text_utf16": 2,
+                    "start_utf16": 0,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-independent-native-state",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:26",
+                    "text_utf16": 2,
+                    "start_utf16": 0,
+                    "active_endpoint_known": true,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-review-feedback",
+                  "status": "passed",
+                  "detail": "Review feedback reached d while native caret stayed at start",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-readonly",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "06cf8a0e58db409192dbfbee2be9aa71:28",
+                    "text_utf16": 24,
+                    "start_utf16": 0,
+                    "active_endpoint_known": false,
+                    "length_utf16": 24
+                  }
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "TypedTextNative": {
+              "setup": {
+                "before": null,
+                "detail": "Cannot convert the \"System.Object[]\" value of type \"System.Object[]\" to type \"System.Uri\".",
+                "name": "typed-native-setup",
+                "status": "failed",
+                "after": null
+              },
+              "actual_C0_effects": "NOT RUN",
+              "log_sha256": "3db8ddf85a05f5e043ec3719fe026fc8c49c4bd43857b00c31d9c43d01d85001"
+            }
+          },
+          "snapshots_rechecked": 19
+        },
+        "arm64": {
+          "manifest_sha256": "f4cfbd7be95af0cc6042f99744a4c46e5d167efbba3c07295e6caf43f76d3163",
+          "verified_files": 46,
+          "build_inputs": "41a99c0f24ecc892f8e82db4a5ff489939e29f8ec1cb474447d02aad67d64292",
+          "compiled_commit": "df26202913c3a4f4c2341fbbb419c7c70383550e",
+          "executable_hashes": {
+            "okur.exe": "7d771a8309389deb2794eb36c9066d9fbf2b587a1fe0ce13c1bc15aa4b225588",
+            "okur-ui.exe": "8b5043bd22a427d9b599d84cdf7449574ce2aab51a89b814f60c7f9f924fcf36",
+            "okur-lab.exe": "85c68250b2fcd1f9db3eb617fe3334373d779a83827e9efe2c89a23132996543"
+          },
+          "os_build": "26200",
+          "os_architecture": "arm64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261127.230.1",
+          "artifact": {
+            "id": 16007582178,
+            "name": "text-review-arm64",
+            "digest": "sha256:56e15ed1484373f6e3d954639f2cec72183e998e17b8438f75d47e8344490158",
+            "size_in_bytes": 36282
+          },
+          "suites": {
+            "ChromeModes": {
+              "counts": {
+                "passed": 6
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 183
+                  }
+                },
+                {
+                  "name": "forms-edit-navigation",
+                  "status": "passed",
+                  "detail": "Indigo field \u001d Edit \u001e \nblank",
+                  "metrics": {
+                    "command_to_speech_log_ms": 29,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "working_set_bytes": 33562624,
+                    "speech_entries": 1,
+                    "matching_entries": 1,
+                    "runner_repair_during_action": false,
+                    "fixture_matching_focus_events": 0,
+                    "foreground_changed_during_observation": false,
+                    "cpu_seconds": 0.25,
+                    "elapsed_ms": 2076.6863
+                  }
+                },
+                {
+                  "name": "dynamic-live-region",
+                  "status": "passed",
+                  "detail": "AllAloud Web CI\n \u001d MainRegion \u001e \nIndigo field \u001d Edit \u001e \nblank\nType in text. | Cobalt update q",
+                  "metrics": {
+                    "command_to_speech_log_ms": 51,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "working_set_bytes": 33906688,
+                    "speech_entries": 2,
+                    "matching_entries": 1,
+                    "runner_repair_during_action": false,
+                    "fixture_matching_focus_events": 0,
+                    "foreground_changed_during_observation": false,
+                    "cpu_seconds": 0.28125,
+                    "elapsed_ms": 2234.0045
+                  }
+                },
+                {
+                  "name": "forms-input-delivered",
+                  "status": "passed",
+                  "detail": "DOM input handler updated synthetic window title",
+                  "metrics": {}
+                },
+                {
+                  "name": "browse-mode-restored",
+                  "status": "passed",
+                  "detail": "Orchard heading\n \u001d heading level 1 \u001e",
+                  "metrics": {
+                    "command_to_speech_log_ms": 31,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "working_set_bytes": 33550336,
+                    "speech_entries": 1,
+                    "matching_entries": 1,
+                    "runner_repair_during_action": false,
+                    "fixture_matching_focus_events": 0,
+                    "foreground_changed_during_observation": false,
+                    "cpu_seconds": 0.296875,
+                    "elapsed_ms": 2914.9996
+                  }
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "Notepad": {
+              "counts": {
+                "passed": 5
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 167
+                  }
+                },
+                {
+                  "name": "application-startup",
+                  "status": "passed",
+                  "detail": "AllAloudSyntheticDocument",
+                  "metrics": {}
+                },
+                {
+                  "name": "application-title",
+                  "status": "passed",
+                  "detail": "Title is\nAllAloudSyntheticDocument.txt - Notepad",
+                  "metrics": {
+                    "elapsed_ms": 8686.7253,
+                    "fixture_matching_focus_events": 0,
+                    "foreground_changed_during_observation": false,
+                    "working_set_bytes": 31219712,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "speech_entries": 1,
+                    "matching_entries": 1,
+                    "command_to_speech_log_ms": 37,
+                    "cpu_seconds": 0.171875,
+                    "runner_repair_during_action": false
+                  }
+                },
+                {
+                  "name": "notepad-line",
+                  "status": "passed",
+                  "detail": "Second synthetic sentence.",
+                  "metrics": {
+                    "elapsed_ms": 8818.83,
+                    "fixture_matching_focus_events": 0,
+                    "foreground_changed_during_observation": false,
+                    "working_set_bytes": 31412224,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "speech_entries": 1,
+                    "matching_entries": 1,
+                    "command_to_speech_log_ms": 50,
+                    "cpu_seconds": 0.1875,
+                    "runner_repair_during_action": false
+                  }
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "Protected": {
+              "counts": {
+                "passed": 9
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 170
+                  }
+                },
+                {
+                  "name": "protected-fixture-ready",
+                  "status": "passed",
+                  "detail": "Synthetic fixture journal ready",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-ordinary-before",
+                  "status": "passed",
+                  "detail": "Fixture confirmed ordinary text",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-focus",
+                  "status": "passed",
+                  "detail": "Fixture confirmed protected focus",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-input-delivered",
+                  "status": "passed",
+                  "detail": "Fixture local equality oracle verified protected input",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-speech-redaction",
+                  "status": "passed",
+                  "detail": "No contiguous or individual synthetic canary speech in bounded observation",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-ordinary-after",
+                  "status": "passed",
+                  "detail": "Fixture verified ordinary editing resumed",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                },
+                {
+                  "name": "protected-diagnostic-redaction",
+                  "status": "passed",
+                  "detail": "No contiguous canary in inspected diagnostics; raw reader logs discarded",
+                  "metrics": {}
+                }
+              ]
+            },
+            "TextReview": {
+              "counts": {
+                "passed": 24
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 3930
+                  }
+                },
+                {
+                  "name": "text-review-ready",
+                  "status": "passed",
+                  "detail": "Independent native RichEdit and read-only fixture ready",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-start",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 0,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:3",
+                    "active_endpoint_known": true,
+                    "text_utf16": 32,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-end",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 32,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:4",
+                    "active_endpoint_known": true,
+                    "text_utf16": 32,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-unicode-select",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 0,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:5",
+                    "active_endpoint_known": false,
+                    "text_utf16": 32,
+                    "length_utf16": 32
+                  }
+                },
+                {
+                  "name": "text-review-unicode-delete",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 0,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:6",
+                    "active_endpoint_known": true,
+                    "text_utf16": 0,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-undo",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 0,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:7",
+                    "active_endpoint_known": false,
+                    "text_utf16": 32,
+                    "length_utf16": 32
+                  }
+                },
+                {
+                  "name": "text-review-redo",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 0,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:8",
+                    "active_endpoint_known": true,
+                    "text_utf16": 0,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-replace",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 4,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:9",
+                    "active_endpoint_known": true,
+                    "text_utf16": 4,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-extend",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 2,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:10",
+                    "active_endpoint_known": false,
+                    "text_utf16": 4,
+                    "length_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-reduce",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 2,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:11",
+                    "active_endpoint_known": true,
+                    "text_utf16": 4,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-reverse",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 1,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:12",
+                    "active_endpoint_known": false,
+                    "text_utf16": 4,
+                    "length_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-copy",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 1,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:15",
+                    "active_endpoint_known": false,
+                    "text_utf16": 4,
+                    "length_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-cut",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 1,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:18",
+                    "active_endpoint_known": true,
+                    "text_utf16": 3,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-paste",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 2,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:21",
+                    "active_endpoint_known": true,
+                    "text_utf16": 4,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-delete-forward",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 2,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:22",
+                    "active_endpoint_known": true,
+                    "text_utf16": 3,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-backward-range",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 1,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:23",
+                    "active_endpoint_known": false,
+                    "text_utf16": 3,
+                    "length_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-delete-backward",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 1,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:24",
+                    "active_endpoint_known": true,
+                    "text_utf16": 2,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-deletion-feedback",
+                  "status": "passed",
+                  "detail": "Matching fresh reader speech record after independently observed deletion; not acoustic proof",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-before-review",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 0,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:25",
+                    "active_endpoint_known": true,
+                    "text_utf16": 2,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-independent-native-state",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 0,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:26",
+                    "active_endpoint_known": true,
+                    "text_utf16": 2,
+                    "length_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-review-feedback",
+                  "status": "passed",
+                  "detail": "Review feedback reached d while native caret stayed at start",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-readonly",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "start_utf16": 0,
+                    "fixture_event_id": "2a32f6909c5f4806bbd8fa76dde44549:28",
+                    "active_endpoint_known": false,
+                    "text_utf16": 24,
+                    "length_utf16": 24
+                  }
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "TypedTextNative": {
+              "setup": {
+                "before": null,
+                "name": "typed-native-setup",
+                "status": "failed",
+                "after": null,
+                "detail": "Cannot convert the \"System.Object[]\" value of type \"System.Object[]\" to type \"System.Uri\"."
+              },
+              "actual_C0_effects": "NOT RUN",
+              "log_sha256": "5a396dbe69ae34a1671b10aafb465081137d055806b33b9c88c996ea8abf7698"
+            }
+          },
+          "snapshots_rechecked": 19
+        }
+      }
+    },
+    {
+      "run_id": 47694349990,
+      "reader_sha": "91bd67125d3946540934bde33307320fc6a93fa4",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "failure",
+      "metadata_sha256": "f7199a0817e3585e93daa5ba2ae908e91af121433a2c351a69911ce3ce7b4edb",
+      "jobs": [
+        {
+          "id": 146223805056,
+          "name": "Application effects (arm64)",
+          "status": "completed",
+          "conclusion": "failure",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": "success"
+            },
+            {
+              "name": "Chess action with notation",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Chess action without notation",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Chrome native form and action effects",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Edge native form and action effects",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Reconciled Unicode text and review effects",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146223805253,
+          "name": "Application effects (x64)",
+          "status": "completed",
+          "conclusion": "failure",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": "success"
+            },
+            {
+              "name": "Chess action with notation",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Chess action without notation",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Chrome native form and action effects",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Edge native form and action effects",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Reconciled Unicode text and review effects",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ],
+      "architectures": {
+        "x64": {
+          "manifest_sha256": "4b528227bec02bd0268699be33e301244e7f42f925c900774bd7cf02829d1886",
+          "verified_files": 64,
+          "build_inputs": "8d31bd0dad89eca432a39588ad60e01b7cc764026da5fde84429f6fc83467288",
+          "compiled_commit": "91bd67125d3946540934bde33307320fc6a93fa4",
+          "executable_hashes": {
+            "okur.exe": "22af082b0e6d89920dfeed237d65335d6e0e32130ebf94175ab6bd0b7505f4dc",
+            "okur-ui.exe": "8617dac1a3a3be0d568a3ea4cca08b08503f7e7ec9755f090ec67c6e9b399c90",
+            "okur-lab.exe": "fd776269b14f9b42be02a34ca8f33ecec96452bbfcbce6890d2c495a3d6afa75"
+          },
+          "os_build": "26100",
+          "os_architecture": "x64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261129.326.1",
+          "artifact": {
+            "id": 16007245391,
+            "name": "app-effects-x64",
+            "digest": "sha256:cbc5a704f2af5aa7379772068acb359aec97ce1e7a35dfe1371d4ae08b73b6c8",
+            "size_in_bytes": 59435
+          },
+          "suites": {
+            "Chess": {
+              "counts": {
+                "passed": 11,
+                "failed": 1
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 269
+                  }
+                },
+                {
+                  "name": "chess-fixture-ready",
+                  "status": "passed",
+                  "detail": "Independent synthetic board starts at e2",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-board-navigation",
+                  "status": "passed",
+                  "detail": "Actual cursor changed without committing a move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-piece-selection",
+                  "status": "passed",
+                  "detail": "Fixture independently selected e2",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-move-delivered",
+                  "status": "passed",
+                  "detail": "Independent fixture committed the expected move exactly once",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-notification-sources",
+                  "status": "passed",
+                  "detail": "Fixture independently recorded 2 source notification(s) for one move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-move-announcement",
+                  "status": "passed",
+                  "detail": "One matching speech-history utterance for the fixture move; not acoustic or proof of runtime correlation",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-rewind-effect",
+                  "status": "passed",
+                  "detail": "Independent fixture restored e2 without creating a move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-repeat-delivered",
+                  "status": "passed",
+                  "detail": "Independent fixture observed second distinct action with equal speech text",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-repeat-announced",
+                  "status": "failed",
+                  "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+                  "metrics": {
+                    "matching_entries": 0
+                  }
+                },
+                {
+                  "name": "chess-pane-navigation",
+                  "status": "passed",
+                  "detail": "Fixture observed focus on notation",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ],
+              "callback_logs": 4,
+              "publication_logs": 1
+            },
+            "ChessHidden": {
+              "counts": {
+                "passed": 11,
+                "failed": 1
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 165
+                  }
+                },
+                {
+                  "name": "chess-fixture-ready",
+                  "status": "passed",
+                  "detail": "Independent synthetic board starts at e2",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-board-navigation",
+                  "status": "passed",
+                  "detail": "Actual cursor changed without committing a move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-piece-selection",
+                  "status": "passed",
+                  "detail": "Fixture independently selected e2",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-move-delivered",
+                  "status": "passed",
+                  "detail": "Independent fixture committed the expected move exactly once",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-notification-sources",
+                  "status": "passed",
+                  "detail": "Fixture independently recorded 1 source notification(s) for one move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-move-announcement",
+                  "status": "passed",
+                  "detail": "One matching speech-history utterance for the fixture move; not acoustic or proof of runtime correlation",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-rewind-effect",
+                  "status": "passed",
+                  "detail": "Independent fixture restored e2 without creating a move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-repeat-delivered",
+                  "status": "passed",
+                  "detail": "Independent fixture observed second distinct action with equal speech text",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-repeat-announced",
+                  "status": "failed",
+                  "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+                  "metrics": {
+                    "matching_entries": 0
+                  }
+                },
+                {
+                  "name": "chess-pane-navigation",
+                  "status": "passed",
+                  "detail": "Fixture observed focus on explorer",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ],
+              "callback_logs": 2,
+              "publication_logs": 1
+            },
+            "ChromeModes": {
+              "counts": {
+                "passed": 8,
+                "failed": 1
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 161
+                  }
+                },
+                {
+                  "name": "forms-edit-navigation",
+                  "status": "passed",
+                  "detail": "Indigo field \u001d Edit \u001e \nblank",
+                  "metrics": {
+                    "runner_repair_during_action": false,
+                    "working_set_bytes": 29720576,
+                    "command_to_speech_log_ms": 16,
+                    "speech_entries": 1,
+                    "fixture_matching_focus_events": 0,
+                    "matching_entries": 1,
+                    "elapsed_ms": 6593.9087,
+                    "cpu_seconds": 0.234375,
+                    "foreground_changed_during_observation": false,
+                    "fixture_focus_to_speech_log_ms": null
+                  }
+                },
+                {
+                  "name": "dynamic-live-region",
+                  "status": "passed",
+                  "detail": "AllAloud Web CI\n \u001d MainRegion \u001e \nIndigo field \u001d Edit \u001e \nblank\nType in text. | Cobalt update q",
+                  "metrics": {
+                    "runner_repair_during_action": false,
+                    "working_set_bytes": 29896704,
+                    "command_to_speech_log_ms": 42,
+                    "speech_entries": 2,
+                    "fixture_matching_focus_events": 0,
+                    "matching_entries": 1,
+                    "elapsed_ms": 6717.4548,
+                    "cpu_seconds": 0.28125,
+                    "foreground_changed_during_observation": false,
+                    "fixture_focus_to_speech_log_ms": null
+                  }
+                },
+                {
+                  "name": "forms-input-delivered",
+                  "status": "passed",
+                  "detail": "DOM input handler updated synthetic window title",
+                  "metrics": {}
+                },
+                {
+                  "name": "browse-mode-restored",
+                  "status": "passed",
+                  "detail": "Orchard heading\n \u001d heading level 1 \u001e",
+                  "metrics": {
+                    "runner_repair_during_action": false,
+                    "working_set_bytes": 29941760,
+                    "command_to_speech_log_ms": 15,
+                    "speech_entries": 1,
+                    "fixture_matching_focus_events": 0,
+                    "matching_entries": 1,
+                    "elapsed_ms": 7463.075,
+                    "cpu_seconds": 0.296875,
+                    "foreground_changed_during_observation": false,
+                    "fixture_focus_to_speech_log_ms": null
+                  }
+                },
+                {
+                  "name": "web-task-link-effect",
+                  "status": "failed",
+                  "detail": "Timed out: independent local DOM effect linked meadow",
+                  "metrics": {
+                    "foreground": {
+                      "title": "AllAloud Web CI typed q - Google Chrome",
+                      "process": "chrome",
+                      "session": 2,
+                      "pid": 8344,
+                      "handle": 66064,
+                      "class": "Chrome_WidgetWin_1"
+                    },
+                    "stage": "action-effect",
+                    "action_foreground": {
+                      "title": "AllAloud Web CI typed q - Google Chrome",
+                      "process": "chrome",
+                      "session": 2,
+                      "pid": 8344,
+                      "handle": 66064,
+                      "class": "Chrome_WidgetWin_1"
+                    },
+                    "original_foreground": {
+                      "title": "AllAloud Web CI - Google Chrome",
+                      "process": "chrome",
+                      "session": 2,
+                      "pid": 8344,
+                      "handle": 66064,
+                      "class": "Chrome_WidgetWin_1"
+                    }
+                  }
+                },
+                {
+                  "name": "web-task-checkbox-effect",
+                  "status": "passed",
+                  "detail": "Independent DOM effect: checked true",
+                  "metrics": {}
+                },
+                {
+                  "name": "web-task-submit-effect",
+                  "status": "passed",
+                  "detail": "Independent DOM effect: submitted q true",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "EdgeModes": {
+              "counts": {
+                "passed": 8,
+                "failed": 1
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 151
+                  }
+                },
+                {
+                  "name": "forms-edit-navigation",
+                  "status": "passed",
+                  "detail": "Indigo field \u001d Edit \u001e \nblank",
+                  "metrics": {
+                    "command_to_speech_log_ms": 14,
+                    "elapsed_ms": 1981.4576,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "foreground_changed_during_observation": false,
+                    "working_set_bytes": 29413376,
+                    "runner_repair_during_action": false,
+                    "speech_entries": 1,
+                    "cpu_seconds": 0.25,
+                    "fixture_matching_focus_events": 0,
+                    "matching_entries": 1
+                  }
+                },
+                {
+                  "name": "dynamic-live-region",
+                  "status": "passed",
+                  "detail": "AllAloud Web CI\n \u001d MainRegion \u001e \nIndigo field \u001d Edit \u001e \nblank\nType in text. | Cobalt update q",
+                  "metrics": {
+                    "command_to_speech_log_ms": 85,
+                    "elapsed_ms": 2251.1696,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "foreground_changed_during_observation": false,
+                    "working_set_bytes": 29642752,
+                    "runner_repair_during_action": false,
+                    "speech_entries": 2,
+                    "cpu_seconds": 0.28125,
+                    "fixture_matching_focus_events": 0,
+                    "matching_entries": 1
+                  }
+                },
+                {
+                  "name": "forms-input-delivered",
+                  "status": "passed",
+                  "detail": "DOM input handler updated synthetic window title",
+                  "metrics": {}
+                },
+                {
+                  "name": "browse-mode-restored",
+                  "status": "passed",
+                  "detail": "Orchard heading\n \u001d heading level 1 \u001e",
+                  "metrics": {
+                    "command_to_speech_log_ms": 14,
+                    "elapsed_ms": 2732.7756,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "foreground_changed_during_observation": false,
+                    "working_set_bytes": 29691904,
+                    "runner_repair_during_action": false,
+                    "speech_entries": 1,
+                    "cpu_seconds": 0.3125,
+                    "fixture_matching_focus_events": 0,
+                    "matching_entries": 1
+                  }
+                },
+                {
+                  "name": "web-task-link-effect",
+                  "status": "failed",
+                  "detail": "Timed out: independent local DOM effect linked meadow",
+                  "metrics": {
+                    "original_foreground": {
+                      "title": "AllAloud Web CI - Profile 1 - Microsoft\u200b Edge",
+                      "pid": 9172,
+                      "handle": 197132,
+                      "session": 2,
+                      "process": "msedge",
+                      "class": "Chrome_WidgetWin_1"
+                    },
+                    "foreground": {
+                      "title": "AllAloud Web CI typed q - Profile 1 - Microsoft\u200b Edge",
+                      "pid": 9172,
+                      "handle": 197132,
+                      "session": 2,
+                      "process": "msedge",
+                      "class": "Chrome_WidgetWin_1"
+                    },
+                    "action_foreground": {
+                      "title": "AllAloud Web CI typed q - Profile 1 - Microsoft\u200b Edge",
+                      "pid": 9172,
+                      "handle": 197132,
+                      "session": 2,
+                      "process": "msedge",
+                      "class": "Chrome_WidgetWin_1"
+                    },
+                    "stage": "action-effect"
+                  }
+                },
+                {
+                  "name": "web-task-checkbox-effect",
+                  "status": "passed",
+                  "detail": "Independent DOM effect: checked true",
+                  "metrics": {}
+                },
+                {
+                  "name": "web-task-submit-effect",
+                  "status": "passed",
+                  "detail": "Independent DOM effect: submitted q true",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "TextReview": {
+              "counts": {
+                "passed": 24
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 151
+                  }
+                },
+                {
+                  "name": "text-review-ready",
+                  "status": "passed",
+                  "detail": "Independent native RichEdit and read-only fixture ready",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-start",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:3",
+                    "active_endpoint_known": true,
+                    "start_utf16": 0,
+                    "text_utf16": 32
+                  }
+                },
+                {
+                  "name": "text-review-end",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:4",
+                    "active_endpoint_known": true,
+                    "start_utf16": 32,
+                    "text_utf16": 32
+                  }
+                },
+                {
+                  "name": "text-review-unicode-select",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 32,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:5",
+                    "active_endpoint_known": false,
+                    "start_utf16": 0,
+                    "text_utf16": 32
+                  }
+                },
+                {
+                  "name": "text-review-unicode-delete",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:6",
+                    "active_endpoint_known": true,
+                    "start_utf16": 0,
+                    "text_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-undo",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 32,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:7",
+                    "active_endpoint_known": false,
+                    "start_utf16": 0,
+                    "text_utf16": 32
+                  }
+                },
+                {
+                  "name": "text-review-redo",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:8",
+                    "active_endpoint_known": true,
+                    "start_utf16": 0,
+                    "text_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-replace",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:9",
+                    "active_endpoint_known": true,
+                    "start_utf16": 4,
+                    "text_utf16": 4
+                  }
+                },
+                {
+                  "name": "text-review-extend",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 1,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:10",
+                    "active_endpoint_known": false,
+                    "start_utf16": 2,
+                    "text_utf16": 4
+                  }
+                },
+                {
+                  "name": "text-review-reduce",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:11",
+                    "active_endpoint_known": true,
+                    "start_utf16": 2,
+                    "text_utf16": 4
+                  }
+                },
+                {
+                  "name": "text-review-reverse",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 1,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:12",
+                    "active_endpoint_known": false,
+                    "start_utf16": 1,
+                    "text_utf16": 4
+                  }
+                },
+                {
+                  "name": "text-review-copy",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 1,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:15",
+                    "active_endpoint_known": false,
+                    "start_utf16": 1,
+                    "text_utf16": 4
+                  }
+                },
+                {
+                  "name": "text-review-cut",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:18",
+                    "active_endpoint_known": true,
+                    "start_utf16": 1,
+                    "text_utf16": 3
+                  }
+                },
+                {
+                  "name": "text-review-paste",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:21",
+                    "active_endpoint_known": true,
+                    "start_utf16": 2,
+                    "text_utf16": 4
+                  }
+                },
+                {
+                  "name": "text-review-delete-forward",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:22",
+                    "active_endpoint_known": true,
+                    "start_utf16": 2,
+                    "text_utf16": 3
+                  }
+                },
+                {
+                  "name": "text-review-backward-range",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 1,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:23",
+                    "active_endpoint_known": false,
+                    "start_utf16": 1,
+                    "text_utf16": 3
+                  }
+                },
+                {
+                  "name": "text-review-delete-backward",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:24",
+                    "active_endpoint_known": true,
+                    "start_utf16": 1,
+                    "text_utf16": 2
+                  }
+                },
+                {
+                  "name": "text-review-deletion-feedback",
+                  "status": "passed",
+                  "detail": "Matching fresh reader speech record after independently observed deletion; not acoustic proof",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-before-review",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:25",
+                    "active_endpoint_known": true,
+                    "start_utf16": 0,
+                    "text_utf16": 2
+                  }
+                },
+                {
+                  "name": "text-review-independent-native-state",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 0,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:26",
+                    "active_endpoint_known": true,
+                    "start_utf16": 0,
+                    "text_utf16": 2
+                  }
+                },
+                {
+                  "name": "text-review-review-feedback",
+                  "status": "passed",
+                  "detail": "Review feedback reached d while native caret stayed at start",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-readonly",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "length_utf16": 24,
+                    "fixture_event_id": "d096b14975f64c86ba05ad46dd3cd116:28",
+                    "active_endpoint_known": false,
+                    "start_utf16": 0,
+                    "text_utf16": 24
+                  }
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            }
+          },
+          "snapshots_rechecked": 19
+        },
+        "arm64": {
+          "manifest_sha256": "2202a850e05cf8660b6e3d4ec25f7e6c4744efcbfd058dd8fae0f63b31637028",
+          "verified_files": 64,
+          "build_inputs": "8d31bd0dad89eca432a39588ad60e01b7cc764026da5fde84429f6fc83467288",
+          "compiled_commit": "91bd67125d3946540934bde33307320fc6a93fa4",
+          "executable_hashes": {
+            "okur.exe": "e561dec65d8d968bd925e176c0851c3c2ab3d0bf9a87c2712cc8ebfb03f7b378",
+            "okur-ui.exe": "40f58aa3e5d3ff7c210f5e958932ddb51f067f29f4c3a8b2948b7791b8e5e90e",
+            "okur-lab.exe": "e59b775380ea91b2483a69b90913f8559f8c5897032af9aec0c7517cb4d84d0a"
+          },
+          "os_build": "26200",
+          "os_architecture": "arm64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261127.230.1",
+          "artifact": {
+            "id": 16006956020,
+            "name": "app-effects-arm64",
+            "digest": "sha256:7d954cdefd1f891dc4bcee67cacb4c9515c0f326e12427d76dbf58429f3566ae",
+            "size_in_bytes": 63493
+          },
+          "suites": {
+            "Chess": {
+              "counts": {
+                "passed": 11,
+                "failed": 1
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 3004
+                  }
+                },
+                {
+                  "name": "chess-fixture-ready",
+                  "status": "passed",
+                  "detail": "Independent synthetic board starts at e2",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-board-navigation",
+                  "status": "passed",
+                  "detail": "Actual cursor changed without committing a move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-piece-selection",
+                  "status": "passed",
+                  "detail": "Fixture independently selected e2",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-move-delivered",
+                  "status": "passed",
+                  "detail": "Independent fixture committed the expected move exactly once",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-notification-sources",
+                  "status": "passed",
+                  "detail": "Fixture independently recorded 2 source notification(s) for one move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-move-announcement",
+                  "status": "passed",
+                  "detail": "One matching speech-history utterance for the fixture move; not acoustic or proof of runtime correlation",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-rewind-effect",
+                  "status": "passed",
+                  "detail": "Independent fixture restored e2 without creating a move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-repeat-delivered",
+                  "status": "passed",
+                  "detail": "Independent fixture observed second distinct action with equal speech text",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-repeat-announced",
+                  "status": "failed",
+                  "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+                  "metrics": {
+                    "matching_entries": 0
+                  }
+                },
+                {
+                  "name": "chess-pane-navigation",
+                  "status": "passed",
+                  "detail": "Fixture observed focus on notation",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ],
+              "callback_logs": 4,
+              "publication_logs": 1
+            },
+            "ChessHidden": {
+              "counts": {
+                "passed": 11,
+                "failed": 1
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 165
+                  }
+                },
+                {
+                  "name": "chess-fixture-ready",
+                  "status": "passed",
+                  "detail": "Independent synthetic board starts at e2",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-board-navigation",
+                  "status": "passed",
+                  "detail": "Actual cursor changed without committing a move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-piece-selection",
+                  "status": "passed",
+                  "detail": "Fixture independently selected e2",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-move-delivered",
+                  "status": "passed",
+                  "detail": "Independent fixture committed the expected move exactly once",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-notification-sources",
+                  "status": "passed",
+                  "detail": "Fixture independently recorded 1 source notification(s) for one move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-move-announcement",
+                  "status": "passed",
+                  "detail": "One matching speech-history utterance for the fixture move; not acoustic or proof of runtime correlation",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-rewind-effect",
+                  "status": "passed",
+                  "detail": "Independent fixture restored e2 without creating a move",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-repeat-delivered",
+                  "status": "passed",
+                  "detail": "Independent fixture observed second distinct action with equal speech text",
+                  "metrics": {}
+                },
+                {
+                  "name": "chess-repeat-announced",
+                  "status": "failed",
+                  "detail": "Expected exactly one fresh utterance for repeated legitimate move",
+                  "metrics": {
+                    "matching_entries": 0
+                  }
+                },
+                {
+                  "name": "chess-pane-navigation",
+                  "status": "passed",
+                  "detail": "Fixture observed focus on explorer",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ],
+              "callback_logs": 2,
+              "publication_logs": 1
+            },
+            "ChromeModes": {
+              "counts": {
+                "passed": 8,
+                "failed": 1
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 181
+                  }
+                },
+                {
+                  "name": "forms-edit-navigation",
+                  "status": "passed",
+                  "detail": "Indigo field \u001d Edit \u001e \nblank",
+                  "metrics": {
+                    "runner_repair_during_action": false,
+                    "working_set_bytes": 33320960,
+                    "cpu_seconds": 0.1875,
+                    "speech_entries": 1,
+                    "elapsed_ms": 8752.8137,
+                    "fixture_matching_focus_events": 0,
+                    "command_to_speech_log_ms": 27,
+                    "foreground_changed_during_observation": false,
+                    "matching_entries": 1,
+                    "fixture_focus_to_speech_log_ms": null
+                  }
+                },
+                {
+                  "name": "dynamic-live-region",
+                  "status": "passed",
+                  "detail": "Cobalt update q",
+                  "metrics": {
+                    "runner_repair_during_action": false,
+                    "working_set_bytes": 33312768,
+                    "cpu_seconds": 0.1875,
+                    "speech_entries": 1,
+                    "elapsed_ms": 9029.8485,
+                    "fixture_matching_focus_events": 0,
+                    "command_to_speech_log_ms": 162,
+                    "foreground_changed_during_observation": false,
+                    "matching_entries": 1,
+                    "fixture_focus_to_speech_log_ms": null
+                  }
+                },
+                {
+                  "name": "forms-input-delivered",
+                  "status": "passed",
+                  "detail": "DOM input handler updated synthetic window title",
+                  "metrics": {}
+                },
+                {
+                  "name": "browse-mode-restored",
+                  "status": "passed",
+                  "detail": "Orchard heading\n \u001d heading level 1 \u001e",
+                  "metrics": {
+                    "runner_repair_during_action": false,
+                    "working_set_bytes": 33189888,
+                    "cpu_seconds": 0.21875,
+                    "speech_entries": 1,
+                    "elapsed_ms": 9825.9506,
+                    "fixture_matching_focus_events": 0,
+                    "command_to_speech_log_ms": 22,
+                    "foreground_changed_during_observation": false,
+                    "matching_entries": 1,
+                    "fixture_focus_to_speech_log_ms": null
+                  }
+                },
+                {
+                  "name": "web-task-link-effect",
+                  "status": "failed",
+                  "detail": "Timed out: independent local DOM effect linked meadow",
+                  "metrics": {
+                    "original_foreground": {
+                      "handle": 459018,
+                      "process": "chrome",
+                      "pid": 10760,
+                      "session": 2,
+                      "class": "Chrome_WidgetWin_1",
+                      "title": "AllAloud Web CI - Google Chrome"
+                    },
+                    "foreground": {
+                      "handle": 459018,
+                      "process": "chrome",
+                      "pid": 10760,
+                      "session": 2,
+                      "class": "Chrome_WidgetWin_1",
+                      "title": "AllAloud Web CI typed q - Google Chrome"
+                    },
+                    "action_foreground": {
+                      "handle": 459018,
+                      "process": "chrome",
+                      "pid": 10760,
+                      "session": 2,
+                      "class": "Chrome_WidgetWin_1",
+                      "title": "AllAloud Web CI typed q - Google Chrome"
+                    },
+                    "stage": "action-effect"
+                  }
+                },
+                {
+                  "name": "web-task-checkbox-effect",
+                  "status": "passed",
+                  "detail": "Independent DOM effect: checked true",
+                  "metrics": {}
+                },
+                {
+                  "name": "web-task-submit-effect",
+                  "status": "passed",
+                  "detail": "Independent DOM effect: submitted q true",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "EdgeModes": {
+              "counts": {
+                "passed": 8,
+                "failed": 1
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 160
+                  }
+                },
+                {
+                  "name": "forms-edit-navigation",
+                  "status": "passed",
+                  "detail": "Indigo field \u001d Edit \u001e \nblank",
+                  "metrics": {
+                    "working_set_bytes": 33787904,
+                    "elapsed_ms": 2318.9622,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "command_to_speech_log_ms": 25,
+                    "fixture_matching_focus_events": 0,
+                    "cpu_seconds": 0.21875,
+                    "foreground_changed_during_observation": false,
+                    "runner_repair_during_action": false,
+                    "speech_entries": 1,
+                    "matching_entries": 1
+                  }
+                },
+                {
+                  "name": "dynamic-live-region",
+                  "status": "passed",
+                  "detail": "AllAloud Web CI\n \u001d MainRegion \u001e \nIndigo field \u001d Edit \u001e \nblank\nType in text. | Cobalt update q",
+                  "metrics": {
+                    "working_set_bytes": 33755136,
+                    "elapsed_ms": 2468.0299,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "command_to_speech_log_ms": 53,
+                    "fixture_matching_focus_events": 0,
+                    "cpu_seconds": 0.234375,
+                    "foreground_changed_during_observation": false,
+                    "runner_repair_during_action": false,
+                    "speech_entries": 2,
+                    "matching_entries": 1
+                  }
+                },
+                {
+                  "name": "forms-input-delivered",
+                  "status": "passed",
+                  "detail": "DOM input handler updated synthetic window title",
+                  "metrics": {}
+                },
+                {
+                  "name": "browse-mode-restored",
+                  "status": "passed",
+                  "detail": "Orchard heading\n \u001d heading level 1 \u001e",
+                  "metrics": {
+                    "working_set_bytes": 34086912,
+                    "elapsed_ms": 3121.6913,
+                    "fixture_focus_to_speech_log_ms": null,
+                    "command_to_speech_log_ms": 26,
+                    "fixture_matching_focus_events": 0,
+                    "cpu_seconds": 0.296875,
+                    "foreground_changed_during_observation": false,
+                    "runner_repair_during_action": false,
+                    "speech_entries": 1,
+                    "matching_entries": 1
+                  }
+                },
+                {
+                  "name": "web-task-link-effect",
+                  "status": "failed",
+                  "detail": "Timed out: independent local DOM effect linked meadow",
+                  "metrics": {
+                    "action_foreground": {
+                      "session": 2,
+                      "process": "msedge",
+                      "pid": 12060,
+                      "handle": 197464,
+                      "class": "Chrome_WidgetWin_1",
+                      "title": "AllAloud Web CI typed q - Profile 1 - Microsoft\u200b Edge"
+                    },
+                    "original_foreground": {
+                      "session": 2,
+                      "process": "msedge",
+                      "pid": 12060,
+                      "handle": 197464,
+                      "class": "Chrome_WidgetWin_1",
+                      "title": "AllAloud Web CI - Profile 1 - Microsoft\u200b Edge"
+                    },
+                    "foreground": {
+                      "session": 2,
+                      "process": "msedge",
+                      "pid": 12060,
+                      "handle": 197464,
+                      "class": "Chrome_WidgetWin_1",
+                      "title": "AllAloud Web CI typed q - Profile 1 - Microsoft\u200b Edge"
+                    },
+                    "stage": "action-effect"
+                  }
+                },
+                {
+                  "name": "web-task-checkbox-effect",
+                  "status": "passed",
+                  "detail": "Independent DOM effect: checked true",
+                  "metrics": {}
+                },
+                {
+                  "name": "web-task-submit-effect",
+                  "status": "passed",
+                  "detail": "Independent DOM effect: submitted q true",
+                  "metrics": {}
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            },
+            "TextReview": {
+              "counts": {
+                "passed": 24
+              },
+              "results": [
+                {
+                  "name": "reader-startup",
+                  "status": "passed",
+                  "detail": "Keyboard hook installed; not audible readiness",
+                  "metrics": {
+                    "launch_to_hook_observed_ms": 165
+                  }
+                },
+                {
+                  "name": "text-review-ready",
+                  "status": "passed",
+                  "detail": "Independent native RichEdit and read-only fixture ready",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-start",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:3",
+                    "active_endpoint_known": true,
+                    "text_utf16": 32,
+                    "length_utf16": 0,
+                    "start_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-end",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:4",
+                    "active_endpoint_known": true,
+                    "text_utf16": 32,
+                    "length_utf16": 0,
+                    "start_utf16": 32
+                  }
+                },
+                {
+                  "name": "text-review-unicode-select",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:5",
+                    "active_endpoint_known": false,
+                    "text_utf16": 32,
+                    "length_utf16": 32,
+                    "start_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-unicode-delete",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:6",
+                    "active_endpoint_known": true,
+                    "text_utf16": 0,
+                    "length_utf16": 0,
+                    "start_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-undo",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:7",
+                    "active_endpoint_known": false,
+                    "text_utf16": 32,
+                    "length_utf16": 32,
+                    "start_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-redo",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:8",
+                    "active_endpoint_known": true,
+                    "text_utf16": 0,
+                    "length_utf16": 0,
+                    "start_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-replace",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:9",
+                    "active_endpoint_known": true,
+                    "text_utf16": 4,
+                    "length_utf16": 0,
+                    "start_utf16": 4
+                  }
+                },
+                {
+                  "name": "text-review-extend",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:10",
+                    "active_endpoint_known": false,
+                    "text_utf16": 4,
+                    "length_utf16": 1,
+                    "start_utf16": 2
+                  }
+                },
+                {
+                  "name": "text-review-reduce",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:11",
+                    "active_endpoint_known": true,
+                    "text_utf16": 4,
+                    "length_utf16": 0,
+                    "start_utf16": 2
+                  }
+                },
+                {
+                  "name": "text-review-reverse",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:12",
+                    "active_endpoint_known": false,
+                    "text_utf16": 4,
+                    "length_utf16": 1,
+                    "start_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-copy",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:15",
+                    "active_endpoint_known": false,
+                    "text_utf16": 4,
+                    "length_utf16": 1,
+                    "start_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-cut",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:18",
+                    "active_endpoint_known": true,
+                    "text_utf16": 3,
+                    "length_utf16": 0,
+                    "start_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-paste",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:21",
+                    "active_endpoint_known": true,
+                    "text_utf16": 4,
+                    "length_utf16": 0,
+                    "start_utf16": 2
+                  }
+                },
+                {
+                  "name": "text-review-delete-forward",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:22",
+                    "active_endpoint_known": true,
+                    "text_utf16": 3,
+                    "length_utf16": 0,
+                    "start_utf16": 2
+                  }
+                },
+                {
+                  "name": "text-review-backward-range",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:23",
+                    "active_endpoint_known": false,
+                    "text_utf16": 3,
+                    "length_utf16": 1,
+                    "start_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-delete-backward",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:24",
+                    "active_endpoint_known": true,
+                    "text_utf16": 2,
+                    "length_utf16": 0,
+                    "start_utf16": 1
+                  }
+                },
+                {
+                  "name": "text-review-deletion-feedback",
+                  "status": "passed",
+                  "detail": "Matching fresh reader speech record after independently observed deletion; not acoustic proof",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-before-review",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:25",
+                    "active_endpoint_known": true,
+                    "text_utf16": 2,
+                    "length_utf16": 0,
+                    "start_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-independent-native-state",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:26",
+                    "active_endpoint_known": true,
+                    "text_utf16": 2,
+                    "length_utf16": 0,
+                    "start_utf16": 0
+                  }
+                },
+                {
+                  "name": "text-review-review-feedback",
+                  "status": "passed",
+                  "detail": "Review feedback reached d while native caret stayed at start",
+                  "metrics": {}
+                },
+                {
+                  "name": "text-review-readonly",
+                  "status": "passed",
+                  "detail": "Independent native control state matched",
+                  "metrics": {
+                    "fixture_event_id": "686ee15fe4f54fc2aaa7fe4440659cb1:28",
+                    "active_endpoint_known": false,
+                    "text_utf16": 24,
+                    "length_utf16": 24,
+                    "start_utf16": 0
+                  }
+                },
+                {
+                  "name": "graceful-stop",
+                  "status": "passed",
+                  "detail": "Reader exited",
+                  "metrics": {}
+                }
+              ]
+            }
+          },
+          "snapshots_rechecked": 19
+        }
+      }
+    }
+  ],
+  "mac_local": {
+    "candidate": "7e4777f0af67766ddea7760273eb646069d2f42b",
+    "receipt": "99083a35a156a548345ebc7614e544af89d19b9c",
+    "log_sha256": "22c3032591db9fed4e5942eaa68035221317e3977fcbe04ba2aee634c2cb4d9f",
+    "portable_helpers": 33,
+    "host_placement": 2,
+    "unoptimized_modeled_gesture": "FAIL stack overflow exit 101",
+    "executable_source": "47fc7583e730433cb65de31fd84865e1edb5f374",
+    "modeled_input": "Source refusal Unsupported; native not executed",
+    "native_mac": "NOT RUN"
+  },
+  "linux_local": {
+    "source": "6ce0977213df70fd0b3fe5bd8cbf2aa31efd21dd",
+    "binary_sha256": "3a5560d140bd60e11b188402743f14ea1d938543bb6e00a64eaaf6800401ac8f",
+    "logs": {
+      "unit": {
+        "sha256": "a3dd056da174bd28984c6083cef54bbf93a70dcaece6462d58ca51a6b7c86767",
+        "passed": 4,
+        "observations": [
+          "exact_terminal_waits_for_original_cancel_reply"
+        ]
+      },
+      "native": {
+        "sha256": "7956b1643babf28fbe683a8c38c41aca9860a5f536cca61d8613c0f34220c60f",
+        "passed": 1,
+        "observations": [
+          "post-cancel quiet samples=8028",
+          "cancel/replacement terminal and command drain"
+        ]
+      },
+      "foreign": {
+        "sha256": "5c0c0f19591f2e421adad30bb74f6ee8ddd15bfc99ef71cd998d21ee9936e7bd",
+        "passed": 1,
+        "observations": [
+          "message: 2, client: 2",
+          "message: 1, client: 1",
+          "post-cancel quiet samples=8011"
+        ]
+      }
+    },
+    "scope": "Scoped private SSIP exact original client cancellation, independent other client survives; quiet foreign PCM after completion, not silence during foreign speech. Not integrated W2 or physical output."
+  },
+  "text_successor_observed": [
+    {
+      "run_id": 47700948507,
+      "reader_sha": "8783b071d6652aacf27f72cb57a988f6a613bad9",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "metadata_sha256": "9ea83ce3a729e2ed4c8e095850ff669e99b5845ede0039b545c73b38dc1518e8",
+      "jobs": [
+        {
+          "id": 146244653918,
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install pinned OpenSpec CLI",
+              "conclusion": "success"
+            },
+            {
+              "name": "Validate baseline specifications and proposals",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run_id": 47700946741,
+      "reader_sha": "8783b071d6652aacf27f72cb57a988f6a613bad9",
+      "attempt": 1,
+      "status": "in_progress",
+      "conclusion": null,
+      "metadata_sha256": "eaf874ae8762a13751bea05c9fdf4b4faaeebbfa8f0bbed408f69c3275beeac8",
+      "jobs": [
+        {
+          "id": 146244645174,
+          "name": "Text review (arm64)",
+          "status": "completed",
+          "conclusion": "failure",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual registered C0/C1 UIA text actions and composition",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": "success"
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": "success"
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": "success"
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244645421,
+          "name": "Text review (x64)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": null
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": null
+            },
+            {
+              "name": "Actual registered C0/C1 UIA text actions and composition",
+              "conclusion": null
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": null
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": null
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": null
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": null
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": null
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run_id": 47700945796,
+      "reader_sha": "8783b071d6652aacf27f72cb57a988f6a613bad9",
+      "attempt": 1,
+      "status": "in_progress",
+      "conclusion": null,
+      "metadata_sha256": "7d66d5ca669578998d8346c6f8ea96666348f3014a28547f74662f5eab9672fb",
+      "jobs": [
+        {
+          "id": 146244645854,
+          "name": "Format and reference data",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Formatting",
+              "conclusion": "success"
+            },
+            {
+              "name": "Reference data and engine code in separate commits",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244646044,
+          "name": "RustSec advisories",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify and run pinned cargo-audit binary",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244646089,
+          "name": "ubuntu-24.04 (platform-neutral crates)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Tests of the engine, the accessibility types and parity replay",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244646111,
+          "name": "ubuntu-24.04 (experimental native workspace)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Linux native UI and input build dependencies",
+              "conclusion": "success"
+            },
+            {
+              "name": "The whole workspace builds",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244646139,
+          "name": "macos-latest (platform-neutral crates)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Tests of the engine, the accessibility types and parity replay",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146244646146,
+          "name": "Windows (gate, clippy, tests)",
+          "status": "completed",
+          "conclusion": "failure",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "No unwrap, expect or panicking macros",
+              "conclusion": "success"
+            },
+            {
+              "name": "Crate layers and structure ratchets",
+              "conclusion": "success"
+            },
+            {
+              "name": "Clippy (warnings, indexing and string slicing denied)",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244646176,
+          "name": "macos-latest (experimental native workspace)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Linux native UI and input build dependencies",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "The whole workspace builds",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146244647313,
+          "name": "Controlled synthetic ingress soak",
+          "status": "completed",
+          "conclusion": "skipped",
+          "steps": []
+        },
+        {
+          "id": 146244647434,
+          "name": "Shared command admission stress",
+          "status": "completed",
+          "conclusion": "skipped",
+          "steps": []
+        }
+      ]
+    }
+  ],
+  "release_decision": "HOLD"
+}
