@@ -85,6 +85,35 @@ impl DocumentBuildCredit {
         self.state.validate(&self.sink)
     }
 
+    /// Fixture-only closed rich block path. The existing AOM input must have
+    /// been acquired under the original credit. This checks strict finite
+    /// shape before entering the existing builder and uses conservative
+    /// provisional retained/scratch reservations, not measured RSS proof.
+    pub fn build_closed_block(
+        self,
+        range: DocumentSegmentRange,
+        root: okur_core::AomNode,
+        include_title: bool,
+    ) -> Result<PendingDocumentSegment, Rejection> {
+        use okur_core::linearize::{
+            build_closed_document_block, inspect_closed_document_block,
+            CLOSED_BLOCK_RETAINED_RESERVATION, CLOSED_BLOCK_SCRATCH_RESERVATION,
+        };
+        self.validate()?;
+        if self.retained.bytes < CLOSED_BLOCK_RETAINED_RESERVATION
+            || self._scratch.bytes < CLOSED_BLOCK_SCRATCH_RESERVATION
+        {
+            return Err(Rejection::InvalidChunk);
+        }
+        inspect_closed_document_block(&root).map_err(|_| Rejection::Unsupported)?;
+        if crate::event_budget::retained_aom_bytes(&root, self._scratch.bytes).is_none() {
+            return Err(Rejection::InvalidChunk);
+        }
+        let buffer =
+            build_closed_document_block(root, include_title).map_err(|_| Rejection::Unsupported)?;
+        self.finish(range, buffer)
+    }
+
     /// Seal an already bounded, exclusively-owned window from the existing
     /// VirtualBuffer linearizer. The producer must reserve construction
     /// copies/scratch before doing the work and prove semantic boundaries.
@@ -93,6 +122,15 @@ impl DocumentBuildCredit {
         self,
         range: DocumentSegmentRange,
         buffer: VirtualBuffer,
+    ) -> Result<PendingDocumentSegment, Rejection> {
+        self.finish_with_row(range, buffer, None)
+    }
+
+    fn finish_with_row(
+        self,
+        range: DocumentSegmentRange,
+        buffer: VirtualBuffer,
+        row: Option<PublishedTableRow>,
     ) -> Result<PendingDocumentSegment, Rejection> {
         self.validate()?;
         if range.logical_start >= range.logical_end
@@ -123,6 +161,12 @@ impl DocumentBuildCredit {
                         .checked_sub(std::mem::size_of::<VirtualBuffer>())?,
                 )
             })
+            .and_then(|bytes| {
+                bytes.checked_add(match row.as_ref() {
+                    Some(row) => row.retained_heap_bytes()?,
+                    None => 0,
+                })
+            })
             .and_then(|bytes| bytes.checked_add(ARC_OVERHEAD))
             .ok_or(Rejection::InvalidChunk)?;
         if retained > self.retained.bytes {
@@ -142,6 +186,16 @@ impl DocumentBuildCredit {
                 range,
                 buffer,
                 retained,
+                closed_position: None,
+                closed_sequence: None,
+                closed_extent: None,
+                closed_end: None,
+                closed_digest: None,
+                list_request: None,
+                list_closed: None,
+                table_request: None,
+                table_closed: None,
+                table_row: row,
                 _lease: lease,
             }),
         })
@@ -154,6 +208,16 @@ pub struct PublishedDocumentSegment {
     range: DocumentSegmentRange,
     buffer: VirtualBuffer,
     retained: usize,
+    closed_position: Option<okur_core::linearize::ClosedBlockPosition>,
+    closed_sequence: Option<Sequence>,
+    closed_extent: Option<ClosedWindowExtent>,
+    closed_end: Option<okur_core::linearize::ClosedBlockPosition>,
+    closed_digest: Option<[u8; 32]>,
+    list_request: Option<okur_core::linearize::ListWindowRequest>,
+    list_closed: Option<okur_core::linearize::ClosedListExtent>,
+    table_request: Option<okur_core::linearize::TableWindowRequest>,
+    table_closed: Option<okur_core::linearize::ClosedTableExtent>,
+    table_row: Option<PublishedTableRow>,
     _lease: CacheLease,
 }
 impl PublishedDocumentSegment {
@@ -163,8 +227,63 @@ impl PublishedDocumentSegment {
     pub fn retained_estimate(&self) -> usize {
         self.retained
     }
+    /// Only the admitted closed-block path establishes these logical bases.
+    /// Neither these nor a resident pin grant native action/speech authority.
+    pub fn closed_position(&self) -> Option<okur_core::linearize::ClosedBlockPosition> {
+        self.closed_position
+    }
+    pub fn closed_sequence(&self) -> Option<Sequence> {
+        self.closed_sequence
+    }
+    pub fn closed_extent(&self) -> Option<ClosedWindowExtent> {
+        self.closed_extent
+    }
+    pub fn closed_list(&self) -> Option<okur_core::linearize::ClosedListExtent> {
+        self.list_closed
+    }
+    pub fn table_row(&self) -> Option<&PublishedTableRow> {
+        self.table_row.as_ref()
+    }
+    pub fn closed_table(&self) -> Option<okur_core::linearize::ClosedTableExtent> {
+        self.table_closed
+    }
     pub fn buffer(&self) -> &VirtualBuffer {
         &self.buffer
+    }
+}
+
+/// Original global table row, existing TableCellInfo with window-local
+/// offsets. Do not treat it as a complete legacy TableGrid.
+pub struct PublishedTableRow {
+    pub table_id: usize,
+    pub aria_grid: bool,
+    pub caption: Option<String>,
+    pub cells: Vec<okur_core::buffer::TableCellInfo>,
+}
+impl PublishedTableRow {
+    fn retained_heap_bytes(&self) -> Option<usize> {
+        let mut bytes = self
+            .cells
+            .capacity()
+            .checked_mul(std::mem::size_of::<okur_core::buffer::TableCellInfo>())?
+            .checked_add(32)?;
+        for value in self
+            .caption
+            .iter()
+            .chain(self.cells.iter().flat_map(|cell| {
+                [
+                    Some(&cell.text),
+                    Some(&cell.speech),
+                    cell.row_header.as_ref(),
+                    cell.col_header.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+            }))
+        {
+            bytes = bytes.checked_add(value.capacity())?.checked_add(32)?;
+        }
+        Some(bytes)
     }
 }
 

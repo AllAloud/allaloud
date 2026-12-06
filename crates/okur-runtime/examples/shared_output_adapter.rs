@@ -5,8 +5,10 @@ use okur_core::announcement::Announcement;
 use okur_core::semantic_contract::{ErrorCode, ObjectRef, RevisionRef, SessionId};
 use okur_runtime::command_admission::{CommandAdmission, CommandOutputOrigin, OutputState};
 use okur_runtime::speech::output_port::{
-    CallbackDisposition, HealthEvidence, HistoryText, NativeDispatch, NativeEvent, OutputControl,
-    OutputOrigin, OutputPort, OutputTag, Priority, ReadingSession, Route, SpeechMark,
+    AuxiliaryEvidence, AuxiliaryModality, AuxiliaryStatus, CallbackDisposition, FencedPageReading,
+    HealthEvidence, HistoryText, NativeDispatch, NativeEvent, NativeTerminal, OutputControl,
+    OutputOrigin, OutputPort, OutputTag, Priority, ReadingSession, ReleasedNativeDispatch, Route,
+    SpeechMark,
 };
 use std::task::Waker;
 use std::time::Instant;
@@ -218,6 +220,134 @@ pub fn reading_unit(
     marks: &[SpeechMark],
 ) -> Result<OutputTag, ErrorCode> {
     port.submit_reading(session, rendered, marks)
+}
+
+/// Isolated reducer fixture only; W3 must prove the current committed
+/// logical window and root before a live integration may bind it.
+pub fn bind_page<'a>(
+    port: &OutputPort,
+    session: ReadingSession,
+    cursor: &'a mut okur_core::VirtualCursor,
+) -> Result<FencedPageReading<'a>, ErrorCode> {
+    port.bind_page_reading(session, cursor)
+}
+
+pub fn next_line(
+    port: &OutputPort,
+    reading: &mut FencedPageReading<'_>,
+) -> Result<OutputTag, ErrorCode> {
+    port.submit_next_page_line(reading)
+}
+
+/// Deliver the original exact native mark to the existing reducer,
+/// preserving its identity on Busy. Do not first consume it in callback().
+pub fn line_reached(
+    port: &OutputPort,
+    reading: &mut FencedPageReading<'_>,
+    tag: OutputTag,
+    mark: u64,
+) -> Result<CallbackDisposition, ErrorCode> {
+    port.commit_page_line_progress(reading, tag, mark)
+}
+
+/// Only call once the adapter independently knows that its actual
+/// native resources have been released. Dropping the Rust payload is
+/// necessary but insufficient proof of native release.
+pub fn released(
+    port: &OutputPort,
+    payload: NativeDispatch,
+    event: NativeEvent,
+) -> Result<CallbackDisposition, ErrorCode> {
+    let tag = payload.tag();
+    drop(payload);
+    // On Busy the owner retains tag/event, NOT another payload or call.
+    port.callback(tag, event)
+}
+
+/// Preferred terminal path: retain this receipt on Busy, even if the
+/// source callback has returned. Do not perform another synthesis call.
+pub fn native_release(payload: NativeDispatch, terminal: NativeTerminal) -> ReleasedNativeDispatch {
+    payload.release(terminal)
+}
+
+pub fn acknowledge_release(
+    port: &OutputPort,
+    release: &mut ReleasedNativeDispatch,
+) -> Result<CallbackDisposition, ErrorCode> {
+    release.acknowledge(port)
+}
+
+pub fn configure_speech_mode(
+    port: &OutputPort,
+    mode: okur_core::settings::SpeechMode,
+    less: okur_core::settings::LessSpeech,
+) -> Result<OutputState, ErrorCode> {
+    port.set_speech_mode(mode, less)
+}
+
+pub fn bind_reading_unit<'a>(
+    port: &OutputPort,
+    session: ReadingSession,
+    cursor: &'a mut okur_core::VirtualCursor,
+    unit: okur_core::settings::SayAllUnit,
+) -> Result<FencedPageReading<'a>, ErrorCode> {
+    port.bind_page_reading_unit(session, cursor, unit)
+}
+
+/// Logical route retirement precedes physical device/voice changes.
+/// The single native owner must serialize reconfiguration with its
+/// handle lifecycle; route_ready is not permission to repeat a call.
+pub fn replacement_ready(port: &OutputPort, route: Route) -> Result<bool, ErrorCode> {
+    port.route_ready(route)
+}
+
+/// Selected native owner uses its existing TTS manager. The stage limit
+/// is a checked allowance from the same output ledger, not new storage.
+pub fn queue_native_reading(
+    manager: &okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    route: Route,
+    reading: &mut FencedPageReading<'_>,
+    stage_limit: usize,
+) -> Result<OutputTag, ErrorCode> {
+    manager.queue_fenced_page_unit(port, route, reading, stage_limit)
+}
+
+pub fn invoke_native(
+    manager: &mut okur_runtime::speech::TtsManager,
+    port: &OutputPort,
+    route: Route,
+    payload: &mut NativeDispatch,
+) -> Result<(), ErrorCode> {
+    manager.invoke_fenced_speech(port, route, payload)
+}
+
+/// The platform first establishes the exact native operation identity;
+/// this mapping alone is not proof of playback or terminal release.
+pub fn native_start(
+    port: &OutputPort,
+    reading: &mut FencedPageReading<'_>,
+    payload: &NativeDispatch,
+    native_id: u64,
+) -> Result<CallbackDisposition, ErrorCode> {
+    let mark = payload
+        .logical_start_mark(native_id)
+        .ok_or(ErrorCode::Stale)?;
+    port.commit_page_line_progress(reading, payload.tag(), mark)
+}
+
+/// This is independent discovery only. The current SoundOutput boolean
+/// launch API cannot establish a tagged lifecycle or qualified delivery.
+pub fn auxiliary_discovery(
+    port: &OutputPort,
+    modality: AuxiliaryModality,
+    route: Route,
+    probe: impl FnOnce() -> AuxiliaryEvidence,
+) -> Result<AuxiliaryStatus, ErrorCode> {
+    port.select_auxiliary(modality, Some(route))?;
+    let ticket = port.auxiliary_probe(modality)?;
+    let evidence = probe();
+    port.report_auxiliary(ticket, evidence, Instant::now())
 }
 
 fn main() {}

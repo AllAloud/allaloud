@@ -234,6 +234,7 @@ fn linked_pages_prove_100001_nodes_and_exact_40mb_only_after_admission() -> Resu
             .map_err(|_| ErrorCode::Fault)?;
             page.push(DocumentPageRecord::Fragment {
                 object,
+                occurrence,
                 field: DocumentTextField::Text,
                 utf8_start: 0,
                 coordinate: FragmentCoordinate::Numeric {
@@ -386,5 +387,542 @@ fn linked_final_page_rejects_missing_fragment_and_unconsumed_bytes() -> Result<(
         drop(t);
         assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     }
+    Ok(())
+}
+
+#[test]
+fn admitted_records_feed_oversized_plain_field_under_same_cache_ledger() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut storage = t
+        .reserve_coverage_storage(4)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    let mut builder = consumer
+        .reserve_plain_field(root, 0, 127)
+        .map_err(|_| ErrorCode::Fault)?;
+    let text = "😀".repeat(1024);
+    let mut id = ContinuationId::FIRST;
+    let mut raw_end = 0u64;
+    let mut native_end = 0u64;
+    let mut normalized_end = 0u64;
+    let mut boundaries = 0;
+    let mut hash = 0u64;
+    let mut reference_hash = 0u64;
+    for n in 0..300 {
+        assert_eq!(
+            sink.publish_live_contexts(generation, &[context])?,
+            generation
+        );
+        let last = n == 299;
+        let credit = consumer
+            .reserve_page(page_allowance()?, 0)
+            .map_err(|_| ErrorCode::Fault)?;
+        let request = credit.request();
+        let mut acquired = credit
+            .allocate_bytes(text.len())
+            .map_err(|_| ErrorCode::Fault)?;
+        acquired.bytes_mut().copy_from_slice(text.as_bytes());
+        let mut page = acquired.allocate_records(3).map_err(|_| ErrorCode::Fault)?;
+        if n == 0 {
+            page.push(DocumentPageRecord::Enter(DocumentNodeEnter {
+                position: DocumentNodePosition {
+                    object: root,
+                    parent: None,
+                    ordinal: 0,
+                },
+                occurrence: 0,
+                parent_occurrence: None,
+                known_children: Some(0),
+                fields: DocumentFieldDeclarations {
+                    text: DocumentFieldPresence::Present,
+                    ..absent_fields()
+                },
+            }))
+            .map_err(|_| ErrorCode::Fault)?;
+        }
+        let fragment_index = usize::from(n == 0);
+        let next_native = native_end + document_fragment_units(&text, OffsetUnit::Utf16)?;
+        page.push(DocumentPageRecord::Fragment {
+            object: root,
+            occurrence: 0,
+            field: DocumentTextField::Text,
+            utf8_start: raw_end,
+            coordinate: FragmentCoordinate::Numeric {
+                unit: OffsetUnit::Utf16,
+                start: native_end,
+                end: next_native,
+            },
+            page_start: 0,
+            page_end: text.len(),
+            last,
+            native_continuity_attested: false,
+        })
+        .map_err(|_| ErrorCode::Fault)?;
+        if last {
+            page.push(DocumentPageRecord::Leave {
+                object: root,
+                occurrence: 0,
+            })
+            .map_err(|_| ErrorCode::Fault)?;
+        }
+        let header = DocumentPageHeader {
+            key,
+            sequence: request.sequence,
+            requested: request.continuation,
+            next: (!last).then_some(DocumentContinuation {
+                key,
+                id,
+                native_range: None,
+            }),
+        };
+        assert!(matches!(
+            consumer.stage(header, page),
+            StructuredStage::Ready
+        ));
+        let page = match consumer.accept_pending() {
+            StructuredAdmission::Accepted(page) => page,
+            _ => return Err(ErrorCode::Fault),
+        };
+        assert_eq!(page.header(), header);
+        assert!(!page.records().is_empty());
+        assert_eq!(
+            page.fragment_at(fragment_index)
+                .map_err(|_| ErrorCode::Fault)?
+                .0,
+            0
+        );
+        let before = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+        assert!(before >= DOCUMENT_PAGE_BYTES);
+        if n == 0 {
+            builder
+                .prepare_piece(&page, fragment_index)
+                .map_err(|_| ErrorCode::Fault)?;
+            let held = sink.live.write().map_err(|_| ErrorCode::Fault)?;
+            assert!(matches!(
+                builder.take_piece(&page, fragment_index),
+                Err(Rejection::WouldBlock)
+            ));
+            drop(held);
+        }
+        loop {
+            let piece = builder
+                .next_piece(&page, fragment_index)
+                .map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(piece.utf8_start, normalized_end);
+            assert_eq!(piece.line_ordinal, 0);
+            assert!(piece.text.len() <= 127);
+            assert!(piece.text.chars().all(|ch| ch == '😀'));
+            normalized_end += piece.text.len() as u64;
+            boundaries += usize::from(piece.line_end);
+            for byte in piece.text.bytes() {
+                hash = hash.wrapping_mul(31).wrapping_add(u64::from(byte));
+            }
+            if piece.fragment_done {
+                assert_eq!(piece.field_done, last);
+                break;
+            }
+        }
+        assert!(matches!(
+            builder.next_piece(&page, fragment_index),
+            Err(Rejection::InvalidChunk)
+        ));
+        drop(page);
+        assert_eq!(
+            sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+            before - DOCUMENT_PAGE_BYTES
+        );
+        for byte in text.bytes() {
+            reference_hash = reference_hash
+                .wrapping_mul(31)
+                .wrapping_add(u64::from(byte));
+        }
+        raw_end += text.len() as u64;
+        native_end = next_native;
+        id = id.checked_next().ok_or(ErrorCode::Fault)?;
+    }
+    assert_eq!(normalized_end, 1_228_800);
+    assert_eq!(boundaries, 1);
+    assert_eq!(hash, reference_hash);
+    let proof = consumer.accepted_coverage().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(proof.proof().utf8_bytes(), raw_end);
+    drop(consumer);
+    assert!(t.cancellation().cancel());
+    drop(builder);
+    drop(storage);
+    drop(t);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[test]
+fn linked_fragment_wrong_occurrence_never_admits() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut storage = t
+        .reserve_coverage_storage(4)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut consumer = storage.start_linked(&mut t).map_err(|_| ErrorCode::Fault)?;
+    let credit = consumer
+        .reserve_page(page_allowance()?, 0)
+        .map_err(|_| ErrorCode::Fault)?;
+    let mut acquired = credit.allocate_bytes(1).map_err(|_| ErrorCode::Fault)?;
+    acquired.bytes_mut().copy_from_slice(b"a");
+    let mut page = acquired.allocate_records(3).map_err(|_| ErrorCode::Fault)?;
+    let root = key.root.object;
+    page.push(DocumentPageRecord::Enter(DocumentNodeEnter {
+        position: DocumentNodePosition {
+            object: root,
+            parent: None,
+            ordinal: 0,
+        },
+        occurrence: 0,
+        parent_occurrence: None,
+        known_children: Some(0),
+        fields: DocumentFieldDeclarations {
+            text: DocumentFieldPresence::Present,
+            ..absent_fields()
+        },
+    }))
+    .map_err(|_| ErrorCode::Fault)?;
+    page.push(DocumentPageRecord::Fragment {
+        object: root,
+        occurrence: 1,
+        field: DocumentTextField::Text,
+        utf8_start: 0,
+        coordinate: FragmentCoordinate::Numeric {
+            unit: OffsetUnit::Utf8Byte,
+            start: 0,
+            end: 1,
+        },
+        page_start: 0,
+        page_end: 1,
+        last: true,
+        native_continuity_attested: false,
+    })
+    .map_err(|_| ErrorCode::Fault)?;
+    page.push(DocumentPageRecord::Leave {
+        object: root,
+        occurrence: 0,
+    })
+    .map_err(|_| ErrorCode::Fault)?;
+    let header = DocumentPageHeader {
+        key,
+        sequence: Sequence::FIRST,
+        requested: None,
+        next: None,
+    };
+    assert!(matches!(
+        consumer.stage(header, page),
+        StructuredStage::Rejected(Rejection::InvalidChunk)
+    ));
+    drop(consumer);
+    assert!(matches!(t.terminal(), Some(DocumentTerminal::Failed(_))));
+    assert!(!t.declared_end());
+    drop(storage);
+    drop(t);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+mod native_traversal;
+mod rich_pipeline;
+
+#[test]
+fn scratch_sublease_conserves_original_credit_and_last_backing_owner() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, key) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let baseline = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let scratch = 64 * 1024;
+    let mut credit = t
+        .reserve_page_with_scratch(page_allowance()?, scratch)
+        .map_err(|_| ErrorCode::Fault)?;
+    let charged = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    assert_eq!(charged, baseline + DOCUMENT_PAGE_BYTES + scratch);
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(pool.usage().0, 0);
+    let (_, usable) = pool.usage();
+    assert!(usable < scratch);
+    let first = pool.try_reserve(8192).map_err(|_| ErrorCode::Fault)?;
+    let clone = first.clone();
+    let used = pool.usage().0;
+    assert!(used > 8192);
+    assert_eq!(first.payload_bytes(), 8192);
+    let another = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    assert_eq!(another.usage(), pool.usage());
+    assert_eq!(pool.try_reserve(usable).err(), Some(Rejection::WouldBlock));
+    drop(first);
+    assert_eq!(pool.usage().0, used);
+    drop(clone);
+    assert_eq!(pool.usage().0, 0);
+    let backing = pool.try_reserve(16384).map_err(|_| ErrorCode::Fault)?;
+    let backing_clone = backing.clone();
+    let mut acquired = credit.allocate_bytes(2).map_err(|_| ErrorCode::Fault)?;
+    acquired.bytes_mut().copy_from_slice(b"ok");
+    let header = DocumentPageHeader {
+        key,
+        sequence: Sequence::FIRST,
+        requested: None,
+        next: Some(DocumentContinuation {
+            key,
+            id: ContinuationId::FIRST,
+            native_range: None,
+        }),
+    };
+    let retained = match t.accept_bytes(&header, 1, acquired) {
+        PageAcceptance::Accepted(retained) => retained,
+        _ => return Err(ErrorCode::Fault),
+    };
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charged
+    );
+    assert_eq!(ingress(&sink)?.1, 0);
+    assert_eq!(pool.try_reserve(1).err(), Some(Rejection::Stale));
+    // Even after the parent accepted, a native backing owner still exists;
+    // don't recycle the provider's outstanding-worker registration.
+    assert_eq!(
+        t.reserve_page(page_allowance()?).err(),
+        Some(Rejection::WouldBlock)
+    );
+    assert!(t.cancellation().cancel());
+    assert_eq!(backing.terminal(), Some(DocumentTerminal::Cancelled));
+    assert_eq!(backing.validate(), Err(Rejection::Stale));
+    drop(retained);
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        baseline + scratch
+    );
+    drop(t);
+    drop(pool);
+    drop(another);
+    drop(backing);
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        baseline + scratch
+    );
+    drop(backing_clone);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[test]
+fn scratch_pressure_and_revision_retirement_do_not_release_live_backing() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (mut t, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut credit = t
+        .reserve_page_with_scratch(page_allowance()?, 64 * 1024)
+        .map_err(|_| ErrorCode::Fault)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    // Concurrent real owners draw from one atomic allowance; the parent
+    // reservation is unchanged. No extra global cache charges.
+    let charge = sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0;
+    let leases = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..16 {
+            let pool = pool.clone();
+            workers.push(scope.spawn(move || pool.try_reserve(8192)));
+        }
+        workers
+            .into_iter()
+            .map(|worker| worker.join().map_err(|_| ErrorCode::Fault))
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    let accepted = leases.iter().filter(|lease| lease.is_ok()).count();
+    assert!(accepted > 0 && accepted < 16);
+    assert!(leases
+        .iter()
+        .filter_map(|lease| lease.as_ref().err())
+        .all(|reason| *reason == Rejection::WouldBlock));
+    assert!(pool.usage().0 <= pool.usage().1);
+    assert_eq!(
+        sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0,
+        charge
+    );
+    sink.document_epoch().advance();
+    assert_eq!(pool.try_reserve(1).err(), Some(Rejection::Stale));
+    assert!(t.terminate(DocumentTerminal::Superseded));
+    drop(credit);
+    drop(t);
+    drop(pool);
+    assert!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 >= 64 * 1024);
+    drop(leases);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn scratch_parent_release_and_cancellation_wake_without_backing_drain(
+) -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (t, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    let mut credit = t
+        .reserve_page_with_scratch(page_allowance()?, 64 * 1024)
+        .map_err(|_| ErrorCode::Fault)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let lease = pool.try_reserve(4096).map_err(|_| ErrorCode::Fault)?;
+    let other = pool.clone();
+    let (first, second, _) = tokio::join!(pool.wait_closed(), other.wait_closed(), async {
+        tokio::task::yield_now().await;
+        drop(credit);
+    },);
+    assert_eq!(first, DocumentScratchEnd::ParentReleased);
+    assert_eq!(second, DocumentScratchEnd::ParentReleased);
+    assert_eq!(lease.validate(), Err(Rejection::Stale));
+    assert_eq!(
+        t.reserve_page(page_allowance()?).err(),
+        Some(Rejection::WouldBlock)
+    );
+    drop((pool, other, lease));
+    let mut credit = t
+        .reserve_page_with_scratch(page_allowance()?, 64 * 1024)
+        .map_err(|_| ErrorCode::Fault)?;
+    let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+    let lease = pool.try_reserve(4096).map_err(|_| ErrorCode::Fault)?;
+    let other = pool.clone();
+    let (first, second, _) = tokio::join!(pool.wait_closed(), other.wait_closed(), async {
+        tokio::task::yield_now().await;
+        assert!(t.cancellation().cancel());
+    },);
+    assert_eq!(
+        first,
+        DocumentScratchEnd::Terminal(DocumentTerminal::Cancelled)
+    );
+    assert_eq!(
+        second,
+        DocumentScratchEnd::Terminal(DocumentTerminal::Cancelled)
+    );
+    assert_eq!(lease.validate(), Err(Rejection::Stale));
+    drop((credit, pool, other, t));
+    assert!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0 >= 64 * 1024);
+    drop(lease);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[test]
+fn concurrent_bulk_credit_contention_preserves_critical_service_and_progress(
+) -> Result<(), ErrorCode> {
+    let (sink, mut rx, context, generation) = fixture()?;
+    let mut transactions = Vec::new();
+    let mut source = SourceId::FIRST;
+    for _ in 0..8 {
+        let (t, _) = begin(&sink, context, generation, source)?;
+        transactions.push(t);
+        source = source.checked_next().ok_or(ErrorCode::Fault)?;
+    }
+    let allowance = page_allowance()?;
+    let mut pending = (0..transactions.len()).collect::<Vec<_>>();
+    let mut completed = 0usize;
+    // A fixture-level fair caller revisits each unserved transaction.
+    // This is not qualification of the actual host demand scheduler.
+    for round in 0..8 {
+        if pending.is_empty() {
+            break;
+        }
+        assert_eq!(
+            sink.publish_live_contexts(generation, &[context])?,
+            generation
+        );
+        if round == 0 {
+            for _ in 0..220 {
+                assert!(sink.send(AccessibilityEvent::PageChanged));
+            }
+        }
+        let barrier = std::sync::Barrier::new(pending.len());
+        let results = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for index in &pending {
+                let t = transactions.get(*index).ok_or(ErrorCode::Fault)?;
+                let barrier = &barrier;
+                handles.push(scope.spawn(move || {
+                    barrier.wait();
+                    (*index, t.reserve_page(allowance))
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().map_err(|_| ErrorCode::Fault))
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        let successes = results.iter().filter(|(_, result)| result.is_ok()).count();
+        assert!(successes <= 3);
+        let (slots, bytes) = ingress(&sink)?;
+        assert!(slots >= 32);
+        assert!(bytes <= 3 * DOCUMENT_PAGE_BYTES);
+        assert!(sink.send(AccessibilityEvent::PageChanged));
+        assert!(!sink.is_closed());
+        let mut retry = Vec::new();
+        for (index, result) in results {
+            match result {
+                Ok(credit) => {
+                    completed += 1;
+                    drop(credit);
+                }
+                Err(Rejection::WouldBlock) => retry.push(index),
+                Err(_) => return Err(ErrorCode::Fault),
+            }
+        }
+        let queued = if round == 0 { 221 } else { 1 };
+        for _ in 0..queued {
+            assert!(matches!(rx.try_recv(), Ok(AccessibilityEvent::PageChanged)));
+        }
+        assert_eq!(ingress(&sink)?, (256, 0));
+        pending = retry;
+    }
+    assert_eq!(completed, transactions.len());
+    assert!(pending.is_empty());
+    drop(transactions);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
+    Ok(())
+}
+
+#[test]
+fn scratch_close_reserve_race_keeps_won_backing_and_never_reopens() -> Result<(), ErrorCode> {
+    let (sink, _rx, context, generation) = fixture()?;
+    let (t, _) = begin(&sink, context, generation, SourceId::FIRST)?;
+    for _ in 0..32 {
+        assert_eq!(
+            sink.publish_live_contexts(generation, &[context])?,
+            generation
+        );
+        let mut credit = t
+            .reserve_page_with_scratch(page_allowance()?, 64 * 1024)
+            .map_err(|_| ErrorCode::Fault)?;
+        let pool = credit.scratch_pool().map_err(|_| ErrorCode::Fault)?;
+        let already = pool.try_reserve(4096).map_err(|_| ErrorCode::Fault)?;
+        let barrier = std::sync::Barrier::new(2);
+        let raced = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                barrier.wait();
+                pool.try_reserve(4096)
+            });
+            barrier.wait();
+            drop(credit);
+            handle.join().map_err(|_| ErrorCode::Fault)
+        })?;
+        // A reservation that wins before the atomic close can remain owned.
+        // Whether the final validation rejects it or it returns a lease is
+        // deliberately not forced by scheduling.
+        match raced.as_ref() {
+            Ok(lease) => assert_eq!(lease.validate(), Err(Rejection::Stale)),
+            Err(reason) => assert_eq!(*reason, Rejection::Stale),
+        }
+        assert_eq!(already.validate(), Err(Rejection::Stale));
+        assert_eq!(pool.try_reserve(1).err(), Some(Rejection::Stale));
+        assert_eq!(
+            t.reserve_page(page_allowance()?).err(),
+            Some(Rejection::WouldBlock)
+        );
+        drop(raced);
+        drop(already);
+        assert_eq!(pool.usage().0, 0);
+        assert_eq!(pool.try_reserve(1).err(), Some(Rejection::Stale));
+        drop(pool);
+        assert_eq!(ingress(&sink)?.1, 0);
+    }
+    drop(t);
+    assert_eq!(sink.document_cache_usage().ok_or(ErrorCode::Fault)?.0, 0);
     Ok(())
 }

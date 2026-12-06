@@ -23,6 +23,46 @@ pub struct VoiceInfo {
     pub language: Option<String>,
 }
 
+/// Recovery uses the exact installed provider ID, never an ambiguous
+/// display name. The already enumerated catalog belongs to the native
+/// owner and must contain only currently installed, permitted voices.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VoiceRecoverySelection<'a> {
+    Requested(&'a str),
+    ExplicitFallback(&'a str),
+}
+
+/// Select from the selected backend's existing local catalog. Absence
+/// is a typed failure unless the owner has explicitly approved a local
+/// fallback ID. No download, network, enumeration, or native call here.
+pub fn recovery_voice<'a>(
+    catalog: &'a [VoiceInfo],
+    requested: &str,
+    permitted_fallback: Option<&str>,
+) -> Result<VoiceRecoverySelection<'a>, okur_core::semantic_contract::ErrorCode> {
+    use okur_core::semantic_contract::ErrorCode;
+    let find = |id: &str| {
+        let mut matches = catalog
+            .iter()
+            .filter(|voice| voice.id == id && !voice.id.is_empty());
+        let first = matches.next();
+        if matches.next().is_some() {
+            Err(ErrorCode::InvalidVersion)
+        } else {
+            Ok(first.map(|voice| voice.id.as_str()))
+        }
+    };
+    if let Some(id) = find(requested)? {
+        return Ok(VoiceRecoverySelection::Requested(id));
+    }
+    if let Some(id) = permitted_fallback {
+        if let Some(id) = find(id)? {
+            return Ok(VoiceRecoverySelection::ExplicitFallback(id));
+        }
+    }
+    Err(ErrorCode::ProviderLost)
+}
+
 /// Common abstraction for Text-To-Speech synthesizers.
 pub trait TtsEngine: Send + Sync {
     /// The human-readable name of the synthesizer (e.g., "SAPI 5", "No Speech").

@@ -11,7 +11,13 @@
 //! the marker text leaf).
 
 mod bounded_lines;
+mod closed_block;
+mod streamed_list;
+mod streamed_table;
 pub use bounded_lines::{PlainLineProgress, PlainParagraphStream};
+pub use closed_block::*;
+pub use streamed_list::*;
+pub use streamed_table::*;
 
 use crate::aom::{AomNode, Role};
 use crate::buffer::{
@@ -1697,24 +1703,33 @@ impl<'a> Builder<'a> {
             .filter(|c| c.role == Role::ListItem)
             .count();
         let nesting = self.list_depth;
-        let start = if nesting > 0 {
-            msg::list_start_nested(items, nesting).render()
-        } else {
-            msg::list_start(items).render()
-        };
-        let start_offset = self.emit_boundary(node.id, node.role.clone(), &start);
-        self.buffer.lists.push(start_offset);
+        let start_offset = self.emit_list_start(node, items);
         self.list_depth += 1;
         self.visit_children(node);
         self.list_depth -= 1;
         self.flush();
+        self.emit_list_end(node, nesting);
+        self.record_container(node, start_offset);
+    }
+
+    fn emit_list_start(&mut self, node: &AomNode, items: usize) -> usize {
+        let start = if self.list_depth > 0 {
+            msg::list_start_nested(items, self.list_depth).render()
+        } else {
+            msg::list_start(items).render()
+        };
+        let offset = self.emit_boundary(node.id, node.role.clone(), &start);
+        self.buffer.lists.push(offset);
+        offset
+    }
+
+    fn emit_list_end(&mut self, node: &AomNode, nesting: usize) -> usize {
         let end = if nesting > 0 {
             msg::list_end_nested(nesting).render()
         } else {
             msg::list_end().to_string()
         };
-        self.emit_boundary(node.id, node.role.clone(), &end);
-        self.record_container(node, start_offset);
+        self.emit_boundary(node.id, node.role.clone(), &end)
     }
 
     /// §9: "table with C columns and R rows", caption, one line per cell, "table end".
@@ -1736,12 +1751,7 @@ impl<'a> Builder<'a> {
             .max()
             .unwrap_or(0);
         let aria_grid = attr(node, "aria_role") == Some("grid");
-        let start = if aria_grid {
-            msg::grid_entry(cols, rows.len()).render()
-        } else {
-            msg::table_entry(cols, rows.len()).render()
-        };
-        let start_offset = self.emit_boundary(node.id, node.role.clone(), &start);
+        let start_offset = self.emit_table_start(node, cols, rows.len(), aria_grid);
 
         let mut caption = None;
         // UIA names a table by its caption; without a caption element, the name is the caption.
@@ -1765,96 +1775,8 @@ impl<'a> Builder<'a> {
                 }
                 continue;
             }
-            self.buffer.mark_readable(child.id);
             let row_index = grid.len() + 1;
-            let mut row_cells = Vec::new();
-            for cell in child.children.iter().filter(|c| c.role == Role::TableCell) {
-                self.flush();
-                let before = self.buffer.lines.len();
-                self.buffer.mark_readable(cell.id);
-                self.push_own_text(cell);
-                for c in &cell.children {
-                    self.visit(c, Some(cell));
-                }
-                self.flush();
-                let offset = match self.buffer.lines.get(before) {
-                    Some(line) => line.start_offset,
-                    None => self.emit(cell.id, Role::TableCell, "", String::new()),
-                };
-                self.end_paragraph_since(before);
-                // One the page answers clicks on says so after its text: "Date | clickable",
-                // and in table navigation "Balance | $999,741.00 | clickable | Column 5 of 5"
-                // [obs, round-aria24, 2695/s2, 2706/s1]. JAWS says it of a table's cell, not
-                // of a clickable division (292/s8), nor of a cell holding a link, which is
-                // what is clicked (2708/s1). Clicks it takes from a listener above it count
-                // when the listener is its row's or table's, not the page's (GitHub's tables)
-                // [obs, 3154/s1-s6].
-                fn holds_link(node: &AomNode) -> bool {
-                    node.children
-                        .iter()
-                        .any(|c| matches!(c.role, Role::Link { .. }) || holds_link(c))
-                }
-                let clickable = attr(cell, "clickable") == Some("true")
-                    || (attr(cell, "click_ancestor") == Some("true")
-                        && (attr(child, "clickable") == Some("true")
-                            || attr(node, "clickable") == Some("true")));
-                if clickable && !holds_link(cell) {
-                    let last = self
-                        .buffer
-                        .lines
-                        .len()
-                        .checked_sub(1)
-                        .filter(|&i| i >= before);
-                    if let Some(line) = last.and_then(|i| self.buffer.lines.get_mut(i)) {
-                        line.speech.push('\n');
-                        line.speech.push_str(msg::state_clickable().as_str());
-                    }
-                }
-                let text = self
-                    .buffer
-                    .lines
-                    .get(before..)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|l| l.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let speech = self
-                    .buffer
-                    .lines
-                    .get(before..)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|l| l.speech.as_str())
-                    .collect::<Vec<_>>()
-                    .join(
-                        "
-",
-                    );
-                self.buffer.spans.push(BufferSpan {
-                    start_offset: offset,
-                    end_offset: self.offset(),
-                    node_id: cell.id,
-                    role: Role::TableCell,
-                });
-                let scope = attr(cell, "scope");
-                row_cells.push(TableCellInfo {
-                    node_id: cell.id,
-                    offset,
-                    row: row_index,
-                    col: row_cells.len() + 1,
-                    row_span: 1,
-                    col_span: 1,
-                    is_header: attr(cell, "tag") == Some("th"),
-                    is_col_header: scope == Some("col"),
-                    is_row_header: scope == Some("row"),
-                    col_header: None,
-                    row_header: None,
-                    text,
-                    speech,
-                });
-            }
-            grid.push(row_cells);
+            grid.push(self.visit_table_row(node, child, row_index));
         }
         // Resolve each data cell's column and row headers.
         let col_headers: Vec<Option<String>> = (0..cols)
@@ -1866,27 +1788,11 @@ impl<'a> Builder<'a> {
             })
             .collect();
         for row in &mut grid {
-            let row_header = row
-                .iter()
-                .find(|cell| cell.is_row_header)
-                .map(|cell| cell.text.clone());
-            for (c, cell) in row.iter_mut().enumerate() {
-                if !cell.is_col_header {
-                    cell.col_header = col_headers.get(c).cloned().flatten();
-                }
-                if !cell.is_row_header {
-                    cell.row_header = row_header.clone();
-                }
-            }
+            Self::resolve_table_row_headers(row, &col_headers);
         }
 
         self.flush();
-        let end = if aria_grid {
-            msg::grid_end()
-        } else {
-            msg::table_end()
-        };
-        let end_line = self.emit_boundary(node.id, node.role.clone(), end.as_str());
+        let end_line = self.emit_table_end(node, aria_grid);
         self.buffer.bounded.push((start_offset, end_line));
         let end_offset = self.offset();
         self.buffer.table_offsets.push(start_offset);
@@ -1907,6 +1813,142 @@ impl<'a> Builder<'a> {
             node_id: node.id,
             role: Role::Table,
         });
+    }
+
+    fn emit_table_start(
+        &mut self,
+        node: &AomNode,
+        cols: usize,
+        rows: usize,
+        aria_grid: bool,
+    ) -> usize {
+        let start = if aria_grid {
+            msg::grid_entry(cols, rows).render()
+        } else {
+            msg::table_entry(cols, rows).render()
+        };
+        self.emit_boundary(node.id, node.role.clone(), &start)
+    }
+
+    fn emit_table_end(&mut self, node: &AomNode, aria_grid: bool) -> usize {
+        let end = if aria_grid {
+            msg::grid_end()
+        } else {
+            msg::table_end()
+        };
+        self.emit_boundary(node.id, node.role.clone(), end.as_str())
+    }
+
+    fn visit_table_row(
+        &mut self,
+        node: &AomNode,
+        child: &AomNode,
+        row_index: usize,
+    ) -> Vec<TableCellInfo> {
+        self.buffer.mark_readable(child.id);
+        let mut row_cells = Vec::new();
+        for cell in child.children.iter().filter(|c| c.role == Role::TableCell) {
+            self.flush();
+            let before = self.buffer.lines.len();
+            self.buffer.mark_readable(cell.id);
+            self.push_own_text(cell);
+            for c in &cell.children {
+                self.visit(c, Some(cell));
+            }
+            self.flush();
+            let offset = match self.buffer.lines.get(before) {
+                Some(line) => line.start_offset,
+                None => self.emit(cell.id, Role::TableCell, "", String::new()),
+            };
+            self.end_paragraph_since(before);
+            // One the page answers clicks on says so after its text: "Date | clickable",
+            // and in table navigation "Balance | $999,741.00 | clickable | Column 5 of 5"
+            // [obs, round-aria24, 2695/s2, 2706/s1]. JAWS says it of a table's cell, not
+            // of a clickable division (292/s8), nor of a cell holding a link, which is
+            // what is clicked (2708/s1). Clicks it takes from a listener above it count
+            // when the listener is its row's or table's, not the page's (GitHub's tables)
+            // [obs, 3154/s1-s6].
+            fn holds_link(node: &AomNode) -> bool {
+                node.children
+                    .iter()
+                    .any(|c| matches!(c.role, Role::Link { .. }) || holds_link(c))
+            }
+            let clickable = attr(cell, "clickable") == Some("true")
+                || (attr(cell, "click_ancestor") == Some("true")
+                    && (attr(child, "clickable") == Some("true")
+                        || attr(node, "clickable") == Some("true")));
+            if clickable && !holds_link(cell) {
+                let last = self
+                    .buffer
+                    .lines
+                    .len()
+                    .checked_sub(1)
+                    .filter(|&i| i >= before);
+                if let Some(line) = last.and_then(|i| self.buffer.lines.get_mut(i)) {
+                    line.speech.push('\n');
+                    line.speech.push_str(msg::state_clickable().as_str());
+                }
+            }
+            let text = self
+                .buffer
+                .lines
+                .get(before..)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let speech = self
+                .buffer
+                .lines
+                .get(before..)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| l.speech.as_str())
+                .collect::<Vec<_>>()
+                .join(
+                    "
+",
+                );
+            self.buffer.spans.push(BufferSpan {
+                start_offset: offset,
+                end_offset: self.offset(),
+                node_id: cell.id,
+                role: Role::TableCell,
+            });
+            let scope = attr(cell, "scope");
+            row_cells.push(TableCellInfo {
+                node_id: cell.id,
+                offset,
+                row: row_index,
+                col: row_cells.len() + 1,
+                row_span: 1,
+                col_span: 1,
+                is_header: attr(cell, "tag") == Some("th"),
+                is_col_header: scope == Some("col"),
+                is_row_header: scope == Some("row"),
+                col_header: None,
+                row_header: None,
+                text,
+                speech,
+            });
+        }
+        row_cells
+    }
+
+    fn resolve_table_row_headers(row: &mut [TableCellInfo], col_headers: &[Option<String>]) {
+        let row_header = row
+            .iter()
+            .find(|cell| cell.is_row_header)
+            .map(|cell| cell.text.clone());
+        for (c, cell) in row.iter_mut().enumerate() {
+            if !cell.is_col_header {
+                cell.col_header = col_headers.get(c).cloned().flatten();
+            }
+            if !cell.is_row_header {
+                cell.row_header = row_header.clone();
+            }
+        }
     }
 
     /// Records a container span (and dialog range) from its start line to the current end.
@@ -2018,7 +2060,19 @@ pub fn build(root: &AomNode) -> VirtualBuffer {
 /// made. A page spliced after a change was copied twice per part (responsiveness review,
 /// 2026-10-19).
 pub fn build_owned(root: AomNode) -> VirtualBuffer {
-    let (mut buffer, annotations) = visit_page(&root);
+    build_owned_with_title(root, true)
+}
+
+fn build_owned_with_title(root: AomNode, include_title: bool) -> VirtualBuffer {
+    let (buffer, annotations) = visit_page(&root, include_title);
+    seal_page(root, buffer, annotations)
+}
+
+fn seal_page(
+    root: AomNode,
+    mut buffer: VirtualBuffer,
+    annotations: Vec<(usize, &'static str, String)>,
+) -> VirtualBuffer {
     buffer.set_page(root);
     for (id, name, value) in annotations {
         if let Some(node) = buffer.node_mut(id) {
@@ -2073,7 +2127,27 @@ fn resolve_flows(buffer: &mut VirtualBuffer) {
 }
 
 /// The buffer's lines and indexes for `root`, and the attributes to add to its nodes.
-fn visit_page(root: &AomNode) -> (VirtualBuffer, Vec<(usize, &'static str, String)>) {
+fn visit_page(
+    root: &AomNode,
+    include_title: bool,
+) -> (VirtualBuffer, Vec<(usize, &'static str, String)>) {
+    let mut builder = page_builder(root);
+    // §1: line 0 is the page title.
+    if root.role == Role::Document {
+        if include_title {
+            let title = root.name.as_deref().map(squash).unwrap_or_default();
+            if !title.is_empty() {
+                builder.emit_boundary(root.id, Role::Document, &title);
+            }
+        }
+        builder.visit_children(root);
+    } else {
+        builder.visit(root, None);
+    }
+    finish_builder(builder)
+}
+
+fn page_builder(root: &AomNode) -> Builder<'_> {
     let document_url = attr(root, "url");
     let mut builder = Builder::new(document_url);
     builder.same_page_links = attr(root, PLAIN_SAME_PAGE_LINKS).is_none();
@@ -2085,16 +2159,10 @@ fn visit_page(root: &AomNode) -> (VirtualBuffer, Vec<(usize, &'static str, Strin
     builder.buffer.root_id = Some(root.id);
     builder.buffer.mark_readable(root.id);
 
-    // §1: line 0 is the page title.
-    if root.role == Role::Document {
-        let title = root.name.as_deref().map(squash).unwrap_or_default();
-        if !title.is_empty() {
-            builder.emit_boundary(root.id, Role::Document, &title);
-        }
-        builder.visit_children(root);
-    } else {
-        builder.visit(root, None);
-    }
+    builder
+}
+
+fn finish_builder(mut builder: Builder<'_>) -> (VirtualBuffer, Vec<(usize, &'static str, String)>) {
     builder.flush();
     builder.end_paragraph_since(0);
 

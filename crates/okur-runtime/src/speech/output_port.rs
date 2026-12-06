@@ -7,8 +7,8 @@ use crate::events::{AdmittedObservation, LiveLease};
 use atomic_waker::AtomicWaker;
 use okur_core::announcement::Announcement;
 use okur_core::semantic_contract::{
-    Capability, ErrorCode, Fact, LiveMetadata, ObjectRef, ProviderFact, ProviderKind, RevisionRef,
-    ScopeState, Sensitivity, SessionId, SourceRef, SourceSequence,
+    offset_to_byte, Capability, ErrorCode, Fact, LiveMetadata, ObjectRef, OffsetUnit, ProviderFact,
+    ProviderKind, RevisionRef, ScopeState, Sensitivity, SessionId, SourceRef, SourceSequence,
 };
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +27,10 @@ pub const MAX_HISTORY_BYTES: usize = 64 * 1024;
 const MAX_HISTORY_TEXT: usize = 2048;
 const MAX_MARK_BYTES: usize = MAX_UTTERANCE_MARKS * std::mem::size_of::<SpeechMark>();
 pub const OUTPUT_HEALTH_LEASE: Duration = Duration::from_millis(250);
-const ENTRY_CHARGE: usize = std::mem::size_of::<Entry>() + 64;
+// Conservatively reserve the fixed native dispatch header along with
+// the ledger header. The text allocation itself is transferred, not copied.
+const ENTRY_CHARGE: usize =
+    std::mem::size_of::<Entry>() + std::mem::size_of::<NativeDispatch>() + 64;
 // Reserve two maximum-sized utterances and slots for each essential class.
 // These are shared accounting limits, not native buffer guarantees.
 const CRITICAL_RESERVED_SLOTS: usize = 2;
@@ -213,6 +216,138 @@ impl Drop for ReadingSession {
     }
 }
 
+/// Isolated full-buffer line-reading adapter for the existing semantic
+/// reducer. The exclusive cursor borrow pins the original buffer and
+/// prevents replacement or navigation behind this adapter. No new queue,
+/// buffer copy, native caret action, or automatic refresh. Production W3
+/// window/anchor integration must use its committed coverage authority.
+pub struct FencedPageReading<'a> {
+    session: ReadingSession,
+    cursor: &'a mut okur_core::VirtualCursor,
+    next_line: usize,
+    next_sentence: usize,
+    next_sentence_mark: u64,
+    unit: okur_core::settings::SayAllUnit,
+}
+
+impl FencedPageReading<'_> {
+    pub fn root(&self) -> RevisionRef {
+        self.session.root()
+    }
+
+    pub fn next_line(&self) -> usize {
+        self.next_line
+    }
+
+    pub fn cursor_offset(&self) -> usize {
+        self.cursor.offset
+    }
+
+    pub fn cancel(&self) {
+        self.session.cancel();
+    }
+}
+
+/// Bind native progress to the exact original logical line at admission.
+/// Only fixed structural data, included in the existing Entry charge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PageLineBinding {
+    index: usize,
+    offset: usize,
+    node: usize,
+    mark: u64,
+    paragraph: Option<usize>,
+    sentence: Option<usize>,
+}
+
+/// Borrow the exact stored speech selected by the legacy paragraph
+/// iterator. Advance by indexed ranges, not by copying all page units.
+/// The existing VirtualBuffer guarantees sorted line/paragraph offsets.
+fn page_reading_piece(
+    cursor: &okur_core::VirtualCursor,
+    unit: okur_core::settings::SayAllUnit,
+    index: usize,
+) -> Result<(PageLineBinding, usize, &str), ErrorCode> {
+    use okur_core::settings::SayAllUnit;
+    let lines = &cursor.buffer.lines;
+    let line = lines.get(index).ok_or(ErrorCode::Partial)?;
+    if line.line_index != index {
+        return Err(ErrorCode::InvalidBoundary);
+    }
+    let next = index.checked_add(1).ok_or(ErrorCode::Fault)?;
+    let mark = u64::try_from(next).map_err(|_| ErrorCode::Fault)?;
+    let mut binding = PageLineBinding {
+        index,
+        offset: line.start_offset,
+        node: line.node_id,
+        mark,
+        paragraph: None,
+        sentence: None,
+    };
+    let (next, text) = match unit {
+        SayAllUnit::Line => (next, line.speech.as_str()),
+        SayAllUnit::Sentence => return Err(ErrorCode::Unsupported),
+        SayAllUnit::Paragraph => {
+            let paragraphs = &cursor.buffer.paragraphs;
+            let after = paragraphs.partition_point(|p| p.start_offset <= line.start_offset);
+            let paragraph = after
+                .checked_sub(1)
+                .and_then(|i| paragraphs.get(i).map(|p| (i, p)))
+                .filter(|(_, p)| line.start_offset < p.end_offset);
+            if let Some((i, p)) = paragraph {
+                binding.offset = p.start_offset;
+                binding.node = p.node_id;
+                binding.paragraph = Some(i);
+                let boundary = paragraphs.get(after).map_or(p.end_offset, |following| {
+                    p.end_offset.min(following.start_offset)
+                });
+                // Legacy emits this paragraph only once across its lines.
+                // A following paragraph start may supersede this range.
+                let next = lines
+                    .partition_point(|l| l.start_offset < boundary)
+                    .max(next);
+                (next, p.speech.as_str())
+            } else {
+                (next, line.speech.as_str())
+            }
+        }
+    };
+    if text.is_empty() {
+        return Err(ErrorCode::Partial);
+    }
+    if !cursor.buffer.text.is_char_boundary(binding.offset) {
+        return Err(ErrorCode::InvalidBoundary);
+    }
+    Ok((binding, next, text))
+}
+
+/// Select the legacy starting sentence without materializing the page.
+fn sentence_start(cursor: &okur_core::VirtualCursor) -> Result<(usize, usize), ErrorCode> {
+    let lines = &cursor.buffer.lines;
+    let index = lines
+        .partition_point(|l| l.start_offset <= cursor.offset)
+        .saturating_sub(1);
+    let pieces = cursor.bounded_sentence_pieces(index, MAX_UTTERANCE_BYTES)?;
+    let within = pieces
+        .enumerate()
+        .filter(|(_, (offset, _))| *offset <= cursor.offset)
+        .map(|(ordinal, _)| ordinal)
+        .last();
+    if let Some(ordinal) = within {
+        return Ok((index, ordinal));
+    }
+    if let Some(previous) = index.checked_sub(1) {
+        let count = cursor
+            .bounded_sentence_pieces(previous, MAX_UTTERANCE_BYTES)?
+            .count();
+        return count
+            .checked_sub(1)
+            .map(|ordinal| (previous, ordinal))
+            .ok_or(ErrorCode::Partial);
+    }
+    Ok((index, 0))
+}
+
 /// Obtained BEFORE independently reading native facts. The original
 /// lease and output epoch survive acquisition, admission and reduction.
 pub struct ObservationCapture {
@@ -322,6 +457,108 @@ pub enum HealthEvidence {
     Unknown,
 }
 
+/// Optional modality discovery is intentionally not delivery authority.
+/// The existing speech-only admission must not treat either observation
+/// as a qualified alternative output. No native ownership or queue here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuxiliaryModality {
+    Cue,
+    Tactile,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuxiliaryStatus {
+    Disabled,
+    Unknown,
+    Unavailable,
+    PresentUnqualified,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuxiliaryEvidence {
+    Unknown,
+    Unavailable,
+    PresentUnqualified,
+}
+
+/// One exact selected-modality discovery ticket. Speech route changes,
+/// mute and optional modality changes are independently versioned.
+#[derive(Clone, Copy)]
+pub struct AuxiliaryProbe {
+    port: u64,
+    modality: AuxiliaryModality,
+    selection: u64,
+    probe: u64,
+    issued_at: Instant,
+}
+
+#[derive(Default)]
+struct AuxiliarySelection {
+    route: Option<Route>,
+    revision: u64,
+    next_probe: u64,
+    last_reported: u64,
+    observed_at: Option<Instant>,
+    evidence: Option<AuxiliaryEvidence>,
+}
+
+impl AuxiliarySelection {
+    fn status(&self, now: Instant) -> AuxiliaryStatus {
+        if self.route.is_none() {
+            return AuxiliaryStatus::Disabled;
+        }
+        if !self.observed_at.is_some_and(|at| {
+            now.checked_duration_since(at)
+                .is_some_and(|age| age < OUTPUT_HEALTH_LEASE)
+        }) {
+            return AuxiliaryStatus::Unknown;
+        }
+        match self.evidence {
+            Some(AuxiliaryEvidence::PresentUnqualified) => AuxiliaryStatus::PresentUnqualified,
+            Some(AuxiliaryEvidence::Unavailable) => AuxiliaryStatus::Unavailable,
+            _ => AuxiliaryStatus::Unknown,
+        }
+    }
+}
+
+/// The existing user's speech policy, separate from backend availability.
+/// On-demand does not infer command authority from text or priority.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum SpeechPolicy {
+    #[default]
+    Full,
+    OnDemand,
+    Muted,
+}
+
+impl SpeechPolicy {
+    fn from_settings(
+        mode: okur_core::settings::SpeechMode,
+        less: okur_core::settings::LessSpeech,
+    ) -> Self {
+        use okur_core::settings::{LessSpeech, SpeechMode};
+        match (mode, less) {
+            (SpeechMode::Full, _) => Self::Full,
+            (SpeechMode::Less, LessSpeech::OnDemand) => Self::OnDemand,
+            (SpeechMode::Less, LessSpeech::Muted) => Self::Muted,
+        }
+    }
+
+    fn allows(self, origin: &OutputOrigin) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Muted => false,
+            Self::OnDemand => match &origin.authority {
+                Authority::Command(command)
+                | Authority::Reading {
+                    original: command, ..
+                } => command.speaks_on_demand(),
+                Authority::Observation { .. } => false,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Health {
     epoch: u64,
@@ -361,6 +598,31 @@ fn valid_marks(text: &str, marks: &[SpeechMark]) -> bool {
         })
 }
 
+/// Native-ready pitch is frozen at the original presentation route.
+/// Only the existing TTS owner may create this plan. The logical
+/// history string is not replaced or logged by this adapter.
+#[derive(Clone, Copy)]
+pub(crate) struct NativePronunciation {
+    pub route: Route,
+    pub manager_revision: u64,
+    pub level: okur_core::settings::Punctuation,
+    pub processing: okur_core::settings::TextProcessing,
+    pub pitch: i32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NativePreparation<'a> {
+    pub profile: NativePronunciation,
+    pub dictionary: &'a [okur_core::dictionary::DictionaryEntry],
+    pub stage_limit: usize,
+}
+
+#[derive(Clone, Copy)]
+struct NativeSpeechPlan {
+    pitch: i32,
+    manager_revision: u64,
+}
+
 struct Entry {
     tag: OutputTag,
     origin: OutputOrigin,
@@ -368,7 +630,9 @@ struct Entry {
     stage: Stage,
     preempted: bool,
     last_mark: Option<u64>,
+    page_line: Option<PageLineBinding>,
     history_generation: Option<u64>,
+    native_pitch: Option<i32>,
     marks: Arc<[SpeechMark]>,
     charge: usize,
     text: Option<Box<str>>,
@@ -408,10 +672,12 @@ impl Drop for PreparedDispatch {
 /// Text is intentionally not Debug or Clone. A native adapter owns it
 /// only after the dispatch fence and must account additional native copies.
 pub struct NativeDispatch {
+    owner: Weak<Inner>,
     tag: OutputTag,
     identity: OriginIdentity,
-    marks: Arc<[SpeechMark]>,
-    text: Box<str>,
+    marks: Option<Arc<[SpeechMark]>>,
+    text: Option<Box<str>>,
+    invoked: bool,
 }
 
 impl NativeDispatch {
@@ -422,10 +688,204 @@ impl NativeDispatch {
         self.identity
     }
     pub fn marks(&self) -> &[SpeechMark] {
-        &self.marks
+        self.marks.as_deref().unwrap_or_default()
     }
     pub fn text(&self) -> &str {
-        &self.text
+        self.text.as_deref().unwrap_or_default()
+    }
+
+    /// Convert only the registered marks of this exact, unmodified
+    /// payload. Linear in the traversed text; no extra offset table.
+    /// A backend that rewrites pronunciation/SSML needs its own
+    /// independently validated mapping; this is not a native observation.
+    pub fn native_marks(&self, unit: OffsetUnit) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let text = self.text();
+        let mut prior = 0usize;
+        let mut offset = 0u64;
+        self.marks().iter().map(move |mark| {
+            let part = text.get(prior..mark.byte_offset).unwrap_or_default();
+            offset += match unit {
+                OffsetUnit::Utf8Byte => part.len() as u64,
+                OffsetUnit::Utf16 => part.encode_utf16().count() as u64,
+                OffsetUnit::UnicodeScalar => part.chars().count() as u64,
+            };
+            prior = mark.byte_offset;
+            (mark.id, offset)
+        })
+    }
+
+    /// Map an independently observed coordinate on the exact native
+    /// utterance back to a registered mark. Never round or synthesize
+    /// progress from an arbitrary position or end-of-text notification.
+    pub fn mark_at_native_offset(
+        &self,
+        unit: OffsetUnit,
+        offset: u64,
+    ) -> Result<Option<u64>, ErrorCode> {
+        let byte = offset_to_byte(self.text(), unit, offset)?;
+        Ok(self
+            .marks()
+            .binary_search_by_key(&byte, |mark| mark.byte_offset)
+            .ok()
+            .and_then(|i| self.marks().get(i))
+            .map(|mark| mark.id))
+    }
+
+    /// Single-use final call boundary for the native-ready fixture.
+    /// The selected route owner supplies its current route and actual
+    /// native operation. The call runs outside the ledger; a later stop
+    /// still requires the independent native cancellation owner.
+    /// Return success means the call returned, not Accepted/Started.
+    pub(crate) fn invoke_prepared(
+        &mut self,
+        port: &OutputPort,
+        route: Route,
+        manager_revision: u64,
+        call: impl FnOnce(&str, Option<u64>, i32) -> Result<(), crate::synthesizer::TtsError>,
+    ) -> Result<(), ErrorCode> {
+        if self.invoked
+            || manager_revision == 0
+            || route != self.tag.route
+            || !self.owner.ptr_eq(&Arc::downgrade(&port.0))
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let mark = match self.marks() {
+            [] => None,
+            [mark] if mark.byte_offset == 0 => Some(self.tag.id),
+            _ => return Err(ErrorCode::Unsupported),
+        };
+        let pitch = {
+            let ledger = port.ledger()?;
+            let entry = ledger
+                .entries
+                .iter()
+                .find(|entry| entry.tag == self.tag)
+                .ok_or(ErrorCode::Stale)?;
+            let pitch = entry.native_pitch.ok_or(ErrorCode::Unsupported)?;
+            if ledger.native_manager_revision != Some(manager_revision) {
+                return Err(ErrorCode::Stale);
+            }
+            if entry.stage != Stage::Attempted
+                || entry.preempted
+                || port.0.native_owner.load(Ordering::Acquire) != self.tag.id
+                || port.0.payload_owner.load(Ordering::Acquire) != self.tag.id
+                || !port.presentation_current(&ledger, &entry.origin, entry.priority)?
+            {
+                return Err(ErrorCode::CancelledBeforeDispatch);
+            }
+            self.invoked = true;
+            pitch
+        };
+        // No native method, recovery retry, direct logging, or implicit
+        // completion callback inside the shared output lock.
+        match call(self.text(), mark, pitch) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                // The real operation may have taken effect before the
+                // error. Revoke only that exact operation/epoch and
+                // retain resources until actual terminal release.
+                let _ = port.control().native_operation_lost(self.tag);
+                Err(ErrorCode::OutcomeUnknown)
+            }
+        }
+    }
+
+    /// Translate the backend's exact operation marker to the logical
+    /// start mark. The platform owner must separately establish the
+    /// originating utterance/port and actual playback observation.
+    /// Never use successful submission or latest untagged progress.
+    pub fn logical_start_mark(&self, native_id: u64) -> Option<u64> {
+        if !self.invoked || native_id != self.tag.id {
+            return None;
+        }
+        match self.marks() {
+            [mark] if mark.byte_offset == 0 => Some(mark.id),
+            _ => None,
+        }
+    }
+
+    /// Native owner calls this only after independently establishing
+    /// backend-owned resource release. Free the shared payload and
+    /// retain the exact terminal event for bounded, lossless retry.
+    /// Neither this conversion nor the terminal event proves silence.
+    pub fn release(self, terminal: NativeTerminal) -> ReleasedNativeDispatch {
+        let receipt = ReleasedNativeDispatch {
+            owner: self.owner.clone(),
+            tag: self.tag,
+            terminal,
+            acknowledged: false,
+        };
+        drop(self);
+        receipt
+    }
+}
+
+impl Drop for NativeDispatch {
+    fn drop(&mut self) {
+        // Release shared payload storage before clearing the exact claim.
+        // This is NOT native terminal evidence: the adapter still owes
+        // proof that all backend-owned buffers/handles have been released.
+        drop(self.text.take());
+        drop(self.marks.take());
+        if let Some(owner) = self.owner.upgrade() {
+            if owner
+                .payload_owner
+                .compare_exchange(self.tag.id, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                owner.work.wake();
+            }
+        }
+    }
+}
+
+/// Terminal evidence supplied by the actual native resource owner.
+/// Nonterminal events cannot accidentally release a payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeTerminal {
+    Completed,
+    Cancelled,
+    Failed,
+    Unknown,
+}
+
+impl NativeTerminal {
+    fn event(self) -> NativeEvent {
+        match self {
+            Self::Completed => NativeEvent::Completed,
+            Self::Cancelled => NativeEvent::Cancelled,
+            Self::Failed => NativeEvent::Failed,
+            Self::Unknown => NativeEvent::Unknown,
+        }
+    }
+}
+
+/// One native operation's bounded, content-free release receipt. This
+/// holds no speech buffer and does not create a separate callback queue.
+/// The owner must retain it until the exact ledger acknowledgement.
+#[must_use = "retain the exact release receipt until acknowledgement"]
+pub struct ReleasedNativeDispatch {
+    owner: Weak<Inner>,
+    tag: OutputTag,
+    terminal: NativeTerminal,
+    acknowledged: bool,
+}
+
+impl ReleasedNativeDispatch {
+    pub fn tag(&self) -> OutputTag {
+        self.tag
+    }
+
+    pub fn acknowledge(&mut self, port: &OutputPort) -> Result<CallbackDisposition, ErrorCode> {
+        if self.acknowledged || !self.owner.ptr_eq(&Arc::downgrade(&port.0)) {
+            return Err(ErrorCode::Stale);
+        }
+        // Busy leaves the exact original tag/event intact. Never repeat
+        // a native effect or release a replacement operation.
+        let disposition = port.callback(self.tag, self.terminal.event())?;
+        self.acknowledged = true;
+        Ok(disposition)
     }
 }
 
@@ -471,6 +931,9 @@ pub struct Accounting {
     pub interrupted: u64,
     pub failed: u64,
     pub unknown: u64,
+    /// Exact bound-line sessions retired because continuity was lost.
+    /// Does not alter the independently reported native terminal outcome.
+    pub reading_discontinuities: u64,
     pub entries: usize,
     pub charged_bytes: usize,
 }
@@ -608,6 +1071,9 @@ impl History {
 
 struct Ledger {
     route: Route,
+    route_draining: bool,
+    speech_policy: SpeechPolicy,
+    native_manager_revision: Option<u64>,
     next_id: u64,
     next_probe: u64,
     last_reported_probe: u64,
@@ -618,9 +1084,18 @@ struct Ledger {
     health: Option<Health>,
     counts: Accounting,
     history: History,
+    cue: AuxiliarySelection,
+    tactile: AuxiliarySelection,
 }
 
 impl Ledger {
+    fn auxiliary(&mut self, modality: AuxiliaryModality) -> &mut AuxiliarySelection {
+        match modality {
+            AuxiliaryModality::Cue => &mut self.cue,
+            AuxiliaryModality::Tactile => &mut self.tactile,
+        }
+    }
+
     fn retire(&mut self, index: usize, event: NativeEvent) {
         let entry = self.entries.remove(index);
         self.charged -= entry.charge;
@@ -649,6 +1124,8 @@ struct Inner {
     // Exact attempted inventory, plus independently claimed failure and
     // terminal-seen bits. Zero alone permits another native attempt.
     native_owner: AtomicU64,
+    // Shared Rust payload ownership, distinct from actual backend release.
+    payload_owner: AtomicU64,
     // Selective reading interruption, never a replacement output epoch.
     preempted_native: AtomicU64,
     active_reading: AtomicU64,
@@ -823,6 +1300,11 @@ impl OutputControl {
 struct AdmissionPolicy {
     history_eligible: bool,
     interrupt_reading: bool,
+    page_line: Option<PageLineBinding>,
+    native_plan: Option<NativeSpeechPlan>,
+    // Transient checked renderer allowance, drawn from the same ledger.
+    // Zero is the exact-size ordinary logical payload path.
+    render_scratch: usize,
 }
 
 impl OutputPort {
@@ -846,6 +1328,9 @@ impl OutputPort {
             session,
             ledger: Mutex::new(Ledger {
                 route,
+                route_draining: false,
+                speech_policy: SpeechPolicy::Full,
+                native_manager_revision: None,
                 next_id: 1,
                 next_probe: 1,
                 last_reported_probe: 0,
@@ -856,9 +1341,12 @@ impl OutputPort {
                 health: None,
                 counts: Accounting::default(),
                 history: History::new(),
+                cue: AuxiliarySelection::default(),
+                tactile: AuxiliarySelection::default(),
             }),
             prepared_owner: AtomicU64::new(0),
             native_owner: AtomicU64::new(0),
+            payload_owner: AtomicU64::new(0),
             preempted_native: AtomicU64::new(0),
             active_reading: AtomicU64::new(0),
             native_reading: AtomicU64::new(0),
@@ -883,6 +1371,16 @@ impl OutputPort {
 
     pub fn health_ticket(&self) -> Result<HealthTicket, ErrorCode> {
         let mut ledger = self.ledger()?;
+        if ledger.route_draining {
+            self.reap_pending(&mut ledger)?;
+            if self.0.native_owner.load(Ordering::Acquire) != 0
+                || self.0.payload_owner.load(Ordering::Acquire) != 0
+                || !ledger.entries.is_empty()
+            {
+                return Err(ErrorCode::Busy);
+            }
+            ledger.route_draining = false;
+        }
         let probe = ledger.next_probe;
         ledger.next_probe = probe.checked_add(1).ok_or(ErrorCode::Fault)?;
         Ok(HealthTicket {
@@ -894,6 +1392,130 @@ impl OutputPort {
         })
     }
 
+    /// Settings owner selects or disables an optional modality. This
+    /// invalidates only that modality's discovery evidence, not speech
+    /// or the other optional modality. No native effect occurs here.
+    pub fn select_auxiliary(
+        &self,
+        modality: AuxiliaryModality,
+        route: Option<Route>,
+    ) -> Result<(), ErrorCode> {
+        if route.is_some_and(|route| route.backend_revision == 0 || route.settings_revision == 0) {
+            return Err(ErrorCode::InvalidVersion);
+        }
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        let mut ledger = self.ledger()?;
+        let selected = ledger.auxiliary(modality);
+        if selected.route != route {
+            let revision = selected.revision.checked_add(1).ok_or(ErrorCode::Fault)?;
+            *selected = AuxiliarySelection {
+                route,
+                revision,
+                ..AuxiliarySelection::default()
+            };
+        }
+        Ok(())
+    }
+
+    pub fn auxiliary_probe(
+        &self,
+        modality: AuxiliaryModality,
+    ) -> Result<AuxiliaryProbe, ErrorCode> {
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        let mut ledger = self.ledger()?;
+        let selected = ledger.auxiliary(modality);
+        if selected.route.is_none() {
+            return Err(ErrorCode::Unsupported);
+        }
+        let probe = selected.next_probe.checked_add(1).ok_or(ErrorCode::Fault)?;
+        selected.next_probe = probe;
+        Ok(AuxiliaryProbe {
+            port: self.0.incarnation,
+            modality,
+            selection: selected.revision,
+            probe,
+            issued_at: Instant::now(),
+        })
+    }
+
+    /// Record discovery evidence only, never a playback or tactile
+    /// receipt. Old, duplicate and out-of-order probes cannot revive a
+    /// disabled/reselected modality. None of these states arm W1.
+    pub fn report_auxiliary(
+        &self,
+        ticket: AuxiliaryProbe,
+        evidence: AuxiliaryEvidence,
+        observed_at: Instant,
+    ) -> Result<AuxiliaryStatus, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        let now = Instant::now();
+        if !self.0.admission.output_session_alive()
+            || ticket.port != self.0.incarnation
+            || observed_at < ticket.issued_at
+            || !now
+                .checked_duration_since(observed_at)
+                .is_some_and(|age| age < OUTPUT_HEALTH_LEASE)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let selected = ledger.auxiliary(ticket.modality);
+        if selected.route.is_none()
+            || ticket.selection != selected.revision
+            || ticket.probe <= selected.last_reported
+            || selected.observed_at.is_some_and(|at| observed_at < at)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        selected.last_reported = ticket.probe;
+        selected.observed_at = Some(observed_at);
+        selected.evidence = Some(evidence);
+        Ok(selected.status(now))
+    }
+
+    /// Expiry is checked on every read; discovery never becomes durable
+    /// readiness. This bounded status is not an authorization for output.
+    pub fn auxiliary_status(
+        &self,
+        modality: AuxiliaryModality,
+    ) -> Result<AuxiliaryStatus, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(ledger.auxiliary(modality).status(Instant::now()))
+    }
+
+    /// Trusted settings owner applies the existing speech mode. Mode
+    /// changes retire the old epoch and require fresh native evidence
+    /// before any new output. Deliberate mute is not a backend fault.
+    /// No settings persistence, input route, or alternate modality is
+    /// enabled here. Callers must serialize actual settings ownership.
+    pub fn set_speech_mode(
+        &self,
+        mode: okur_core::settings::SpeechMode,
+        less: okur_core::settings::LessSpeech,
+    ) -> Result<OutputState, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        let policy = SpeechPolicy::from_settings(mode, less);
+        if policy == ledger.speech_policy {
+            return Ok(self.0.admission.output_state());
+        }
+        if policy == SpeechPolicy::Muted {
+            self.control().mute()?;
+        } else {
+            self.control().interrupt()?;
+        }
+        ledger.speech_policy = policy;
+        ledger.health = None;
+        ledger.route_draining = true;
+        self.0.active_reading.store(0, Ordering::Release);
+        Ok(self.0.admission.output_state())
+    }
+
     /// A stale probe cannot restore an interrupted/replaced route. Usability
     /// must come from a native health probe, not configuration or acceptance.
     /// Renewal changes only the lease, never the original origin deadline.
@@ -903,13 +1525,20 @@ impl OutputPort {
         evidence: HealthEvidence,
     ) -> Result<OutputState, ErrorCode> {
         let mut ledger = self.ledger()?;
-        if ticket.port != self.0.incarnation
+        if ledger.route_draining
+            || ticket.port != self.0.incarnation
             || ticket.probe <= ledger.last_reported_probe
             || ticket.route != ledger.route
             || ticket.state != self.0.admission.output_state()
         {
             return Err(ErrorCode::Stale);
         }
+        // A successful device probe cannot override intentional mute.
+        let evidence = if ledger.speech_policy == SpeechPolicy::Muted {
+            HealthEvidence::Muted
+        } else {
+            evidence
+        };
         let (availability, proof) = match evidence {
             HealthEvidence::SelectedUsable { observed_at } => {
                 let now = Instant::now();
@@ -996,9 +1625,26 @@ impl OutputPort {
         }
         self.control().interrupt()?;
         ledger.route = route;
+        ledger.native_manager_revision = None;
         ledger.health = None;
+        ledger.route_draining = true;
         drop(ledger);
         Ok(())
+    }
+
+    /// Advisory native reconfiguration gate for the exact replacement
+    /// route. The one native owner serializes its actual settings/device
+    /// call against handle retirement. No native effect inside this lock.
+    /// Do not configure a backend while its old native inventory is live.
+    pub fn route_ready(&self, expected: Route) -> Result<bool, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if ledger.route != expected {
+            return Err(ErrorCode::Stale);
+        }
+        self.reap_pending(&mut ledger)?;
+        Ok(self.0.native_owner.load(Ordering::Acquire) == 0
+            && self.0.payload_owner.load(Ordering::Acquire) == 0
+            && ledger.entries.is_empty())
     }
 
     fn health(&self, ledger: &Ledger) -> Result<Health, ErrorCode> {
@@ -1141,6 +1787,301 @@ impl OutputPort {
         self.reading_is_current(&session.origin)
     }
 
+    /// Isolated semantic fixture: the existing reducer owns the current
+    /// prelinearized buffer and supplies its independently resolved root.
+    /// Do not use this binding as W3 coverage or native offset proof.
+    /// Only stored, complete line speech is eligible in this checkpoint.
+    pub fn bind_page_reading<'a>(
+        &self,
+        session: ReadingSession,
+        cursor: &'a mut okur_core::VirtualCursor,
+    ) -> Result<FencedPageReading<'a>, ErrorCode> {
+        self.bind_page_reading_unit(session, cursor, okur_core::settings::SayAllUnit::Line)
+    }
+
+    /// Paragraph mode borrows the existing prelinearized paragraph
+    /// speech, never materializing a second list of the page's units.
+    /// Sentence mode borrows the existing per-line semantic iterator,
+    /// with bounded source inspection and no full-page unit list.
+    pub fn bind_page_reading_unit<'a>(
+        &self,
+        session: ReadingSession,
+        cursor: &'a mut okur_core::VirtualCursor,
+        unit: okur_core::settings::SayAllUnit,
+    ) -> Result<FencedPageReading<'a>, ErrorCode> {
+        use okur_core::settings::SayAllUnit;
+        if !self.reading_session_current(&session)? {
+            return Err(ErrorCode::Stale);
+        }
+        if cursor.forms_mode_active || cursor.virtual_off || cursor.buffer.lines.is_empty() {
+            return Err(ErrorCode::Unsupported);
+        }
+        let (next_line, next_sentence) = match unit {
+            SayAllUnit::Sentence => sentence_start(cursor)?,
+            SayAllUnit::Paragraph => (
+                cursor
+                    .buffer
+                    .lines
+                    .partition_point(|line| line.start_offset <= cursor.offset)
+                    .saturating_sub(1),
+                0,
+            ),
+            _ => (cursor.current_line_index(), 0),
+        };
+        Ok(FencedPageReading {
+            session,
+            cursor,
+            next_line,
+            next_sentence,
+            next_sentence_mark: 1,
+            unit,
+        })
+    }
+
+    /// Advance the source line index only after the logical unit commits.
+    /// Partial is not proof of document end. The name is retained for
+    /// the existing adapter; paragraph mode uses its selected logical unit.
+    pub fn submit_next_page_line(
+        &self,
+        reading: &mut FencedPageReading<'_>,
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_next_page_line_with(reading, None)
+    }
+
+    pub(crate) fn submit_next_pronounced_page_line(
+        &self,
+        reading: &mut FencedPageReading<'_>,
+        preparation: NativePreparation<'_>,
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_next_page_line_with(reading, Some(preparation))
+    }
+
+    fn submit_next_page_line_with(
+        &self,
+        reading: &mut FencedPageReading<'_>,
+        preparation: Option<NativePreparation<'_>>,
+    ) -> Result<OutputTag, ErrorCode> {
+        if !self.reading_session_current(&reading.session)? {
+            return Err(ErrorCode::Stale);
+        }
+        if reading.unit == okur_core::settings::SayAllUnit::Sentence {
+            return self.submit_next_sentence(reading, preparation);
+        }
+        let (binding, next, text) =
+            page_reading_piece(reading.cursor, reading.unit, reading.next_line)?;
+        let marks = [SpeechMark {
+            id: binding.mark,
+            byte_offset: 0,
+        }];
+        let policy = AdmissionPolicy {
+            page_line: Some(binding),
+            ..AdmissionPolicy::default()
+        };
+        let tag = if let Some(preparation) = preparation {
+            self.submit_pronounced_parts(
+                &reading.session.origin,
+                Priority::Reading,
+                &[text],
+                &marks,
+                preparation,
+                policy,
+            )?
+        } else {
+            self.submit_marked_at_boundary(
+                &reading.session.origin,
+                Priority::Reading,
+                text,
+                &marks,
+                policy,
+                || {},
+            )?
+        };
+        reading.next_line = next;
+        Ok(tag)
+    }
+
+    fn submit_next_sentence(
+        &self,
+        reading: &mut FencedPageReading<'_>,
+        preparation: Option<NativePreparation<'_>>,
+    ) -> Result<OutputTag, ErrorCode> {
+        let index = reading.next_line;
+        let line = reading
+            .cursor
+            .buffer
+            .lines
+            .get(index)
+            .ok_or(ErrorCode::Partial)?;
+        if line.line_index != index {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        let mut pieces = reading
+            .cursor
+            .bounded_sentence_pieces(index, MAX_UTTERANCE_BYTES)?
+            .skip(reading.next_sentence)
+            .peekable();
+        let (offset, chunks) = pieces.next().ok_or(ErrorCode::Partial)?;
+        if !reading.cursor.buffer.text.is_char_boundary(offset)
+            || offset < line.start_offset
+            || offset > line.end_offset
+        {
+            return Err(ErrorCode::InvalidBoundary);
+        }
+        let bytes = chunks
+            .iter()
+            .try_fold(0usize, |total, chunk| total.checked_add(chunk.len()))
+            .filter(|n| *n != 0 && *n <= MAX_UTTERANCE_BYTES)
+            .ok_or(ErrorCode::InvalidBudget)?;
+        let (next_line, next_sentence) = if pieces.peek().is_some() {
+            (
+                index,
+                reading
+                    .next_sentence
+                    .checked_add(1)
+                    .ok_or(ErrorCode::Fault)?,
+            )
+        } else {
+            (index.checked_add(1).ok_or(ErrorCode::Fault)?, 0)
+        };
+        let mark = reading.next_sentence_mark;
+        let next_mark = mark.checked_add(1).ok_or(ErrorCode::Fault)?;
+        let binding = PageLineBinding {
+            index,
+            offset,
+            node: line.node_id,
+            mark,
+            paragraph: None,
+            sentence: Some(reading.next_sentence),
+        };
+        // All source text is borrowed. Materialize exactly one rendered
+        // utterance only after the existing queue has reserved its charge.
+        let marks = [SpeechMark {
+            id: mark,
+            byte_offset: 0,
+        }];
+        let policy = AdmissionPolicy {
+            page_line: Some(binding),
+            ..AdmissionPolicy::default()
+        };
+        let tag = if let Some(preparation) = preparation {
+            self.submit_pronounced_parts(
+                &reading.session.origin,
+                Priority::Reading,
+                &chunks,
+                &marks,
+                preparation,
+                policy,
+            )?
+        } else {
+            self.submit_payload_at_boundary(
+                &reading.session.origin,
+                Priority::Reading,
+                bytes,
+                &marks,
+                policy,
+                || {
+                    let mut text = String::with_capacity(bytes);
+                    for chunk in chunks {
+                        text.push_str(chunk);
+                    }
+                    Ok(text.into_boxed_str())
+                },
+                || {},
+            )?
+        };
+        reading.next_line = next_line;
+        reading.next_sentence = next_sentence;
+        reading.next_sentence_mark = next_mark;
+        Ok(tag)
+    }
+
+    /// The reducer consumes the exact native Mark event, not an earlier
+    /// Current sample or a caller-selected cursor coordinate. A Busy
+    /// result retains the original event for retry. No provider/GUI call
+    /// or further synthesis runs inside this bounded final fence.
+    pub fn commit_page_line_progress(
+        &self,
+        reading: &mut FencedPageReading<'_>,
+        tag: OutputTag,
+        mark: u64,
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        self.commit_page_line_at_boundary(reading, tag, mark, || {})
+    }
+
+    pub(crate) fn commit_page_line_at_boundary(
+        &self,
+        reading: &mut FencedPageReading<'_>,
+        tag: OutputTag,
+        mark: u64,
+        before_commit: impl FnOnce(),
+    ) -> Result<CallbackDisposition, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        let Some(index) = ledger.entries.iter().position(|entry| entry.tag == tag) else {
+            return Ok(CallbackDisposition::Stale);
+        };
+        let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+        if !reading
+            .session
+            .origin
+            .owner
+            .ptr_eq(&Arc::downgrade(&self.0))
+            || !matches!(&entry.origin.authority, Authority::Reading { session, .. } if *session == reading.session.id)
+            || entry.preempted
+        {
+            return Ok(CallbackDisposition::Stale);
+        }
+        let target = entry.page_line.ok_or(ErrorCode::Unsupported)?;
+        if entry.stage != Stage::Started || target.mark != mark || entry.last_mark.is_some() {
+            return Ok(CallbackDisposition::InvalidOrder);
+        }
+        if reading.unit == okur_core::settings::SayAllUnit::Sentence {
+            // The reducer owns an exclusive borrow of the exact source.
+            // The sentence coordinate was derived from the existing
+            // iterator at admission. Recheck the immutable line identity
+            // and range, without rescanning sentence text in the fence.
+            let line = reading
+                .cursor
+                .buffer
+                .lines
+                .get(target.index)
+                .ok_or(ErrorCode::Stale)?;
+            if target.sentence.is_none()
+                || target.paragraph.is_some()
+                || line.line_index != target.index
+                || line.node_id != target.node
+                || target.offset < line.start_offset
+                || target.offset > line.end_offset
+                || !reading.cursor.buffer.text.is_char_boundary(target.offset)
+            {
+                return Ok(CallbackDisposition::Stale);
+            }
+        } else {
+            let (original, _, _) = page_reading_piece(reading.cursor, reading.unit, target.index)?;
+            if original != target {
+                return Ok(CallbackDisposition::Stale);
+            }
+        }
+        before_commit();
+        // Same exclusive ledger as the selective cut; independent
+        // cancellation/epoch retirement remains atomic. Read all original
+        // authority at this final boundary, never after moving the cursor.
+        if !self.presentation_current(&ledger, &entry.origin, entry.priority)?
+            || self.0.native_owner.load(Ordering::Acquire) != tag.id
+        {
+            return Ok(CallbackDisposition::Stale);
+        }
+        // Infallible bounded mutation of the original existing cursor.
+        // A subsequent retirement cannot retarget this exclusive borrow.
+        let entry = ledger.entries.get_mut(index).ok_or(ErrorCode::Fault)?;
+        entry.last_mark = Some(mark);
+        match reading.unit {
+            okur_core::settings::SayAllUnit::Paragraph
+            | okur_core::settings::SayAllUnit::Sentence => reading.cursor.move_to(target.offset),
+            _ => reading.cursor.move_to_line(target.index),
+        }
+        Ok(CallbackDisposition::Current)
+    }
+
     /// Last authority read at the bounded logical commitment/dispatch
     /// boundary. Caller owns the exclusive ledger and all reservations.
     fn authority(&self, ledger: &Ledger, origin: &OutputOrigin) -> Result<bool, ErrorCode> {
@@ -1148,6 +2089,7 @@ impl OutputPort {
             || origin.identity.scope.scope.session != self.0.session
             || origin.identity.sensitivity != Sensitivity::Ordinary
             || origin.route != ledger.route
+            || !ledger.speech_policy.allows(origin)
             || self.health(ledger).is_err()
         {
             return Ok(false);
@@ -1208,6 +2150,22 @@ impl OutputPort {
         self.authority(ledger, origin)
     }
 
+    /// An abandoned or incompletely delivered bound logical line cannot
+    /// be skipped just because its queue inventory is released. Retire
+    /// only the corresponding producer, never the entire output epoch.
+    fn retire_page_session(&self, entry: &Entry) -> bool {
+        if entry.page_line.is_none() {
+            return false;
+        }
+        let Authority::Reading { session, .. } = &entry.origin.authority else {
+            return false;
+        };
+        self.0
+            .active_reading
+            .compare_exchange(*session, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
     fn reap_pending(&self, ledger: &mut Ledger) -> Result<(), ErrorCode> {
         let mut index = 0;
         while let Some(entry) = ledger.entries.get(index) {
@@ -1224,7 +2182,16 @@ impl OutputPort {
                 false
             };
             if abandoned || retired {
+                let discontinuity = self.retire_page_session(entry);
                 ledger.retire(index, NativeEvent::Cancelled);
+                if discontinuity {
+                    ledger.counts.reading_discontinuities =
+                        ledger.counts.reading_discontinuities.saturating_add(1);
+                    // A prior pending line might precede the abandoned
+                    // preparation in the priority-ordered ledger. Reap
+                    // the entire retired session in this bounded pass.
+                    index = 0;
+                }
             } else {
                 index += 1;
             }
@@ -1284,6 +2251,110 @@ impl OutputPort {
             AdmissionPolicy::default(),
             || measured.render(),
             before_commit,
+        )
+    }
+
+    /// Isolated native-ready preparation using the inherited renderer.
+    /// The settings owner binds the snapshot to the original route.
+    /// Do not use a transformed multi-mark payload without a verified
+    /// mapping. Only zero or one exact start mark is accepted here.
+    pub(crate) fn submit_pronounced(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        text: &str,
+        marks: &[SpeechMark],
+        preparation: NativePreparation<'_>,
+    ) -> Result<OutputTag, ErrorCode> {
+        self.submit_pronounced_parts(
+            origin,
+            priority,
+            &[text],
+            marks,
+            preparation,
+            AdmissionPolicy::default(),
+        )
+    }
+
+    fn submit_pronounced_parts(
+        &self,
+        origin: &OutputOrigin,
+        priority: Priority,
+        chunks: &[&str],
+        marks: &[SpeechMark],
+        preparation: NativePreparation<'_>,
+        mut policy: AdmissionPolicy,
+    ) -> Result<OutputTag, ErrorCode> {
+        let NativePreparation {
+            profile,
+            dictionary,
+            stage_limit,
+        } = preparation;
+        if origin.identity.sensitivity != Sensitivity::Ordinary {
+            return Err(ErrorCode::Protected);
+        }
+        if profile.route != origin.route || profile.manager_revision == 0 {
+            return Err(ErrorCode::Stale);
+        }
+        let source_bytes = chunks
+            .iter()
+            .try_fold(0usize, |sum, chunk| sum.checked_add(chunk.len()))
+            .ok_or(ErrorCode::InvalidBudget)?;
+        if source_bytes == 0 || source_bytes > stage_limit || stage_limit > MAX_UTTERANCE_BYTES {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        if !matches!(marks, [] | [SpeechMark { byte_offset: 0, .. }])
+            || profile.processing.numbers == okur_core::settings::NumberProcessing::ByJaws
+        {
+            return Err(ErrorCode::Unsupported);
+        }
+        if marks.iter().any(|mark| mark.id == 0) {
+            return Err(ErrorCode::InvalidBudget);
+        }
+        // Conservative logical scratch charge for the existing bounded
+        // text stages, character vectors, dictionary matching and numeric
+        // token temporaries. This is not an allocator/RSS guarantee.
+        // No extra pool; a large reservation fails against the original
+        // shared ceiling instead of growing it. Scratch is freed before
+        // the visible commit; retain only actual rendered payload bytes.
+        policy.render_scratch = stage_limit
+            .checked_mul(64)
+            .and_then(|n| n.checked_add(8192))
+            .ok_or(ErrorCode::InvalidBudget)?;
+        policy.native_plan = Some(NativeSpeechPlan {
+            pitch: profile.pitch,
+            manager_revision: profile.manager_revision,
+        });
+        self.submit_payload_at_boundary(
+            origin,
+            priority,
+            stage_limit,
+            marks,
+            policy,
+            || {
+                // Multiple borrowed fragments (sentence prefix/body/suffix)
+                // are joined only within the already reserved scratch.
+                let joined;
+                let text = match chunks {
+                    [single] => *single,
+                    _ => {
+                        joined = chunks.concat();
+                        joined.as_str()
+                    }
+                };
+                let result = okur_core::pronounce::spoken_bounded(
+                    text,
+                    profile.level,
+                    profile.processing,
+                    dictionary,
+                    stage_limit,
+                )?;
+                if result.is_empty() {
+                    return Err(ErrorCode::Partial);
+                }
+                Ok(result.into_boxed_str())
+            },
+            || {},
         )
     }
 
@@ -1445,11 +2516,35 @@ impl OutputPort {
         if text_bytes == 0 || text_bytes > MAX_UTTERANCE_BYTES {
             return Err(ErrorCode::InvalidBudget);
         }
-        let charge = text_bytes
+        let reserved_charge = text_bytes
             .checked_add(ENTRY_CHARGE)
             .and_then(|bytes| bytes.checked_add(std::mem::size_of_val(marks)))
             .ok_or(ErrorCode::InvalidBudget)?;
+        let peak_charge = reserved_charge
+            .checked_add(policy.render_scratch)
+            .ok_or(ErrorCode::InvalidBudget)?;
+        let mut maximum = MAX_OUTPUT_BYTES;
+        if priority != Priority::Critical {
+            maximum -= CRITICAL_RESERVED_BYTES;
+        }
+        if priority != Priority::Interactive {
+            maximum -= INTERACTIVE_RESERVED_BYTES;
+        }
+        if peak_charge > maximum {
+            return Err(ErrorCode::InvalidBudget);
+        }
         let mut ledger = self.ledger()?;
+        if !ledger.speech_policy.allows(origin) {
+            return Err(ErrorCode::Unsupported);
+        }
+        if let Some(plan) = policy.native_plan {
+            if ledger
+                .native_manager_revision
+                .is_some_and(|id| id != plan.manager_revision)
+            {
+                return Err(ErrorCode::Stale);
+            }
+        }
         self.reap_pending(&mut ledger)?;
         if let Authority::Reading { session, .. } = &origin.authority {
             if ledger
@@ -1492,7 +2587,7 @@ impl OutputPort {
                 bytes -= reserved_bytes.saturating_sub(used_bytes);
             }
         }
-        if ledger.entries.len() >= slots || ledger.charged + charge > bytes {
+        if ledger.entries.len() >= slots || ledger.charged + peak_charge > bytes {
             return Err(ErrorCode::Busy);
         }
         let id = ledger.next_id;
@@ -1527,10 +2622,20 @@ impl OutputPort {
             },
             route: origin.route,
         };
+        // Expensive bounded conversion must not run for an already
+        // obsolete or protected presentation; the final fence below
+        // remains mandatory after the reservation and rendering.
+        if policy.native_plan.is_some() && !self.presentation_current(&ledger, origin, priority)? {
+            return Err(ErrorCode::Stale);
+        }
         let rendered = render()?;
-        if rendered.len() != text_bytes {
+        if rendered.is_empty()
+            || rendered.len() > text_bytes
+            || (policy.native_plan.is_none() && rendered.len() != text_bytes)
+        {
             return Err(ErrorCode::Fault);
         }
+        let charge = reserved_charge - (text_bytes - rendered.len());
         let entry = Entry {
             tag,
             origin: origin.clone(),
@@ -1538,8 +2643,10 @@ impl OutputPort {
             stage: Stage::Pending,
             preempted: false,
             last_mark: None,
+            page_line: policy.page_line,
             history_generation: (policy.history_eligible && ledger.history.enabled)
                 .then_some(ledger.history.generation),
+            native_pitch: policy.native_plan.map(|plan| plan.pitch),
             marks: Arc::from(marks),
             charge,
             text: Some(rendered),
@@ -1547,6 +2654,9 @@ impl OutputPort {
         before_commit();
         if !self.presentation_current(&ledger, origin, priority)? {
             return Err(ErrorCode::Stale);
+        }
+        if let Some(plan) = policy.native_plan {
+            ledger.native_manager_revision = Some(plan.manager_revision);
         }
         ledger.next_id = next;
         ledger.charged += charge;
@@ -1640,11 +2750,14 @@ impl OutputPort {
         };
         self.0.native_reading.store(reading, Ordering::Release);
         self.0.native_owner.store(entry.tag.id, Ordering::Release);
+        self.0.payload_owner.store(entry.tag.id, Ordering::Release);
         let dispatch = NativeDispatch {
+            owner: Arc::downgrade(&self.0),
             tag: entry.tag,
             identity: entry.origin.identity,
-            marks: entry.marks.clone(),
-            text,
+            marks: Some(entry.marks.clone()),
+            text: Some(text),
+            invoked: false,
         };
         let priority = entry.priority;
         let history_generation = entry.history_generation;
@@ -1673,6 +2786,12 @@ impl OutputPort {
             return Ok(CallbackDisposition::Stale);
         };
         let entry = ledger.entries.get(index).ok_or(ErrorCode::Fault)?;
+        if event.terminal() && self.0.payload_owner.load(Ordering::Acquire) == tag.id {
+            // Even genuine native terminal evidence cannot return the
+            // shared charge while its owned Rust payload is still alive.
+            // Retain the exact terminal event and retry after Drop.
+            return Err(ErrorCode::Busy);
+        }
         let native_owner = self.0.native_owner.load(Ordering::Acquire);
         let claimed =
             native_owner & NATIVE_ID_MASK == tag.id && native_owner & NATIVE_FAILURE_CLAIM != 0;
@@ -1683,6 +2802,12 @@ impl OutputPort {
         // of their marker or state. Terminal inventory still drains below.
         if !current && !event.terminal() {
             return Ok(CallbackDisposition::Stale);
+        }
+        if entry.page_line.is_some() && matches!(event, NativeEvent::Mark(_)) {
+            // Native owner must forward this exact event to the existing
+            // semantic reducer. Do not consume it and later move a cursor
+            // based on a stale CallbackDisposition::Current sample.
+            return Err(ErrorCode::Unsupported);
         }
         let next = match (entry.stage, event) {
             (Stage::Attempted, NativeEvent::Accepted) => Some(Stage::Accepted),
@@ -1709,6 +2834,9 @@ impl OutputPort {
             _ => return Ok(CallbackDisposition::InvalidOrder),
         };
         if event.terminal() {
+            let discontinuity = entry.page_line.is_some_and(|line| {
+                event != NativeEvent::Completed || entry.last_mark != Some(line.mark)
+            }) && self.retire_page_session(entry);
             if entry.stage == Stage::Prepared {
                 // An explicitly cancelled token may still be held by the
                 // adapter. Its later Drop must not cancel a newer token.
@@ -1724,6 +2852,10 @@ impl OutputPort {
             }
             ledger.history.update(tag, event, current);
             ledger.retire(index, event);
+            if discontinuity {
+                ledger.counts.reading_discontinuities =
+                    ledger.counts.reading_discontinuities.saturating_add(1);
+            }
             if current && matches!(event, NativeEvent::Failed | NativeEvent::Unknown) {
                 let state = self.0.admission.output_state();
                 if state.epoch == tag.epoch {
@@ -1735,6 +2867,9 @@ impl OutputPort {
                 }
             }
             drop(ledger);
+            if discontinuity {
+                self.0.selective_cancel.wake();
+            }
             self.0.work.wake();
             return Ok(if current {
                 CallbackDisposition::Current
@@ -1945,6 +3080,93 @@ mod tests {
     use crate::EventSink;
     use okur_core::semantic_contract::*;
     use okur_core::settings::KeyboardSettings;
+
+    #[test]
+    fn optional_modality_discovery_is_independent_and_never_arms_speech() -> Result<(), String> {
+        use okur_core::settings::{LessSpeech, SpeechMode};
+        use AuxiliaryModality::{Cue, Tactile};
+        let f = Fixture::new()?;
+        let port = &f.port;
+        let map = |e: ErrorCode| e.to_string();
+        let route = Route {
+            backend_revision: 1,
+            settings_revision: 1,
+        };
+        let initial = f.admission.output_state();
+        assert_eq!(
+            port.auxiliary_status(Cue).map_err(map)?,
+            AuxiliaryStatus::Disabled
+        );
+        port.select_auxiliary(Cue, Some(route)).map_err(map)?;
+        port.select_auxiliary(Tactile, Some(route)).map_err(map)?;
+        let cue = port.auxiliary_probe(Cue).map_err(map)?;
+        let tactile = port.auxiliary_probe(Tactile).map_err(map)?;
+        let older = port.auxiliary_probe(Cue).map_err(map)?;
+        let newer = port.auxiliary_probe(Cue).map_err(map)?;
+        assert_eq!(
+            port.report_auxiliary(newer, AuxiliaryEvidence::Unavailable, Instant::now())
+                .map_err(map)?,
+            AuxiliaryStatus::Unavailable
+        );
+        assert_eq!(
+            port.report_auxiliary(older, AuxiliaryEvidence::PresentUnqualified, Instant::now()),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(f.admission.output_state(), initial);
+        assert_eq!(
+            port.report_auxiliary(
+                tactile,
+                AuxiliaryEvidence::PresentUnqualified,
+                Instant::now()
+            )
+            .map_err(map)?,
+            AuxiliaryStatus::PresentUnqualified
+        );
+        let muted = port
+            .set_speech_mode(SpeechMode::Less, LessSpeech::Muted)
+            .map_err(map)?;
+        assert_eq!(
+            muted.availability,
+            OutputAvailability::MutedWithoutAlternative
+        );
+        assert_eq!(
+            port.auxiliary_status(Tactile).map_err(map)?,
+            AuxiliaryStatus::PresentUnqualified
+        );
+        port.select_auxiliary(Cue, None).map_err(map)?;
+        assert_eq!(
+            port.report_auxiliary(cue, AuxiliaryEvidence::PresentUnqualified, Instant::now()),
+            Err(ErrorCode::Stale)
+        );
+        port.select_auxiliary(Cue, Some(route)).map_err(map)?;
+        assert_eq!(
+            port.report_auxiliary(newer, AuxiliaryEvidence::PresentUnqualified, Instant::now()),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            port.auxiliary_status(Cue).map_err(map)?,
+            AuxiliaryStatus::Unknown
+        );
+        assert_eq!(f.admission.output_state(), muted);
+        assert_eq!(
+            port.auxiliary_status(Tactile).map_err(map)?,
+            AuxiliaryStatus::PresentUnqualified
+        );
+        // Deterministic lease expiry without sleeping.
+        {
+            let mut ledger = port.ledger().map_err(map)?;
+            let at = Instant::now()
+                .checked_sub(OUTPUT_HEALTH_LEASE)
+                .ok_or("clock")?;
+            ledger.tactile.observed_at = Some(at);
+        }
+        assert_eq!(
+            port.auxiliary_status(Tactile).map_err(map)?,
+            AuxiliaryStatus::Unknown
+        );
+        assert_eq!(f.admission.output_state(), muted);
+        Ok(())
+    }
 
     struct Fixture {
         sink: EventSink,
@@ -2593,10 +3815,12 @@ mod tests {
             .origin(SourceSequence::FIRST)
             .await
             .map_err(|e| e.to_string())?;
-        for _ in 0..(MAX_OUTPUTS - CRITICAL_RESERVED_SLOTS - INTERACTIVE_RESERVED_SLOTS) {
+        for index in 0..(MAX_OUTPUTS - CRITICAL_RESERVED_SLOTS - INTERACTIVE_RESERVED_SLOTS) {
             f.port
                 .submit(&origin, Priority::Background, "background")
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    format!("background slot {index}: {e}; entry charge {ENTRY_CHARGE}")
+                })?;
         }
         assert_eq!(
             f.port.submit(&origin, Priority::Background, "ordinary"),
@@ -2605,7 +3829,12 @@ mod tests {
         for _ in 0..INTERACTIVE_RESERVED_SLOTS {
             f.port
                 .submit(&origin, Priority::Interactive, "intentional")
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    format!(
+                        "interactive count: {e}; entry charge {ENTRY_CHARGE}; inventory {:?}",
+                        f.port.accounting()
+                    )
+                })?;
         }
         assert_eq!(
             f.port.submit(&origin, Priority::Interactive, "overflow"),
@@ -2644,12 +3873,22 @@ mod tests {
         for _ in 0..INTERACTIVE_RESERVED_SLOTS {
             f.port
                 .submit(&origin, Priority::Interactive, &full)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    format!(
+                        "interactive bytes: {e}; entry charge {ENTRY_CHARGE}; inventory {:?}",
+                        f.port.accounting()
+                    )
+                })?;
         }
         for _ in 0..CRITICAL_RESERVED_SLOTS {
             f.port
                 .submit(&origin, Priority::Critical, &full)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    format!(
+                        "critical bytes: {e}; entry charge {ENTRY_CHARGE}; inventory {:?}",
+                        f.port.accounting()
+                    )
+                })?;
         }
         assert!(
             f.port
@@ -2673,7 +3912,7 @@ mod tests {
         for _ in 0..INTERACTIVE_RESERVED_SLOTS {
             f.port
                 .submit(&origin, Priority::Interactive, &full)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| format!("interactive after urgent flood: {e}; entry charge {ENTRY_CHARGE}; inventory {:?}", f.port.accounting()))?;
         }
         assert!(
             f.port
@@ -3412,6 +4651,235 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pronounced_preparation_respects_protection_and_existing_shared_budget(
+    ) -> Result<(), String> {
+        use okur_core::settings::{Punctuation, TextProcessing};
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let profile = NativePronunciation {
+            route: original.route,
+            manager_revision: 1,
+            level: Punctuation::All,
+            processing: TextProcessing::default(),
+            pitch: 0,
+        };
+        let preparation = NativePreparation {
+            profile,
+            dictionary: &[],
+            stage_limit: 512,
+        };
+        let mut protected = original.clone();
+        protected.identity.sensitivity = Sensitivity::Protected;
+        assert_eq!(
+            f.port.submit_pronounced(
+                &protected,
+                Priority::Interactive,
+                "synthetic protected",
+                &[],
+                preparation
+            ),
+            Err(ErrorCode::Protected)
+        );
+        assert_eq!(
+            f.port.submit_pronounced(
+                &original,
+                Priority::Interactive,
+                "x",
+                &[],
+                NativePreparation {
+                    stage_limit: MAX_UTTERANCE_BYTES,
+                    ..preparation
+                }
+            ),
+            Err(ErrorCode::InvalidBudget)
+        );
+        assert_eq!(
+            f.port.submit_pronounced(
+                &original,
+                Priority::Interactive,
+                "a b",
+                &[SpeechMark {
+                    id: 1,
+                    byte_offset: 2
+                }],
+                preparation
+            ),
+            Err(ErrorCode::Unsupported)
+        );
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 0);
+        // Fill the original byte budget until a temporary renderer
+        // reservation cannot fit. Existing committed payloads survive.
+        let long = "x".repeat(MAX_UTTERANCE_BYTES);
+        let mut count = 0;
+        while f
+            .port
+            .submit(&original, Priority::Interactive, &long)
+            .is_ok()
+        {
+            count += 1;
+        }
+        assert!(count > 0);
+        let before = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port
+                .submit_pronounced(&original, Priority::Interactive, "hello!", &[], preparation),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?, before);
+        f.port.control().interrupt().map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exact_terminal_receipt_retains_identity_across_busy_and_epoch_retirement(
+    ) -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let other = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(
+                &original,
+                Priority::Interactive,
+                "synthetic released payload",
+            )
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let charge = f
+            .port
+            .accounting()
+            .map_err(|e| e.to_string())?
+            .charged_bytes;
+        let mut receipt = native.release(NativeTerminal::Cancelled);
+        assert_eq!(receipt.tag(), tag);
+        assert_eq!(receipt.acknowledge(&other.port), Err(ErrorCode::Stale));
+        {
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            assert_eq!(receipt.acknowledge(&f.port), Err(ErrorCode::Busy));
+            assert_eq!(held.charged, charge);
+            f.port.control().interrupt().map_err(|e| e.to_string())?;
+            assert_eq!(receipt.acknowledge(&f.port), Err(ErrorCode::Busy));
+            assert_eq!(held.entries.len(), 1);
+        }
+        assert_eq!(
+            receipt.acknowledge(&f.port),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(receipt.acknowledge(&f.port), Err(ErrorCode::Stale));
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.retired, 1);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exact_native_offset_mapping_never_rounds_or_fabricates_marks() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        let origin = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let text = "א😀é!";
+        let marks = [
+            SpeechMark {
+                id: 11,
+                byte_offset: 0,
+            },
+            SpeechMark {
+                id: 13,
+                byte_offset: 2,
+            },
+            SpeechMark {
+                id: 17,
+                byte_offset: 6,
+            },
+            SpeechMark {
+                id: 19,
+                byte_offset: 9,
+            },
+        ];
+        let tag = f
+            .port
+            .submit_marked(&origin, Priority::Reading, text, &marks)
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        for (unit, expected) in [
+            (OffsetUnit::Utf8Byte, [0, 2, 6, 9]),
+            (OffsetUnit::Utf16, [0, 1, 3, 5]),
+            (OffsetUnit::UnicodeScalar, [0, 1, 2, 4]),
+        ] {
+            let actual: Vec<_> = native.native_marks(unit).collect();
+            assert_eq!(
+                actual,
+                marks
+                    .iter()
+                    .zip(expected)
+                    .map(|(mark, position)| (mark.id, position))
+                    .collect::<Vec<_>>()
+            );
+            for (id, position) in actual {
+                assert_eq!(native.mark_at_native_offset(unit, position), Ok(Some(id)));
+            }
+        }
+        assert_eq!(
+            native.mark_at_native_offset(OffsetUnit::Utf16, 2),
+            Err(ErrorCode::InvalidBoundary)
+        );
+        assert_eq!(
+            native.mark_at_native_offset(OffsetUnit::Utf8Byte, 3),
+            Err(ErrorCode::InvalidBoundary)
+        );
+        assert_eq!(native.mark_at_native_offset(OffsetUnit::Utf16, 4), Ok(None));
+        assert_eq!(
+            native.mark_at_native_offset(OffsetUnit::Utf8Byte, text.len() as u64),
+            Ok(None)
+        );
+        assert_eq!(
+            native.mark_at_native_offset(OffsetUnit::UnicodeScalar, 100),
+            Err(ErrorCode::InvalidBoundary)
+        );
+        // Translation alone is not progress authority.
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Mark(11)),
+            Ok(CallbackDisposition::InvalidOrder)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn unmarked_or_oversized_manifest_cannot_claim_progress() -> Result<(), String> {
         let mut f = Fixture::new()?;
         let origin = f
@@ -3767,6 +5235,301 @@ mod tests {
         assert_eq!(
             f.port.callback(new, NativeEvent::Completed),
             Ok(CallbackDisposition::Current)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn speech_mode_retirement_and_muted_probe_cannot_authorize_output() -> Result<(), String>
+    {
+        use okur_core::settings::{LessSpeech, SpeechMode};
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&original, Priority::Reading, "original")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let control = f.port.control();
+        let old_ticket = f.port.health_ticket().map_err(|e| e.to_string())?;
+        let muted = f
+            .port
+            .set_speech_mode(SpeechMode::Less, LessSpeech::Muted)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            muted.availability,
+            OutputAvailability::MutedWithoutAlternative
+        );
+        assert!(muted.epoch > tag.epoch());
+        assert!(control.cancellation_requested(tag));
+        assert_eq!(
+            f.port.report_health(
+                old_ticket,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now()
+                }
+            ),
+            Err(ErrorCode::Stale)
+        );
+        assert!(matches!(f.port.health_ticket(), Err(ErrorCode::Busy)));
+        assert_eq!(
+            f.port
+                .submit_interrupting_reading(&original, Priority::Critical, "suppressed"),
+            Err(ErrorCode::Unsupported)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        let ticket = f.port.health_ticket().map_err(|e| e.to_string())?;
+        let report = f
+            .port
+            .report_health(
+                ticket,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(report, muted);
+        assert!(f.port.health_deadline().is_err());
+        assert_eq!(
+            f.port
+                .set_speech_mode(SpeechMode::Less, LessSpeech::Muted)
+                .map_err(|e| e.to_string())?,
+            muted
+        );
+        let on_demand = f
+            .port
+            .set_speech_mode(SpeechMode::Less, LessSpeech::OnDemand)
+            .map_err(|e| e.to_string())?;
+        assert!(on_demand.epoch > muted.epoch);
+        f.ready()?;
+        let fresh = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.submit(&fresh, Priority::Critical, "unsolicited"),
+            Err(ErrorCode::Unsupported)
+        );
+        let full = f
+            .port
+            .set_speech_mode(SpeechMode::Full, LessSpeech::OnDemand)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(full.availability, OutputAvailability::Unknown);
+        f.ready()?;
+        let fresh = f
+            .origin(
+                SourceSequence::FIRST
+                    .checked_next()
+                    .and_then(|s| s.checked_next())
+                    .ok_or("sequence")?,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&fresh, Priority::Critical, "fresh full")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        let end = f.port.accounting().map_err(|e| e.to_string())?;
+        assert_eq!(end.committed, 2);
+        assert_eq!(end.committed, end.retired);
+        assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn route_replacement_waits_for_exact_native_drain_and_fresh_probe() -> Result<(), String>
+    {
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let old_probe = f.port.health_ticket().map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit(&original, Priority::Reading, "old route")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let pending = f
+            .port
+            .submit(&original, Priority::Interactive, "old pending")
+            .map_err(|e| e.to_string())?;
+        let route = Route {
+            backend_revision: tag.route().backend_revision + 1,
+            settings_revision: tag.route().settings_revision,
+        };
+        f.port.replace_route(route).map_err(|e| e.to_string())?;
+        assert!(f.port.control().cancellation_requested(tag));
+        assert_eq!(f.port.route_ready(tag.route()), Err(ErrorCode::Stale));
+        assert_eq!(f.port.route_ready(route), Ok(false));
+        assert!(matches!(f.port.health_ticket(), Err(ErrorCode::Busy)));
+        assert_eq!(
+            f.port.report_health(
+                old_probe,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now()
+                }
+            ),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            f.port.callback(pending, NativeEvent::Completed),
+            Ok(CallbackDisposition::Stale)
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Err(ErrorCode::Busy)
+        );
+        drop(native);
+        assert_eq!(f.port.route_ready(route), Ok(false));
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(f.port.route_ready(route), Ok(true));
+        let probe = f.port.health_ticket().map_err(|e| e.to_string())?;
+        f.port
+            .report_health(
+                probe,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let fresh = f
+            .origin(SourceSequence::FIRST.checked_next().ok_or("sequence")?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let new_tag = f
+            .port
+            .submit(&fresh, Priority::Critical, "fresh route")
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(native.tag().route(), route);
+        assert_eq!(native.text(), "fresh route");
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Failed),
+            Ok(CallbackDisposition::Stale)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(new_tag, NativeEvent::Completed),
+            Ok(CallbackDisposition::Current)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shared_payload_release_is_required_but_not_native_terminal_evidence(
+    ) -> Result<(), String> {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let mut f = Fixture::new()?;
+        let original = f
+            .origin(SourceSequence::FIRST)
+            .await
+            .map_err(|e| e.to_string())?;
+        let tag = f
+            .port
+            .submit_marked(
+                &original,
+                Priority::Reading,
+                "retained",
+                &[SpeechMark {
+                    id: 1,
+                    byte_offset: 0,
+                }],
+            )
+            .map_err(|e| e.to_string())?;
+        let prepared = f.next().map_err(|e| e.to_string())?;
+        let native = f
+            .port
+            .begin_native_call(&prepared)
+            .map_err(|e| e.to_string())?;
+        let charge = f
+            .port
+            .accounting()
+            .map_err(|e| e.to_string())?
+            .charged_bytes;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Completed),
+            Err(ErrorCode::Busy)
+        );
+        f.port.control().interrupt().map_err(|e| e.to_string())?;
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Err(ErrorCode::Busy)
+        );
+        let wake = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(wake.clone());
+        f.port.register_work_waker(&waker);
+        {
+            let held = f.port.ledger().map_err(|e| e.to_string())?;
+            drop(native);
+            assert_eq!(wake.0.load(Ordering::Relaxed), 1);
+            assert_eq!(held.charged, charge);
+            assert_eq!(held.entries.len(), 1);
+        }
+        assert!(f.port.take_dispatch().map_err(|e| e.to_string())?.is_none());
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            charge
+        );
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(
+            f.port
+                .accounting()
+                .map_err(|e| e.to_string())?
+                .charged_bytes,
+            0
         );
         Ok(())
     }
