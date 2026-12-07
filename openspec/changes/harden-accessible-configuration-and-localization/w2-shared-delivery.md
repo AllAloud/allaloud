@@ -90,3 +90,74 @@ verified dedicated console cooperative stop and original live
 handle/acoustic witness; W1-WINDOWS/W5 own exclusive slot.
 Mac/Linux external approvals still independent. No founder
 device use, production activation, main merge or release.
+
+## Corrected qualification and persistence receipts
+
+D0 review issue6 comment7497855394: final19e9003a CI47929908242
+seven enabled jobs passed, Windows structural gate failed
+neutral_platform_cfg 1 vs baseline0. Actual failed-step log identifies
+the Unix-only private file creation in shared settings_file.rs,
+not a panicking call or native test failure. Earlier ef8e32e8
+seven enabled passed, macOS portable cancelled; preserve both runs.
+
+Corrected implementation uses already-locked tempfile3.27.0
+for private exclusive siblings and atomic persist, no cfg or
+ratchet change. Lock delta is exactly one existing dependency
+edge from okur-runtime; all package versions/checksums unchanged.
+Request D0 review of that explicit edge before adoption and
+fresh exact audit. Windows uses the private configuration
+directory ACL; no native security/permission changes. Complete
+corrupt original bytes synced before persist_noclobber publishes
+the preservation receipt; partial write fails before replacement
+and temporary cleanup belongs to its original owner. Existing
+directory/primary/backup errors are reported separately.
+
+Added typed content-free SettingsSaveReport and SettingsLoadReport
+to existing SettingsStore with default no-receipt behavior for
+legacy stores. Existing background mailbox retains latest layer
+generation only, drops superseded receipt, no added queue or
+disk I/O on ordinary idle path. Primary saved but backup failed
+reports both, removes stale cache entry to allow actual revert
+or retry, not successful recovery. Failed primary or preservation
+does not claim success; unavailable directory enumeration is
+failure. Startup reports recovered/unavailable/invalid layer
+counts with no names or data, no startup write. Ordinary existing
+idle speech announces once, noninterrupting, after existing
+work and when speech reports idle. Messages describe file
+persistence only, never native configuration success. Existing
+flush_within remains a writer completion barrier, not a save
+receipt. No multi-file atomicity, schema migration, guaranteed
+shutdown announcement, or new native application confirmation.
+Muted or failed speech requires later visual/accessible status
+integration; idle notification may be deferred during continuous
+reading. Existing storage scope and auxiliary stores preserved.
+
+New targeted regressions: actual restart and one-shot recovery
+receipt; actual blocked primary via existing directory with
+background flush completed but failed result; actual primary
+committed/backup directory failed and reverting prior cached
+profile; superseded layer generation no false success; injected
+partial original preservation through real temp write then error
+with original and last-good byte-identical and no published
+receipt or leaked temporary; engine idle receipt once and distinct
+backup failure. Source checks and hosted qualification required.
+No additional local heavy build; original offline cache missing
+displaydoc0.2.7. Local fmt/diff/OpenSpec29/29/locked metadata pass.
+
+Native selected profile component e5c81156 independently accepted
+by D0 (47928558666 audit and native3 each), not adopted into shared
+runtime. Existing legacy SpeechThread::configure queues request;
+TtsManager::apply caches requested voice and ignores certain
+setter failures, may use available fallback. This is not a
+native apply receipt and must not be used to assert selected
+preview profile success. Coordinate W1-WINDOWS using original
+OutputPort::replace_route, old exact native terminal/backing
+drain, route_ready(expected), one serial native owner, exact
+selected SAPI token/rate/volume readback, fresh manager binding
+and independent health probe. Failed or uncertain native apply
+must remain disarmed; no silent provider fallback or stale
+revival. Do not persist candidate profile as successfully applied
+before that gate. Legacy behavior not silently changed. Final
+combined adoption only after corrected shared CI and W1/W5
+native integration evidence. Existing ARM experimental seal and
+exclusive console prerequisite remain separate.

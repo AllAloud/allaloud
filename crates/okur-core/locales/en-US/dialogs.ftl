@@ -7,6 +7,11 @@
 settings-dialog-title = Okur Settings
 # Feedback for a rejected value; the previous value is still selected.
 settings-value-rejected = Invalid setting value. Previous value kept.
+# These describe persistence, not confirmation of native voice application.
+settings-files-saved = Settings saved to disk.
+settings-files-save-failed = Settings files saved: { $saved }. Failed: { $failed }. Recovery copies unavailable: { $backup }. Original preservation failures: { $preservation }. Some changes may not be kept after restart.
+settings-files-backup-failed = Settings saved to disk, but one or more recovery copies could not be updated.
+settings-files-load-report = Settings files recovered: { $recovered }. Unavailable: { $unavailable }. Files with invalid values: { $invalid }. Valid settings remain in use.
 ## What each setting does, as the settings tree shows it below the tree: `<label>-description`.
 
 settings-synthesizer-description = The speech engine Okur speaks with. Automatic takes the system's OneCore voices, and SAPI 5 where there are none. No speech keeps Okur silent.

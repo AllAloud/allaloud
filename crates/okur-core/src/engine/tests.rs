@@ -3589,6 +3589,50 @@ fn last_changed_settings_is_kept_and_its_entries_removed() {
 /// selected setting and OK applies it, keeps it in the settings store, and closes the dialog.
 /// Okur says nothing itself: it reads the dialog when the dialog takes the focus.
 #[test]
+fn settings_reports_announce_actual_persistence_without_repeating_or_claiming_native_apply() {
+    use crate::settings::{SettingsLoadReport, SettingsSaveReport, SettingsStore};
+    use crate::settings_layers::SettingsLayers;
+    struct ReceiptStore {
+        load: std::sync::Mutex<Option<SettingsLoadReport>>,
+        save: std::sync::Mutex<Option<SettingsSaveReport>>,
+    }
+    impl SettingsStore for ReceiptStore {
+        fn save(&self, _: &SettingsLayers) {}
+        fn save_history(&self, _: &crate::ui::settings_tree::SavedHistory) {}
+        fn take_save_report(&self) -> Option<SettingsSaveReport> {
+            self.save.try_lock().ok()?.take()
+        }
+        fn take_load_report(&self) -> Option<SettingsLoadReport> {
+            self.load.try_lock().ok()?.take()
+        }
+    }
+    let mut engine = ScreenReaderEngine::new(
+        VirtualCursor::new(create_test_buffer()),
+        Box::new(MockSpeechOutput::new()),
+    );
+    engine.set_settings_store(Box::new(ReceiptStore {
+        load: std::sync::Mutex::new(Some(SettingsLoadReport {
+            recovered: 1,
+            ..SettingsLoadReport::default()
+        })),
+        save: std::sync::Mutex::new(Some(SettingsSaveReport {
+            saved: 1,
+            recovery_copy_failed: 1,
+            ..SettingsSaveReport::default()
+        })),
+    }));
+    assert_eq!(
+        engine.on_idle_at(None),
+        Some(crate::messages::msg::settings_files_load_report(1, 0, 0).render())
+    );
+    assert_eq!(
+        engine.on_idle_at(None),
+        Some(crate::messages::msg::settings_files_backup_failed().to_string())
+    );
+    assert_eq!(engine.on_idle_at(None), None);
+}
+
+#[test]
 fn settings_center_applies_and_keeps_changes() {
     use crate::ui::{DialogKey, FromUi, ToUi, Value};
     let cursor = VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)));

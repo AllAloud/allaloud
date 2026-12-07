@@ -1117,7 +1117,42 @@ impl ScreenReaderEngine {
             self.speech.speak(speech, true);
         }
         let streamed = self.finish_live_streams();
-        phonetic.or(menu).or(streamed)
+        phonetic
+            .or(menu)
+            .or(streamed)
+            .or_else(|| self.settings_notice())
+    }
+
+    /// The existing idle path announces only actual persistence receipts;
+    /// do not interrupt active reading or claim native voice application.
+    fn settings_notice(&mut self) -> Option<String> {
+        if self.speech.is_speaking() {
+            return None;
+        }
+        let store = self.settings_store.as_ref()?;
+        let words = if let Some(report) = store.take_load_report() {
+            msg::settings_files_load_report(report.recovered, report.unavailable, report.invalid)
+                .render()
+        } else {
+            let report = store.take_save_report()?;
+            if report.failed != 0 {
+                msg::settings_files_save_failed(
+                    report.saved,
+                    report.failed,
+                    report.recovery_copy_failed,
+                    report.original_preservation_failed,
+                )
+                .render()
+            } else if report.recovery_copy_failed != 0 {
+                msg::settings_files_backup_failed().to_string()
+            } else if report.saved != 0 {
+                msg::settings_files_saved().to_string()
+            } else {
+                return None;
+            }
+        };
+        self.speech.speak_message(&words, false);
+        Some(words)
     }
 
     /// The character the arrows moved onto, phonetically, once `pause` has passed with no

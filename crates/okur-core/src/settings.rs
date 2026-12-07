@@ -1574,10 +1574,36 @@ pub trait StartOptions: Send {
     fn set_user_start(&self, start: UserStart);
 }
 
+/// Content-free outcomes of the latest saved layer snapshot, not a receipt
+/// for native voice application or all-files atomicity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SettingsSaveReport {
+    pub saved: usize,
+    pub failed: usize,
+    pub recovery_copy_failed: usize,
+    pub original_preservation_failed: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SettingsLoadReport {
+    pub recovered: usize,
+    pub unavailable: usize,
+    pub invalid: usize,
+}
+
 /// Where changed settings are kept, so that they hold the next time Okur starts: the saved
 /// layers (all applications, each application, each site), never the session's.
 pub trait SettingsStore: Send {
     fn save(&self, layers: &crate::settings_layers::SettingsLayers);
+    /// Nonblocking, consumable result for the latest submitted layer snapshot.
+    /// Legacy stores provide no receipt; silence does not establish success.
+    fn take_save_report(&self) -> Option<SettingsSaveReport> {
+        None
+    }
+    /// Nonblocking, consumable startup recovery result.
+    fn take_load_report(&self) -> Option<SettingsLoadReport> {
+        None
+    }
     /// Last Changed Settings, kept so that it holds the next time Okur starts, as JAWS's.
     fn save_history(&self, history: &crate::ui::settings_tree::SavedHistory);
     /// Waits until what was handed to the store is kept, as Okur exits. A store that keeps it

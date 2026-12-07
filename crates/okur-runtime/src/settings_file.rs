@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use okur_core::settings::SettingsStore;
+use okur_core::settings::{SettingsLoadReport, SettingsSaveReport, SettingsStore};
 use okur_core::settings_layers::{SettingsLayers, Values};
 use serde_json::Value;
 
@@ -30,6 +30,8 @@ pub struct SettingsFolder {
     /// list them, then read and rewrote each one, on the engine's thread: 100 ms with 300 site
     /// files (performance review 2026-10-25, finding 7).
     known: Arc<Mutex<HashMap<PathBuf, Values>>>,
+    load_report: Arc<Mutex<Option<SettingsLoadReport>>>,
+    save_report: Arc<Mutex<Option<SettingsSaveReport>>>,
 }
 
 impl SettingsFolder {
@@ -38,6 +40,8 @@ impl SettingsFolder {
         Self {
             folder: folder.into(),
             known: Arc::default(),
+            load_report: Arc::default(),
+            save_report: Arc::default(),
         }
     }
 
@@ -62,8 +66,9 @@ impl SettingsFolder {
     /// The saved layers. A missing file is an empty layer; a file that cannot be read is
     /// logged and left out.
     pub fn load(&self) -> SettingsLayers {
+        let mut report = SettingsLoadReport::default();
         let mut layers = SettingsLayers {
-            global: read_values(&self.folder.join(GLOBAL)).unwrap_or_default(),
+            global: read_values(&self.folder.join(GLOBAL), &mut report).unwrap_or_default(),
             ..SettingsLayers::default()
         };
         self.know(&self.folder.join(GLOBAL), &layers.global);
@@ -72,24 +77,36 @@ impl SettingsFolder {
             (SITES, &mut layers.sites),
         ] {
             let folder = self.folder.join(kind);
-            for (name, values) in read_folder(&folder) {
+            for (name, values) in read_folder(&folder, &mut report) {
                 self.know(&folder.join(format!("{name}.toml")), &values);
                 layer.insert(name, values);
             }
+        }
+        if let Ok(mut result) = self.load_report.lock() {
+            *result = (report != SettingsLoadReport::default()).then_some(report);
         }
         layers
     }
 
     /// Writes `values` into the file at `path`, changing only what differs, through a
     /// temporary file so that a failure never leaves half a file.
-    fn write(path: &Path, values: &Values, heading: &str) -> std::io::Result<()> {
+    fn write(path: &Path, values: &Values, heading: &str) -> Result<LayerWrite, LayerFailure> {
+        Self::write_with_preservation(path, values, heading, preserve_unreadable_layer)
+    }
+
+    fn write_with_preservation(
+        path: &Path,
+        values: &Values,
+        heading: &str,
+        preserve: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+    ) -> Result<LayerWrite, LayerFailure> {
         let existing = match std::fs::read(path) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         if existing.is_none() && values.is_empty() {
-            return Ok(());
+            return Ok(LayerWrite::Unchanged);
         }
         let existing_text = existing
             .as_deref()
@@ -126,13 +143,14 @@ impl SettingsFolder {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "invalid settings recovery",
-            ));
+            )
+            .into());
         }
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
         if let Some(bytes) = existing.as_deref().filter(|_| recovering) {
-            preserve_unreadable_layer(path, bytes)?;
+            preserve(path, bytes).map_err(|_| LayerFailure::Preservation)?;
         }
         if existing_text != Some(text.as_str()) {
             write_layer_snapshot(path, &text)?;
@@ -141,11 +159,34 @@ impl SettingsFolder {
         // siblings, but must never replace the last wholly readable copy.
         if readable {
             let backup = last_good_path(path);
-            if std::fs::read_to_string(&backup).ok().as_deref() != Some(text.as_str()) {
-                write_layer_snapshot(&backup, &text)?;
+            if std::fs::read_to_string(&backup).ok().as_deref() != Some(text.as_str())
+                && write_layer_snapshot(&backup, &text).is_err()
+            {
+                return Ok(LayerWrite::BackupFailed);
             }
+        } else {
+            return Ok(LayerWrite::BackupFailed);
         }
-        Ok(())
+        Ok(LayerWrite::Saved)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayerWrite {
+    Unchanged,
+    Saved,
+    BackupFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayerFailure {
+    Primary,
+    Preservation,
+}
+
+impl From<std::io::Error> for LayerFailure {
+    fn from(_: std::io::Error) -> Self {
+        Self::Primary
     }
 }
 
@@ -160,53 +201,60 @@ fn read_last_good(path: &Path) -> Option<(String, Values)> {
     SettingsLayers::layer_is_readable(&values).then_some((text, values))
 }
 
-/// Exclusive sibling files avoid overwriting a prior interrupted temporary
-/// file or corrupt-original copy. New Unix copies are owner-readable only;
-/// Windows inherits the existing private configuration directory's ACL.
-fn private_layer_file(path: &Path, label: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
-    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut name = path
+/// The already-pinned portable tempfile implementation creates a private
+/// exclusive sibling (owner-only on Unix). Windows inherits directory ACLs.
+/// No platform-specific code or alternate configuration root is introduced.
+fn private_layer_file(path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut prefix = path
         .file_name()
         .ok_or(std::io::ErrorKind::InvalidInput)?
         .to_os_string();
-    let time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    name.push(format!(".{label}-{}-{time}-{serial}", std::process::id()));
-    let sibling = path.with_file_name(name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(&sibling)?;
-    Ok((sibling, file))
+    prefix.push(".tmp-");
+    let folder = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    tempfile::Builder::new().prefix(&prefix).tempfile_in(folder)
 }
 
 fn preserve_unreadable_layer(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let (_, mut file) = private_layer_file(path, "unreadable")?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    preserve_original_with(path, |file| file.write_all(bytes))
+}
+
+fn preserve_original_with(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut temporary = private_layer_file(path)?;
+    write(temporary.as_file_mut())?;
+    temporary.as_file().sync_all()?;
+    // No .unreadable receipt is published until the complete bytes are
+    // synced. A failed write drops only its own private temporary file.
+    let mut name = path
+        .file_name()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .to_os_string();
+    name.push(".unreadable-");
+    name.push(
+        temporary
+            .path()
+            .file_name()
+            .ok_or(std::io::ErrorKind::InvalidInput)?,
+    );
+    temporary
+        .persist_noclobber(path.with_file_name(name))
+        .map_err(|error| error.error)?;
+    Ok(())
 }
 
 fn write_layer_snapshot(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let (temporary, mut file) = private_layer_file(path, "tmp")?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    let result = written.and_then(|()| std::fs::rename(&temporary, path));
-    if result.is_err() {
-        // Only the exact temporary file created by this operation.
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
+    let mut temporary = private_layer_file(path)?;
+    temporary.write_all(text.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// Writes `text` as the file at `path` through a temporary file, on the disk before it takes
@@ -239,19 +287,36 @@ fn set_aside(path: &Path) -> Option<PathBuf> {
     Some(aside)
 }
 
-impl SettingsStore for SettingsFolder {
-    fn save(&self, layers: &SettingsLayers) {
-        let mut written = Vec::new();
+impl SettingsFolder {
+    fn save_layers(&self, layers: &SettingsLayers) -> SettingsSaveReport {
+        let mut report = SettingsSaveReport::default();
+        let mut directory_failures = 0;
         // A file is written only when its values changed, and is then known to hold them.
         let mut save = |path: PathBuf, values: &Values, heading: &str| {
             if self.holds(&path, values) {
                 return;
             }
-            let result = Self::write(&path, values, heading);
-            if result.is_ok() {
-                self.know(&path, values);
+            match Self::write(&path, values, heading) {
+                Ok(LayerWrite::Unchanged) => self.know(&path, values),
+                Ok(LayerWrite::Saved) => {
+                    self.know(&path, values);
+                    report.saved += 1;
+                }
+                Ok(LayerWrite::BackupFailed) => {
+                    // Primary may now differ from the old cache. Forget it
+                    // so a subsequent revert cannot skip the actual write.
+                    if let Ok(mut known) = self.known.lock() {
+                        known.remove(&path);
+                    }
+                    report.saved += 1;
+                    report.recovery_copy_failed += 1;
+                }
+                Err(LayerFailure::Primary) => report.failed += 1,
+                Err(LayerFailure::Preservation) => {
+                    report.failed += 1;
+                    report.original_preservation_failed += 1;
+                }
             }
-            written.push(result);
         };
         save(
             self.folder.join(GLOBAL),
@@ -273,20 +338,42 @@ impl SettingsStore for SettingsFolder {
         ] {
             let folder = self.folder.join(kind);
             // A layer that was emptied loses its values; the file and its comments stay.
-            for name in file_names(&folder) {
-                if !layer.contains_key(&name) {
-                    save(folder.join(format!("{name}.toml")), &Values::new(), heading);
+            match file_names(&folder) {
+                Ok(names) => {
+                    for name in names {
+                        if !layer.contains_key(&name) {
+                            save(folder.join(format!("{name}.toml")), &Values::new(), heading);
+                        }
+                    }
                 }
+                Err(_) => directory_failures += 1,
             }
             for (name, values) in layer {
                 save(folder.join(format!("{name}.toml")), values, heading);
             }
         }
-        for result in written {
-            if let Err(e) = result {
-                tracing::warn!(folder = ?self.folder, error = %e, "settings not saved");
-            }
+        report.failed += directory_failures;
+        if report.failed != 0 || report.recovery_copy_failed != 0 {
+            tracing::warn!(?report, "settings snapshot not fully saved");
         }
+        report
+    }
+}
+
+impl SettingsStore for SettingsFolder {
+    fn save(&self, layers: &SettingsLayers) {
+        let report = self.save_layers(layers);
+        if let Ok(mut result) = self.save_report.lock() {
+            *result = Some(report);
+        }
+    }
+
+    fn take_save_report(&self) -> Option<SettingsSaveReport> {
+        self.save_report.try_lock().ok()?.take()
+    }
+
+    fn take_load_report(&self) -> Option<SettingsLoadReport> {
+        self.load_report.try_lock().ok()?.take()
     }
 
     fn save_history(&self, history: &okur_core::ui::settings_tree::SavedHistory) {
@@ -327,6 +414,16 @@ struct PendingWrites {
     own: HashMap<&'static str, OwnWrite>,
     submitted: u64,
     completed: u64,
+    layer_generation: u64,
+    layer_report: Option<SettingsSaveReport>,
+}
+
+impl PendingWrites {
+    fn complete_layers(&mut self, generation: u64, report: SettingsSaveReport) {
+        if self.layer_generation == generation {
+            self.layer_report = Some(report);
+        }
+    }
 }
 
 const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -344,7 +441,7 @@ impl BackgroundStore {
             .name("okur-settings".into())
             .spawn(move || {
                 while waiting.recv().is_ok() {
-                    let (layers, history, own, generation) = {
+                    let (layers, history, own, generation, layer_generation) = {
                         let Ok(mut state) = work.0.lock() else {
                             break;
                         };
@@ -353,11 +450,10 @@ impl BackgroundStore {
                             state.history.take(),
                             std::mem::take(&mut state.own),
                             state.submitted,
+                            state.layer_generation,
                         )
                     };
-                    if let Some(layers) = layers {
-                        writer.save(&layers);
-                    }
+                    let layer_report = layers.map(|layers| writer.save_layers(&layers));
                     if let Some(history) = history {
                         writer.save_history(&history);
                     }
@@ -365,6 +461,9 @@ impl BackgroundStore {
                         job(&writer);
                     }
                     if let Ok(mut state) = work.0.lock() {
+                        if let Some(report) = layer_report {
+                            state.complete_layers(layer_generation, report);
+                        }
                         state.completed = generation;
                         work.1.notify_all();
                     }
@@ -399,14 +498,18 @@ impl BackgroundStore {
                 tracing::error!("settings mailbox poisoned");
                 return;
             };
+            state.submitted = state.submitted.saturating_add(1);
             match write {
-                Write::Layers(layers) => state.layers = Some(layers),
+                Write::Layers(layers) => {
+                    state.layer_generation = state.submitted;
+                    state.layer_report = None;
+                    state.layers = Some(layers);
+                }
                 Write::History(history) => state.history = Some(history),
                 Write::Own(name, job) => {
                     state.own.insert(name, job);
                 }
             }
-            state.submitted = state.submitted.saturating_add(1);
         }
         // Full means the writer has already been notified. No disk I/O or
         // waiting for capacity on the engine thread.
@@ -415,6 +518,13 @@ impl BackgroundStore {
             Err(std::sync::mpsc::TrySendError::Disconnected(_))
         ) {
             tracing::error!("settings writer stopped; latest snapshots not persisted");
+            if let Ok(mut state) = self.pending.0.lock() {
+                let failed = state.layers.take().map(|_| SettingsSaveReport {
+                    failed: 1,
+                    ..SettingsSaveReport::default()
+                });
+                state.layer_report = failed.or(state.layer_report);
+            }
         }
     }
 
@@ -483,6 +593,17 @@ impl okur_core::ui::notifications::NotificationRuleStore for BackgroundStore {
 impl SettingsStore for BackgroundStore {
     fn save(&self, layers: &SettingsLayers) {
         self.submit(Write::Layers(layers.clone()));
+    }
+
+    fn take_save_report(&self) -> Option<SettingsSaveReport> {
+        if !self.started {
+            return self.folder.take_save_report();
+        }
+        self.pending.0.try_lock().ok()?.layer_report.take()
+    }
+
+    fn take_load_report(&self) -> Option<SettingsLoadReport> {
+        self.folder.take_load_report()
     }
 
     fn save_history(&self, history: &okur_core::ui::settings_tree::SavedHistory) {
@@ -630,54 +751,93 @@ fn parse_values(text: &str) -> Option<Values> {
     }
 }
 
-fn read_values(path: &Path) -> Option<Values> {
+fn read_values(path: &Path, report: &mut SettingsLoadReport) -> Option<Values> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
             if let Some(values) = parse_values(&text) {
+                if !SettingsLayers::layer_is_readable(&values) {
+                    report.invalid += 1;
+                }
                 return Some(values);
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {}
         // Missing (including deliberately deleted) or inaccessible files
         // do not acquire authority from a stale sidecar.
-        Err(_) => return None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => {
+            report.unavailable += 1;
+            return None;
+        }
     }
     let recovered = read_last_good(path).map(|(_, values)| values);
     if recovered.is_some() {
+        report.recovered += 1;
         tracing::warn!("unreadable settings layer; using validated last-good copy");
     } else {
+        report.unavailable += 1;
         tracing::warn!("unreadable settings layer; no validated recovery copy");
     }
     recovered
 }
 
 /// The names of the `.toml` files of `folder`, without the extension, unread.
-fn file_names(folder: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
+fn file_names(folder: &Path) -> std::io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|e| e == "toml"))
-        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_lowercase()))
-        .collect()
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if let Some(name) = path.file_stem().and_then(|name| name.to_str()).filter(|_| {
+            path.extension()
+                .is_some_and(|extension| extension == "toml")
+        }) {
+            names.push(name.to_lowercase());
+        }
+    }
+    Ok(names)
 }
 
 /// The `.toml` files of `folder`, by name without the extension.
-fn read_folder(folder: &Path) -> Vec<(String, Values)> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
+fn read_folder(folder: &Path, report: &mut SettingsLoadReport) -> Vec<(String, Values)> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => {
+            report.unavailable += 1;
+            return Vec::new();
+        }
     };
-    let mut layers: Vec<(String, Values)> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|e| e == "toml"))
-        .filter_map(|path| {
-            let name = path.file_stem()?.to_str()?.to_lowercase();
-            Some((name, read_values(&path)?))
-        })
-        .collect();
+    let mut layers = Vec::new();
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(_) => {
+                report.unavailable += 1;
+                continue;
+            }
+        };
+        if !path
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            continue;
+        }
+        let Some(name) = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .map(str::to_lowercase)
+        else {
+            report.unavailable += 1;
+            continue;
+        };
+        if let Some(values) = read_values(&path, report) {
+            layers.push((name, values));
+        }
+    }
     layers.sort_by(|a, b| a.0.cmp(&b.0));
     layers
 }
@@ -1267,6 +1427,14 @@ mod tests {
         std::fs::write(&abandoned, "[voice]\nrate = 10")?;
         let restarted = SettingsFolder::at(&root);
         let mut recovered = restarted.load();
+        assert_eq!(
+            restarted.take_load_report(),
+            Some(SettingsLoadReport {
+                recovered: 1,
+                ..SettingsLoadReport::default()
+            })
+        );
+        assert_eq!(restarted.take_load_report(), None);
         let before = recovered.resolve(None, None);
         assert_eq!(before.voice.rate, 4);
         assert_eq!(before.voice.volume, 65);
@@ -1275,6 +1443,13 @@ mod tests {
         after.voice.rate = -3;
         recovered.change(&Scope::Global, &before, &after, None);
         restarted.save(&recovered);
+        assert_eq!(
+            restarted.take_save_report(),
+            Some(SettingsSaveReport {
+                saved: 1,
+                ..SettingsSaveReport::default()
+            })
+        );
         assert_eq!(
             SettingsFolder::at(&root).load().resolve(None, None).voice,
             after.voice
@@ -1332,6 +1507,141 @@ mod tests {
                 .file_name()
                 .to_string_lossy()
                 .starts_with("blocked.toml.tmp-")));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn primary_commit_with_backup_failure_is_distinct_and_revert_is_not_skipped(
+    ) -> std::io::Result<()> {
+        let root = folder("backup-failure");
+        let files = SettingsFolder::at(&root);
+        let before = Settings::default();
+        let mut first = before.clone();
+        first.voice.rate = 3;
+        let first_layers = SettingsLayers::with_global(&first);
+        files.save(&first_layers);
+        assert_eq!(
+            files.take_save_report(),
+            Some(SettingsSaveReport {
+                saved: 1,
+                ..SettingsSaveReport::default()
+            })
+        );
+        let backup = last_good_path(&root.join(GLOBAL));
+        std::fs::remove_file(&backup)?;
+        std::fs::create_dir(&backup)?;
+        let mut next = first.clone();
+        next.voice.rate = 6;
+        files.save(&SettingsLayers::with_global(&next));
+        assert_eq!(
+            files.take_save_report(),
+            Some(SettingsSaveReport {
+                saved: 1,
+                recovery_copy_failed: 1,
+                ..SettingsSaveReport::default()
+            })
+        );
+        assert_eq!(
+            SettingsFolder::at(&root)
+                .load()
+                .resolve(None, None)
+                .voice
+                .rate,
+            6
+        );
+        // A previously known value is not evidence that it still holds.
+        std::fs::remove_dir(&backup)?;
+        files.save(&first_layers);
+        assert_eq!(
+            files.take_save_report(),
+            Some(SettingsSaveReport {
+                saved: 1,
+                ..SettingsSaveReport::default()
+            })
+        );
+        assert_eq!(
+            SettingsFolder::at(&root)
+                .load()
+                .resolve(None, None)
+                .voice
+                .rate,
+            3
+        );
+        assert_eq!(std::fs::read(&backup)?, std::fs::read(root.join(GLOBAL))?);
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn background_writer_completion_does_not_claim_failed_primary_saved() -> std::io::Result<()> {
+        let root = folder("writer-receipt");
+        std::fs::create_dir_all(root.join(GLOBAL))?;
+        let store = BackgroundStore::new(SettingsFolder::at(&root));
+        let mut settings = Settings::default();
+        settings.voice.rate = 4;
+        store.save(&SettingsLayers::with_global(&settings));
+        assert!(store.flush_within(std::time::Duration::from_secs(30)));
+        assert_eq!(
+            store.take_save_report(),
+            Some(SettingsSaveReport {
+                failed: 1,
+                ..SettingsSaveReport::default()
+            })
+        );
+        assert_eq!(store.take_save_report(), None);
+        assert!(root.join(GLOBAL).is_dir());
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn superseded_layer_receipt_cannot_report_success_for_newer_save() {
+        let mut state = PendingWrites {
+            layer_generation: 7,
+            ..PendingWrites::default()
+        };
+        state.complete_layers(
+            6,
+            SettingsSaveReport {
+                saved: 1,
+                ..SettingsSaveReport::default()
+            },
+        );
+        assert_eq!(state.layer_report, None);
+        let current = SettingsSaveReport {
+            failed: 1,
+            ..SettingsSaveReport::default()
+        };
+        state.complete_layers(7, current);
+        assert_eq!(state.layer_report, Some(current));
+    }
+
+    #[test]
+    fn partial_original_preservation_failure_keeps_original_and_no_receipt() -> std::io::Result<()>
+    {
+        use std::io::Write;
+        let root = folder("preserve-failure");
+        std::fs::create_dir_all(&root)?;
+        let primary = root.join(GLOBAL);
+        let backup = last_good_path(&primary);
+        let original = b"[voice\nrate = ";
+        std::fs::write(&primary, original)?;
+        std::fs::write(&backup, "[voice]\nrate = 3")?;
+        let mut settings = Settings::default();
+        settings.voice.rate = 5;
+        let layers = SettingsLayers::with_global(&settings);
+        let result =
+            SettingsFolder::write_with_preservation(&primary, &layers.global, "", |path, _| {
+                preserve_original_with(path, |file| {
+                    file.write_all(b"[voice")?;
+                    Err(std::io::Error::other("injected preservation failure"))
+                })
+            });
+        assert_eq!(result, Err(LayerFailure::Preservation));
+        assert_eq!(std::fs::read(&primary)?, original);
+        assert_eq!(std::fs::read_to_string(&backup)?, "[voice]\nrate = 3");
+        assert_eq!(std::fs::read_dir(&root)?.count(), 2);
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }
