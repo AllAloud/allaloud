@@ -775,6 +775,11 @@ pub fn set(settings: &mut Settings, id: &str, value: Value) -> bool {
     let Some(spec) = find(id) else {
         return false;
     };
+    if matches!(spec.kind, Kind::Range { min, max }
+        if !value.as_i64().is_some_and(|number| (i64::from(min)..=i64::from(max)).contains(&number)))
+    {
+        return false;
+    }
     if get(settings, id).as_ref() == Some(&value) {
         return true;
     }
@@ -1399,6 +1404,33 @@ mod tests {
         assert!(set_named(&mut settings, "voice.rate", "11").is_err());
         assert!(set_named(&mut settings, "verbosity.output_modes", "on").is_err());
         assert!(set_named(&mut settings, "typing", "words").is_err());
+    }
+
+    #[test]
+    fn direct_setting_changes_reject_invalid_voice_levels_atomically() {
+        let mut settings = Settings::default();
+        assert!(set(&mut settings, "voice.rate", json(4)));
+        let before = settings.clone();
+        for (id, value) in [
+            ("voice.rate", json(11)),
+            ("voice.rate", json(-11)),
+            ("voice.volume", json(101)),
+            ("voice.pitch", json(-11)),
+            (
+                "voice.contexts",
+                serde_json::json!({"keyboard": {"rate": 11}}),
+            ),
+            (
+                "voice_profiles",
+                serde_json::json!({"invalid": {"volume": 101}}),
+            ),
+        ] {
+            assert!(!set(&mut settings, id, value));
+            assert_eq!(settings, before);
+        }
+        assert!(set(&mut settings, "voice.rate", json(-10)));
+        assert!(set(&mut settings, "voice.volume", json(0)));
+        assert!(set(&mut settings, "voice.pitch", json(10)));
     }
 
     /// A layout brings its own Okur key; a synthesizer its own default voice.

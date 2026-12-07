@@ -302,7 +302,7 @@ fn difference(values: &Values, base: &Values) -> Values {
 /// `layer`'s values over `values`: tables merge, any other value replaces.
 /// Merges `layer` into `values`, the settings read so far, but for each value that would
 /// make them unreadable (a hand-edited file's unknown choice): that one is left out, with a
-/// warning naming it, and the rest of the layer kept. One such value once reset every setting
+/// content-free warning, and the rest of the layer kept. One such value once reset every setting
 /// to Okur's defaults (performance review 2026-10-25, finding 4).
 fn merge_readable(values: &mut Values, layer: &Values) {
     let readable =
@@ -327,7 +327,9 @@ fn merge_readable(values: &mut Values, layer: &Values) {
         if readable(&tried) {
             *values = tried;
         } else {
-            tracing::warn!(setting = %path.join("."), value = %value, "setting not read: Okur's value applies");
+            // A dynamic map key or invalid value may contain private user
+            // content. Report only the known category, never the input.
+            tracing::warn!("invalid setting ignored; lower layer applies");
         }
     }
 }
@@ -493,6 +495,30 @@ mod tests {
         let everywhere = layers.resolve(None, None);
         assert_eq!(everywhere.voice.rate, 7);
         assert_eq!(everywhere.typing_echo, TypingEcho::Characters);
+    }
+
+    #[test]
+    fn invalid_voice_levels_preserve_lower_layers_and_valid_siblings() {
+        let mut layers = SettingsLayers {
+            global: values(json!({"voice": {"rate": 4, "volume": 65, "pitch": -2}})),
+            ..SettingsLayers::default()
+        };
+        layers.applications.insert(
+            "notepad".into(),
+            values(json!({
+                "voice": {"rate": 11, "volume": 90, "pitch": -11,
+                          "contexts": {"keyboard": {"rate": 50, "pitch": 3}}}
+            })),
+        );
+        let resolved = layers.resolve(Some("notepad"), None);
+        assert_eq!(resolved.voice.rate, 4);
+        assert_eq!(resolved.voice.volume, 90);
+        assert_eq!(resolved.voice.pitch, -2);
+        assert_eq!(resolved.voice.contexts.keyboard.rate, None);
+        assert_eq!(resolved.voice.contexts.keyboard.pitch, Some(3));
+        layers.set_for_session(&["voice", "volume"], json!(101));
+        assert_eq!(layers.resolve(Some("notepad"), None).voice.volume, 90);
+        assert_eq!(layers.resolve(None, None).voice.volume, 65);
     }
 
     /// A layer keeps only what changed, and only what differs from the layers below it; a

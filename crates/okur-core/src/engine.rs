@@ -3289,6 +3289,11 @@ impl ScreenReaderEngine {
         match outcome {
             Outcome::Nothing => {}
             Outcome::Send(messages) => send(self, messages),
+            Outcome::Rejected(messages) => {
+                send(self, messages);
+                self.speech
+                    .speak(msg::settings_value_rejected().as_str(), true);
+            }
             Outcome::Apply { before, settings } => {
                 self.apply_settings(&Scope::Global, &before, &settings, &[]);
                 self.close_voice_adjustment();

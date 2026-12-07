@@ -39,6 +39,8 @@ const PROFILE_NAME: &str = "profile_name";
 pub enum Outcome {
     Nothing,
     Send(Vec<ToUi>),
+    /// Restore controls and announce that the malformed value was refused.
+    Rejected(Vec<ToUi>),
     /// Speak Sample: JAWS's sentence said in `voice`, the voice the dialog shows, then the voice
     /// in force again [obs, the walk of Voice Adjustment's Speak Sample].
     Sample(Box<VoiceSettings>),
@@ -464,6 +466,13 @@ impl VoiceAdjustment {
 
     /// A value changed in the voice shown.
     fn change(&mut self, control: &str, value: &Value) -> Outcome {
+        // A malformed or late native slider event must not silently
+        // select the maximum or minimum, or clear context overrides.
+        if matches!((control, value), (RATE | PITCH, Value::Number(n)) if !(-10..=10).contains(n))
+            || matches!((control, value), (VOLUME, Value::Number(n)) if !(0..=100).contains(n))
+        {
+            return Outcome::Rejected(self.show_voice());
+        }
         if control == PERSON
             && (!self.catalog_loaded
                 || matches!(value, Value::Selected(i) if *i > self.voices.len()))
@@ -919,6 +928,30 @@ mod tests {
             .any(|m| matches!(m, ToUi::DialogItems { items, selected, .. }
             if items.get(*selected).map(String::as_str) == Some("Automatic - (factory)")
                 && !items.iter().any(|i| i == "Fast"))));
+    }
+
+    #[test]
+    fn invalid_voice_slider_preserves_context_and_profile_draft() {
+        let mut dialog = VoiceAdjustment::new(5, Settings::default(), vec!["Zira".into()]);
+        dialog.draft.voice.contexts.keyboard.rate = Some(-3);
+        let before = dialog.draft.clone();
+        let modified = dialog.modified;
+        assert!(matches!(
+            changed(&mut dialog, RATE, Value::Number(11)),
+            Outcome::Rejected(_)
+        ));
+        assert!(matches!(
+            changed(&mut dialog, VOLUME, Value::Number(-1)),
+            Outcome::Rejected(_)
+        ));
+        assert_eq!(dialog.draft, before);
+        assert_eq!(dialog.modified, modified);
+        changed(&mut dialog, ADJUST, Value::Selected(2));
+        assert!(matches!(
+            changed(&mut dialog, PITCH, Value::Number(12)),
+            Outcome::Rejected(_)
+        ));
+        assert_eq!(dialog.draft, before);
     }
 
     /// A context's rate and pitch are its own; Volume is All Contexts' alone; a rate set in All

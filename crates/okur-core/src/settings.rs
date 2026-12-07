@@ -878,6 +878,37 @@ impl Default for TextProcessing {
     }
 }
 
+// Validate at deserialization as well as the UI boundary: profiles and
+// hand-edited layers must not hand a native synthesizer invalid levels.
+fn signed_voice_level<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
+    let level = i32::deserialize(deserializer)?;
+    if (-10..=10).contains(&level) {
+        Ok(level)
+    } else {
+        Err(serde::de::Error::custom("invalid_voice_level"))
+    }
+}
+
+fn optional_voice_level<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i32>, D::Error> {
+    let level = Option::<i32>::deserialize(deserializer)?;
+    if level.is_none_or(|value| (-10..=10).contains(&value)) {
+        Ok(level)
+    } else {
+        Err(serde::de::Error::custom("invalid_voice_level"))
+    }
+}
+
+fn voice_volume<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    let volume = u16::deserialize(deserializer)?;
+    if volume <= 100 {
+        Ok(volume)
+    } else {
+        Err(serde::de::Error::custom("invalid_voice_volume"))
+    }
+}
+
 /// The voice Okur speaks with (JAWS: Voice Adjustment).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -886,8 +917,10 @@ pub struct VoiceSettings {
     /// The voice's name; the synthesizer's own default when none.
     pub voice: Option<String>,
     /// -10 to 10.
+    #[serde(deserialize_with = "signed_voice_level")]
     pub rate: i32,
     /// 0 to 100.
+    #[serde(deserialize_with = "voice_volume")]
     pub volume: u16,
     /// Which symbols in running text are spoken by name. JAWS keeps it in the voice profile
     /// too, per voice context (Voice Adjustment's Punctuation).
@@ -901,6 +934,7 @@ pub struct VoiceSettings {
     /// The voice's pitch, -10 to 10 on SAPI's scale around the voice's own (0). Voice
     /// Adjustment sets it per voice context, as JAWS's shows Pitch for a context only [obs, the
     /// walk of Voice Adjustment's contexts].
+    #[serde(deserialize_with = "signed_voice_level")]
     pub pitch: i32,
     /// How running text is given to the voice.
     pub text: TextProcessing,
@@ -1001,10 +1035,12 @@ pub struct ContextVoice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "optional_voice_level")]
     pub rate: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub punctuation: Option<Punctuation>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "optional_voice_level")]
     pub pitch: Option<i32>,
 }
 

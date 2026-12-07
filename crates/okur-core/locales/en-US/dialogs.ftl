@@ -5,6 +5,8 @@
 ## Okur Settings (Insert+6, Insert+V)
 
 settings-dialog-title = Okur Settings
+# Feedback for a rejected value; the previous value is still selected.
+settings-value-rejected = Invalid setting value. Previous value kept.
 ## What each setting does, as the settings tree shows it below the tree: `<label>-description`.
 
 settings-synthesizer-description = The speech engine Okur speaks with. Automatic takes the system's OneCore voices, and SAPI 5 where there are none. No speech keeps Okur silent.

@@ -1100,6 +1100,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn invalid_persisted_voice_override_preserves_usable_settings_on_restart() -> std::io::Result<()>
+    {
+        let root = folder("invalid-voice");
+        std::fs::create_dir_all(root.join("applications"))?;
+        std::fs::write(root.join(GLOBAL), "[voice]\nrate = 4\nvolume = 65\n")?;
+        let path = root.join("applications/notepad.toml");
+        let original = "[voice]\nrate = 99\nvolume = 80\n";
+        std::fs::write(&path, original)?;
+        let files = SettingsFolder::at(&root);
+        let mut layers = files.load();
+        let before = layers.resolve(Some("notepad"), None);
+        assert_eq!(before.voice.rate, 4);
+        assert_eq!(before.voice.volume, 80);
+        let mut after = before.clone();
+        after.voice.rate = -3;
+        layers.change(&Scope::Application("notepad".into()), &before, &after, None);
+        files.save(&layers);
+        let restarted = SettingsFolder::at(&root).load();
+        assert_eq!(restarted.resolve(None, None).voice.rate, 4);
+        assert_eq!(restarted.resolve(Some("notepad"), None).voice.rate, -3);
+        assert_eq!(restarted.resolve(Some("notepad"), None).voice.volume, 80);
+        assert!(!std::fs::read_to_string(&path)?.contains("99"));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
     /// A file Okur cannot read is left out, and the others still count.
     #[test]
     fn an_unreadable_file_is_left_out() {

@@ -453,11 +453,18 @@ impl SettingsDialog {
         else {
             return Outcome::Nothing;
         };
+        let restore = |dialog: &Self| {
+            Outcome::Changed(dialog.values().into_iter().filter(|message| {
+                matches!(message, ToUi::DialogSet { control: id, .. } if id == control)
+            }).collect(), msg::settings_value_rejected().to_string())
+        };
         let Some(setting) = self.value_of(spec, value) else {
-            return Outcome::Nothing;
+            return restore(self);
         };
         let shown = self.values();
-        registry::set(&mut self.draft, spec.id, setting);
+        if !registry::set(&mut self.draft, spec.id, setting) {
+            return restore(self);
+        }
         // What changed with it is shown too: a layout's own Okur key.
         let followed: Vec<ToUi> = self
             .values()
@@ -481,8 +488,10 @@ impl SettingsDialog {
             (Kind::Check { on, off }, Value::Checked(checked)) => {
                 Some(if checked { on } else { off }.value())
             }
-            (Kind::Range { min, max }, Value::Number(n)) => Some(Json::from(n.clamp(min, max))),
-            (Kind::Voice, Value::Selected(i)) => Some(
+            (Kind::Range { min, max }, Value::Number(n)) if (min..=max).contains(&n) => {
+                Some(Json::from(n))
+            }
+            (Kind::Voice, Value::Selected(i)) if i <= self.voices.len() => Some(
                 i.checked_sub(1)
                     .and_then(|v| self.voices.get(v))
                     .map_or(Json::Null, |name| Json::String(name.clone())),
@@ -640,6 +649,27 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), keys.len(), "{keys:?}");
+    }
+
+    #[test]
+    fn invalid_slider_event_restores_previous_value_without_changing_draft() {
+        let mut dialog = SettingsDialog::new(4, everywhere(&Settings::default()), 0, Vec::new());
+        assert_eq!(
+            dialog.handle(&changed("voice.rate", Value::Number(3))),
+            Outcome::Nothing
+        );
+        assert_eq!(
+            dialog.handle(&changed("voice.rate", Value::Number(99))),
+            Outcome::Changed(
+                vec![ToUi::DialogSet {
+                    id: 4,
+                    control: "voice.rate".into(),
+                    value: Value::Number(3),
+                }],
+                msg::settings_value_rejected().to_string()
+            )
+        );
+        assert_eq!(dialog.draft.voice.rate, 3);
     }
 
     #[test]
