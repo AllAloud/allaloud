@@ -422,6 +422,7 @@ impl ScreenReaderEngine {
             if !actions.read_at_caret_tagged(self.last_text.as_ref(), in_page, request) {
                 self.pending_edit = None;
                 self.pending_text_read = None;
+                self.pending_clipboard_stamp = None;
             }
         } else {
             if key.is_some() {
@@ -561,9 +562,75 @@ impl ScreenReaderEngine {
             None if from_list => crate::editing::EditKey::Line,
             None => return None,
         };
+        // The native provider has explicitly classified this control as an
+        // ordinary Win32 edit. A correlated key read still needs an actual
+        // effect before announcing removal or text mutation. Keep legacy
+        // replay, structured documents, web fields and padded terminal
+        // behavior outside this narrow qualification.
+        if self.app_mode != super::AppMode::VirtualBuffer
+            && self
+                .actions
+                .as_ref()
+                .is_some_and(|actions| actions.correlates_text_reads())
+            && self.last_native_focus.as_ref().is_some_and(|focus| {
+                matches!(
+                    focus.role,
+                    crate::aom::Role::Edit | crate::aom::Role::Document
+                ) && (focus.plain_edit || focus.rich_edit)
+            })
+            && context.structure.is_none()
+            && matches!(
+                key,
+                crate::editing::EditKey::DeleteBackward
+                    | crate::editing::EditKey::DeleteWordBackward
+                    | crate::editing::EditKey::DeleteForward
+                    | crate::editing::EditKey::Paste
+                    | crate::editing::EditKey::Undo
+            )
+        {
+            let observed = before.as_ref().is_some_and(|old| {
+                old.structure.is_none()
+                    && match key {
+                        crate::editing::EditKey::DeleteBackward
+                        | crate::editing::EditKey::DeleteWordBackward => {
+                            crate::editing::ordinary_removal_observed(old, context, true)
+                        }
+                        crate::editing::EditKey::DeleteForward => {
+                            crate::editing::ordinary_removal_observed(old, context, false)
+                        }
+                        // A text snapshot cannot establish a successful
+                        // no-op paste or formatting-only undo. Do not claim
+                        // success from the key alone.
+                        crate::editing::EditKey::Paste | crate::editing::EditKey::Undo => {
+                            crate::editing::valid_text_positions(old) && old.text != context.text
+                        }
+                        _ => false,
+                    }
+            });
+            if !observed {
+                tracing::debug!(
+                    ?key,
+                    reason = "ordinary-edit-effect-unobserved",
+                    "edit feedback refused"
+                );
+                self.pending_clipboard_stamp = None;
+                return None;
+            }
+        }
         // What Ctrl+C or Ctrl+X took from the field is the clipboard's now (a replay keeps it,
         // for the clipboard keys [obs, 825/s3]).
         let copied = match key {
+            crate::editing::EditKey::Copy
+                if self
+                    .actions
+                    .as_ref()
+                    .is_some_and(|actions| actions.correlates_text_reads()) =>
+            {
+                before
+                    .as_ref()
+                    .map(crate::editing::selected_text)
+                    .unwrap_or_default()
+            }
             crate::editing::EditKey::Copy => crate::editing::selected_text(context),
             crate::editing::EditKey::Cut => before
                 .as_ref()
@@ -572,23 +639,51 @@ impl ScreenReaderEngine {
             _ => String::new(),
         };
         let clipboard_stamp = self.pending_clipboard_stamp.take();
+        if copied.is_empty()
+            && matches!(
+                key,
+                crate::editing::EditKey::Copy | crate::editing::EditKey::Cut
+            )
+            && self
+                .actions
+                .as_ref()
+                .is_some_and(|actions| actions.correlates_text_reads())
+        {
+            tracing::debug!(
+                reason = "original-selection-empty",
+                "clipboard feedback refused"
+            );
+            return None;
+        }
         if let (false, Some(actions)) = (copied.is_empty(), self.actions.as_ref()) {
             if actions.correlates_text_reads() {
                 // The original native key was passed to the application.
                 // A matching selection alone is not a clipboard effect.
                 let exact_text_effect = match key {
-                    crate::editing::EditKey::Copy => {
-                        before.as_ref().is_some_and(|old| old.text == context.text)
-                    }
+                    crate::editing::EditKey::Copy => before.as_ref().is_some_and(|old| {
+                        old.text == context.text
+                            && old.selection == context.selection
+                            && old.caret == context.caret
+                    }),
                     crate::editing::EditKey::Cut => before
                         .as_ref()
                         .is_some_and(|old| crate::editing::selected_removal_observed(old, context)),
                     _ => false,
                 };
-                if !exact_text_effect
-                    || !clipboard_stamp
-                        .is_some_and(|stamp| actions.clipboard_copy_observed(stamp, &copied))
+                if !exact_text_effect {
+                    tracing::debug!(
+                        reason = "original-text-or-range-effect-mismatch",
+                        "clipboard feedback refused"
+                    );
+                    return None;
+                }
+                if !clipboard_stamp
+                    .is_some_and(|stamp| actions.clipboard_copy_observed(stamp, &copied))
                 {
+                    tracing::debug!(
+                        reason = "original-native-clipboard-effect-unverified",
+                        "clipboard feedback refused"
+                    );
                     return None;
                 }
             } else {

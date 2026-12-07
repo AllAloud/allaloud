@@ -581,11 +581,13 @@ public static class AllAloudTextReviewClipboard {
     public static extern uint GetClipboardSequenceNumber();
 }
 '@
-        function Check-NativeClipboard([string]$Chord,[string]$NativeKey,[string]$Expected) {
+        function Check-NativeClipboard([string]$Chord,[string]$NativeKey,[string]$Expected,[string]$FeedbackName,[string]$FeedbackText) {
             Set-Clipboard -Value 'synthetic clipboard canary'
             $sequence=[AllAloudTextReviewClipboard]::GetClipboardSequenceNumber()
             if (!$sequence) {throw 'Original native clipboard sequence unavailable'}
             $before=@(Read-FixtureEvents).Count
+            $speechBefore=@(Read-Speech).Count
+            $started=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             Invoke-Lab keys --allow $fixtureApp --title $title $Chord
             Wait-Condition {
                 @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object {
@@ -593,15 +595,29 @@ public static class AllAloudTextReviewClipboard {
                 }).Count -eq 1
             } 'independent application clipboard chord delivery' 5
             Wait-Condition { [AllAloudTextReviewClipboard]::GetClipboardSequenceNumber() -gt $sequence } 'actual clipboard sequence advance' 5
+            # Observe fresh reader feedback before opening the clipboard in
+            # this independent oracle, to avoid contending with its read.
+            # Missing feedback is a separate failure; still check the exact
+            # clipboard contents, without repeating the application action.
+            $feedback=$false
+            try {
+                Wait-Condition {
+                    @(Read-Speech | Select-Object -Skip $speechBefore | Where-Object { $_.t_ms -ge $started -and $_.text.Trim() -ceq $FeedbackText }).Count -eq 1
+                } 'fresh original clipboard feedback' 5
+                $feedback=$true
+            } catch {}
             Wait-Condition {
                 try { (Get-Clipboard -Raw -ErrorAction Stop) -ceq $Expected } catch { $false }
             } 'actual selected clipboard content' 5
+            $feedback=$feedback -and (@(Read-Speech | Select-Object -Skip $speechBefore | Where-Object { $_.t_ms -ge $started -and $_.text.Trim() -ceq $FeedbackText }).Count -eq 1)
+            if($feedback){Record $FeedbackName 'passed' 'Fresh reader feedback and exact independent native clipboard effect; not acoustic evidence'}
+            else {Record $FeedbackName 'failed' 'Native clipboard effect occurred but expected reader feedback unavailable'}
         }
         $phase='text-review-copy'
-        Check-NativeClipboard 'Ctrl+C' 'C' 'b'
+        Check-NativeClipboard 'Ctrl+C' 'C' 'b' 'text-review-copy-feedback' 'Copied selection to clipboard'
         Check-TextState $phase 'abcd' 1 1
         $phase='text-review-cut'
-        Check-NativeClipboard 'Ctrl+X' 'X' 'b'
+        Check-NativeClipboard 'Ctrl+X' 'X' 'b' 'text-review-cut-feedback' 'cut selection to clipboard'
         Check-TextState $phase 'acd' 1 0
         Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+V'
         Check-TextState 'text-review-paste' 'abcd' 2 0
@@ -631,6 +647,65 @@ public static class AllAloudTextReviewClipboard {
         Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' 'a' 'Delete' 'Backspace'
         Check-TextState 'text-review-readonly' 'Immutable synthetic text' -1 -1 'readonly'
         if (@(Read-FixtureEvents | Where-Object kind -eq 'unexpected-change').Count) {throw 'Read-only text was mutated'}
+
+        # Additional ordinary Win32 Edit tests. These are distinct from the
+        # existing RichEdit cases and from experimental typed C0 actions.
+        # The original application action is never retried.
+        function Check-OrdinaryEffect([string]$Name,[string]$Control,[string]$Chord,[string]$Delivered,[string]$Text,[int]$Caret,[string]$Feedback,[string]$RefusalKey='',[int]$SelectionLength=0) {
+            $script:phase=$Name
+            $eventBefore=@(Read-FixtureEvents).Count
+            $speechBefore=@(Read-Speech).Count
+            $debugBefore=@(Get-Content $debug).Count
+            $started=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            Invoke-Lab keys --allow $fixtureApp --title $title $Chord
+            Wait-Condition {
+                @(Read-FixtureEvents | Select-Object -Skip $eventBefore | Where-Object {
+                    $_.pid -eq $fixtureProcess.Id -and $_.kind -eq 'ordinary-edit-key' -and $_.control -ceq $Control -and $_.value -ceq $Delivered
+                }).Count -eq 1
+            } 'independent ordinary edit chord delivery' 5
+            Check-TextState "$Name-state" $Text $Caret $SelectionLength $Control
+            $script:phase="$Name-feedback"
+            if($RefusalKey){
+                # Prove the reader processed the tagged no-effect read, not
+                # simply that no speech arrived during an arbitrary timeout.
+                Wait-Condition {
+                    @(Get-Content $debug | Select-Object -Skip $debugBefore | Where-Object {
+                        $_ -match 'ordinary-edit-effect-unobserved' -and $_ -match ('key='+[regex]::Escape($RefusalKey)+'(?:\s|$)')
+                    }).Count -eq 1
+                } 'content-free original effect refusal' 5
+                if(@(Read-Speech | Select-Object -Skip $speechBefore | Where-Object {
+                    $_.t_ms -ge $started -and $_.text.Trim() -ceq $Feedback
+                }).Count){throw 'Reader claimed a refused ordinary edit'}
+                Record "$Name-feedback" 'passed' 'Independent unchanged native text and original effect refusal; no matching success announcement'
+            }else{
+                Wait-Condition {
+                    @(Read-Speech | Select-Object -Skip $speechBefore | Where-Object {
+                        $_.t_ms -ge $started -and $_.text.Trim() -ceq $Feedback
+                    }).Count -eq 1
+                } 'fresh observed ordinary edit feedback' 5
+                Record "$Name-feedback" 'passed' 'Independent exact native state and fresh matching reader feedback; not acoustic proof'
+            }
+        }
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Ctrl+Home'
+        Check-TextState 'text-review-ordinary-readonly-start' 'Immutable synthetic text' 0 0 'readonly'
+        Check-OrdinaryEffect 'text-review-ordinary-readonly-delete' 'readonly' 'Delete' 'Delete' 'Immutable synthetic text' 0 'I' 'DeleteForward'
+        Set-Clipboard -Value 'synthetic paste canary'
+        Check-OrdinaryEffect 'text-review-ordinary-readonly-paste' 'readonly' 'Ctrl+V' 'Ctrl+V' 'Immutable synthetic text' 0 'Pasted from clipboard' 'Paste'
+        if((Get-Clipboard -Raw) -cne 'synthetic paste canary'){throw 'Read-only paste altered the independent clipboard sentinel'}
+        if (@(Read-FixtureEvents | Where-Object kind -eq 'unexpected-change').Count) {throw 'Read-only text was mutated'}
+        Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' 'End'
+        $plainInitial='A😀é x'
+        Check-TextState 'text-review-ordinary-start' $plainInitial $plainInitial.Length 0 'plain'
+        $afterBackspace='A😀é '
+        Check-OrdinaryEffect 'text-review-ordinary-backspace' 'plain' 'Backspace' 'Back' $afterBackspace $afterBackspace.Length 'x'
+        # The actual restored selection is recorded, not prescribed for native undo.
+        Check-OrdinaryEffect 'text-review-ordinary-undo' 'plain' 'Ctrl+Z' 'Ctrl+Z' $plainInitial -1 'Undo' '' -1
+        Invoke-Lab keys --allow $fixtureApp --title $title 'End'
+        Check-TextState 'text-review-ordinary-before-paste' $plainInitial $plainInitial.Length 0 'plain'
+        Set-Clipboard -Value 'q'
+        $afterPaste=$plainInitial+'q'
+        Check-OrdinaryEffect 'text-review-ordinary-paste' 'plain' 'Ctrl+V' 'Ctrl+V' $afterPaste $afterPaste.Length 'Pasted from clipboard'
+        Set-Clipboard -Value 'synthetic clipboard cleared'
     } elseif ($Suite -in @('Chess','ChessHidden')) {
         $phase='chess-fixture-ready'
         $title='AllAloud Chess CI'

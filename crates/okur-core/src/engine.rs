@@ -2339,6 +2339,7 @@ impl ScreenReaderEngine {
                     self.handle_text_context(shown.as_ref().unwrap_or(context))
                 } else {
                     self.pending_edit = None;
+                    self.pending_clipboard_stamp = None;
                     None
                 }
             }
