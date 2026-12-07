@@ -183,3 +183,17 @@ independent live observations. Never infer normal exit or native
 drain from forced kill. No concurrent agents. Completion first,
 interruption only after independent review. Separate virtual
 audio evidence from physical acoustic and input/coexistence proof.
+
+## Eleventh checkpoint — fixed dependency lock mandatory
+
+Every new test artifact must contain serde_json >=1.0.157 and
+the exact independently reviewed platform lock; common06ed1667
+lock SHA256 cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0.
+Historical Chrome/Edge bundles remain evidence only, never
+transfer/execute on founder host. Do not reuse old exe with a
+new wrapper. Require new exact audited and sealed Edge build,
+actual small/large and separate original handoff receipt,
+qualified PS5.1 runner and D0 exclusive preflight. Exact
+common security and portable CI green do not override the
+ARM64 native text failure or qualify actual reader speech.
+Preserve the original readonly focus timeout, no replay.

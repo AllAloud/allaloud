@@ -1,0 +1,2051 @@
+{
+  "patched_small_handoff": {
+    "run_id": 47880159829,
+    "reader_sha": "bf48f698e0263151d6446eb39e444e1f1098233e",
+    "attempt": 1,
+    "status": "in_progress",
+    "conclusion": null,
+    "metadata_sha256": "176250554b9e1c18030e4449ddc7d52f5f47e04efb426f91ead8fe4b0ef96cc6",
+    "jobs": [
+      {
+        "id": 146842404573,
+        "name": "native-refetch (arm64, windows-11-vs2026-arm, aarch64-pc-windows-msvc)",
+        "status": "in_progress",
+        "conclusion": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Exact native toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify exact patched common lock",
+            "conclusion": "success"
+          },
+          {
+            "name": "Actual small original Edge handoff refetch and drain",
+            "conclusion": null
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": null
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": null
+          }
+        ]
+      },
+      {
+        "id": 146842404588,
+        "name": "native-refetch (x64, windows-latest, x86_64-pc-windows-msvc)",
+        "status": "in_progress",
+        "conclusion": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Exact native toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify exact patched common lock",
+            "conclusion": "success"
+          },
+          {
+            "name": "Actual small original Edge handoff refetch and drain",
+            "conclusion": null
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": null
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": null
+          }
+        ]
+      }
+    ]
+  },
+  "text_focus_successor": [
+    {
+      "run_id": 47880382300,
+      "reader_sha": "dca81f36002b7579de9a2e971b8c6e2541f76125",
+      "attempt": 1,
+      "status": "in_progress",
+      "conclusion": null,
+      "metadata_sha256": "60b0a9b135220104f1d2b73aa3474633ec508f854e8069b1518d6d30c75b8c82",
+      "jobs": [
+        {
+          "id": 146843219256,
+          "name": "Text review (arm64)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": null
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": null
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": null
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": null
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": null
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": null
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": null
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146843219715,
+          "name": "Text review (x64)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Parse fixture and harness",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Locked native release build",
+              "conclusion": null
+            },
+            {
+              "name": "Seal and verify exact native binaries",
+              "conclusion": null
+            },
+            {
+              "name": "Independent Unicode text and review effects",
+              "conclusion": null
+            },
+            {
+              "name": "Protected field and diagnostic redaction",
+              "conclusion": null
+            },
+            {
+              "name": "Notepad navigation",
+              "conclusion": null
+            },
+            {
+              "name": "Browser mode and editor",
+              "conclusion": null
+            },
+            {
+              "name": "Seal current-attempt diagnostic evidence",
+              "conclusion": null
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run_id": 47880389477,
+      "reader_sha": "dca81f36002b7579de9a2e971b8c6e2541f76125",
+      "attempt": 1,
+      "status": "in_progress",
+      "conclusion": null,
+      "metadata_sha256": "09e90c6ae75fb8b787094cec0e3e3bb4f1da70d9937bb4327651bc6759048d22",
+      "jobs": [
+        {
+          "id": 146843241762,
+          "name": "RustSec advisories",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify and run pinned cargo-audit binary",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146843242242,
+          "name": "Format and reference data",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Formatting",
+              "conclusion": "success"
+            },
+            {
+              "name": "Reference data and engine code in separate commits",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146843242355,
+          "name": "ubuntu-24.04 (experimental native workspace)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Linux native UI and input build dependencies",
+              "conclusion": "success"
+            },
+            {
+              "name": "The whole workspace builds",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146843242367,
+          "name": "ubuntu-24.04 (platform-neutral crates)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Tests of the engine, the accessibility types and parity replay",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146843242432,
+          "name": "macos-latest (platform-neutral crates)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Tests of the engine, the accessibility types and parity replay",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146843242437,
+          "name": "Windows (gate, clippy, tests)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust (the version rust-toolchain.toml pins)",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "No unwrap, expect or panicking macros",
+              "conclusion": "success"
+            },
+            {
+              "name": "Crate layers and structure ratchets",
+              "conclusion": "success"
+            },
+            {
+              "name": "Clippy (warnings, indexing and string slicing denied)",
+              "conclusion": null
+            },
+            {
+              "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146843242445,
+          "name": "macos-latest (experimental native workspace)",
+          "status": "in_progress",
+          "conclusion": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Rust",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run Swatinem/rust-cache@v2",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Linux native UI and input build dependencies",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "The whole workspace builds",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run Swatinem/rust-cache@v2",
+              "conclusion": null
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "id": 146843244895,
+          "name": "Controlled synthetic ingress soak",
+          "status": "completed",
+          "conclusion": "skipped",
+          "steps": []
+        },
+        {
+          "id": 146843245615,
+          "name": "Shared command admission stress",
+          "status": "completed",
+          "conclusion": "skipped",
+          "steps": []
+        }
+      ]
+    },
+    {
+      "run_id": 47880396492,
+      "reader_sha": "dca81f36002b7579de9a2e971b8c6e2541f76125",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "metadata_sha256": "db8836efecd783563f62eb0a6af84c1450b9ae0bd4a2b4438d69943d1a8453a8",
+      "jobs": [
+        {
+          "id": 146843263421,
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install pinned OpenSpec CLI",
+              "conclusion": "success"
+            },
+            {
+              "name": "Validate baseline specifications and proposals",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "common": {
+    "run_id": 47842244996,
+    "reader_sha": "06ed16672df4b7aa38647104d86d76d5b82e5968",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "metadata_sha256": "629b9bbb4bd66faca26e4f3db8addc08c13c0cb13321b8abe4c1355ca2ff5aa2",
+    "jobs": [
+      {
+        "id": 146708668002,
+        "name": "RustSec advisories",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify and run pinned cargo-audit binary",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146708668399,
+        "name": "ubuntu-24.04 (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "success"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146708668456,
+        "name": "Shared command admission stress",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run rustup toolchain install",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Extended actual shared admission offers",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146708668460,
+        "name": "Format and reference data",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Formatting",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reference data and engine code in separate commits",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146708668560,
+        "name": "Windows (gate, clippy, tests)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "No unwrap, expect or panicking macros",
+            "conclusion": "success"
+          },
+          {
+            "name": "Crate layers and structure ratchets",
+            "conclusion": "success"
+          },
+          {
+            "name": "Clippy (warnings, indexing and string slicing denied)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146708668576,
+        "name": "macos-latest (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146708668682,
+        "name": "macos-latest (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146708668799,
+        "name": "ubuntu-24.04 (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146708671850,
+        "name": "Controlled synthetic ingress soak",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      }
+    ]
+  },
+  "openspec": {
+    "run_id": 47842260678,
+    "reader_sha": "06ed16672df4b7aa38647104d86d76d5b82e5968",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "metadata_sha256": "9feb679c6c31cb321b3dba836b1895bf16413b78c4d6811a61c40e4a6cb6ed92",
+    "jobs": [
+      {
+        "id": 146708717026,
+        "name": "validate",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/setup-node@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install pinned OpenSpec CLI",
+            "conclusion": "success"
+          },
+          {
+            "name": "Validate baseline specifications and proposals",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/setup-node@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ]
+  },
+  "patched_lock_sha256": "cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0",
+  "audit_log_sha256": "0f5e2d1c8de4237867fc4970445e3137548bfd9256f3acb30f52e7d886fb32b7",
+  "native_text": {
+    "run_id": 47842275225,
+    "reader_sha": "06ed16672df4b7aa38647104d86d76d5b82e5968",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "metadata_sha256": "23458edda7a35bddae6c05c6c4fc97e40fdb132359b3528ec470d2ae5134cea6",
+    "jobs": [
+      {
+        "id": 146708768996,
+        "name": "Text review (arm64)",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Parse fixture and harness",
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Locked native release build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal and verify exact native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Independent Unicode text and review effects",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Protected field and diagnostic redaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Notepad navigation",
+            "conclusion": "success"
+          },
+          {
+            "name": "Browser mode and editor",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt diagnostic evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146708769725,
+        "name": "Text review (x64)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Parse fixture and harness",
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Locked native release build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal and verify exact native binaries",
+            "conclusion": "success"
+          },
+          {
+            "name": "Independent Unicode text and review effects",
+            "conclusion": "success"
+          },
+          {
+            "name": "Protected field and diagnostic redaction",
+            "conclusion": "success"
+          },
+          {
+            "name": "Notepad navigation",
+            "conclusion": "success"
+          },
+          {
+            "name": "Browser mode and editor",
+            "conclusion": "success"
+          },
+          {
+            "name": "Seal current-attempt diagnostic evidence",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ],
+    "arm64_failure": {
+      "failed_case": "text-review-readonly",
+      "passed": 25,
+      "not_reached": 13,
+      "last_fixture_event": {
+        "t_ms": 1796653961428,
+        "schema": 1,
+        "qpc_ticks": 8336427569,
+        "value": "",
+        "qpc_frequency": 10000000,
+        "kind": "focus",
+        "sequence": 27,
+        "control": "readonly",
+        "pid": 4236,
+        "event_id": "ef91e50377f148e38f6be6d8bcec4b3a:27"
+      },
+      "foreground_sha256": "fe7b678cdee803bef1972fbfba7bff057eef3961e1b03c332ce90ae8243955ac",
+      "scope": "Readonly focus delivered, missing expected snapshot; foreground SearchHost then explorer observed; no causal attribution to dependency or runtime. Preserve failure."
+    }
+  },
+  "text_runs": [
+    {
+      "run": 47842275225,
+      "pin": "06ed16672df4b7aa38647104d86d76d5b82e5968",
+      "architectures": {
+        "x64": {
+          "manifest_sha256": "3bbe928786abeda57f302ff750975a6c0eb1edf80a0513e5e60f65c483aac141",
+          "verified_files": 44,
+          "build_inputs": "6eeab1db98f4cfadc340bce4cf3d5ca948e0a4f9d509bdd1ca16ebcb0c84538f",
+          "compiled_commit": "06ed16672df4b7aa38647104d86d76d5b82e5968",
+          "executable_hashes": {
+            "okur.exe": "52b3b20e7efe314151b68616498cfbdf3d89c8aa133aea46c3335ceb2041e008",
+            "okur-ui.exe": "ee914e226d6a9e6d1204acca865997219b80c19db0fcc65b053c3994fab581bc",
+            "okur-lab.exe": "744a459e78e3f553590bcc570bb2b01fb30531c60163d1678087db117f3dd881"
+          },
+          "os_build": "26100",
+          "os_architecture": "x64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261129.326.1",
+          "artifact": {
+            "id": 16068414923,
+            "name": "text-review-x64",
+            "digest": "sha256:96f69c5d4ce80bb5f5c72149f4e9fb0b036eba33dbca0cd1e44c6ab9d1dabeae",
+            "size_in_bytes": 43859
+          },
+          "suites": {
+            "ChromeModes": {
+              "passed": 9,
+              "case_ids": [
+                "reader-startup",
+                "forms-edit-navigation",
+                "dynamic-live-region",
+                "forms-input-delivered",
+                "browse-mode-restored",
+                "web-task-link-effect",
+                "web-task-checkbox-effect",
+                "web-task-submit-effect",
+                "graceful-stop"
+              ]
+            },
+            "Notepad": {
+              "passed": 7,
+              "case_ids": [
+                "reader-startup",
+                "application-startup",
+                "application-title",
+                "notepad-line",
+                "notepad-save-effect",
+                "notepad-save-dialog-cancel",
+                "graceful-stop"
+              ]
+            },
+            "Protected": {
+              "passed": 9,
+              "case_ids": [
+                "reader-startup",
+                "protected-fixture-ready",
+                "protected-ordinary-before",
+                "protected-focus",
+                "protected-input-delivered",
+                "protected-speech-redaction",
+                "protected-ordinary-after",
+                "graceful-stop",
+                "protected-diagnostic-redaction"
+              ]
+            },
+            "TextReview": {
+              "passed": 39,
+              "case_ids": [
+                "reader-startup",
+                "text-review-ready",
+                "text-review-start",
+                "text-review-end",
+                "text-review-unicode-select",
+                "text-review-unicode-delete",
+                "text-review-undo",
+                "text-review-redo",
+                "text-review-replace",
+                "text-review-extend",
+                "text-review-reduce",
+                "text-review-reverse",
+                "text-review-copy-feedback",
+                "text-review-copy",
+                "text-review-cut-feedback",
+                "text-review-cut",
+                "text-review-paste",
+                "text-review-delete-forward",
+                "text-review-backward-range",
+                "text-review-delete-backward",
+                "text-review-deletion-feedback",
+                "text-review-before-review",
+                "text-review-independent-native-state",
+                "text-review-review-feedback",
+                "text-review-readonly",
+                "text-review-ordinary-readonly-start",
+                "text-review-ordinary-readonly-delete-state",
+                "text-review-ordinary-readonly-delete-feedback",
+                "text-review-ordinary-readonly-paste-state",
+                "text-review-ordinary-readonly-paste-feedback",
+                "text-review-ordinary-start",
+                "text-review-ordinary-backspace-state",
+                "text-review-ordinary-backspace-feedback",
+                "text-review-ordinary-undo-state",
+                "text-review-ordinary-undo-feedback",
+                "text-review-ordinary-before-paste",
+                "text-review-ordinary-paste-state",
+                "text-review-ordinary-paste-feedback",
+                "graceful-stop"
+              ]
+            }
+          },
+          "snapshots": 27
+        },
+        "arm64": {
+          "manifest_sha256": "cbfe21935a0be726ecf59657c8414ba366942276d5efee83c88ff7ee1ab93cd0",
+          "verified_files": 44,
+          "build_inputs": "6eeab1db98f4cfadc340bce4cf3d5ca948e0a4f9d509bdd1ca16ebcb0c84538f",
+          "compiled_commit": "06ed16672df4b7aa38647104d86d76d5b82e5968",
+          "executable_hashes": {
+            "okur.exe": "edbc6392ae00ba40cf737134c7f5a63697877b2921a61ec0aef5d461f7c8a41e",
+            "okur-ui.exe": "8053052be2c10e393ea3164af99edf69ecce50f00861a98e92128bb69cc08440",
+            "okur-lab.exe": "5b1a127dbb3c48760babe8385637aa35e627b188024f1bc55b8fde5e981f2a83"
+          },
+          "os_build": "26200",
+          "os_architecture": "arm64",
+          "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)\r\nbinary: rustc\r\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\r\ncommit-date: 2026-09-28\r\nhost: aarch64-pc-windows-msvc\r\nrelease: 1.99.0\r\nLLVM version: 23.1.1",
+          "runner_image": "20261127.230.1",
+          "artifact": {
+            "id": 16068284364,
+            "name": "text-review-arm64",
+            "digest": "sha256:24462c4ae41dd202a2c196edc016b7341846553ca4825b1f926881ed7ddc4d8c",
+            "size_in_bytes": 42629
+          },
+          "suites": {
+            "ChromeModes": {
+              "passed": 9,
+              "case_ids": [
+                "reader-startup",
+                "forms-edit-navigation",
+                "dynamic-live-region",
+                "forms-input-delivered",
+                "browse-mode-restored",
+                "web-task-link-effect",
+                "web-task-checkbox-effect",
+                "web-task-submit-effect",
+                "graceful-stop"
+              ]
+            },
+            "Notepad": {
+              "passed": 7,
+              "case_ids": [
+                "reader-startup",
+                "application-startup",
+                "application-title",
+                "notepad-line",
+                "notepad-save-effect",
+                "notepad-save-dialog-cancel",
+                "graceful-stop"
+              ]
+            },
+            "Protected": {
+              "passed": 9,
+              "case_ids": [
+                "reader-startup",
+                "protected-fixture-ready",
+                "protected-ordinary-before",
+                "protected-focus",
+                "protected-input-delivered",
+                "protected-speech-redaction",
+                "protected-ordinary-after",
+                "graceful-stop",
+                "protected-diagnostic-redaction"
+              ]
+            },
+            "TextReview": {
+              "passed": 39,
+              "case_ids": [
+                "reader-startup",
+                "text-review-ready",
+                "text-review-start",
+                "text-review-end",
+                "text-review-unicode-select",
+                "text-review-unicode-delete",
+                "text-review-undo",
+                "text-review-redo",
+                "text-review-replace",
+                "text-review-extend",
+                "text-review-reduce",
+                "text-review-reverse",
+                "text-review-copy-feedback",
+                "text-review-copy",
+                "text-review-cut-feedback",
+                "text-review-cut",
+                "text-review-paste",
+                "text-review-delete-forward",
+                "text-review-backward-range",
+                "text-review-delete-backward",
+                "text-review-deletion-feedback",
+                "text-review-before-review",
+                "text-review-independent-native-state",
+                "text-review-review-feedback",
+                "text-review-readonly",
+                "graceful-stop",
+                "text-review-ordinary-readonly-start",
+                "text-review-ordinary-readonly-delete-state",
+                "text-review-ordinary-readonly-delete-feedback",
+                "text-review-ordinary-readonly-paste-state",
+                "text-review-ordinary-readonly-paste-feedback",
+                "text-review-ordinary-start",
+                "text-review-ordinary-backspace-state",
+                "text-review-ordinary-backspace-feedback",
+                "text-review-ordinary-undo-state",
+                "text-review-ordinary-undo-feedback",
+                "text-review-ordinary-before-paste",
+                "text-review-ordinary-paste-state",
+                "text-review-ordinary-paste-feedback"
+              ]
+            }
+          },
+          "snapshots": 18
+        }
+      }
+    }
+  ],
+  "historical_edge_runs": [
+    {
+      "run_id": 47805412741,
+      "reader_sha": "45cd7957a77b54453de85c7a120f2637a4110a84",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "metadata_sha256": "e77f31aec2be77600be123a0916f1e9ce01175fa7a9c23e045e33e57c33c1adf",
+      "jobs": [
+        {
+          "id": 146581965551,
+          "name": "Qualify Edge and build private artifact (x64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Build explicit executable",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact source and architecture gates",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual native Edge private document and retained refetch",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal private build-only binary and embedded fixture",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual native Windows PowerShell 5.1 wrapper cases",
+              "conclusion": "success"
+            },
+            {
+              "name": "Finalize exact wrapper receipt",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146581965860,
+          "name": "Qualify Edge and build private artifact (arm64)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Build explicit executable",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact source and architecture gates",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual native Edge private document and retained refetch",
+              "conclusion": "success"
+            },
+            {
+              "name": "Seal private build-only binary and embedded fixture",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual native Windows PowerShell 5.1 wrapper cases",
+              "conclusion": "success"
+            },
+            {
+              "name": "Finalize exact wrapper receipt",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run_id": 47806137505,
+      "reader_sha": "773ac94f92577ae717ba88b8625e3735c5353bba",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "metadata_sha256": "77178441ea7f9002b1c4077581f18637815499c25bfb8ff376f88667b0cde7a4",
+      "jobs": [
+        {
+          "id": 146584442590,
+          "name": "native-refetch (arm64, windows-11-vs2026-arm, aarch64-pc-windows-msvc)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual small original Edge handoff refetch and drain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146584442626,
+          "name": "native-refetch (x64, windows-latest, x86_64-pc-windows-msvc)",
+          "status": "completed",
+          "conclusion": "success",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual small original Edge handoff refetch and drain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run_id": 47804005951,
+      "reader_sha": "59506104e52c4a63450a44f931a875e1e7b5093e",
+      "attempt": 1,
+      "status": "completed",
+      "conclusion": "failure",
+      "metadata_sha256": "1fd89314e716e5caeab43d8525e5ac7e346d18124ebcc8b8d9759f57637d2e34",
+      "jobs": [
+        {
+          "id": 146577080534,
+          "name": "Qualify Edge and build private artifact (x64)",
+          "status": "completed",
+          "conclusion": "failure",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Build explicit executable",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact source and architecture gates",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual native Edge private document and retained refetch",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Seal private build-only binary and embedded fixture",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Actual native Windows PowerShell 5.1 wrapper cases",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Finalize exact wrapper receipt",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146577080825,
+          "name": "Qualify Edge and build private artifact (arm64)",
+          "status": "completed",
+          "conclusion": "failure",
+          "steps": [
+            {
+              "name": "Set up job",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git config --global core.autocrlf false",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact native toolchain",
+              "conclusion": "success"
+            },
+            {
+              "name": "Build explicit executable",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exact source and architecture gates",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual native Edge private document and retained refetch",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Seal private build-only binary and embedded fixture",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Actual native Windows PowerShell 5.1 wrapper cases",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Finalize exact wrapper receipt",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "historical_edge_bundles": {
+    "arm64": {
+      "archive": {
+        "id": 16053798662,
+        "name": "windows-native-test-only-edge-arm64-45cd7957a77b54453de85c7a120f2637a4110a84",
+        "digest": "sha256:4115609d68aa5b5164b3c6dbacdfc6ead48eb75d700bb88ef3e3212ca9eab6dd",
+        "size_in_bytes": 5912683
+      },
+      "proof": {
+        "id": 16053263268,
+        "name": "edge-native-and-wrapper-evidence-arm64",
+        "digest": "sha256:3c16ffb26ebb5ed569f0ee44cc72cc336ddc2a1b151fb3170bcab04785e8993f",
+        "size_in_bytes": 6621
+      },
+      "small_original_handoff": {
+        "id": 16052194065,
+        "name": "edge-small-refetch-evidence-arm64",
+        "digest": "sha256:6a7b75190a9bbc35d7484434df84983795fa05cb7bc94842e1761d7aed1071f7",
+        "size_in_bytes": 2531
+      },
+      "previous_failed_partial_root": {
+        "id": 16052808373,
+        "name": "edge-native-and-wrapper-evidence-arm64",
+        "digest": "sha256:7450662bd23323d4e805ab8ea923a9038d583764734d5ff3ed6e58c17a0f4f58",
+        "size_in_bytes": 1609
+      },
+      "files": {
+        "build-manifest.json": {
+          "bytes": 2736,
+          "sha256": "8c68d5454be1f11fe9b271655571e6c0a1b931e1665a27b13ddbdcc6facaf25d"
+        },
+        "edge-native-document.txt": {
+          "bytes": 1337,
+          "sha256": "611b42ac92ca99a157d0a7c1c835530e044dace17a389cf5aa4a5fbc67ad22c0"
+        },
+        "okur.exe": {
+          "bytes": 14650880,
+          "sha256": "4590bba96913f3ccbe0027a5a757f4388e720187fe4a770e37d1c28bcdae0850"
+        },
+        "ps51-receipt.json": {
+          "bytes": 1956,
+          "sha256": "3967ba464c2389dc09f21b2c317cb38b319f7bef3d7cb494a500c6848eef83e1"
+        },
+        "run-prebuilt-native-reading.ps1": {
+          "bytes": 7524,
+          "sha256": "4f85ceb2cc7377837988d7d9e5116edaee8f15284377b6e65c2f860e367609c8"
+        },
+        "windows-prebuilt-native-reading.md": {
+          "bytes": 5332,
+          "sha256": "39905d6210ad8c2751e06e98af1678de5a9461f49dc63261dcaaaca221f01520"
+        }
+      },
+      "wrapper_cases": 7,
+      "native_document_tests": 2,
+      "separate_small_handoff_tests": 1,
+      "scope": "Historical vulnerable lock, no founder use; no actual reader speech"
+    },
+    "x64": {
+      "archive": {
+        "id": 16053782214,
+        "name": "windows-native-test-only-edge-x64-45cd7957a77b54453de85c7a120f2637a4110a84",
+        "digest": "sha256:9fe31f288273f0ac44dff6a7e09d7731c50d1e8decad5461810c968cdcb72e5b",
+        "size_in_bytes": 6218572
+      },
+      "proof": {
+        "id": 16054326205,
+        "name": "edge-native-and-wrapper-evidence-x64",
+        "digest": "sha256:832e27e45936f5705c7fb70ee61d24d661f0af5496978a91a9f92a07915fe61b",
+        "size_in_bytes": 6551
+      },
+      "small_original_handoff": {
+        "id": 16054455803,
+        "name": "edge-small-refetch-evidence-x64",
+        "digest": "sha256:08d426fb6067f8f564dbeb6d946bb72608ae6d47da971dd3b644636231dc2cfe",
+        "size_in_bytes": 2522
+      },
+      "previous_failed_partial_root": {
+        "id": 16052706859,
+        "name": "edge-native-and-wrapper-evidence-x64",
+        "digest": "sha256:153ed9c5bfd3ba9d25530cc4765f5f379f379a8c706591a43f60dc5eb140137b",
+        "size_in_bytes": 1578
+      },
+      "files": {
+        "build-manifest.json": {
+          "bytes": 2732,
+          "sha256": "07e38a225e0e3d7f5404cadd74449efba737933247ad7d074c7292f477c0e9f0"
+        },
+        "edge-native-document.txt": {
+          "bytes": 1337,
+          "sha256": "3d5ddb6d5fa7bbaf83a72d67a856c5978f452338cadd1a3bf112284801e336c8"
+        },
+        "okur.exe": {
+          "bytes": 16637952,
+          "sha256": "4cc035e2aa6a66db6d9279dab60eb16c5879b253ad92b5571528f2a55701178a"
+        },
+        "ps51-receipt.json": {
+          "bytes": 1955,
+          "sha256": "ecc961f8bce479ef152914c4efc931e79670ab02d84468cb2ab2b43f6501bb27"
+        },
+        "run-prebuilt-native-reading.ps1": {
+          "bytes": 7524,
+          "sha256": "4f85ceb2cc7377837988d7d9e5116edaee8f15284377b6e65c2f860e367609c8"
+        },
+        "windows-prebuilt-native-reading.md": {
+          "bytes": 5332,
+          "sha256": "39905d6210ad8c2751e06e98af1678de5a9461f49dc63261dcaaaca221f01520"
+        }
+      },
+      "wrapper_cases": 7,
+      "native_document_tests": 2,
+      "separate_small_handoff_tests": 1,
+      "scope": "Historical vulnerable lock, no founder use; no actual reader speech"
+    }
+  },
+  "patched_edge": {
+    "run_id": 47879841560,
+    "reader_sha": "edb7140469d0a0e35c5e4cfc7e0e42f49b2e218e",
+    "attempt": 1,
+    "status": "in_progress",
+    "conclusion": null,
+    "metadata_sha256": "2c934852d48558f85b65974c1a04eb5a3aaa222cb427dcc9fdc8a9c3f0b1e24b",
+    "jobs": [
+      {
+        "id": 146841277772,
+        "name": "RustSec advisories",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify and run pinned cargo-audit binary",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146841623221,
+        "name": "Qualify Edge and build private artifact (arm64)",
+        "status": "in_progress",
+        "conclusion": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Exact native toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify exact patched common lock before build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build explicit executable",
+            "conclusion": null
+          },
+          {
+            "name": "Exact source and architecture gates",
+            "conclusion": null
+          },
+          {
+            "name": "Actual native Edge private document and retained refetch",
+            "conclusion": null
+          },
+          {
+            "name": "Seal private build-only binary and embedded fixture",
+            "conclusion": null
+          },
+          {
+            "name": "Actual native Windows PowerShell 5.1 wrapper cases",
+            "conclusion": null
+          },
+          {
+            "name": "Finalize exact wrapper receipt",
+            "conclusion": null
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": null
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": null
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": null
+          }
+        ]
+      },
+      {
+        "id": 146841623265,
+        "name": "Qualify Edge and build private artifact (x64)",
+        "status": "in_progress",
+        "conclusion": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Exact native toolchain",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify exact patched common lock before build",
+            "conclusion": "success"
+          },
+          {
+            "name": "Build explicit executable",
+            "conclusion": null
+          },
+          {
+            "name": "Exact source and architecture gates",
+            "conclusion": null
+          },
+          {
+            "name": "Actual native Edge private document and retained refetch",
+            "conclusion": null
+          },
+          {
+            "name": "Seal private build-only binary and embedded fixture",
+            "conclusion": null
+          },
+          {
+            "name": "Actual native Windows PowerShell 5.1 wrapper cases",
+            "conclusion": null
+          },
+          {
+            "name": "Finalize exact wrapper receipt",
+            "conclusion": null
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": null
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": null
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": null
+          }
+        ]
+      }
+    ]
+  },
+  "patched_edge_audit_sha256": "a37424540c925d3cb85a31f3846521cf01a847155df59358b27be76d1c2592ee",
+  "patched_edge_scope_gap": "Separate small original-handoff test absent from main build; now separately dispatched bf48f698, same test source and patched lock. No pass transfer; native results and sealed rebuild pending at inspection.",
+  "release": "HOLD"
+}
