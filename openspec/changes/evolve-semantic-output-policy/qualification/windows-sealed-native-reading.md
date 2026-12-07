@@ -216,3 +216,23 @@ authority/credit/identity at the actual failed phase, no retry
 or relaxed oracle. D0 requires exact corrected final native
 artifact and independent receipt review before the exclusive
 completion-only slot. No founder transfer or execution yet.
+
+## Fourteenth checkpoint — diagnostic seal and separate experiment
+
+Diagnostic f1201726 passed both native large and small cases without
+reproducing the ARM64 Stale. This does not establish a fix or root
+cause. Exact seal41e4e6bb workflow47892240555 retains original full
+gate. Audit passed; native gates pending at review. New exact artifact
+and independent verification mandatory.
+
+If the full gate fails, D0 may consider a separate private fixed
+three-paragraph completion-only experiment. Explicit separate scope,
+manifest and runner must refuse interruption before launch, preserve
+actual native small refetch/End/baseline, original authority and stop,
+startup5, security audit and actual wrapper qualification. It must
+not be represented as successful large-document or product acceptance.
+The existing unrestricted completion/interruption wrapper does not
+enforce this narrower authorization by itself. No previous artifact
+or successful diagnostic run authorizes execution. Actual selected
+endpoint, independent original live handle and console stop,
+incumbent coexistence/recovery and D0 exclusive slot remain required.

@@ -2662,3 +2662,51 @@ scope only. No actual audio, native ARM emulation credit or
 founder authorization. Both overall guest gates HOLD. Removed
 only own temporary staging files. No historical superseded
 artifact execution, source churn, founder access or local build.
+
+## Fourteenth: authority diagnostics and separated experimental scope
+
+D0 issue6 comment7491967712. Exact diagnostic f1201726
+run47887685972 audit and both native jobs pass. W2 independently
+downloaded both actual private log archives, CRC and exact two
+members verified. ARM64 artifact16090308252 3100 bytes SHA256
+7f0165988ff71c410fd1c44c44f97a9ad0fc43c5cef3b5713bdf467621b193ff
+Edge6e3c8a3dbb54c24049a1e8821561d27326c717f783ddcd52ee94ffc28db699d4
+startupbf977c5d4088fbee322a8d183c661d13319973d3dce5bdaa85dc75c9cf2e4e77.
+x64 artifact16090557359 3098 bytes SHA256
+c9401b53496c9ae1b91e1e15d54dee856819a267ba7154ee14aa66281117e71d
+Edgec84bdec393a30539662b0642c99ade685c54d6094d4bc94e877aacee4464ecbf
+startup19efaaef21e21d172a0d8c89ad79ede6343844322483ca7ee619d02e4fb311c5.
+Actual native machine43620/34404, small and full large readiness,
+5000 root first1086 samples6/8, nodes10001, fields5001,
+bytes4800045, windows5000, pages20002, peak1235457,
+elapsed228499058/146356810us. Each startup5/0/0 and Edge2/0/0.
+No refusal reproduced and no sealed executable. Preserve earlier
+ARM failure and unestablished root cause. Source ACCEPT diagnostic
+scope, unchanged authority predicates/order, first observed negative
+and phase labels, post-failure local snapshot explicitly separate;
+no additional native provider queries, deadline or budget change.
+Initial publish/register/begin/directory setup before report closure
+can still return generic Stale. Last positive expiry can belong to
+preceding lease. No claim of exhaustive diagnostics or causal fix.
+No further speculative changes absent actual evidence.
+
+Seal41e4e6bb8212d2099314505551d050efb83813a7 exact direct parent
+06ed1667; diff from f1201726 only workflow branch selector.
+Exact47892240555 audit PASS at inspection, native jobs pending.
+Original full 5000 gate unchanged, startup5/Edge2/PS5.1 wrapper7
+and exact new seal required; no reuse of previous artifact.
+D0 separately allows consideration of private three-paragraph
+completion-only experimental candidate IF full gate fails.
+This must be a separate manifest/scope and runner refusing
+interruption before launch, fixed original synthetic small fixture,
+actual original refetch/End/charge baseline, startup5/audit,
+qualified wrapper and no ordinary interception. Do not relabel
+existing completion/interruption runner as enforcing narrower scope.
+No substitution for failed large-doc gate, no release/product
+acceptance, no inferred native audio or physical stop/drain.
+D0 must independently confirm actual selected MMDevice/ISpAudio,
+live console/handle stop, coexistence and recovery. W2/W5 exact
+source/bytes/receipt review before any authorized slot.
+Linux and Mac external normal operator approval remains unavailable
+or pending; no alternate transfer/execution or more source churn.
+No founder access, common repin, heavy build or production change.
