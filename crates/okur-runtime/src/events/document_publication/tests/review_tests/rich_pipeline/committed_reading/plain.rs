@@ -2,12 +2,17 @@
 //! only. Reuses W3 linked publication and W2 original builder/renderer.
 use super::*;
 use crate::host::committed_reading::PlainReadingService;
+use crate::speech::output_port::NativeBackingReservation;
 
 #[derive(Default)]
 struct Evidence {
     demands: usize,
     acquisitions: usize,
     installs: usize,
+    invocations: usize,
+    backing_busy: usize,
+    retired_backing_busy: usize,
+    cancelled: usize,
     completions: Vec<PlainGlobalUnit>,
     ended: bool,
     drained: bool,
@@ -34,6 +39,8 @@ struct Owner {
     manager: TtsManager,
     calls: Calls,
     recovery: Option<Recovery>,
+    native: Option<NativeDispatch>,
+    backing: Option<(NativeBackingReservation, Arc<Vec<u8>>)>,
     terminal: Option<ReleasedNativeDispatch>,
     evidence: Arc<Mutex<Evidence>>,
 }
@@ -43,6 +50,7 @@ const ROUTE: Route = Route {
     settings_revision: 1,
 };
 const STAGE: usize = 96;
+const BACKING_BYTES: usize = 512;
 
 impl SharedReadingOwner for Owner {
     fn attach(&mut self, _: &EventSink, _: &OutputPort) -> Result<(), crate::RuntimeError> {
@@ -52,7 +60,11 @@ impl SharedReadingOwner for Owner {
         Ok(Some(self.binding.clone()))
     }
     fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
-        let drained = self.recovery.is_none() && self.terminal.is_none() && self.builder.is_some();
+        let drained = self.recovery.is_none()
+            && self.native.is_none()
+            && self.backing.is_none()
+            && self.terminal.is_none()
+            && self.builder.is_some();
         if drained && reading.is_some() {
             self.evidence.lock().map_err(|_| ErrorCode::Fault)?.drained = true;
         }
@@ -63,7 +75,65 @@ impl SharedReadingOwner for Owner {
             return Ok(());
         };
         let port = r.port().clone();
+        // Preserve the exact invoked operation for another driver poll.
+        // Emergency stop can win while that operation and its separately
+        // charged backing are still owned, before any terminal receipt.
+        if let Some(native) = self.native.as_mut() {
+            let retired = r.retired();
+            if retired {
+                self.manager.cancel_fenced_speech(&port, ROUTE, native)?;
+                self.evidence
+                    .lock()
+                    .map_err(|_| ErrorCode::Fault)?
+                    .cancelled += 1;
+            }
+            let native = self.native.take().ok_or(ErrorCode::Fault)?;
+            self.terminal = Some(native.release(if retired {
+                NativeTerminal::Cancelled
+            } else {
+                NativeTerminal::Completed
+            }));
+            return Ok(());
+        }
         if let Some(terminal) = self.terminal.as_mut() {
+            let tag = terminal.tag();
+            if self.backing.is_some() {
+                assert_eq!(r.pending_tag(), Some(tag));
+                assert_eq!(port.accounting()?.native_backing_bytes, BACKING_BYTES);
+                assert_eq!(
+                    r.acknowledge_terminal(&self.tx, terminal),
+                    Err(ErrorCode::Busy)
+                );
+                assert_eq!(r.pending_tag(), Some(tag));
+                assert_eq!(
+                    r.completed_plain_unit(&self.tx, tag),
+                    if r.retired() {
+                        Err(ErrorCode::Stale)
+                    } else {
+                        Ok(None)
+                    }
+                );
+                assert!(!r.drained());
+                // Keep the exact token while the controlled backing is
+                // still alive, then prove its actual last owner dropped.
+                let (mut backing, bytes) = self.backing.take().ok_or(ErrorCode::Fault)?;
+                let weak = Arc::downgrade(&bytes);
+                assert!(weak.upgrade().is_some());
+                drop(bytes);
+                assert!(weak.upgrade().is_none());
+                let identity = backing.identity();
+                assert_eq!(identity.tag(), tag);
+                backing.release_after_drain(identity)?;
+                assert_eq!(port.accounting()?.native_backing_bytes, 0);
+                let mut e = self.evidence.lock().map_err(|_| ErrorCode::Fault)?;
+                assert!(!e.drained);
+                e.backing_busy += 1;
+                if r.retired() {
+                    e.retired_backing_busy += 1;
+                }
+                // Retry the very same terminal on a later service poll.
+                return Ok(());
+            }
             // Genuine writer fence after actual controlled native release.
             if !r.retired() {
                 assert_eq!(
@@ -211,6 +281,18 @@ impl SharedReadingOwner for Owner {
                 let prepared = port.take_dispatch()?.ok_or(ErrorCode::Fault)?;
                 assert_eq!(prepared.tag(), tag);
                 let mut native = port.begin_native_call(&prepared)?;
+                // Reserve in the existing W2 ledger before allocating
+                // the controlled adapter-owned backing.
+                let backing = self.manager.reserve_fenced_native_backing(
+                    &port,
+                    ROUTE,
+                    &native,
+                    BACKING_BYTES,
+                )?;
+                let bytes = Arc::new(vec![0_u8; BACKING_BYTES]);
+                assert_eq!(bytes.capacity(), backing.reserved_bytes());
+                assert_eq!(backing.identity().tag(), tag);
+
                 self.manager
                     .invoke_fenced_speech(&port, ROUTE, &mut native)?;
                 let (said, mark) = self
@@ -232,7 +314,12 @@ impl SharedReadingOwner for Owner {
                     CallbackDisposition::Current
                 );
                 assert_eq!(r.completed_plain_unit(&self.tx, tag)?, None);
-                self.terminal = Some(native.release(NativeTerminal::Completed));
+                self.backing = Some((backing, bytes));
+                self.native = Some(native);
+                self.evidence
+                    .lock()
+                    .map_err(|_| ErrorCode::Fault)?
+                    .invocations += 1;
             }
             PlainReadingService::Completed(unit) => {
                 self.evidence
@@ -253,15 +340,26 @@ impl SharedReadingOwner for Owner {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Complete,
+    RetireAcquisition,
+    RetireNativeBacking,
+}
+
 #[test]
 fn actual_host_plain_owns_refetch_and_terminal_across_polls() -> Result<(), String> {
-    for retire in [false, true] {
-        exercise_plain(retire)?;
+    for case in [
+        Case::Complete,
+        Case::RetireAcquisition,
+        Case::RetireNativeBacking,
+    ] {
+        exercise_plain(case)?;
     }
     Ok(())
 }
 
-fn exercise_plain(retire: bool) -> Result<(), String> {
+fn exercise_plain(case: Case) -> Result<(), String> {
     let error = |e: ErrorCode| format!("{e:?}");
     let reject = |e: Rejection| format!("{e:?}");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -466,6 +564,8 @@ fn exercise_plain(retire: bool) -> Result<(), String> {
         manager,
         calls,
         recovery: None,
+        native: None,
+        backing: None,
         terminal: None,
         evidence: evidence.clone(),
     };
@@ -489,11 +589,23 @@ fn exercise_plain(retire: bool) -> Result<(), String> {
             Some(generation),
             |record| records.push(record),
         );
-        let (acquired, drained) = {
+        let (acquired, invoked, drained) = {
             let e = evidence.lock().map_err(|_| "evidence")?;
-            (e.acquisitions > 0, e.drained)
+            (e.acquisitions > 0, e.invocations > 0, e.drained)
         };
-        if retire && acquired && !stopped {
+        let should_stop = match case {
+            Case::Complete => false,
+            Case::RetireAcquisition => acquired,
+            Case::RetireNativeBacking => invoked,
+        };
+        if should_stop && !stopped {
+            if case == Case::RetireNativeBacking {
+                assert_eq!(
+                    port.accounting().map_err(error)?.native_backing_bytes,
+                    BACKING_BYTES
+                );
+                assert!(!drained);
+            }
             admission.emergency_stop();
             stopped = true;
         }
@@ -505,20 +617,34 @@ fn exercise_plain(retire: bool) -> Result<(), String> {
     {
         let e = evidence.lock().map_err(|_| "evidence")?;
         assert!(e.drained && e.acquisitions > 0);
-        assert_eq!(e.ended, !retire);
-        if retire {
-            assert_eq!(e.installs, 0);
-            assert!(e.completions.is_empty());
-        } else {
-            assert_eq!(e.demands, e.installs);
-            assert_eq!(e.completions.len(), reference.lines.len());
-            for (unit, line) in e.completions.iter().zip(&reference.lines) {
-                assert_eq!(unit.key, key);
-                assert_eq!(unit.object, child);
-                assert_eq!(
-                    (unit.start, unit.end),
-                    (line.start_offset as u64, line.end_offset as u64)
-                );
+        assert_eq!(e.ended, case == Case::Complete);
+        assert_eq!(e.invocations, e.backing_busy);
+        match case {
+            Case::RetireAcquisition => {
+                assert_eq!(e.installs, 0);
+                assert_eq!(e.invocations, 0);
+                assert!(e.completions.is_empty());
+            }
+            Case::RetireNativeBacking => {
+                assert_eq!(e.invocations, 1);
+                assert_eq!(e.cancelled, 1);
+                assert_eq!(e.retired_backing_busy, 1);
+                assert!(e.completions.is_empty());
+            }
+            Case::Complete => {
+                assert!(e.invocations > 0);
+                assert_eq!(e.cancelled, 0);
+                assert_eq!(e.retired_backing_busy, 0);
+                assert_eq!(e.demands, e.installs);
+                assert_eq!(e.completions.len(), reference.lines.len());
+                for (unit, line) in e.completions.iter().zip(&reference.lines) {
+                    assert_eq!(unit.key, key);
+                    assert_eq!(unit.object, child);
+                    assert_eq!(
+                        (unit.start, unit.end),
+                        (line.start_offset as u64, line.end_offset as u64)
+                    );
+                }
             }
         }
     }
@@ -527,6 +653,7 @@ fn exercise_plain(retire: bool) -> Result<(), String> {
         .iter()
         .any(|r| r.id == id && r.outcome == TerminalOutcome::Completed));
     assert!(admission.accounting().balanced());
+    assert_eq!(port.accounting().map_err(error)?.native_backing_bytes, 0);
     assert_eq!(port.accounting().map_err(error)?.charged_bytes, 0);
     drop((driver, port, native, storage));
     assert_eq!(f.sink.document_cache_usage().ok_or("charge")?.0, 0);
