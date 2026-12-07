@@ -137,3 +137,33 @@ owned synthetic profile and temporary directory were created and
 removed; if cleanup or drain cannot be verified, report that fact
 and stop. No broad process kill or deletion. D0 retains final product
 acceptance, preview activation and release HOLD.
+
+## Superseding tenth checkpoint — HOLD Chrome-only artifacts
+
+The earlier PowerShell 7 prerequisite is superseded for the
+independently qualified Windows PowerShell 5.1 wrapper only.
+Exact bb77d146 workflow47785008823 passed seven benign process
+cases on each native architecture. Both reseals independently
+verified by W2; the reader8490956f bytes are unchanged and have
+never executed. The original null-exit failure is preserved.
+Do not use the original wrappers or assume benign process exit
+establishes native speech drainage.
+
+D0 actual guest preflight confirms interactive native ARM64,
+PS5.1.26100.9974, three SAPI voices, default SAPI output token
+and existing VCRUNTIME140. Chrome is absent; Edge is installed.
+All existing Chrome-only reader artifacts are HOLD, including
+the verified PS5.1 reseals. No guest transfer or execution.
+W1-WINDOWS and W3 must provide explicit supported Edge fixture
+selection and actual native acquisition/refetch/cleanup evidence,
+then newly sealed exact artifact and compatible wrapper receipt.
+No automatic fallback, installation, existing profile reuse, or
+arbitrary external executable path. Native selected audio endpoint
+and genuine original ISpAudio/stream observations remain required.
+SAPI token availability is not an independent Core Audio endpoint
+or acoustic receipt. Benign exact owned-child stop is not actual
+reader stop/drain. D0 must establish independent live original
+handle observation and actual console cooperative stop before the
+first completion-only slot. Interruption requires separate approval
+after reviewed completion. Do not run the commands above against
+the superseded binaries.

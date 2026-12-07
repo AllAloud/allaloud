@@ -2410,3 +2410,59 @@ requires bounded nonreentrant actual independent evidence or equivalent
 outside-lock exact revalidation. Native owner correction and ordinary
 operator authorization pending. No new common API, denied operation
 retry, platform execution, production activation or release.
+
+## Tenth checkpoint — PS5.1 reseals and platform owner review
+
+D0 binding issue6 comment7477316759. Ninth3d788583 exact
+CI47782782934 all8 enabled green, OpenSpec47782795508 green.
+Integrated ninth into isolated W2 merge6298ad01. Tenth33f087fb
+CI47787549606 seven non-audit jobs green incl Windows and stress,
+RustSec146521429234 failed; OpenSpec47787563679 green. W1-HOST
+reported new serde_json advisory, D0 owns minimal lock remediation.
+No tenth adoption, independent lock edit, ignore or weakened gate.
+398e12eb isolated CI47784281693 green, scoped startup drain accepted
+by D0; prior fa2b4ef6 failure preserved.
+
+Independently downloaded both actual PS5.1 reseals from exact
+bb77d146 workflow47785008823, checked CRC and five expected members,
+original artifact IDs/digests, manifest reader8490956f/common
+f1d3f8ab, exact reader executable SHA256 and native PE32+ machine,
+lock and four original source fixtures, exact runner and runbook
+from bb77d146 tree, receipt hashes and seven distinct expected
+case classifications per native architecture. No reader or runner
+execution. Removed only own temporary staging files.
+ARM64 artifact16044301232 archive5896126 bytes SHA256
+c19870a93edfd7d84c2c09f468c4e891c364937117fae05e0ade95a913bc3218
+receipt ec7d3118b0c5eff951a52f6f7861b9af29509a96bd20f78362896cf9dd0a3850
+native PowerShell5.1.26100.9974.
+x64 artifact16044570707 archive6204966 bytes SHA256
+b762da44f1302e5245c04b0ba4de6e485e00e755b866e86c36854463d30cb69a
+receipt d30b858740462d715339adaed5794cfce972c5cdceeb8b33f17431381626becb
+native PowerShell5.1.26100.33822.
+Both runner SHA256
+d8205439a4965b5414f75fe2417c5672a80c2bd21c60309aa79b89a4b94acdb1.
+Reader hashes unchanged from ninth record. Seven benign cases:
+completion/interruption process-only, nonzero, residual fixture,
+wrong digest, unauthorized, 90s deadline/owned kill. No actual
+native speech evidence. D0 preflight confirms Chrome absent,
+Edge installed; all Chrome-only artifacts HOLD. Explicit Edge
+fixture selector/actual original native qualification and new
+sealed artifact from owners required. No SAPI token-to-MMDevice
+or acoustic inference. Benign owned child kill4ms only preflight;
+actual reader original independent handle and console stop required.
+
+Linux11c3299b source ACCEPT for health-before-dispatch and
+outside-lock release witness: definitive negative incl retained
+negative on ledger Busy independently faults/disarms original;
+allow_new false on Busy, negative, retirement. Original invoked
+operation cancellation/receipts still serviced. Positive exact
+release witness retained across Busy, wire.finish checks original
+tag/terminal/no outstanding reply. Concrete independent selected
+witness and actual execution unestablished. Incomplete overlay
+HOLD pending W3 exact original content-call fence/Arc/extraction
+and ordinary operator approval. Mac e4b309d4 source ACCEPT scoped
+idle close: exact main-thread TLS Arc identity and native can_close
+with every original retained slot empty, delegate absent and not
+speaking/paused; unresolved owner preserved on failed close.
+No actual Apple SDK/native qualification or publication approval.
+No founder access, production activation, release or new budget.
