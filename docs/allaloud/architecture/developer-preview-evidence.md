@@ -56,3 +56,35 @@ execution or native results.
 
 Release decision: HOLD; exact native failures and outstanding owner
 qualification remain prerequisites. No main merge, activation or release.
+
+## Current delivery checkpoint — 2026-12-07
+
+This section supersedes the earlier status summary, not its source-specific
+historical results. Accepted isolated runtime: 06ed16672df4b7aa38647104d86d76d5b82e5968
+(CI47842244996 eight enabled, OpenSpec47842260678, corrected RustSec lock).
+Accepted exact test-only successor dca81f36 on integration/review-developer-preview-12:
+CI47880389477, OpenSpec47880396492, native47880382300 both66/66.
+No changed runtime or lock. W5 independent 52-row evidence:
+[33d5a9af](https://github.com/AllAloud/allaloud/tree/33d5a9af/docs/allaloud/qualification).
+Prior failures remain binding, including native notification repeats and
+legacy LargeDocument, and the separate earlier ARM64 text checkpoint failure.
+
+Final native candidate 1e693f86 / 47884188638 audit PASS, ARM64 startup5/5
+and small Edge document PASS, large Edge document FAIL after full root5000
+with EventSource("Stale"). Failure artifact16086684983 retained and independently
+hash-verified. x64 pending at inspection; no final ARM64 archive.
+Do not execute superseded artifacts, including security-patched edb71404.
+D0 requires original authority/lease diagnosis and exact corrected evidence.
+[Binding failed-gate update](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7491322351).
+
+Founder has expressly authorized coordinated macOS and Windows ARM64 guest
+testing only, not development, compilation or installation. Current guest
+native Edge aa64, native PS5.1, installed SAPI voices/output, PnP audio device
+present/OK and prior benign owned stop verified; actual selected ISpAudio,
+independent console stop, actual speech/acoustics and coexistence unqualified.
+No AllAloud execution. One D0 slot, completion before interruption.
+
+Linux exact patched six-case source proposal accepted for isolated qualification;
+normal execution approval and actual native proof pending. macOS exact patched
+source-only; normal publication approval, native artifact and testing pending.
+Product HOLD. All required complete gates open; DP-13 deferred.

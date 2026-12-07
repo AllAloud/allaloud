@@ -987,3 +987,64 @@ W5 verify exact native evidence and all 52 gates. Disk8.5GiB, 5GiB
 floor, heavy builds hosted. No main merge/activation/release,
 policy/audit/oracle relaxation. Assignments posted, execution
 not yet verified. Product HOLD.
+
+## D0 coordinated delivery checkpoint — thirteenth coordination (2026-12-07)
+
+Binding directions: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7491291578
+Material failed-gate update: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7491322351
+
+Accepted exact qualification-harness successor dca81f36002b7579de9a2e971b8c6e2541f76125,
+published on integration/review-developer-preview-12 at the already
+qualified SHA. Direct parent06ed1667; only live-smoke.ps1 and
+qualification-plan.json changed. Runtime, lock and workflows identical.
+CI47880389477 seven enabled PASS, OpenSpec47880396492 PASS,
+native47880382300 both66/66=132 PASS. W5 33d5a9af independently
+verified 88 diagnostic hashes,54 actual RichEdit snapshots and exact
+focus transitions/edit delivery. Prior ARM64 readonly failure
+47842275225 preserved. No mandatory runtime repin or duplicate CI.
+
+Final Windows1e693f8643b11be62dc82538fbdd44097bb24187 direct parent
+06ed1667, source acceptance W1-HOST/W2/W3/W5; exact47884188638
+audit PASS, native builds completed. ARM64 job146857048559 FAIL
+actual Edge large traversal; x64 still running at inspection.
+D0 independently verified failure evidence16086684983,1940 bytes,
+SHA256 f2555d5510c893aa23b2ba4e197666210b21bc2a3e19bb4bba04b3543951fd65.
+Startup5/5 PASS (2.01s), log hash
+e86e57993623364b7fff46ecf7a437b7dfd0d971009327ff886a58db8db25d86.
+Edge log hash591f2ba5d01813d4b132eb0a3f43b27102cbea636f448a8310650a2745c629ab:
+small root3 (22 samples) PASS, large complete root5000 (7 samples,
+first1085), then acknowledged.rs:1383 Err(EventSource("Stale")),
+1 passed/1 failed,18.82s. Distinct from prior partial-root failure.
+No final ARM64 sealed artifact. W1-WINDOWS/W3-WEB/W1-HOST/W2
+assigned precise original authority/epoch/lease/credit diagnosis
+and content-free stage diagnostics if necessary. No guessed root
+cause, retry-only, weaker fence, deadline or budget increase.
+W5 preserve failed gate; verify x64 separately. Superseded binaries
+must not execute on founder guest.
+
+D0 actual read-only current-user guest readiness rechecked:
+native ARM64 OS/process, interactive session, PS5.1.26100.9974,
+installed Edge actual PE aa64, VCRUNTIME140 present, SAPI3 voices/
+1 output/default available, PnP present AudioEndpoint1/OK1.
+PnP status/token inventory not independent default MMDevice/
+selected ISpAudio proof. Earlier benign owned stop4ms retained;
+actual console Ctrl+C and original live reader stop required.
+No browser/reader launch, binary transfer, install or configuration.
+Completion-only first after exact accepted artifact and preflight.
+
+Linux W3 final source review7491138932 and W2 health/release
+review7491145807 accepted by D0: f7584419/c48518cb/a93f446a
+six-case exact patched source-only proposal. Seven overlay hashes,
+91 serde_json files, original provenance, isolated lock
+b4db7cd8cac8b59b2e110961b08a740d60bdf4481ec2035ff902552a41f7204f
+independently verified. No more speculative source work required.
+Normal execution-policy/operator approval of exact audit/compile
+and six original supervisor selectors remains required. No historical
+runner edits/bypass. Native input/selected output/backend drain
+remain separate, X11 general/Wayland unsupported.
+Mac44ed4ac6 patched source-only, normal prior publication approval
+and hosted Apple SDK artifact remain blocked, no alternative transfer
+or founder build. W5 all52 gates retained; actual BlindBase subsequent
+private slot, stock notification still unresolved, typed C0/IME off.
+Disk7.1GiB, 5GiB floor, hosted builds only. Product HOLD; no main
+merge, activation, release, policy/oracle relaxation or purchases.
