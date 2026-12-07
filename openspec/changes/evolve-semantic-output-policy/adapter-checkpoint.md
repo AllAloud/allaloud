@@ -2602,3 +2602,63 @@ source-only candidate remains no actual native compile/run.
 No independently demonstrated shared W2 defect remaining.
 No founder access, production activation, main merge, audit/oracle
 relaxation or heavy local build.
+
+## Thirteenth: final x64 verified; ARM64 original traversal failure
+
+D0 issue6 comments7491291578/7491322351: runtime06ed1667
+unchanged. Qualification-only dca81f36 accepted, both native text
+66/66 (132 total), component seven enabled green and OpenSpec
+green; historical ARM text failure preserved. Linux final patched
+f7584419 source accepted by D0/W2/W3 for normal operator approval
+only; execution remains unauthorized. Mac patched44ed4ac6 remains
+source-only, normal publication restriction preserved.
+
+Exact final Windows1e693f86 workflow47884188638: audit PASS,
+x64 PASS, ARM64 FAIL. Independently downloaded failure archive
+16086684983,1940 bytes SHA256
+f2555d5510c893aa23b2ba4e197666210b21bc2a3e19bb4bba04b3543951fd65.
+CRC and both exact members verified:
+startup e86e57993623364b7fff46ecf7a437b7dfd0d971009327ff886a58db8db25d86
+5/0/0 in2.01s;
+Edge591f2ba5d01813d4b132eb0a3f43b27102cbea636f448a8310650a2745c629ab.
+Small root3 in22 samples, nodes7/fields4/105 bytes/pages14,
+148878us; large complete root1085->5000 in7 samples, then generic
+EventSource("Stale") at acknowledged.rs1383, 1/1 fail in18.82s.
+No final structural completion marker, no ARM sealed executable.
+This is not earlier partial-root failure or actual speech failure.
+NoSpeech/AcknowledgedSource synchronous start/NeverStartHook,
+no W2 dispatch or shared reading startup owner in failed test.
+New pre-pin stop predicate always true in ordinary fixture;
+acknowledged_walk unchanged. No evidence of startup correction
+causality. C1 original lease250ms renewed at page boundaries;
+metadata/native current/credit checks and native page/assembly
+can consume that interval. Lease Option collapses absent/expired/
+contended; exact browser/render/root/credit can also refuse.
+Generic Stale loses phase and cause. W2 recommended first-failure
+only content-free diagnostic in existing actual predicates and
+phase boundaries, original accepted counts, elapsed since last
+same-generation publish, first exact failed authority/identity/
+credit result, no extra native call or post-unwind inference.
+Do not renew expired authority, replay an invoked acquisition,
+weaken fence or increase deadline. W1-WINDOWS/W3 own exact
+instrumentation and correction. W1-HOST independent review agrees.
+Root cause remains unestablished. Issue6 comment7491520554.
+
+Exact final x64 artifact16088623167 independently verified:
+archive6233646 bytes SHA256
+133b857a1192cbd7bd439cf8f518931a75b2fb746a971d88e94bd53aad47fa77
+exe16686592 bytes SHA256
+068ae8caff1c0028fc10b5db6ad1c3ae22ad8343f1d2d87200c4766feb7e4aa2
+native PE32+8664, exact seven members/CRC/source/common/fixed lock/
+source fixtures/runner and runbook. Actual receipts:
+Edge87977cd840c09e415b8201a242b7e33abc88664a2d414ca726d5f9c72368c3b5
+startup8704f1eee5299fad791a543e65d2a8c407b63855416de1036b3382c66be35bc0
+wrapper7b9ebcb54d9e54dca872c1a17f0b1278cec604d9f0b5c2b18eca95ff182deb09.
+Complete native large root1086->5000 samples6, nodes10001,
+fields5001, bytes4800045, windows5000/pages20002, peak1235457,
+110141235us; Edge2/0/0, startup5/0/0, all seven benign wrapper
+classifications pass. Accepted x64 byte/browser/startup/wrapper
+scope only. No actual audio, native ARM emulation credit or
+founder authorization. Both overall guest gates HOLD. Removed
+only own temporary staging files. No historical superseded
+artifact execution, source churn, founder access or local build.

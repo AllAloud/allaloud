@@ -203,3 +203,16 @@ operation can outlive its stop deadline. D0 must independently
 verify the original console/handle stop and selected actual
 endpoint before the completion-only slot. No guest access until
 the final exact receipt is approved.
+
+## Thirteenth checkpoint — final ARM64 gate failed
+
+Exact final1e693f86 workflow47884188638 produced a verified x64
+artifact, but ARM64 failed original document traversal after
+complete 5000-paragraph root readiness. No final ARM64 executable.
+Do not launch x64 in the ARM64 guest or use earlier superseded
+ARM64 artifacts. The failure is before final accepted coverage,
+not a native audio result. Preserve failure, diagnose original
+authority/credit/identity at the actual failed phase, no retry
+or relaxed oracle. D0 requires exact corrected final native
+artifact and independent receipt review before the exclusive
+completion-only slot. No founder transfer or execution yet.
