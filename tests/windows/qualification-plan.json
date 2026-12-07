@@ -427,7 +427,20 @@
     "text-review-before-review",
     "text-review-independent-native-state",
     "text-review-review-feedback",
-    "text-review-readonly"
+    "text-review-readonly",
+    "text-review-ordinary-readonly-start",
+    "text-review-ordinary-readonly-delete-state",
+    "text-review-ordinary-readonly-delete-feedback",
+    "text-review-ordinary-readonly-paste-state",
+    "text-review-ordinary-readonly-paste-feedback",
+    "text-review-ordinary-start",
+    "text-review-ordinary-backspace-state",
+    "text-review-ordinary-backspace-feedback",
+    "text-review-ordinary-undo-state",
+    "text-review-ordinary-undo-feedback",
+    "text-review-ordinary-before-paste",
+    "text-review-ordinary-paste-state",
+    "text-review-ordinary-paste-feedback"
   ],
   "Keyboard": [
     "reader-startup",
