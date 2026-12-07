@@ -1307,15 +1307,237 @@ fn acknowledged_walk(
     Ok(())
 }
 
+/// Exact same small rich document and original first-window handoff as
+/// the native executable, without any speech route. This separate gate
+/// cannot substitute for the failed 5000-paragraph provider extent gate.
+fn qualify_small_edge_refetch(
+    sink: &EventSink,
+    case: &OwnedStructureOrigin<'_>,
+    publication: HostPublication,
+) -> Result<(), String> {
+    use crate::bounded_document_consumer::WindowsDocumentHandoff;
+    use okur_core::{AomNode, Role, VirtualBuffer};
+    let HostPublication {
+        transaction,
+        mut handoff,
+        context,
+        key,
+        generation,
+        epoch,
+        progress,
+        baseline_cache,
+        baseline_ingress,
+    } = publication;
+    let cache = || {
+        sink.document_cache_usage()
+            .map(|x| x.0)
+            .ok_or("cache unavailable")
+    };
+    let current = || {
+        (case.current)()
+            && !case.cancel.is_cancelled()
+            && !sink.is_closed()
+            && sink.document_epoch().current() == epoch
+            && sink
+                .live_lease(ProviderInstanceId::FIRST)
+                .is_some_and(|lease| lease.generation == generation && lease.context == context)
+    };
+    let renew = || -> Result<(), String> {
+        if !current() {
+            return Err("original small Edge refetch authority lost".into());
+        }
+        if sink
+            .publish_live_contexts(generation, &[context])
+            .map_err(failure)?
+            != generation
+            || !current()
+        {
+            return Err("original small Edge generation changed".into());
+        }
+        Ok(())
+    };
+    renew()?;
+    let request = {
+        let parts = handoff.host_parts(&transaction).map_err(failure)?;
+        parts.check_original().map_err(failure)?;
+        let ClosedCoverageStatus::Demand(descriptor) = parts.coverage else {
+            return Err("original small Edge evicted window absent".into());
+        };
+        assert_eq!(descriptor.anchor.range.logical_start, 0);
+        let request = parts
+            .directory
+            .request_closed_refetch(&transaction, descriptor)
+            .map_err(failure)?;
+        parts
+            .directory
+            .validate_unclaimed_closed_refetch(&transaction, request)
+            .map_err(failure)?;
+        parts.check_original().map_err(failure)?;
+        request
+    };
+    handoff
+        .start_refetch(&transaction, request)
+        .map_err(failure)?;
+    assert!(matches!(
+        handoff.host_parts(&transaction),
+        Err(DocumentAdmissionError::WouldBlock)
+    ));
+    let allowance = DocumentPageAllowance::new(3, 32 * 1024).map_err(failure)?;
+    let acquisitions = Cell::new(0usize);
+    let unexpected = Cell::new(0usize);
+    let step = |handoff: &mut WindowsDocumentHandoff| {
+        handoff.step_refetch(
+            &transaction,
+            allowance,
+            16 * 1024,
+            |observed| {
+                if observed != request || !current() {
+                    Err(DocumentAdmissionError::Stale)
+                } else {
+                    Ok(())
+                }
+            },
+            |credit| {
+                if acquisitions.get() != 0 || credit.request() != request {
+                    return Err(DocumentAdmissionError::InvalidChunk);
+                }
+                acquisitions.set(1);
+                credit.validate()?;
+                let root =
+                    reacquire_first_window(case, credit, progress, RICH_PARAGRAPHS.len(), &current)
+                        .map_err(|error| {
+                            eprintln!("small Edge original native refetch: {error}");
+                            DocumentAdmissionError::Stale
+                        })?;
+                credit.validate()?;
+                Ok(AcquiredRefetch {
+                    observation: ClosedRefetchObservation {
+                        source: key.source,
+                        before: context.resolved,
+                        after: context.resolved,
+                        range: request.descriptor().anchor.range,
+                        sensitivity: context.sensitivity,
+                    },
+                    permission: context.permission,
+                    root,
+                    table: None,
+                })
+            },
+        )
+    };
+    // Real shared writer contention at every original retained boundary;
+    // no provider call or new acquisition may occur under that writer.
+    let mut writer_busy_count = 0;
+    for expected in [
+        RefetchStep::Progress,
+        RefetchStep::Progress,
+        RefetchStep::Progress,
+        RefetchStep::Installed,
+    ] {
+        renew()?;
+        let before = cache()?;
+        let count = acquisitions.get();
+        transaction
+            .qualify_refetch_writer(|| {
+                let actual = handoff.step_refetch(
+                    &transaction,
+                    allowance,
+                    16 * 1024,
+                    |_| {
+                        unexpected.set(unexpected.get() + 1);
+                        Err(DocumentAdmissionError::InvalidChunk)
+                    },
+                    |_| {
+                        unexpected.set(unexpected.get() + 1);
+                        Err(DocumentAdmissionError::InvalidChunk)
+                    },
+                );
+                assert_eq!(actual, Ok(RefetchStep::Busy));
+            })
+            .map_err(failure)?;
+        assert_eq!(unexpected.get(), 0);
+        assert_eq!(acquisitions.get(), count);
+        assert_eq!(cache()?, before);
+        assert!(transaction.terminal().is_none());
+        writer_busy_count += 1;
+        assert_eq!(step(&mut handoff).map_err(failure)?, expected);
+        assert_eq!(acquisitions.get(), 1);
+    }
+    renew()?;
+    {
+        let parts = handoff.host_parts(&transaction).map_err(failure)?;
+        parts.check_original().map_err(failure)?;
+        assert!(matches!(parts.coverage, ClosedCoverageStatus::AllResident));
+        let mut occurrence = 0;
+        let mut observed = String::new();
+        let mut position = okur_core::linearize::ClosedBlockPosition::default();
+        for index in 0..RICH_PARAGRAPHS.len() {
+            let pin = match parts
+                .directory
+                .lookup(&transaction, occurrence)
+                .map_err(failure)?
+            {
+                DocumentWindowLookup::Resident(pin) => pin,
+                _ => return Err("restored original small Edge window absent".into()),
+            };
+            assert_eq!(pin.range().logical_start, occurrence);
+            occurrence = pin.range().logical_end;
+            if index == 0 {
+                assert_eq!(pin.range(), request.descriptor().anchor.range);
+                assert_eq!(pin.closed_position(), Some(request.descriptor().start));
+            }
+            let actual_position = position.append(pin.buffer()).map_err(failure)?;
+            assert_eq!(pin.closed_position(), Some(actual_position));
+            if !observed.is_empty() && !pin.buffer().text.is_empty() {
+                observed.push('\n');
+            }
+            observed.push_str(&pin.buffer().text);
+        }
+        assert_eq!(occurrence, progress.nodes);
+        assert_eq!(parts.end.coverage().position(), position);
+        let independent = AomNode::new(0, Role::Document)
+            .with_name(case.expected_title)
+            .with_children(
+                RICH_PARAGRAPHS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| AomNode::new(i + 1, Role::Paragraph).with_text(*text))
+                    .collect(),
+            );
+        assert_eq!(observed, VirtualBuffer::from_aom(&independent).text);
+        parts.check_original().map_err(failure)?;
+    }
+    drop(handoff);
+    drop(transaction);
+    assert_eq!(cache()?, baseline_cache);
+    assert_eq!(sink.ingress_bytes().map(|x| x.0), Some(baseline_ingress));
+    assert!((case.current)());
+    sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
+    assert!(sink.is_closed());
+    println!("EDGE SMALL ORIGINAL HANDOFF REFETCH: native_acquisitions=1 writer_busy={writer_busy_count} exact_full_text=true original_end=true cache_and_ingress_baseline=true");
+    Ok(())
+}
+
 struct AcknowledgedSource {
     complete: Arc<AtomicBool>,
     cancel_staged: bool,
     rich_count: usize,
     browser: FixtureBrowser,
+    small_refetch: bool,
 }
 impl EventSource for AcknowledgedSource {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
-        if self.rich_count == LARGE_PARAGRAPHS {
+        if self.small_refetch {
+            if self.browser != FixtureBrowser::Edge || self.rich_count != RICH_PARAGRAPHS.len() || self.cancel_staged {
+                return Err(RuntimeError::EventSource("unsupported small refetch fixture".into()));
+            }
+            let body = "<p>Alpha e&#x301; document</p><p>Beta native &#x1f600; text</p><p>Gamma final paragraph</p>";
+            crate::document_ia2_fixture::with_selected_document_origin(
+                self.browser, self.rich_count, body,
+                |case| acknowledged_walk(&sink, case, false, RICH_PARAGRAPHS.len(),
+                    Some(&mut |case, publication| qualify_small_edge_refetch(&sink, case, publication))),
+            )
+        } else if self.rich_count == LARGE_PARAGRAPHS {
             use std::io::Write;
             crate::document_ia2_fixture::with_selected_document_writer(self.browser, Some(LARGE_PARAGRAPHS), |file| {
                 let mut oracle = [0u8; LARGE_FIELD_BYTES];
@@ -1346,6 +1568,7 @@ async fn run_acknowledged(
     cancel_staged: bool,
     rich_count: usize,
     browser: FixtureBrowser,
+    small_refetch: bool,
 ) -> Result<(), String> {
     use okur_core::settings::{Settings, Synthesizer};
     use okur_core::settings_layers::SettingsLayers;
@@ -1361,6 +1584,7 @@ async fn run_acknowledged(
             cancel_staged,
             rich_count,
             browser,
+            small_refetch,
         }),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
@@ -1397,33 +1621,39 @@ async fn run_acknowledged(
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "previous exact native checkpoint passed; large forward case only"]
 async fn chromium_ia2_charged_final_acknowledgement() -> Result<(), String> {
-    run_acknowledged(false, 0, FixtureBrowser::Chrome).await
+    run_acknowledged(false, 0, FixtureBrowser::Chrome, false).await
 }
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "previous exact native checkpoint passed; large forward case only"]
 async fn chromium_ia2_charged_staged_child_cancellation() -> Result<(), String> {
-    run_acknowledged(true, 0, FixtureBrowser::Chrome).await
+    run_acknowledged(true, 0, FixtureBrowser::Chrome, false).await
 }
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "previous exact native checkpoint passed; large forward case only"]
 async fn chromium_ia2_closed_rich_semantic_publication() -> Result<(), String> {
-    run_acknowledged(false, RICH_PARAGRAPHS.len(), FixtureBrowser::Chrome).await
+    run_acknowledged(false, RICH_PARAGRAPHS.len(), FixtureBrowser::Chrome, false).await
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn chromium_ia2_large_forward_semantic_coverage() -> Result<(), String> {
-    run_acknowledged(false, LARGE_PARAGRAPHS, FixtureBrowser::Chrome).await
+    run_acknowledged(false, LARGE_PARAGRAPHS, FixtureBrowser::Chrome, false).await
 }
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "explicit installed native Edge qualification, no default browser fallback"]
 async fn edge_ia2_closed_rich_semantic_publication() -> Result<(), String> {
-    run_acknowledged(false, RICH_PARAGRAPHS.len(), FixtureBrowser::Edge).await
+    run_acknowledged(false, RICH_PARAGRAPHS.len(), FixtureBrowser::Edge, false).await
 }
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "explicit installed native Edge qualification, actual large refetch and cleanup"]
 async fn edge_ia2_large_forward_semantic_coverage() -> Result<(), String> {
-    run_acknowledged(false, LARGE_PARAGRAPHS, FixtureBrowser::Edge).await
+    run_acknowledged(false, LARGE_PARAGRAPHS, FixtureBrowser::Edge, false).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "explicit small Edge original handoff qualification; not large provider acceptance"]
+async fn edge_ia2_small_original_handoff_refetch() -> Result<(), String> {
+    run_acknowledged(false, RICH_PARAGRAPHS.len(), FixtureBrowser::Edge, true).await
 }

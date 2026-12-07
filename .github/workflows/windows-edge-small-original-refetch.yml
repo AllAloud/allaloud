@@ -1,0 +1,54 @@
+name: Windows Edge small original handoff refetch only
+on:
+  push:
+    branches: ['review/windows-preview-edge-small-refetch-secure-11']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+jobs:
+  native-refetch:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exact native toolchain
+        shell: pwsh
+        run: |
+          $toolchain="1.99.0-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
+      - name: Verify exact patched common lock
+        shell: pwsh
+        run: |
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash -ne 'cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0') { throw 'Patched common lock mismatch' }
+      - name: Actual small original Edge handoff refetch and drain
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification edge_ia2_small_original_handoff_refetch -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/edge-small-refetch.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/edge-small-refetch.txt"
+          if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored' -or $log -notmatch 'owned Edge complete root readiness: expected=3' -or $log -notmatch 'EDGE SMALL ORIGINAL HANDOFF REFETCH: native_acquisitions=1 writer_busy=4 exact_full_text=true original_end=true cache_and_ingress_baseline=true') { throw 'Exact small Edge refetch evidence missing' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edge-small-refetch-evidence-${{ matrix.arch }}
+          path: ${{ runner.temp }}/edge-small-refetch.txt
+          if-no-files-found: warn
