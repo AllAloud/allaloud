@@ -1,0 +1,126 @@
+# Private hosted build and artifact only. Never execute reader here.
+name: Windows native reading private test artifact
+on:
+  push:
+    branches: ['review/windows-preview-common-8']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+jobs:
+  native-reading:
+    name: Build private qualification artifact (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact native toolchain
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
+      - name: Build explicit executable
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked -p okur --bin okur --features native-preview-qualification
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exact source and architecture gates
+        shell: pwsh
+        run: |
+          & ./.agents/scripts/check-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-crate-layers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-structure.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Seal private build-only binary and embedded fixture
+        shell: pwsh
+        run: |
+          $source=(git rev-parse HEAD).Trim()
+          if ($source -cne $env:GITHUB_SHA) { throw 'Unexpected source SHA' }
+          $common=(git rev-parse HEAD^).Trim()
+          if ($common -cne 'f1d3f8ab2f951f9946c865421710dacf3b6d6976') { throw 'Unexpected common parent' }
+          $target='${{ matrix.target }}'
+          $arch='${{ matrix.arch }}'
+          $bundle=Join-Path $env:RUNNER_TEMP 'allaloud-native-test-only'
+          [void](New-Item -ItemType Directory -Path $bundle)
+          Copy-Item -LiteralPath 'target/debug/okur.exe' -Destination $bundle
+          $qualification='openspec/changes/stabilize-windows-baseline/qualification'
+          Copy-Item -LiteralPath "$qualification/run-prebuilt-native-reading.ps1","$qualification/windows-prebuilt-native-reading.md" -Destination $bundle
+          $exe=Join-Path $bundle 'okur.exe'
+          $stream=[IO.File]::OpenRead($exe)
+          $reader=[IO.BinaryReader]::new($stream)
+          try {
+            if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid MZ' }
+            $stream.Position=0x3c
+            $offset=$reader.ReadUInt32()
+            if ($offset -gt $stream.Length-6) { throw 'Invalid PE offset' }
+            $stream.Position=$offset
+            if ($reader.ReadUInt32() -ne 0x4550) { throw 'Invalid PE' }
+            $machine=$reader.ReadUInt16()
+            $expected=if ($arch -eq 'arm64') {0xaa64} else {0x8664}
+            if ($machine -ne $expected) { throw 'Incorrect native PE machine' }
+          } finally { $reader.Dispose() }
+          $vswhere=Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs=& $vswhere -latest -products '*' -property installationPath
+          if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'VS import inspection unavailable' }
+          $dumpbin=Get-ChildItem -Path "$vs\VC\Tools\MSVC\*\bin\Host*\*\dumpbin.exe" | Where-Object { $_.FullName -match '\\Host(x64|arm64)\\(x64|arm64)\\dumpbin.exe$' } | Select-Object -First 1
+          if (!$dumpbin) { throw 'dumpbin unavailable' }
+          $imports=& $dumpbin.FullName /dependents $exe
+          if ($LASTEXITCODE -ne 0) { throw 'PE import inspection failed' }
+          $dlls=@($imports | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
+          if (!$dlls.Count) { throw 'No imports identified' }
+          $fixtureFiles=@('crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs')
+          $fixtureHashes=[ordered]@{}
+          foreach ($file in $fixtureFiles) { $fixtureHashes[$file]=(Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash }
+          $manifest=[ordered]@{
+            source=$source
+            common=$common
+            architecture=$arch
+            target=$target
+            pe_machine=$machine
+            rustc=((& rustc "+$env:ALLALOUD_TOOLCHAIN" -vV) -join [Environment]::NewLine)
+            cargo_lock_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash
+            executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+            runner_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle 'run-prebuilt-native-reading.ps1')).Hash
+            fixture_source_sha256=$fixtureHashes
+            imported_dlls=$dlls
+            runtime_prerequisites=@('existing Windows/MSVC runtime for imports','supported installed Chromium','installed SAPI5 voice','active supported render endpoint','native PowerShell 7')
+            build='passed'
+            source_gates='passed'
+            native_execution='not-run'
+            acoustic='not-tested'
+            physical_input='not-tested'
+            github_run_id=$env:GITHUB_RUN_ID
+            github_run_attempt=$env:GITHUB_RUN_ATTEMPT
+          }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $bundle 'build-manifest.json')
+          $manifest | ConvertTo-Json -Depth 6
+          Write-Host 'BUILD ONLY. No native or acoustic acceptance.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-test-only-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/allaloud-native-test-only
+          if-no-files-found: error
+          retention-days: 7
