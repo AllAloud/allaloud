@@ -444,6 +444,19 @@ pub fn line_starts(context: &TextContext) -> Vec<usize> {
     starts
 }
 
+/// Scalar review column in the logical line returned by lines_and_caret_line.
+/// Keep a CRLF separator associated with the preceding line until both scalars
+/// have been crossed. Snap an interior grapheme position only in review, not
+/// in the original native caret. The line's end remains a distinct position.
+pub(crate) fn review_line_column(context: &TextContext, line: usize, text: &str) -> Option<usize> {
+    if !valid_text_positions(context) {
+        return None;
+    }
+    let start = line_starts(context).get(line).copied()?;
+    let column = context.caret.checked_sub(start)?.min(text.chars().count());
+    Some(grapheme_at_scalar(text, column).map_or(column, |(start, _)| start))
+}
+
 /// The sentences from the one the caret is in to the end of the text, each with the
 /// character offset it starts at: what Say All reads in a text field by sentence (Say All
 /// Reads). A sentence ends at a line's end too; a line without a sentence mark is one.
@@ -1661,6 +1674,35 @@ mod tests {
         assert_eq!(review_grapheme_step(text, None, false), None);
         assert_eq!(review_grapheme_step("🇮🇱🇺🇸", Some(0), true), Some((2, "🇺🇸")));
         assert_eq!(grapheme_at_scalar("ن\u{64e}", 1), Some((0, "ن\u{64e}")));
+    }
+
+    #[test]
+    fn logical_review_line_column_handles_crlf_and_cluster_interiors() {
+        let text = "Ae\u{301}\r\n😀ن\u{64e}";
+        for (caret, expected_line, expected_column) in [
+            (0, 0, 0),
+            (1, 0, 1),
+            (2, 0, 1),
+            (3, 0, 3),
+            (4, 0, 3),
+            (5, 1, 0),
+            (6, 1, 1),
+            (7, 1, 1),
+            (8, 1, 3),
+        ] {
+            let context = ctx(text, caret, None);
+            let (lines, line) = lines_and_caret_line(&context);
+            assert_eq!(line, expected_line);
+            assert_eq!(
+                lines
+                    .get(line)
+                    .and_then(|text| review_line_column(&context, line, text)),
+                Some(expected_column)
+            );
+            assert_eq!(context.caret, caret);
+        }
+        let invalid = ctx(text, 9, None);
+        assert_eq!(review_line_column(&invalid, 1, "😀ن\u{64e}"), None);
     }
 
     #[test]

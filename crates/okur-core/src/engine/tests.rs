@@ -1812,10 +1812,72 @@ fn independent_text_review_keeps_clusters_and_retires_ambiguous_lines() {
     assert_eq!(engine.okur_place, Some(OkurPlace::Retired));
     assert!(!engine.route_awaits_screen);
     assert_eq!(engine.cursor.offset, document_offset);
+    // Page boundary keys must not revive the retired position and make a
+    // later explicit PC-to-review route click the old physical mouse.
+    let actions = crate::actions::RecordingActions::default();
+    engine.set_actions(Box::new(actions.clone()));
+    engine.mouse = Some((100, 100));
+    let original_requests = actions.requests();
+    for boundary in [Key::PageUp, Key::PageDown, Key::Home, Key::End] {
+        assert!(engine.okur_cursor_key(&key(boundary)).is_some());
+        assert_eq!(engine.okur_place, Some(OkurPlace::Retired));
+        assert!(engine.route_pc_to_okur().is_none());
+        assert_eq!(actions.requests(), original_requests);
+    }
+    assert_eq!(engine.cursor.offset, document_offset);
     // Reject invalid scalar coordinates without replacing the last observation.
     let before = engine.last_text.clone();
     engine.field_text(&context("invalid", 99));
     assert_eq!(engine.last_text, before);
+}
+
+#[test]
+fn review_end_and_explicit_caret_sync_preserve_cluster_and_crlf_coordinates() {
+    use super::cursors::{ActiveCursor, OkurPlace};
+    let (mut engine, speech) = engine_with_speech();
+    let actions = crate::actions::RecordingActions::default();
+    engine.set_actions(Box::new(actions.clone()));
+    let mut focus = FocusEvent::new(Role::Edit).with_name("Editor");
+    focus.text = Some(crate::event::TextContext {
+        text: "Ae\u{301}\r\n😀ن\u{64e}".into(),
+        caret: 4,
+        selection: None,
+        font: None,
+        word: None,
+        misspelled: Vec::new(),
+        structure: None,
+        line: None,
+    });
+    engine.handle_focus_event(&focus);
+    engine.app_mode = AppMode::NativeControl;
+    engine.set_active_cursor(ActiveCursor::Okur);
+    assert_eq!(
+        engine.routed_place(),
+        Some(OkurPlace::Text {
+            line: 0,
+            column: Some(3)
+        })
+    );
+    engine.okur_place = Some(OkurPlace::Text {
+        line: 1,
+        column: Some(0),
+    });
+    speech.take();
+    assert!(engine.okur_cursor_key(&key(Key::End)).is_some());
+    assert_eq!(
+        engine.okur_place,
+        Some(OkurPlace::Text {
+            line: 1,
+            column: Some(1)
+        })
+    );
+    engine.okur_character();
+    assert!(speech.take().iter().any(|s| s == "ن\u{64e}"));
+    assert_eq!(engine.last_text.as_ref().map(|t| t.caret), Some(4));
+    assert!(actions
+        .requests()
+        .iter()
+        .any(|(what, offset)| what == "mouse to text" && *offset == 6));
 }
 
 #[test]
