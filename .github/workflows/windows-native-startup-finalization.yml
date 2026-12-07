@@ -1,0 +1,54 @@
+name: Windows original native startup finalization qualification
+on:
+  push:
+    branches: ['review/windows-preview-native-startup-finalization-11']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+jobs:
+  native-refetch:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exact native toolchain
+        shell: pwsh
+        run: |
+          $toolchain="1.99.0-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
+      - name: Verify exact patched common lock
+        shell: pwsh
+        run: |
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash -ne 'cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0') { throw 'Patched common lock mismatch' }
+      - name: Actual original worker startup finalization and cancellation tests
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification startup_finalization_tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/native-startup-finalization.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/native-startup-finalization.txt"
+          if ($log -notmatch 'test result: ok. 5 passed; 0 failed; 0 ignored' -or $log -notmatch 'original_preflight_timeout_retains_handle_and_sticky_failure.*ok' -or $log -notmatch 'original_preflight_revoked_before_launch_does_not_exercise.*ok') { throw 'Exact native startup finalization evidence missing' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-startup-finalization-evidence-${{ matrix.arch }}
+          path: ${{ runner.temp }}/native-startup-finalization.txt
+          if-no-files-found: warn
