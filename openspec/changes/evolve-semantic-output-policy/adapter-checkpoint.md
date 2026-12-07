@@ -2300,3 +2300,42 @@ owners own actual selected route/terminal/backing proof. W2 completed
 assigned source review and precise blocker identification; no
 additional independent renderer work requested by D0. All production/
 main/release gates HOLD. Disk ~8.6GiB; no extra heavy local builds.
+
+## Eighth common and sealed founder guest handoff
+
+D0 accepted eighth f1d3f8ab2f951f9946c865421710dacf3b6d6976:
+CI47776248007 all8 enabled PASS, OpenSpec47776257822 PASS,
+native text47776267528 PASS. Integrated the accepted reference only
+into isolated W2 branch c92932de after owner requested continued
+work and disk recovery restored ~11GiB. No new shared runtime code,
+heavy build or unrelated platform repin. D0 accepted exact
+5694c9fd integrated delayed backing regression. W2 source review
+remains scoped; no full physical allocation or acoustic proof.
+
+Founder TESTING ONLY authorization per issue6 comment7475795133:
+single D0-coordinated slot, exact approved sealed artifact, no local
+build, no settings changes/installation, no incumbent screen reader
+disablement, no unrelated user data. W2 verified prior Windows
+build-only47714396035 artifact inventory empty and existing
+interactive script requires cargo build, so neither satisfies that
+slot. W1-WINDOWS asked for actual exact hosted artifact, hashes and
+dependencies (issue6 comment7476056365). New W2 qualification files
+provide read-only streaming exact executable digest + PE machine
+header verification (7 synthetic in-memory unit tests pass; no real
+native executable tested), and standalone no-build guest procedure,
+with independent native receipt and physical evidence distinctions.
+No new PowerShell launcher or duplicate build workflow. Guest
+readiness, actual binary and D0 slot remain open.
+
+Stock UIA notification and Linux selected health review exact
+issue3 comment7476056955: legacy text-only two-second suppression
+loses independent equal-text notification, positive stock source/
+action lineage not proved by ordinal, foreground, activity presence
+or processing. Existing W2 scoped seam unchanged; require actual
+ordinary source evidence and same-action proof, refuse unknown.
+Linux723daadf retains original health ticket/sample across Busy;
+review found health error before report can leave old positive
+authority during output.poll. Native owner must revoke/fault before
+new dispatch, preserve exact original cancellation and real backend
+retirement. No speculative W2 renderer, owner-lane edit or denied
+operation retry.
