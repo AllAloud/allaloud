@@ -114,3 +114,46 @@ Ordinary legacy keyboard editing remains distinct from disabled
 experimental typed C0/IME path. Do not enable the latter merely because
 the focused legacy text and browser fixtures pass. Actual BlindBase
 repeated-move task and independent incumbent recovery remain required.
+
+# Eighth checkpoint — D0-coordinated native testing only
+
+D0 recorded founder permission for native testing on Apple Silicon
+macOS and Windows 11 ARM64 Parallels guest, via Remote Desktop
+Commander. No concurrent agents; D0 coordinates one slot and verifies
+guest readiness before execution. Do not use for development, normal
+compilation, packaging, unrelated data access or unapproved permissions.
+Specific owner approval is required for otherwise unavailable local
+Apple SDK compilation. Build and seal elsewhere; source publication
+restriction remains separate. Previous Windows interactive script
+builds locally, so do not run it unchanged in the founder slot.
+
+Before test: D0 confirms correct native OS/architecture, active
+interactive session, approved exact source/artifact SHA256, synthetic
+fixture hash, approved local voice and actual active route, independent
+stop and recovery, incumbent reader available, private evidence dir.
+Stop if endpoint or input authority unavailable. Never install devices,
+change system defaults, elevate, register persistent startup, disable
+incumbent, or use unrelated user data. No unscheduled key interception.
+Use bounded synthetic fixture only. Keep exact normal completion and
+active interruption separate; no action replay on ambiguous effect.
+
+Evidence: actual original native START/MARK/terminal identity and
+native acquisition/refetch/anchor, observed cancellation and native
+backing drain, zero relevant charges, cooperative exit and independently
+verified ordinary input restored. Record startup and stop latency
+against existing gates; outer process timeout is not a success.
+Guest virtual endpoint/loopback evidence is nonphysical until a
+separately authorized listener observes the actual audible output
+and cessation. Physical keyboard and incumbent coexistence separately
+require independent observation. Record method, exact case, UTC and
+observed outcome privately; redact user content, device/machine IDs,
+credentials and private paths from public receipt. No inferred acoustic
+success from callbacks, PCM, voice inventory or process exit.
+
+Restore only the dedicated synthetic workspace; do not change existing
+system settings. Actual BlindBase task: independently record synthetic
+game board state, move/rewind/repeat exact action identity, separate
+notation and explorer focus, speech per distinct occurrence and no
+duplicate per action; independent stop and incumbent recovery. Do not
+claim real application acceptance from synthetic chess. Native x64 must
+be qualified on a separate native x64 host. Release remains HOLD.
