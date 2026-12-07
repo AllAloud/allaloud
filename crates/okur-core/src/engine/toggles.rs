@@ -95,6 +95,10 @@ impl ScreenReaderEngine {
     /// Ctrl+Alt+PageUp and PageDown: the rate one step faster or slower, said at the new rate,
     /// until Insert+Escape [obs, 512/s1-s6].
     pub(super) fn change_rate(&mut self, faster: bool) -> Option<String> {
+        if self.selected_profile_enabled() {
+            self.unsupported_profile_change();
+            return None;
+        }
         let base = self.settings.voice.rate;
         let rate = (base + self.rate_change + if faster { 1 } else { -1 }).clamp(-10, 10);
         self.rate_change = rate - base;
@@ -111,6 +115,9 @@ impl ScreenReaderEngine {
     /// Dictionary Manager is open words are spoken as written, its rules included: JAWS's says
     /// "total equals sum" for the rule "total=sum" [obs, 1154/s27].
     pub(super) fn configure_voice(&mut self) {
+        if self.selected_profile_enabled() {
+            return;
+        }
         let mut voice = self.settings.voice.clone();
         voice.rate = voice.rate.saturating_add(self.rate_change).clamp(-10, 10);
         if self.dictionary_manager.is_some() {

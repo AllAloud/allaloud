@@ -2,6 +2,7 @@
 //! (Okur's record of what it said, beside JAWS's speech history).
 
 pub mod output_port;
+pub mod selected_profile;
 pub mod thread;
 
 pub use thread::{MarkReport, SpeechIdle, SpeechThread};
@@ -399,6 +400,28 @@ impl TtsManager {
             dictionary: &self.dictionary,
             stage_limit,
         })
+    }
+
+    /// Identity of this manager only. The native profile transaction still
+    /// requires exact readback, original release and independent health.
+    pub(super) fn selected_profile_identity(
+        &self,
+    ) -> Result<
+        (u64, std::sync::Weak<std::sync::atomic::AtomicU64>),
+        okur_core::semantic_contract::ErrorCode,
+    > {
+        if self.kind != Synthesizer::Sapi5
+            || self.engine.name() == "No Speech"
+            || self.not_started.is_some()
+            || self.preview.is_some()
+        {
+            return Err(okur_core::semantic_contract::ErrorCode::Unsupported);
+        }
+        Ok((
+            self.manager_revision
+                .load(std::sync::atomic::Ordering::Acquire),
+            Arc::downgrade(&self.manager_revision),
+        ))
     }
 
     /// Existing TTS owner prepares an ordinary presentation under its

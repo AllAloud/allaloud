@@ -1108,6 +1108,7 @@ impl ScreenReaderEngine {
     /// when it is known: parity replay gives each step's recorded end.
     pub fn on_idle_at(&mut self, now_ms: Option<u64>) -> Option<String> {
         self.refresh_voice_catalog();
+        self.poll_selected_profile();
         let phonetic = now_ms.and_then(|now| self.on_time(now));
         self.apply_pending_page();
         self.mouse_echo_idle();
@@ -1120,13 +1121,16 @@ impl ScreenReaderEngine {
         phonetic
             .or(menu)
             .or(streamed)
+            .or_else(|| self.selected_profile_notice())
             .or_else(|| self.settings_notice())
     }
 
     /// The existing idle path announces only actual persistence receipts;
     /// do not interrupt active reading or claim native voice application.
     fn settings_notice(&mut self) -> Option<String> {
-        if self.speech.is_speaking() {
+        if self.speech.is_speaking()
+            || (self.selected_profile_enabled() && self.message_box.is_some())
+        {
             return None;
         }
         let store = self.settings_store.as_ref()?;
@@ -1151,7 +1155,11 @@ impl ScreenReaderEngine {
                 return None;
             }
         };
-        self.speech.speak_message(&words, false);
+        if self.selected_profile_enabled() && self.ui.is_some() {
+            self.show_message_box(words.clone());
+        } else {
+            self.speech.speak_message(&words, false);
+        }
         Some(words)
     }
 

@@ -1,0 +1,115 @@
+# Explicit selected native profile transaction
+
+D0 binding issue6 comment7499615398 accepts exact shared
+a4290402/47936499139 eight enabled jobs and OpenSpec47936504140;
+accepted thirteenth integration ref. Prior structure failure
+preserved. Windows26c0f4ef/47935526674 prepared-owner scope
+accepted separately. Work in original W2 worktree, new branch
+review/w2-selected-profile-13 direct parent a4290402.
+No change to Cargo.lock, old Windows41e4e6bb seal, historical
+platform qualification workflow or normal production opt-in.
+W1-WINDOWS owns native source and actual selected endpoint;
+W5 owns independent qualification.
+
+## Actual shared implementation and interface
+
+Core settings::selected_profile::SelectedProfile contains only
+exact installed SAPI5 ID (None = actual default), rate and volume.
+Range validation, nonempty ID <=4096 bytes, no NUL, no alias.
+Native owner supplies complete verified initial selected profile
+and bounded catalog to runtime speech::selected_profile::ProfileOwner::new
+(original OutputPort, verified_initial, Vec<InstalledVoice>).
+At most4096 entries, aggregate ID/name bytes <=256KiB, no duplicate
+exact IDs or missing explicit initial token. One profile owner
+claimed per original port/session. This is catalog metadata, not
+speech payload or a larger output budget. Existing native owner
+retains ProfileOwner; SharedReadingOwner::selected_profile_control
+returns Some(Box::new(owner.control())) only when actually ready
+and explicitly opting in. Default None preserves all old paths.
+Host attaches after initial layers, store and UI, before source/hook
+start. Initial actual selection must equal saved effective settings.
+Unsupported startup cleans up using existing startup stop path.
+
+Core request from existing Settings Center/basic settings/voice
+adjustment/global existing profile choice is intercepted before
+legacy configure, history or save. First explicit scope global SAPI5
+voice/default/rate/volume, optionally associated existing profile
+label, unchanged other voice and nonvoice values. No per-context,
+application/site/session voice override; explicit unsupported
+refusal. No new profile save/delete, sample or unsupported legacy
+voice shortcuts in this opt-in. Actual independent emergency stop
+and original native cancellation unchanged. Existing ordinary
+legacy behavior remains for non-opt-in. Selected Settings Center
+Apply closes the draft as OK does: a subsequent open shows actual
+kept values rather than claiming an unverified draft. User-facing
+status uses existing accessible message box on idle (including
+muted speech), no forced speech interruption. Pending, rejected,
+uncertain/restart recovery, applied then saved/backup/primary
+failure are distinct catalog messages. Existing persisted receipts
+are consumed separately, after selected apply notice. No guarantee
+of a particular OS accessibility event/acoustics or focus retention
+until native W5 testing. No extra scheduler; existing idle path
+polls core receipt. During continuous work visual result may defer.
+
+Runtime ProfileOwner::claim takes one exact native request;
+NativeProfileChange::requested(), revision(); no supersession queue.
+Before replacement native construction:
+- optional native metadata validation may reject() before retirement
+  if exact missing/unsupported, no native mutation.
+- begin(actual original Route) retires through same replace_route
+  implementation and increments both revisions exactly once, holds
+  profile-specific gate. Busy retains request.
+- Existing original owner cancels/services exact native terminals,
+  backing and operation drainage. ready() checks shared route
+  inventory only, never sufficient alone for actual owner finish.
+  Keep original native manager and owner until independent native
+  finish/readback proves release; no new manager before it.
+- bind_verified(&actual observed SelectedProfile, &actual new
+  TtsManager) only after exact selected token/default/rate/volume
+  readback and original owner release. Shared gate requires zero
+  original native/payload/ledger inventory, exact expected route,
+  binds exact manager revision. No synthetic health. Existing
+  health_ticket/report_health for fresh actual selected endpoint.
+  Old pre-cut probe refused; no health probe before verified
+  binding even when ledger drained. Existing W2 owner serializes
+  actual operations; do not service new output while replacement
+  is unverified. Manager identity includes original weak atomic
+  generation; drop or mutation prevents successful receipt.
+- applied() after genuine new health, same manager and route;
+  Busy at publication retains exact token, no native invocation
+  repeated. Control result(revision, still_current) rechecks
+  manager generation, exact route and fresh health. Only this
+  applied receipt commits core global layer and queues normal
+  save. Core rechecks original voice and no overriding layers.
+  Unrelated current settings retained, no stale full snapshot.
+- fail() or abandoned/retired claimed owner fails closed; sticky
+  gate and independent backend_lost, no provider fallback or
+  revived old route, original native drain obligations unchanged.
+  Explicit safe reader restart with prior recoverable settings,
+  not automatic retry, is first recovery scope. Rejected queued
+  request can be cancelled without touching original route. Wrong
+  revision cannot consume another result. No replacement of old
+  profile in storage until receipt. File failure is separate:
+  actual native applied may remain in use while prior durable file
+  remains, as reported by typed settings save receipt. No promise
+  of multi-file transaction or automatic native rollback.
+
+## Tests and scope
+
+Added actual existing Settings Center event -> original request ->
+controlled original output inventory and terminal -> exact new
+manager identity and fresh controlled health -> applied receipt ->
+actual TOML write and restart plus accessible pending/applied/saved
+message box assertions. Controlled no-playback TtsEngine deliberately
+cannot speak; this is shared transaction qualification, not native
+SAPI/readback/drain/acoustic proof. Separate control test covers
+duplicate owner, alias refusal before claim, rejection and queued
+stale cancellation leaving old health, lost exact manager after
+published candidate receipt causing sticky uncertainty and no
+second request. Existing full CI including persistence failure
+regressions and prior native ownership tests remains required.
+No local build with limited disk/cache. Fmt/diff/locked metadata/
+OpenSpec29/29 checked. Exact hosted result required, no product
+acceptance until W1 integrates accepted native delta and W5
+independently observes actual native selection, UI, active old
+owner drain, fresh endpoint, restart and failure behavior.

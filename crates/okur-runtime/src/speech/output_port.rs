@@ -2125,6 +2125,10 @@ struct Inner {
     admission: CommandAdmission,
     session: SessionId,
     ledger: Mutex<Ledger>,
+    // 0 ordinary, 1 exact profile awaiting verified native binding,
+    // 2 failed profile: sticky disarm for this owner/session.
+    profile_gate: AtomicU64,
+    profile_owner_claimed: std::sync::atomic::AtomicBool,
     // One exclusive prepared owner; zero means no live token. IDs are
     // never reused even when priority changes dispatch ordering.
     prepared_owner: AtomicU64,
@@ -2376,6 +2380,8 @@ impl OutputPort {
                 cue: AuxiliarySelection::default(),
                 tactile: AuxiliarySelection::default(),
             }),
+            profile_gate: AtomicU64::new(0),
+            profile_owner_claimed: std::sync::atomic::AtomicBool::new(false),
             prepared_owner: AtomicU64::new(0),
             render_owner: std::array::from_fn(|_| AtomicU64::new(0)),
             native_owner: AtomicU64::new(0),
@@ -2408,6 +2414,11 @@ impl OutputPort {
 
     pub fn health_ticket(&self) -> Result<HealthTicket, ErrorCode> {
         let mut ledger = self.ledger()?;
+        match self.0.profile_gate.load(Ordering::Acquire) {
+            0 => {}
+            1 => return Err(ErrorCode::Busy),
+            _ => return Err(ErrorCode::Stale),
+        }
         if ledger.route_draining {
             self.reap_pending(&mut ledger)?;
             if self.0.native_owner.load(Ordering::Acquire) != 0
@@ -2598,7 +2609,8 @@ impl OutputPort {
         evidence: HealthEvidence,
     ) -> Result<OutputState, ErrorCode> {
         let mut ledger = self.ledger()?;
-        if ledger.route_draining
+        if self.0.profile_gate.load(Ordering::Acquire) != 0
+            || ledger.route_draining
             || ticket.port != self.0.incarnation
             || ticket.probe <= ledger.last_reported_probe
             || ticket.route != ledger.route
@@ -2690,19 +2702,116 @@ impl OutputPort {
 
     pub fn replace_route(&self, route: Route) -> Result<(), ErrorCode> {
         let mut ledger = self.ledger()?;
+        if self.0.profile_gate.load(Ordering::Acquire) != 0 {
+            return Err(ErrorCode::Busy);
+        }
         if route.backend_revision < ledger.route.backend_revision
             || route.settings_revision < ledger.route.settings_revision
             || route == ledger.route
         {
             return Err(ErrorCode::InvalidVersion);
         }
+        self.replace_route_locked(&mut ledger, route)
+    }
+
+    fn replace_route_locked(&self, ledger: &mut Ledger, route: Route) -> Result<(), ErrorCode> {
         self.control().interrupt()?;
         ledger.route = route;
         ledger.native_manager_revision = None;
         ledger.health = None;
         ledger.route_draining = true;
-        drop(ledger);
         Ok(())
+    }
+
+    pub(super) fn claim_profile_owner(&self) -> Result<(), ErrorCode> {
+        if !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        self.0
+            .profile_owner_claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ())
+            .map_err(|_| ErrorCode::Busy)
+    }
+
+    /// Start one selected-profile replacement on the original port. This
+    /// is the same route retirement as replace_route, with an additional
+    /// native-binding fence. No provider call or fresh health is granted.
+    pub(super) fn begin_profile_route(&self, expected: Route) -> Result<Route, ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if ledger.route != expected || !self.0.admission.output_session_alive() {
+            return Err(ErrorCode::Stale);
+        }
+        let replacement = Route {
+            backend_revision: expected
+                .backend_revision
+                .checked_add(1)
+                .ok_or(ErrorCode::InvalidVersion)?,
+            settings_revision: expected
+                .settings_revision
+                .checked_add(1)
+                .ok_or(ErrorCode::InvalidVersion)?,
+        };
+        self.0
+            .profile_gate
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ErrorCode::Busy)?;
+        if let Err(error) = self.replace_route_locked(&mut ledger, replacement) {
+            self.0.profile_gate.store(2, Ordering::Release);
+            return Err(error);
+        }
+        Ok(replacement)
+    }
+
+    /// The sole native owner calls this only after actual original owner
+    /// release, exact selected native readback and new manager construction.
+    /// No health proof is fabricated: a fresh probe must still succeed.
+    pub(super) fn bind_profile_route(
+        &self,
+        expected: Route,
+        manager: u64,
+    ) -> Result<(), ErrorCode> {
+        let mut ledger = self.ledger()?;
+        if ledger.route != expected
+            || manager == 0
+            || self.0.profile_gate.load(Ordering::Acquire) != 1
+            || !self.0.admission.output_session_alive()
+        {
+            return Err(ErrorCode::Stale);
+        }
+        self.reap_pending(&mut ledger)?;
+        if self.0.native_owner.load(Ordering::Acquire) != 0
+            || self.0.payload_owner.load(Ordering::Acquire) != 0
+            || ledger.occupied() != 0
+        {
+            return Err(ErrorCode::Busy);
+        }
+        ledger.native_manager_revision = Some(manager);
+        self.0
+            .profile_gate
+            .compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ErrorCode::Stale)?;
+        Ok(())
+    }
+
+    pub(super) fn profile_route_current(
+        &self,
+        expected: Route,
+        manager: u64,
+    ) -> Result<(), ErrorCode> {
+        let ledger = self.ledger()?;
+        if ledger.route != expected || ledger.native_manager_revision != Some(manager) {
+            return Err(ErrorCode::Stale);
+        }
+        self.health(&ledger)?;
+        Ok(())
+    }
+
+    /// Independent fail-closed cut. Do not wait for a held ledger, do not
+    /// acknowledge terminal or release. Recovery needs a new owner/session.
+    pub(super) fn fail_profile_route(&self) {
+        self.0.profile_gate.store(2, Ordering::Release);
+        let _ = self.control().backend_lost();
     }
 
     /// Advisory native reconfiguration gate for the exact replacement
@@ -2722,7 +2831,9 @@ impl OutputPort {
 
     fn health(&self, ledger: &Ledger) -> Result<Health, ErrorCode> {
         let state = self.0.admission.output_state();
-        if !self.0.admission.output_session_alive() {
+        if self.0.profile_gate.load(Ordering::Acquire) != 0
+            || !self.0.admission.output_session_alive()
+        {
             return Err(ErrorCode::Stale);
         }
         ledger
@@ -8874,6 +8985,300 @@ mod tests {
         assert_eq!(end.committed, 2);
         assert_eq!(end.committed, end.retired);
         assert_eq!(end.charged_bytes, 0);
+        Ok(())
+    }
+
+    // Controlled manager only: these tests establish the shared settings
+    // transaction, never actual SAPI selection or endpoint/acoustic proof.
+    fn profile_fixture_manager() -> crate::speech::TtsManager {
+        use crate::synthesizer::{TtsEngine, TtsError, VoiceInfo};
+        struct Controlled;
+        impl TtsEngine for Controlled {
+            fn name(&self) -> &str {
+                "Controlled selected profile"
+            }
+            fn speak(&mut self, _: &str, _: bool) -> Result<(), TtsError> {
+                Err(TtsError::Unsupported(
+                    "no playback in profile fixture".into(),
+                ))
+            }
+            fn stop(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn resume(&mut self) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn set_rate(&mut self, _: i32) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_rate(&self) -> i32 {
+                4
+            }
+            fn set_volume(&mut self, _: u16) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn get_volume(&self) -> u16 {
+                100
+            }
+            fn is_speaking(&self) -> bool {
+                false
+            }
+            fn get_voices(&self) -> Vec<VoiceInfo> {
+                Vec::new()
+            }
+            fn set_voice(&mut self, _: &str) -> Result<(), TtsError> {
+                Ok(())
+            }
+            fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
+                Ok(())
+            }
+        }
+        crate::speech::TtsManager::with_engine(
+            Arc::new(crate::speech::SilentSynthesizers),
+            Box::new(Controlled),
+            okur_core::settings::Synthesizer::Sapi5,
+        )
+    }
+
+    fn profile_fixture_catalog() -> Vec<okur_core::speech::InstalledVoice> {
+        vec![okur_core::speech::InstalledVoice {
+            id: "controlled-token".into(),
+            name: "Controlled voice".into(),
+        }]
+    }
+
+    #[tokio::test]
+    async fn selected_profile_settings_ui_persists_only_verified_replacement() -> Result<(), String>
+    {
+        use crate::settings_file::SettingsFolder;
+        use crate::speech::selected_profile::ProfileOwner;
+        use okur_core::settings::selected_profile::{SelectedProfile, SelectedProfileControl};
+        use okur_core::settings::{Settings, SettingsStore, Synthesizer};
+        use okur_core::settings_layers::SettingsLayers;
+        use okur_core::ui::{FromUi, ToUi, Value};
+        use okur_core::{AccessibilityEvent, AomNode, Role, ScreenReaderEngine, VirtualBuffer};
+        let map = |e: ErrorCode| e.to_string();
+        let mut f = Fixture::new()?;
+        let original = f.origin(SourceSequence::FIRST).await.map_err(map)?;
+        let tag = f
+            .port
+            .submit(&original, Priority::Reading, "old profile")
+            .map_err(map)?;
+        let prepared = f.next().map_err(map)?;
+        let native = f.port.begin_native_call(&prepared).map_err(map)?;
+        let old_probe = f.port.health_ticket().map_err(map)?;
+        let mut initial = Settings::default();
+        initial.voice.synthesizer = Synthesizer::Sapi5;
+        let previous = SelectedProfile::from_voice(&initial.voice).map_err(map)?;
+        let owner = ProfileOwner::new(f.port.clone(), previous.clone(), profile_fixture_catalog())
+            .map_err(map)?;
+        let control = owner.control();
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let files = SettingsFolder::at(root.path());
+        files.save(&SettingsLayers::with_global(&initial));
+        assert_eq!(files.load().resolve(None, None).voice, initial.voice);
+        let mut engine = ScreenReaderEngine::new(
+            okur_core::VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(
+                0,
+                Role::Document,
+            ))),
+            Box::new(okur_core::speech::MockSpeechOutput::new()),
+        );
+        engine.set_settings(initial.clone());
+        let ui = okur_core::ui::RecordingUiHost::default();
+        engine.set_ui(Box::new(ui.clone()));
+        engine.set_settings_store(Box::new(files.clone()));
+        engine
+            .set_selected_profile_control(Box::new(control.clone()))
+            .map_err(map)?;
+        engine.execute_command("SettingsCenter");
+        let id = ui
+            .take()
+            .into_iter()
+            .find_map(|message| match message {
+                ToUi::DialogShow { dialog } => Some(dialog.id),
+                _ => None,
+            })
+            .ok_or("settings dialog")?;
+        engine.handle_accessibility_event(&AccessibilityEvent::Ui(FromUi::DialogChanged {
+            id,
+            control: "pane:voice.rate".into(),
+            value: Value::Number(4),
+        }));
+        engine.handle_accessibility_event(&AccessibilityEvent::Ui(FromUi::DialogPressed {
+            id,
+            control: "ok".into(),
+        }));
+        assert_eq!(engine.settings.voice, initial.voice);
+        assert_eq!(files.load().resolve(None, None).voice, initial.voice);
+        let mut change = owner.claim().map_err(map)?.ok_or("original request")?;
+        assert_eq!(change.requested().rate, 4);
+        assert!(owner.claim().map_err(map)?.is_none());
+        let requested = change.requested().clone();
+        assert_eq!(
+            control.request(previous.clone(), requested.clone()),
+            Err(ErrorCode::Busy)
+        );
+        let route = change.begin(tag.route()).map_err(map)?;
+        assert!(f.port.control().cancellation_requested(tag));
+        assert_eq!(change.ready(), Ok(false));
+        assert!(matches!(f.port.health_ticket(), Err(ErrorCode::Busy)));
+        assert_eq!(
+            f.port.report_health(
+                old_probe,
+                HealthEvidence::SelectedUsable {
+                    observed_at: Instant::now(),
+                }
+            ),
+            Err(ErrorCode::Stale)
+        );
+        let manager = profile_fixture_manager();
+        assert_eq!(
+            change.bind_verified(&requested, &manager),
+            Err(ErrorCode::Busy)
+        );
+        drop(native);
+        assert_eq!(
+            f.port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(change.ready(), Ok(true));
+        assert!(matches!(f.port.health_ticket(), Err(ErrorCode::Busy)));
+        assert_eq!(
+            engine.on_idle_at(None),
+            Some(okur_core::messages::msg::selected_profile_pending().to_string())
+        );
+        let pending_dialog = ui.take().into_iter().find_map(|message| match message {
+            ToUi::DialogShow { dialog } if dialog.controls.iter().any(|control| {
+                matches!(&control.kind, okur_core::ui::ControlKind::Message { text } if text == &okur_core::messages::msg::selected_profile_pending().to_string())
+            }) => Some(dialog.id),
+            _ => None,
+        }).ok_or("accessible pending status")?;
+        assert_eq!(files.load().resolve(None, None).voice, initial.voice);
+        change.bind_verified(&requested, &manager).map_err(map)?;
+        assert_eq!(change.applied(), Err(ErrorCode::Stale));
+        assert_eq!(files.load().resolve(None, None).voice, initial.voice);
+        f.ready()?;
+        change.applied().map_err(map)?;
+        assert_eq!(f.port.route_ready(route), Ok(true));
+        assert_eq!(files.load().resolve(None, None).voice, initial.voice);
+        engine.on_idle_at(None);
+        assert_eq!(engine.settings.voice.rate, 4);
+        assert_eq!(
+            SettingsFolder::at(root.path())
+                .load()
+                .resolve(None, None)
+                .voice
+                .rate,
+            4
+        );
+        engine.handle_accessibility_event(&AccessibilityEvent::Ui(FromUi::DialogPressed {
+            id: pending_dialog,
+            control: "ok".into(),
+        }));
+        assert_eq!(
+            engine.on_idle_at(None),
+            Some(okur_core::messages::msg::selected_profile_applied().to_string())
+        );
+        let applied_dialog = ui.take().into_iter().find_map(|message| match message {
+            ToUi::DialogShow { dialog } if dialog.controls.iter().any(|control| {
+                matches!(&control.kind, okur_core::ui::ControlKind::Message { text } if text == &okur_core::messages::msg::selected_profile_applied().to_string())
+            }) => Some(dialog.id),
+            _ => None,
+        }).ok_or("accessible applied status")?;
+        engine.handle_accessibility_event(&AccessibilityEvent::Ui(FromUi::DialogPressed {
+            id: applied_dialog,
+            control: "ok".into(),
+        }));
+        assert_eq!(
+            engine.on_idle_at(None),
+            Some(okur_core::messages::msg::settings_files_saved().to_string())
+        );
+        assert_eq!(
+            control.result(change.revision(), true),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(f.port.accounting().map_err(map)?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn selected_profile_refusal_and_lost_manager_never_claim_applied() -> Result<(), String> {
+        use crate::speech::selected_profile::ProfileOwner;
+        use okur_core::settings::selected_profile::{
+            ApplyResult, SelectedProfile, SelectedProfileControl,
+        };
+        let map = |e: ErrorCode| e.to_string();
+        let f = Fixture::new()?;
+        let original = Route {
+            backend_revision: 1,
+            settings_revision: 1,
+        };
+        let previous = SelectedProfile {
+            voice_id: None,
+            rate: 0,
+            volume: 100,
+        };
+        let requested = SelectedProfile {
+            voice_id: Some("controlled-token".into()),
+            rate: 4,
+            volume: 100,
+        };
+        let owner = ProfileOwner::new(f.port.clone(), previous.clone(), profile_fixture_catalog())
+            .map_err(map)?;
+        let control = owner.control();
+        assert!(matches!(
+            ProfileOwner::new(f.port.clone(), previous.clone(), profile_fixture_catalog()),
+            Err(ErrorCode::Busy)
+        ));
+        let alias = SelectedProfile {
+            voice_id: Some("Controlled voice".into()),
+            ..requested.clone()
+        };
+        assert_eq!(
+            control.request(previous.clone(), alias),
+            Err(ErrorCode::Unsupported)
+        );
+        assert!(owner.claim().map_err(map)?.is_none());
+        let revision = control
+            .request(previous.clone(), requested.clone())
+            .map_err(map)?;
+        let mut rejected = owner.claim().map_err(map)?.ok_or("reject claim")?;
+        rejected.reject().map_err(map)?;
+        assert_eq!(
+            control.result(revision, true),
+            Ok(Some(ApplyResult::Rejected))
+        );
+        assert!(f.port.health_deadline().is_ok());
+        let revision = control
+            .request(previous.clone(), requested.clone())
+            .map_err(map)?;
+        assert_eq!(
+            control.result(revision, false),
+            Ok(Some(ApplyResult::Rejected))
+        );
+        assert!(owner.claim().map_err(map)?.is_none());
+        let revision = control
+            .request(previous.clone(), requested.clone())
+            .map_err(map)?;
+        let mut change = owner.claim().map_err(map)?.ok_or("replacement")?;
+        change.begin(original).map_err(map)?;
+        assert_eq!(change.ready(), Ok(true));
+        let manager = profile_fixture_manager();
+        change.bind_verified(&requested, &manager).map_err(map)?;
+        f.ready()?;
+        change.applied().map_err(map)?;
+        drop(manager);
+        assert_eq!(
+            control.result(revision, true),
+            Ok(Some(ApplyResult::Uncertain))
+        );
+        assert!(matches!(f.port.health_ticket(), Err(ErrorCode::Stale)));
+        assert_eq!(control.request(previous, requested), Err(ErrorCode::Stale));
+        assert_eq!(f.port.accounting().map_err(map)?.charged_bytes, 0);
         Ok(())
     }
 

@@ -76,6 +76,13 @@ pub trait SharedFocusOutput: Send {
 pub trait SharedReadingOwner {
     /// Receive the one host-registered W2 port before the input hook starts.
     fn attach(&mut self, sink: &EventSink, port: &OutputPort) -> Result<(), RuntimeError>;
+    /// Explicit opt-in only after actual initial verified selected profile
+    /// and bounded catalog are attached to the original owner.
+    fn selected_profile_control(
+        &mut self,
+    ) -> Option<Box<dyn okur_core::settings::selected_profile::SelectedProfileControl>> {
+        None
+    }
     /// Supply the actual W3 identity pin for an installed original document.
     /// No guessed revision, generation, or reconstructed native context.
     fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode>;
@@ -2039,6 +2046,24 @@ where
             engine.open_startup_wizard();
         }
         engine.set_settings_store(Box::new(store));
+    }
+    if let Some(control) = shared_reading
+        .as_mut()
+        .and_then(|reading| reading.owner.selected_profile_control())
+    {
+        if engine.set_selected_profile_control(control).is_err() {
+            stop_startup(
+                shared_admission.as_ref(),
+                &mut shared_reading,
+                &event_tx,
+                None,
+                event_listener.as_mut(),
+            )
+            .await;
+            return Err(RuntimeError::Speech(
+                "Selected profile settings workflow unavailable".into(),
+            ));
+        }
     }
     // Say System Time (Insert+F12) in the user's locale formats; a notification rule's sound.
     if let Some(clock) = clock {

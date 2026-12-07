@@ -9,6 +9,13 @@ settings-dialog-title = Okur Settings
 settings-value-rejected = Invalid setting value. Previous value kept.
 # These describe persistence, not confirmation of native voice application.
 settings-files-saved = Settings saved to disk.
+# Explicit selected native profile transaction; persistence is reported separately.
+selected-profile-busy = Voice profile owner is busy. No new change submitted.
+selected-profile-pending = Voice profile change pending. Previous saved settings retained.
+selected-profile-applied = Selected native voice verified and applied. Saving settings.
+selected-profile-rejected = Voice profile change refused. Previous saved settings retained.
+selected-profile-uncertain = Native voice change could not be verified. Previous saved settings retained. Restart the reader to recover the selected voice.
+selected-profile-unsupported = This voice setting is not supported by the selected native profile workflow. No change applied.
 settings-files-save-failed = Settings files saved: { $saved }. Failed: { $failed }. Recovery copies unavailable: { $backup }. Original preservation failures: { $preservation }. Some changes may not be kept after restart.
 settings-files-backup-failed = Settings saved to disk, but one or more recovery copies could not be updated.
 settings-files-load-report = Settings files recovered: { $recovered }. Unavailable: { $unavailable }. Files with invalid values: { $invalid }. Valid settings remain in use.

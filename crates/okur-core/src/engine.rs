@@ -49,6 +49,7 @@ mod reading;
 mod routing;
 mod say_all;
 mod screen_text;
+mod selected_profile;
 mod skim;
 mod speech_mode;
 mod startup_wizard;
@@ -355,6 +356,10 @@ pub struct ScreenReaderEngine {
     open_dialogs: own_dialogs::OpenDialogs,
     /// Where changed settings are kept; None when headless.
     settings_store: Option<Box<dyn crate::settings::SettingsStore>>,
+    selected_profile_control:
+        Option<Box<dyn crate::settings::selected_profile::SelectedProfileControl>>,
+    pending_selected_profile: Option<selected_profile::PendingProfile>,
+    selected_profile_status: Option<String>,
     /// The settings in their layers; `settings` is what they give where the focus is.
     settings_layers: crate::settings_layers::SettingsLayers,
     /// The application and the site `settings` were looked up for.
@@ -794,6 +799,9 @@ impl ScreenReaderEngine {
             held_for_dialog: None,
             open_dialogs: std::sync::Arc::default(),
             settings_store: None,
+            selected_profile_control: None,
+            pending_selected_profile: None,
+            selected_profile_status: None,
             settings_layers: crate::settings_layers::SettingsLayers::default(),
             settings_place: (None, None),
             settings_dialog_application: None,
@@ -2639,6 +2647,10 @@ impl ScreenReaderEngine {
 
     /// Gives the engine its settings in their layers (the user's saved files).
     pub fn set_settings_layers(&mut self, layers: crate::settings_layers::SettingsLayers) {
+        if self.selected_profile_enabled() {
+            self.unsupported_profile_change();
+            return;
+        }
         self.settings_layers = layers;
         self.resolve_settings();
     }
@@ -2654,7 +2666,7 @@ impl ScreenReaderEngine {
         // The cursor says a page control's focus itself, at the verbosity in force.
         self.cursor.verbosity = settings.verbosity.clone();
         self.settings = settings;
-        if voice_changed {
+        if voice_changed && !self.selected_profile_enabled() {
             self.configure_voice();
         }
         if dictionary_changed {
@@ -2698,6 +2710,19 @@ impl ScreenReaderEngine {
     /// settings store. Only what the dialog changed is kept: a level set for the session is not
     /// saved with it.
     fn apply_settings(
+        &mut self,
+        scope: &crate::settings_layers::Scope,
+        before: &crate::settings::Settings,
+        settings: &crate::settings::Settings,
+        temporary: &[(&'static str, crate::ui::settings::Lifetime)],
+    ) {
+        if self.defer_selected_profile(scope, before, settings, temporary) {
+            return;
+        }
+        self.commit_settings(scope, before, settings, temporary);
+    }
+
+    fn commit_settings(
         &mut self,
         scope: &crate::settings_layers::Scope,
         before: &crate::settings::Settings,
@@ -2760,6 +2785,10 @@ impl ScreenReaderEngine {
     /// exits. JAWS keeps it in neither its voice profile nor its JCF [obs, 400 exploration,
     /// 2026-10-19], so it goes in the session's layer and the settings store is not written.
     pub(crate) fn next_punctuation_level(&mut self) -> Option<String> {
+        if self.selected_profile_enabled() {
+            self.unsupported_profile_change();
+            return None;
+        }
         let level = self.settings.voice.punctuation.next();
         self.settings_layers.set_for_session(
             &["voice", "punctuation"],
@@ -2868,7 +2897,16 @@ impl ScreenReaderEngine {
                     flavor,
                     places,
                     place,
-                    self.speech.voices(),
+                    self.selected_profile_control.as_ref().map_or_else(
+                        || self.speech.voices(),
+                        |control| {
+                            control
+                                .catalog()
+                                .into_iter()
+                                .map(|voice| voice.id)
+                                .collect()
+                        },
+                    ),
                     self.settings_history.clone(),
                 )
             }
@@ -2897,7 +2935,16 @@ impl ScreenReaderEngine {
                     self.dialog_count,
                     places,
                     place,
-                    self.speech.voices(),
+                    self.selected_profile_control.as_ref().map_or_else(
+                        || self.speech.voices(),
+                        |control| {
+                            control
+                                .catalog()
+                                .into_iter()
+                                .map(|voice| voice.id)
+                                .collect()
+                        },
+                    ),
                 )
             }
         };
@@ -3075,6 +3122,10 @@ impl ScreenReaderEngine {
     /// Language's No Speech: the synthesizer silent until a voice profile is chosen, or Okur
     /// starts again (JAWS's help, Language Menu Overview).
     fn no_speech(&mut self) {
+        if self.selected_profile_enabled() {
+            self.unsupported_profile_change();
+            return;
+        }
         if let Ok(value) = serde_json::to_value(crate::settings::Synthesizer::NoSpeech) {
             self.settings_layers
                 .set_for_session(&["voice", "synthesizer"], value);
@@ -3175,9 +3226,16 @@ impl ScreenReaderEngine {
         application: Option<(String, Option<String>)>,
     ) {
         use crate::settings_layers::Scope;
-        // A profile chosen ends No Speech.
-        self.settings_layers
-            .clear_for_session(&["voice", "synthesizer"]);
+        // In the explicitly selected route, don't silently edit an
+        // unverified application voice or a session synthesizer.
+        if self.selected_profile_enabled() && application.is_some() {
+            self.unsupported_profile_change();
+            return;
+        }
+        if !self.selected_profile_enabled() {
+            self.settings_layers
+                .clear_for_session(&["voice", "synthesizer"]);
+        }
         let global = self.settings_layers.resolve(None, None);
         let profiles = crate::ui::voice_profile::profiles(&global.voice_profiles);
         let profile = |name: &str| {
@@ -3268,6 +3326,10 @@ impl ScreenReaderEngine {
 
     /// Restore to Factory Settings' Yes: every saved setting forgotten, Okur's defaults in force.
     fn restore_factory(&mut self) {
+        if self.selected_profile_enabled() {
+            self.unsupported_profile_change();
+            return;
+        }
         self.settings_layers.restore_factory();
         self.settings_history.clear();
         if let Some(store) = &self.settings_store {
@@ -3311,6 +3373,11 @@ impl ScreenReaderEngine {
                 voice,
                 send: messages,
             } => {
+                if self.selected_profile_enabled() {
+                    self.unsupported_profile_change();
+                    self.close_voice_adjustment();
+                    return;
+                }
                 let before = self.settings_layers.resolve(None, None);
                 let mut after = before.clone();
                 after.voice_profiles.insert(name, *voice);
@@ -3321,6 +3388,11 @@ impl ScreenReaderEngine {
                 name,
                 send: messages,
             } => {
+                if self.selected_profile_enabled() {
+                    self.unsupported_profile_change();
+                    self.close_voice_adjustment();
+                    return;
+                }
                 self.settings_layers.remove_voice_profile(&name);
                 if let Some(store) = &self.settings_store {
                     store.save(&self.settings_layers);
@@ -3329,6 +3401,10 @@ impl ScreenReaderEngine {
                 send(self, messages);
             }
             Outcome::Sample(voice) => {
+                if self.selected_profile_enabled() {
+                    self.unsupported_profile_change();
+                    return;
+                }
                 let mut restore = self.settings.voice.clone();
                 restore.rate = restore.rate.saturating_add(self.rate_change).clamp(-10, 10);
                 if self.dictionary_manager.is_some() {
@@ -3363,8 +3439,13 @@ impl ScreenReaderEngine {
         let Some(kind) = dialog.requested_provider() else {
             return;
         };
-        self.speech.request_voice_catalog(kind);
-        if let Some(voices) = self.speech.voice_catalog(kind) {
+        let voices = if let Some(control) = self.selected_profile_control.as_ref() {
+            (kind == crate::settings::Synthesizer::Sapi5).then(|| control.catalog())
+        } else {
+            self.speech.request_voice_catalog(kind);
+            self.speech.voice_catalog(kind)
+        };
+        if let Some(voices) = voices {
             if let Some(ui) = &self.ui {
                 for message in dialog.install_catalog(kind, voices) {
                     ui.send(message);
@@ -3385,7 +3466,7 @@ impl ScreenReaderEngine {
                     global,
                     self.speech.voices(),
                 );
-                if self.speech.provider_catalog_enabled() {
+                if self.selected_profile_enabled() || self.speech.provider_catalog_enabled() {
                     dialog.enable_provider_catalog();
                 }
                 dialog
@@ -3448,8 +3529,13 @@ impl ScreenReaderEngine {
                 close,
                 temporary,
             } => {
+                // The legacy tree treats Apply as an already committed
+                // draft. Close the explicitly selected-profile draft
+                // instead; reopening reads only the actual kept revision.
+                let selected_request = self.selected_profile_enabled()
+                    && (before.voice != settings.voice || self.pending_selected_profile.is_some());
                 self.apply_settings(&scope, &before, &settings, &temporary);
-                if close {
+                if close || selected_request {
                     self.close_settings_dialog(tree);
                 }
             }

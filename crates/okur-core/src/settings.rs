@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::input::{Key, KeyEvent};
 
 pub mod registry;
+pub mod selected_profile;
 
 /// JAWS's keyboard layouts (Basic Settings: Keyboard Layout).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
