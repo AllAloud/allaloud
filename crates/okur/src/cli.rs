@@ -95,6 +95,19 @@ enum Commands {
         #[arg(short, long, default_value = "auto")]
         engine: String,
     },
+    #[cfg(all(windows, feature = "native-preview-qualification"))]
+    /// Qualify explicit native reading of a private synthetic document.
+    QualifyNativeReading {
+        /// Explicit actual render endpoint. No file or silent fallback.
+        #[arg(long)]
+        render_endpoint: bool,
+        /// Request cooperative host interruption only after genuine native START.
+        #[arg(long, requires = "render_endpoint")]
+        interrupt_after_start: bool,
+        /// Explicit installed native Edge private fixture. Default remains Chrome.
+        #[arg(long)]
+        edge: bool,
+    },
     #[cfg(windows)]
     /// Portable beta: prefer a qualified installed natural voice.
     BetaStart {
@@ -152,6 +165,26 @@ pub async fn main() -> i32 {
     crate::system::init();
 
     match cli.command {
+        #[cfg(all(windows, feature = "native-preview-qualification"))]
+        Some(Commands::QualifyNativeReading {
+            render_endpoint,
+            interrupt_after_start,
+            edge,
+        }) => {
+            return match okur_windows::qualify_native_reading(
+                render_endpoint,
+                interrupt_after_start,
+                edge,
+            )
+            .await
+            {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("Native reading qualification: {error}");
+                    1
+                }
+            };
+        }
         Some(Commands::Run {
             engine,
             voice,
