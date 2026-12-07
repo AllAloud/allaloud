@@ -24,6 +24,16 @@ use okur_core::settings::{SayAllUnit, Synthesizer};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+// Positive Busy is a lock-contention oracle, not a race against the
+// independent 250ms health expiry. Hold the real exclusive live lock
+// directly, as in the owned plain host regression. The separate
+// cross-thread writer probes below still cover independent replacement
+// and retirement while a writer is held.
+fn with_original_writer<T>(sink: &EventSink, probe: impl FnOnce() -> T) -> Result<T, String> {
+    sink.with_live_write_held(probe)
+        .map_err(|error| format!("original writer acquisition: {error:?}"))
+}
+
 #[test]
 fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Result<(), String> {
     let map = |e: ErrorCode| format!("semantic: {e:?}");
@@ -336,7 +346,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         assert_eq!(before.running, 1);
         let charge = f.sink.document_cache_usage().ok_or("charge")?.0;
         assert!(matches!(
-            with_live_writer(&f.sink, || attachment.step())?.map_err(map)?,
+            with_original_writer(&f.sink, || attachment.step())?.map_err(map)?,
             AttachProgress::Busy
         ));
         assert_eq!(admission.accounting(), before);
@@ -346,7 +356,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             AttachProgress::Pending
         ));
         assert!(matches!(
-            with_live_writer(&f.sink, || attachment.step())?.map_err(map)?,
+            with_original_writer(&f.sink, || attachment.step())?.map_err(map)?,
             AttachProgress::Busy
         ));
         if mode == "refuse" {
@@ -461,17 +471,17 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             Ok(())
         );
         assert_eq!(
-            with_live_writer(&f.sink, || directory
+            with_original_writer(&f.sink, || directory
                 .validate_unclaimed_closed_refetch(tx, request))?,
             Err(Rejection::WouldBlock)
         );
         assert_eq!(
-            with_live_writer(&f.sink, || attached
+            with_original_writer(&f.sink, || attached
                 .validate_native_demand(&port, tx, &directory, request))?,
             Err(ErrorCode::Busy)
         );
         assert_eq!(
-            with_live_writer(&f.sink, || attached.request_initial(
+            with_original_writer(&f.sink, || attached.request_initial(
                 &port,
                 tx,
                 &mut directory
@@ -525,7 +535,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         let mut retained = credit.stage(observation, Permission::Granted, fresh);
         let charge = f.sink.document_cache_usage().ok_or("charge")?.0;
         let ingress_before = ingress(&f.sink).map_err(map)?;
-        with_live_writer(&f.sink, || {
+        with_original_writer(&f.sink, || {
             assert!(matches!(
                 attached
                     .reader
@@ -538,7 +548,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         assert_eq!(f.sink.document_cache_usage().ok_or("charge")?.0, charge);
         assert_eq!(ingress(&f.sink).map_err(map)?, ingress_before);
         retained.prepare().map_err(reject)?;
-        with_live_writer(&f.sink, || {
+        with_original_writer(&f.sink, || {
             assert!(matches!(retained.try_finish(), Err(Rejection::WouldBlock)));
             assert_eq!(retained.request(), Some(request));
         })?;
@@ -546,11 +556,12 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
         let pending = retained.try_finish().map_err(reject)?;
         assert!(retained.request().is_none());
         drop(retained);
-        let pending =
-            match with_live_writer(&f.sink, || directory.install_closed_refetch(tx, pending))? {
-                ClosedRefetchInstallation::Retry(pending) => pending,
-                _ => return Err("shared install contention did not retain original result".into()),
-            };
+        let pending = match with_original_writer(&f.sink, || {
+            directory.install_closed_refetch(tx, pending)
+        })? {
+            ClosedRefetchInstallation::Retry(pending) => pending,
+            _ => return Err("shared install contention did not retain original result".into()),
+        };
         assert_eq!(directory.next_request(), queued);
         if mode == "withdraw" {
             // Real original W2 session cancellation while the actual
@@ -626,7 +637,7 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
             // Same original binding initializes the existing shared
             // cursor only after demand installation, not on Busy.
             assert_eq!(
-                with_live_writer(&f.sink, || attached.finish_initial(&port, tx, &directory))?,
+                with_original_writer(&f.sink, || attached.finish_initial(&port, tx, &directory))?,
                 Err(ErrorCode::Busy)
             );
             attached
@@ -649,6 +660,33 @@ fn committed_host_reading_retains_exact_demand_under_writer_contention() -> Resu
                 backend_revision: 1,
                 settings_revision: 1,
             };
+            // Same controlled provider and selected output observation,
+            // renewed only while the original authority is still current.
+            // The production 250ms leases and original session/epoch are
+            // unchanged; a gap fails rather than resurrecting the reader.
+            assert!(port
+                .reading_session_current(&attached.session)
+                .map_err(map)?);
+            let before = admission.output_state();
+            assert_eq!(
+                f.sink
+                    .publish_live_contexts(generation, &[f.context])
+                    .map_err(map)?,
+                generation
+            );
+            let ticket = port.health_ticket().map_err(map)?;
+            let after = port
+                .report_health(
+                    ticket,
+                    crate::speech::output_port::HealthEvidence::SelectedUsable {
+                        observed_at: std::time::Instant::now(),
+                    },
+                )
+                .map_err(map)?;
+            assert_eq!(after, before, "original output epoch must remain unchanged");
+            assert!(port
+                .reading_session_current(&attached.session)
+                .map_err(map)?);
             exercise_host_output(
                 &mut attached,
                 &port,
@@ -757,7 +795,7 @@ fn exercise_host_output(
     let map = |e: ErrorCode| format!("semantic: {e:?}");
     let before = port.accounting().map_err(map)?;
     assert_eq!(
-        with_live_writer(sink, || attached
+        with_original_writer(sink, || attached
             .service(port, tx, directory, manager, route, 512, None))?,
         Err(ErrorCode::Busy)
     );
@@ -806,7 +844,7 @@ fn exercise_host_output(
         Err(ErrorCode::Busy)
     );
     assert_eq!(
-        with_live_writer(sink, || attached.acknowledge_mark(port, tx, &mut progress))?,
+        with_original_writer(sink, || attached.acknowledge_mark(port, tx, &mut progress))?,
         Err(ErrorCode::Busy)
     );
     assert_eq!(attached.pending_tag(), Some(tag));
@@ -823,7 +861,7 @@ fn exercise_host_output(
         None
     );
     assert_eq!(
-        with_live_writer(sink, || attached.acknowledge_terminal(
+        with_original_writer(sink, || attached.acknowledge_terminal(
             port,
             tx,
             &mut terminal
@@ -838,8 +876,18 @@ fn exercise_host_output(
         CallbackDisposition::Current
     );
     assert_eq!(attached.pending_tag(), None);
+    // If the native lease really expires, Stale wins over Busy. Record
+    // the independent precondition instead of treating expiry as a
+    // successful contention result.
+    let deadline = port.health_deadline().map_err(map)?;
+    assert!(
+        port.reading_session_current(&attached.session)
+            .map_err(map)?,
+        "original authority lost before anchor contention; health remaining={:?}",
+        deadline.saturating_duration_since(std::time::Instant::now())
+    );
     assert_eq!(
-        with_live_writer(sink, || attached.completed_window_anchor(port, tx, tag))?,
+        with_original_writer(sink, || attached.completed_window_anchor(port, tx, tag))?,
         Err(ErrorCode::Busy)
     );
     let anchor = attached
