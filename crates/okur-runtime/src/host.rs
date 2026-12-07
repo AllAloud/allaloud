@@ -203,6 +203,41 @@ impl<O: SharedReadingOwner + ?Sized> ReadingRoute<O> {
         }
     }
 
+    // Shared shutdown fence, including startup exits before the reducer
+    // task is launched. No second executor or native owner.
+    async fn retire_and_drain(&mut self, sink: &EventSink) -> bool {
+        if let Some(reading) = self.current.as_mut() {
+            reading.retire();
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(40);
+        loop {
+            self.poll(sink);
+            // Shutdown is a global output cut. Even with no active
+            // reading, the selected owner can owe a focus/priority
+            // receipt or backing drain. Never claim stop from an empty
+            // reading slot alone.
+            let output_drained = self.connection.port().is_some_and(|port| {
+                port.accounting().is_ok_and(|counts| {
+                    counts.entries == 0
+                        && counts.rendering == 0
+                        && counts.charged_bytes == 0
+                        && counts.native_backing_bytes == 0
+                })
+            });
+            if self.current.is_none()
+                && output_drained
+                && self.owner.native_drained(None).unwrap_or(false)
+            {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!("shared reading native drain unresolved at shutdown");
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+
     fn begin(
         &mut self,
         work: CommandWork,
@@ -747,36 +782,7 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
         let Some(route) = self.reading.as_mut() else {
             return false;
         };
-        if let Some(reading) = route.current.as_mut() {
-            reading.retire();
-        }
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(40);
-        loop {
-            route.poll(sink);
-            // Shutdown is a global output cut. Even with no active
-            // reading, the selected owner can owe a focus/priority
-            // receipt or backing drain. Never claim stop from an empty
-            // reading slot alone.
-            let output_drained = route.connection.port().is_some_and(|port| {
-                port.accounting().is_ok_and(|counts| {
-                    counts.entries == 0
-                        && counts.rendering == 0
-                        && counts.charged_bytes == 0
-                        && counts.native_backing_bytes == 0
-                })
-            });
-            if route.current.is_none()
-                && output_drained
-                && route.owner.native_drained(None).unwrap_or(false)
-            {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                tracing::warn!("shared reading native drain unresolved at shutdown");
-                return false;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        }
+        route.retire_and_drain(sink).await
     }
 
     pub(crate) fn reading_ready(
@@ -1794,6 +1800,35 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
     }
 }
 
+// Startup can already have attached a selected native owner, even though
+// no hook or reducer task exists yet. Use the same drain fence as ordinary
+// shutdown, leaving the source alive to service original native receipts.
+async fn stop_startup<O: SharedReadingOwner + ?Sized>(
+    admission: Option<&CommandAdmission>,
+    reading: &mut Option<ReadingRoute<O>>,
+    sink: &EventSink,
+    hook: Option<&mut dyn KeyboardHook>,
+    source: &mut dyn EventSource,
+) -> bool {
+    if reading.is_some() {
+        if let Some(admission) = admission {
+            admission.emergency_stop();
+        }
+    }
+    sink.retire_on_shutdown();
+    let hook_stopped = hook.is_none_or(|hook| hook.stop().is_ok());
+    let drained = match reading {
+        Some(route) => route.retire_and_drain(sink).await,
+        None => true,
+    };
+    let source_stopped = source.stop().is_ok();
+    let complete = hook_stopped && drained && source_stopped;
+    if !complete && reading.is_some() {
+        tracing::error!("shared reading startup ended without independent native drain or stop");
+    }
+    complete
+}
+
 async fn run_inner<O, F>(
     platform: Platform,
     config: Config,
@@ -2042,13 +2077,25 @@ where
     // Never take over the keyboard before a required event source has started.
     if let Err(error) = event_listener.start(event_tx.clone()) {
         healthy.store(false, std::sync::atomic::Ordering::Release);
-        event_tx.retire_on_shutdown();
-        let _ = event_listener.stop();
+        stop_startup(
+            shared_admission.as_ref(),
+            &mut shared_reading,
+            &event_tx,
+            None,
+            event_listener.as_mut(),
+        )
+        .await;
         return Err(error);
     }
     if !healthy.load(std::sync::atomic::Ordering::Acquire) {
-        event_tx.retire_on_shutdown();
-        let _ = event_listener.stop();
+        stop_startup(
+            shared_admission.as_ref(),
+            &mut shared_reading,
+            &event_tx,
+            None,
+            event_listener.as_mut(),
+        )
+        .await;
         return Err(RuntimeError::EventSource(
             "Accessibility ingress faulted during startup".into(),
         ));
@@ -2056,9 +2103,19 @@ where
 
     if let Ok(reason) = exit_rx.try_recv() {
         healthy.store(false, std::sync::atomic::Ordering::Release);
-        event_tx.retire_on_shutdown();
-        let _ = event_listener.stop();
-        return Ok(reason);
+        let complete = stop_startup(
+            shared_admission.as_ref(),
+            &mut shared_reading,
+            &event_tx,
+            None,
+            event_listener.as_mut(),
+        )
+        .await;
+        return Ok(if reading_pilot && !complete {
+            ExitReason::RuntimeFault
+        } else {
+            reason
+        });
     }
 
     // Install low-level keyboard hook
@@ -2147,9 +2204,14 @@ where
     };
     if let Err(error) = hook_result {
         healthy.store(false, std::sync::atomic::Ordering::Release);
-        event_tx.retire_on_shutdown();
-        let _ = hook.stop();
-        let _ = event_listener.stop();
+        stop_startup(
+            shared_admission.as_ref(),
+            &mut shared_reading,
+            &event_tx,
+            Some(hook.as_mut()),
+            event_listener.as_mut(),
+        )
+        .await;
         return Err(error);
     }
 
@@ -2871,6 +2933,7 @@ mod tests {
     }
 
     struct LocalPlacementHook {
+        fail_after_start: bool,
         active: Arc<std::sync::atomic::AtomicBool>,
         owner: Mutex<Option<crate::command_admission::InputOwner>>,
     }
@@ -2896,6 +2959,9 @@ mod tests {
                 .map_err(|_| RuntimeError::Hook("local fixture owner".into()))? = Some(owner);
             self.active
                 .store(true, std::sync::atomic::Ordering::Release);
+            if self.fail_after_start {
+                return Err(RuntimeError::Hook("controlled partial hook startup".into()));
+            }
             Ok(())
         }
 
@@ -2923,6 +2989,7 @@ mod tests {
         polls: &'a std::cell::Cell<usize>,
         drained: &'a std::cell::Cell<bool>,
         allow_drain: bool,
+        startup_source_active: Option<Arc<std::sync::atomic::AtomicBool>>,
         hook_active: Arc<std::sync::atomic::AtomicBool>,
         exit: ExitSender,
         sink: Option<EventSink>,
@@ -2957,6 +3024,9 @@ mod tests {
             assert!(reading.is_none());
             assert!(!self.hook_active.load(std::sync::atomic::Ordering::Acquire));
             assert!(self.sink.as_ref().ok_or(ErrorCode::Fault)?.is_closed());
+            if let Some(active) = &self.startup_source_active {
+                assert!(active.load(std::sync::atomic::Ordering::Acquire));
+            }
             self.drained.set(self.allow_drain);
             Ok(self.allow_drain)
         }
@@ -2980,6 +3050,7 @@ mod tests {
         let source = crate::MockEventSource::new();
         let mut platform = synthetic_platform(TestHook::default(), Box::new(source.clone()));
         platform.keyboard_hook = Box::new(LocalPlacementHook {
+            fail_after_start: false,
             active: active.clone(),
             owner: Mutex::new(None),
         });
@@ -2988,6 +3059,7 @@ mod tests {
             polls: &polls,
             drained: &drained,
             allow_drain,
+            startup_source_active: None,
             hook_active: active.clone(),
             exit: exits.sender(),
             sink: None,
@@ -3020,6 +3092,130 @@ mod tests {
         assert_eq!(drained.get(), allow_drain);
         assert!(!active.load(std::sync::atomic::Ordering::Acquire));
         assert!(!source.is_active());
+    }
+
+    #[derive(Clone, Copy)]
+    enum StartupCase {
+        ExitBeforeHook,
+        PartialSourceFailure,
+        PartialHookFailure,
+    }
+
+    struct StartupExitSource {
+        case: StartupCase,
+        active: Arc<std::sync::atomic::AtomicBool>,
+        exit: ExitSender,
+    }
+
+    impl EventSource for StartupExitSource {
+        fn start(&mut self, _: EventSink) -> Result<(), RuntimeError> {
+            self.active
+                .store(true, std::sync::atomic::Ordering::Release);
+            match self.case {
+                StartupCase::ExitBeforeHook => {
+                    self.exit.send(ExitReason::Interrupted);
+                }
+                StartupCase::PartialSourceFailure => {
+                    return Err(RuntimeError::EventSource(
+                        "controlled partial source startup".into(),
+                    ));
+                }
+                StartupCase::PartialHookFailure => {}
+            }
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), RuntimeError> {
+            self.active
+                .store(false, std::sync::atomic::Ordering::Release);
+            Ok(())
+        }
+
+        fn is_active(&self) -> bool {
+            self.active.load(std::sync::atomic::Ordering::Acquire)
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn actual_host_startup_exit_requires_original_native_drain_before_source_stop() {
+        for case in [
+            StartupCase::ExitBeforeHook,
+            StartupCase::PartialSourceFailure,
+            StartupCase::PartialHookFailure,
+        ] {
+            for allow_drain in [true, false] {
+                let polls = std::cell::Cell::new(0);
+                let drained = std::cell::Cell::new(false);
+                let hook_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let source_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let exits = Exits::new();
+                let source = StartupExitSource {
+                    case,
+                    active: source_active.clone(),
+                    exit: exits.sender(),
+                };
+                let mut platform = synthetic_platform(TestHook::default(), Box::new(source));
+                platform.keyboard_hook = Box::new(LocalPlacementHook {
+                    fail_after_start: matches!(case, StartupCase::PartialHookFailure),
+                    active: hook_active.clone(),
+                    owner: Mutex::new(None),
+                });
+                let owner = LocalPlacementOwner {
+                    thread: std::thread::current().id(),
+                    polls: &polls,
+                    drained: &drained,
+                    allow_drain,
+                    startup_source_active: Some(source_active.clone()),
+                    hook_active: hook_active.clone(),
+                    exit: exits.sender(),
+                    sink: None,
+                };
+                let result = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    run_with_shared_reading_on_current_thread(
+                        platform,
+                        synthetic_config(),
+                        exits,
+                        SessionId::FIRST,
+                        Route {
+                            backend_revision: 1,
+                            settings_revision: 1,
+                        },
+                        Box::new(owner),
+                    ),
+                )
+                .await;
+                match case {
+                    StartupCase::ExitBeforeHook => {
+                        let expected = if allow_drain {
+                            ExitReason::Interrupted
+                        } else {
+                            ExitReason::RuntimeFault
+                        };
+                        assert!(
+                            matches!(result, Ok(Ok(reason)) if reason == expected),
+                            "{result:?}"
+                        );
+                    }
+                    StartupCase::PartialSourceFailure => {
+                        assert!(
+                            matches!(result, Ok(Err(RuntimeError::EventSource(_)))),
+                            "{result:?}"
+                        );
+                    }
+                    StartupCase::PartialHookFailure => {
+                        assert!(
+                            matches!(result, Ok(Err(RuntimeError::Hook(_)))),
+                            "{result:?}"
+                        );
+                    }
+                }
+                assert!(polls.get() > 0);
+                assert_eq!(drained.get(), allow_drain);
+                assert!(!hook_active.load(std::sync::atomic::Ordering::Acquire));
+                assert!(!source_active.load(std::sync::atomic::Ordering::Acquire));
+            }
+        }
     }
 
     #[tokio::test]
