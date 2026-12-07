@@ -1,0 +1,100 @@
+# Private hosted build and artifact only. Never execute reader here.
+name: Windows controlled Edge authority refusal validation
+on:
+  push:
+    branches: ['review/windows-preview-edge-refusal-validation-11']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+jobs:
+  advisory:
+    name: RustSec advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and run pinned cargo-audit binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          archive="$d/cargo-audit.tgz"
+          curl --fail --location --silent --show-error --retry 3 \
+            'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz' \
+            -o "$archive"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$d"
+          binary="$(find "$d" -type f -name cargo-audit -print -quit)"
+          test -x "$binary"
+          "$binary" audit --version
+          "$binary" audit --file Cargo.lock --db "$d/advisory-db" --deny unsound
+          git -C "$d/advisory-db" rev-parse HEAD
+  native-reading:
+    needs: advisory
+    name: Validate controlled Edge refusal (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact native toolchain
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
+      - name: Verify exact patched common lock before build
+        shell: pwsh
+        run: |
+          $common=(git rev-parse HEAD^).Trim()
+          if ($common -cne '06ed16672df4b7aa38647104d86d76d5b82e5968') { throw 'Unexpected patched common parent' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash -ne 'cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0') { throw 'Patched common lock mismatch' }
+      - name: Exact source and architecture gates
+        shell: pwsh
+        run: |
+          & ./.agents/scripts/check-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-crate-layers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-structure.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Controlled original native refusal cases
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification edge_authority_refusal_ -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/edge-refusal-validation.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/edge-refusal-validation.txt"
+          if ($log -notmatch 'test result: ok. 4 passed; 0 failed; 0 ignored') { throw 'Exact controlled native refusal results missing' }
+          foreach ($case in @('ExpiredLease','WriterBusy','CancelledCredit','CancelledOrigin')) {
+            if ($log -notmatch "DOC-P01 controlled refusal ${case}: original_bound=true accepted_pages=0 native_owner_drained=true ledger_baseline=true no_replay=true") { throw "Missing original refusal receipt: $case" }
+          }
+          if ($log -notmatch 'last_observed_lease_expired=Some\(true\)' -or $log -notmatch 'phase=original-local error="lease-absent".*last_observed_lease_expired=Some\(false\)' -or $log -notmatch 'phase=opening-credit error=Stale' -or $log -notmatch 'original native origin refusal: original-cancel') { throw 'Controlled diagnostic classification missing' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edge-refusal-validation-evidence-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/edge-refusal-validation.txt
+          if-no-files-found: error
+          retention-days: 7

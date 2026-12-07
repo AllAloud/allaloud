@@ -37,6 +37,10 @@ path = "src/bin/okur-sr-no-uiaccess.rs"
 test = false
 bench = false
 
+[features]
+# Explicit disposable native qualification only; no production selection.
+native-preview-qualification = ["okur-windows/native-preview-qualification"]
+
 [dependencies]
 okur-core = { workspace = true }
 okur-runtime = { workspace = true }
