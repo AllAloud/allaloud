@@ -1,0 +1,48 @@
+name: Windows PowerShell 5.1 sealed runner compatibility only
+on:
+  push:
+    branches: ['review/windows-preview-ps51']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wrapper:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-native-test-only-${{ matrix.arch }}-8490956f1f1e320c27df098b3ebcaa6ee257a58c
+          run-id: 47781316771
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed-actual
+      - name: Existing exact Rust toolchain for benign helper only
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.99.0-${{ matrix.target }} --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Actual native Windows PowerShell 5.1 wrapper execution
+        shell: powershell
+        run: |
+          $q = 'openspec/changes/stabilize-windows-baseline/qualification'
+          & "$q/test-ps51-sealed-runner.ps1" -Architecture '${{ matrix.arch }}' -Bundle "$env:RUNNER_TEMP/sealed-actual" -Receipt "$env:RUNNER_TEMP/ps51-receipt.json"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ps51-wrapper-only-${{ matrix.arch }}
+          path: ${{ runner.temp }}/ps51-receipt.json
+          if-no-files-found: error
