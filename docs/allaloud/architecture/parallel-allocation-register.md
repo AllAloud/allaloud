@@ -641,3 +641,41 @@ allocation, hosted CI. Windows first, Mac/Linux independent.
 Assignments posted, execution not yet verified. Product HOLD.
 No activation, main merge, release, infrastructure purchase,
 budget/oracle relaxation or policy bypass.
+
+## D0 founder native-testing authorization — 2026-12-07
+
+Owner explicitly authorizes the founder's Apple Silicon macOS and
+Windows 11 ARM64 Parallels guest via Remote Desktop Commander for actual
+native testing when needed. Supersedes non-founder-only testing for
+these two environments, not development or routine build restrictions.
+Binding coordination: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7475795133
+
+Read-only remote preflight confirms Mac online, arm64, macOS 27.0.1,
+Parallels CLI available, Windows 11 guest suspended. Guest connection,
+audio and actual native execution not yet verified. No application
+started, guest resumed or settings changed.
+
+One D0-coordinated test slot at a time, exact sealed artifacts from
+aiserver/hosted CI, bounded synthetic fixtures, dedicated temporary
+test workspace, independent emergency stop, no production activation,
+persistent startup, elevation, unrelated data or incumbent reader
+disablement. Restore test environment afterward. No local development,
+routine build or heavy qualification; if an Apple-native test build
+cannot otherwise be supplied, request specific authorization first.
+No private host identifiers, paths or user data in public evidence.
+Actual speech, input, coexistence, rollback require independent witness.
+Windows ARM64 guest is not a substitute for native x64 acceptance.
+Prior unrelated policy refusals/publication remain subject to their
+original authorized review; no bypass.
+
+W1-WINDOWS/W2 prepare exact ARM64 sealed native binary and standalone
+fixture/run instructions. W1-MAC prepare exact Apple Silicon hosted
+native artifact and fixture; normal authorization for prior denied
+publication and independent input/AVSpeech evidence still necessary.
+W5 owns exact qualification and independent evidence; W3-APP prepares
+private actual BlindBase synthetic task protocol. D0 coordinates access,
+guest readiness and bounded safe execution, not parallel agent access.
+
+Aiserver 5.2 GiB free at latest preflight; 5 GiB hard floor.
+Eighth OpenSpec47776257822 and native text47776267528 passed; combined
+CI47776248007 still running at inspection. Release HOLD unchanged.
