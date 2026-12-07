@@ -2339,3 +2339,74 @@ authority during output.poll. Native owner must revoke/fault before
 new dispatch, preserve exact original cancellation and real backend
 retirement. No speculative W2 renderer, owner-lane edit or denied
 operation retry.
+
+## Ninth checkpoint: independently verified corrected Windows artifacts
+
+D0 binding issue6 comment7476598383: ninth isolated common
+3d788583b7f5971d9ee40cb243d980cdb2903404, OpenSpec47782795508 PASS,
+combined47782782934 seven enabled green, Windows pending at review.
+No adoption before exact combined acceptance. W1-HOST fa2b4ef6
+excluded: Windows47779979904 310 pass/1 fail, existing rich
+committed reading line841 Stale vs required Busy under actual
+writer after exact terminal. No inferred causal link to startup
+change. W2 original authority checks definite retirement/health
+before C1 contention; elapsed 250ms fixture health is plausible,
+not proven by log. W1-HOST398e12eb exact fixture-only correction
+reviewed: same actual exclusive lock for positive probes, retain
+independent cross-thread retirement/replacement, renew controlled
+same provider/route only while original session current, generation
+and output state/epoch unchanged, explicit pre-anchor diagnostic,
+exact Busy/tag/anchor/accounting assertions retained. Source review
+accepted, CI47784281693 pending, no retry-only or lease increase.
+Startup successor still requires D0 acceptance.
+
+W2 independently downloaded actual corrected private archives from
+47781316771 (both native build/source-gate jobs success). Each zip
+contains exactly four expected members. Independently verified archive
+digest, actual exe streaming SHA256 and PE32+ native machine, exact
+runner and markdown from reviewed git tree, manifest source/common/
+target/run, actual lock and four fixture source hashes. No executable
+or runner execution. Only own temporary staging files removed.
+
+Source 8490956f1f1e320c27df098b3ebcaa6ee257a58c
+Common f1d3f8ab2f951f9946c865421710dacf3b6d6976
+Lock 61375f29a75e79a697fb9a95d1a814883d08d73c5b3c740ccc0e6bc1101d4f50
+Runner 2a7127eb792dfc3ab5106f757007124de2c5298dd95380174093500c37502a72
+ARM64 native job146500702469, artifact16041928184:
+archive5893748 bytes SHA256
+4094f3258b241a4560f6ab8d512e562eebc79bec13c78d345f0d795afb552160
+exe14611456 bytes SHA256
+c6b32fcc5fb0b45b5637d38fae2959b98fe9f0f0d7b71e541db4839ee79366a1
+PE machine AA64.
+x64 native job146500702092, artifact16041139881:
+archive6202588 bytes SHA256
+9f46ebb4ff6c385354e981410b6083c37e3a7d0c0b4af05ea7926493bce798b6
+exe16600576 bytes SHA256
+494f6f82c022aeb4b00c5e02978cb3e7ade23a856ba1a799463b681e64403df1
+PE machine 8664.
+
+Exact safe-stop delta reviewed: negative original context/health
+cuts authority before new acquisition/report/dispatch; same original
+owner service/receipt retained. Uncertain status cannot satisfy
+active-interruption proof, but no longer blocks exact authorized
+original purge. No native effect or drainage established from source.
+Old cd29b0ff artifacts superseded and HOLD. D0 guest preflight:
+native ARM64 interactive current-user session, 3 installed SAPI
+voices, PowerShell7 absent; actual endpoint/Chromium/dependencies,
+coexistence and independent emergency-stop readiness still required.
+W1-WINDOWS must qualify existing Windows PowerShell5.1 no-build
+runner with independent expected hashes, no install. Do not execute
+until D0 exact bytes/runner/slot approval. First case completion
+only; interruption after reviewed completion; native x64 separate.
+Private evidence and virtual/physical distinctions retained.
+
+Linux e446e11f/290a90a4 corrected isolated overlay source accepted by
+W3 for normal operator review only. W2 still sees negative health
+handled after output.poll in exact preview_host.rs; definitive
+negative or lost proof must block any new invocation before service,
+while allowing exact invoked original cancellation/receipt/drain.
+Retained Busy is not renewed health. witness.released under wire mutex
+requires bounded nonreentrant actual independent evidence or equivalent
+outside-lock exact revalidation. Native owner correction and ordinary
+operator authorization pending. No new common API, denied operation
+retry, platform execution, production activation or release.
