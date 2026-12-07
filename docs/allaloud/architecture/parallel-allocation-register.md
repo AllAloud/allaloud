@@ -1111,3 +1111,69 @@ Common06ed1667 and exact test-only dca81f36 unchanged.
 Disk6.9GiB, 5GiB hard floor, no heavy local build. No founder
 access or executable transfer this round. Product HOLD, no main
 merge, activation, release or policy/oracle relaxation.
+
+## D0 coordinated delivery checkpoint — fifteenth coordination (2026-12-07)
+
+Binding directions: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7492897356
+
+Exact41e4e6bb8212d2099314505551d050efb83813a7 / 47892240555:
+audit PASS, ARM64 PASS, x64 FAIL. D0 independently verified the
+actual seven-member ARM seal16094120583, 5925655 bytes SHA256
+931e697f4b14e7d133e4b18fb2105d2609ad12c4b115d6ed51f6b2321067eab2,
+native PE aa64, exe14685696 SHA256
+86e0ebc27fe84b5832af33724f32600d1107a75d8f367c45d7b80f0859f591c4,
+common06ed1667/fixed lock, exact manifest and receipt hashes:
+runner4f85ceb2cc7377837988d7d9e5116edaee8f15284377b6e65c2f860e367609c8,
+startuped87a40f2c534a7359e6d399f54f3bf2389b11c0c84b3440e00ce60d499503b3,
+Edge5a00b62d0a7bacf98a6880c0ef35860b623e232673b7073c752dc7d65ff2da9c,
+wrapper6296b5133db155f6d88e0d85b26e2ec473105fffdce1aba3e30cc80a07f5353e.
+Startup5/5, Edge2/2, full5000 paragraphs/10001 nodes/20002 pages,
+peak1235457 bytes, traversal246.315s, benign PS5.1 wrapper7/7.
+Accepted exact ARM build/document/wrapper scope; W2/W5 independent
+final byte review pending. First completion-only experiment uses
+this exact artifact after safety preflight, no separate small build
+needed, no whole product/large reliability pass transfer.
+
+Actual x64 failure16091333964 SHA256
+8a9f99e840a64643fd8e3b2a10876d5b6262c17fc3e419333ad2da29be04e249:
+startup5/5 and small PASS, full root5000; first original-ticket
+negative at pages1415/nodes709/fields355, sink closed, epoch differs,
+post-failure lease absent, since renewal459751us; native prepare
+Stale at459961us, suite1/1 fail42.78s. Original authority retirement
+observed, initiating invalidation unknown. Earlier ARM bare Stale
+not proven same cause. W1-WINDOWS/HOST/W3-WEB/W2 investigate first
+invalidation/terminal cause, preserve all evidence, no late revival,
+larger deadlines/budgets, blind retry or speculative shared change.
+
+Controlled381c0d81/47892962394 both4/4 PASS, verified actual
+archives16094051016/16092417267. Cancelled credit, cancelled origin,
+expired lease, held writer Busy distinct, zero pages/native owner
+drained/ledger baseline/no replay. W3 fd8baf66/47892917806 ARM1/1
+actual acquire-entry expiry, archive16093381466 verified;250627us,
+untouched destination, native owner/cache/ingress baseline. Controlled
+expiry/writer leave sink open/epoch matching, unlike actual x64.
+Nine scoped assertions accepted, not historical causal correction.
+
+D0 staged exact ARM archive in new private mode0700 temporary Mac
+directory through existing authenticated GitHub CLI; SHA256/ZIP
+verified locally again. No extraction, guest transfer or reader
+execution, no credential export or auth change. Private path withheld.
+Guest running. Actual benign Parallels advanced-terminal preflight
+fixed finite loopback ping20; Remote Commander accepted Ctrl+C input
+but all20 pings completed, exit0 after20.05s, no guest Ctrl+C receipt.
+Remote cooperative-stop reachability FAIL. Prior owned benign live
+handle termination4ms remains limited scope. No actual reader run.
+W1-WINDOWS/W5 assigned verified dedicated native console/control
+preflight and independent owned live handle observer, normal approved
+tools, benign fixture, hosted helper only if necessary. No generic
+process targeting, global key injection, local compile or config
+changes. If unavailable, actual operator must be present at dedicated
+console for benign Ctrl+C confirmation and first test. Selected
+MMDevice/ISpAudio and physical acoustic/coexistence separate.
+W2/W5 final exact ARM review before D0 completion-only slot.
+
+Mac/Linux external operator approvals remain outstanding. No denied
+operation bypass or more speculative source work. Common06ed1667 and
+dca81f36 unchanged; native x64 separate, stock notification, actual
+BlindBase/settings/coexistence still open. Disk6.8GiB, floor5GiB.
+No main merge, activation, public release. Product HOLD.

@@ -100,3 +100,18 @@ bounded private completion-only speech experiment may be considered
 after new exact audited artifact and independent stop/route review;
 not a waiver or product package. Mac and Linux source-only external
 approval prerequisites persist. [Binding directions](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7491967712).
+
+### Fifteenth coordination update
+
+Exact41e4e6bb/47892240555 ARM64 build, audit, startup5/5,
+Edge2/2 and PS5.1 wrapper7/7 passed, sealed artifact16094120583
+independently verified and staged privately on Mac (not executed).
+x64 same workflow failed large document after 1415 pages, original
+ticket invalid, sink closed, epoch changed, ~460ms since renewal.
+Initiating closure cause unknown. Separate 381c0d81 and fd8baf66
+controlled refusal tests all9 pass; no historical causal equivalence.
+D0 actual remote benign console Ctrl+C preflight did not interrupt
+finite command. Actual reader execution HOLD until genuine dedicated
+console stop and independent live handle readiness, final artifact
+review and actual route. No smaller substitute or product gate waiver.
+[Binding directions](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7492897356).
