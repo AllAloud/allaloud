@@ -1177,3 +1177,26 @@ operation bypass or more speculative source work. Common06ed1667 and
 dca81f36 unchanged; native x64 separate, stock notification, actual
 BlindBase/settings/coexistence still open. Disk6.8GiB, floor5GiB.
 No main merge, activation, public release. Product HOLD.
+
+## Founder testing authorization amendment — 2026-12-07
+
+The founder explicitly authorizes the platform agents themselves to
+use the Apple Silicon Mac and Windows 11 ARM64 Parallels guest for
+actual testing via Remote Desktop Commander. This supersedes earlier
+D0-only access restrictions; D0 retains slot coordination and exact
+acceptance. W1-WINDOWS/W5 own first Windows stop preflight and, once
+qualified, exact reviewed41e4e6bb completion-only speech execution.
+W2 may participate by arrangement. W1-MAC/W5 own separate native Mac
+test slot when an authorized exact built artifact is available.
+W3-APP may use later slot for actual synthetic BlindBase tasks.
+Exclusive foreground/input/audio ownership; no interference with
+incumbent or personal data. Private synthetic workspaces, verified
+hashes, independent emergency stop, restoration and evidence required.
+No need for D0 personally to execute every test. No permission for
+local development/build outside existing constraints, installs,
+elevation, configuration changes, denied-action bypass, production
+activation, main merge or release. Actual remote Ctrl+C preflight
+failure remains binding; confirm genuine cooperative stop before
+reader execution. Native x64 and Linux operator gates separate.
+Binding amendment:
+https://github.com/AllAloud/allaloud/issues/6#issuecomment-7493776065

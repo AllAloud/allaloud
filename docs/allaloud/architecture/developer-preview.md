@@ -61,7 +61,13 @@ No private application files, logs, credentials or screen content in public CI.
 
 Manual founder session is still required for acoustic output, practical
 BlindBase, ordinary editing/navigation, settings, coexistence and recovery.
-No testing on the founder's Mac by development agents. Physical Mac and
+The founder explicitly authorizes coordinated native testing by the assigned
+platform and qualification agents on the founder's Apple Silicon Mac and
+Windows ARM64 Parallels guest via Remote Desktop Commander. D0 coordinates
+exclusive test slots and acceptance; agents may execute their assigned tests
+directly after safety and artifact preflight. Testing permission does not
+authorize local development/build, installations, elevation, configuration
+changes or interference with incumbent accessibility tools. Physical Mac and
 Linux candidates require their own native lifecycle, permission, audio and
 workflow evidence before separate package delivery.
 
