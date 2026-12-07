@@ -197,3 +197,22 @@ qualified PS5.1 runner and D0 exclusive preflight. Exact
 common security and portable CI green do not override the
 ARM64 native text failure or qualify actual reader speech.
 Preserve the original readonly focus timeout, no replay.
+
+## Twelfth checkpoint — mandatory original-worker finalization
+
+Secure edb71404 Edge build/document/wrapper evidence verified, but
+D0 supersedes it for actual founder use. Do not transfer or execute
+it; require final1e693f86 (or later expressly accepted successor)
+sealed native archives with exact fixed common06ed1667 lock, fresh
+audit and actual startup-finalization5/5, Edge2/2 and PS5.1 wrapper7/7
+per architecture. Separate bf48f698 original handoff scoped pass
+retained at its own pin. Verify actual final artifact bytes and
+receipts; no pass transfer from older binary. Benign 2s timeout
+test retains failure, not proof of native stop/drain; real blocking
+calls can outlive it. D0 must verify active selected endpoint and
+original native voice/stream, independent live owned reader stop
+and console Ctrl+C, incumbent availability and recovery. Completion
+only first, actual interruption later. No local compile or install,
+no unapproved/parallel access, no x64 emulation credit. Exact native
+text dca81f36 both66/66 scoped pass; prior ARM64 failure remains
+in historical evidence. Full release HOLD.
