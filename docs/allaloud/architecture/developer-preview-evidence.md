@@ -88,3 +88,15 @@ Linux exact patched six-case source proposal accepted for isolated qualification
 normal execution approval and actual native proof pending. macOS exact patched
 source-only; normal publication approval, native artifact and testing pending.
 Product HOLD. All required complete gates open; DP-13 deferred.
+
+### Fourteenth coordination update
+
+The final x64 archive16088623167 at 1e693f86 passed exact startup,
+Edge and wrapper gates; independently verified bytes and PE. ARM64
+failed and has no final seal. Diagnostic f1201726 / 47887685972 passed
+both architectures; original failure did not recur and cause remains
+unknown. Full large-document reliability gate stays open. Separate
+bounded private completion-only speech experiment may be considered
+after new exact audited artifact and independent stop/route review;
+not a waiver or product package. Mac and Linux source-only external
+approval prerequisites persist. [Binding directions](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7491967712).

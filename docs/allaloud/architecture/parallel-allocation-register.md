@@ -1048,3 +1048,66 @@ or founder build. W5 all52 gates retained; actual BlindBase subsequent
 private slot, stock notification still unresolved, typed C0/IME off.
 Disk7.1GiB, 5GiB floor, hosted builds only. Product HOLD; no main
 merge, activation, release, policy/oracle relaxation or purchases.
+
+## D0 coordinated delivery checkpoint — fourteenth coordination (2026-12-07)
+
+Binding directions: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7491967712
+
+Final1e693f86/47884188638 audit and x64 PASS, ARM64 FAIL.
+D0 independently verified x64 seven-member artifact16088623167,
+6233646 bytes SHA256133b857a1192cbd7bd439cf8f518931a75b2fb746a971d88e94bd53aad47fa77,
+native PE8664, exe16686592 SHA256
+068ae8caff1c0028fc10b5db6ad1c3ae22ad8343f1d2d87200c4766feb7e4aa2,
+exact common/source/fixed lock and startup/browser/wrapper receipts.
+Startup5/5, Edge2/2, wrapper7/7, full5000 paragraphs/10001 nodes/
+20002 pages/peak1235457 bytes, traversal110.141s. W2 independent
+verification agrees. Scoped build/document/wrapper acceptance only;
+no native speech, native product, ARM emulation or release.
+
+Diagnostic f1201726ad108d21ab2ab3a7efe6abab966f7d82 exact47887685972
+all3 jobs PASS including audit. D0 independently verified both
+diagnostic archives, CRC, logs and actual per-case results:
+ARM64 16090308252 3100 bytes SHA256
+7f0165988ff71c410fd1c44c44f97a9ad0fc43c5cef3b5713bdf467621b193ff;
+x64 16090557359 3098 bytes SHA256
+c9401b53496c9ae1b91e1e15d54dee856819a267ba7154ee14aa66281117e71d.
+Startup5/5 and Edge2/2 each; complete root5000, exact10001 nodes/
+5001 fields/4800045 bytes/5000 windows/20002 pages/peak1235457.
+Traversal228.499s ARM64,146.357s x64. No refusal reproduced.
+Original1e693f86 ARM64 Stale failure preserved; cause UNKNOWN.
+Diagnostic source changes only two native fixture files and workflow;
+shared runtime/core, host_preview, lock unchanged. First-negative and
+explicit post-failure snapshot distinguish authority observations;
+no new native call for diagnostics, no lease or budget change.
+Accept diagnostic evidence, not causal correction. No sealed ARM64
+artifact from diagnostic run.
+
+D0 separates private bounded native speech experiment from full
+large-document product reliability. W1-WINDOWS to seal exact
+diagnostic+startup+Edge+PS5.1+audit successor against06ed1667.
+Preserve full large gate and all failures. If large gate fails,
+prepare separate explicitly labeled private three-paragraph
+completion-only experimental bundle, requiring exact small original
+acquisition/refetch, startup5, wrapper7, fresh audit, fixed synthetic
+fixture, original authority/fail-closed/stop, no ordinary interception.
+Not substitute or pass for full large gate; never a release package.
+Only D0 approves actual slot after W2/W5 exact source/bytes/safety,
+actual active route, original console Ctrl+C, independent live owned
+handle, incumbent recovery. No superseded artifact, local build,
+install, config change, or ordinary reader activation. Controlled
+diagnostic negative/refusal tests and genuine cause investigation
+continue independently; no replay/rebind/expired renewal, larger
+deadlines/budgets or repeated full matrices just for green.
+
+Mac44ed4ac6 normal publication approval unavailable per exact
+owner7491489948; Apple SDK native audit/build/fixture blocked.
+Linux f7584419 accepted source, exact isolated audit/compile/six
+supervisor selectors require normal execution authorization.
+Owners identify normal approval surface or explicit unavailability;
+no more speculative code, prior denied action retry, alternate
+transfer, runner edits or bypass. Native x64 interactive host
+separate. Notification and real BlindBase gates remain open.
+Common06ed1667 and exact test-only dca81f36 unchanged.
+Disk6.9GiB, 5GiB hard floor, no heavy local build. No founder
+access or executable transfer this round. Product HOLD, no main
+merge, activation, release or policy/oracle relaxation.
