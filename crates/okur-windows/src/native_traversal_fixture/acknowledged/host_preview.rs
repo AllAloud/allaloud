@@ -828,8 +828,11 @@ fn native_loop(
 struct Source {
     state: Arc<State>,
     worker: Option<JoinHandle<Result<(), String>>>,
-    start: SyncSender<EventSink>,
+    start: Option<SyncSender<EventSink>>,
     ready: Mutex<Receiver<Result<(), String>>>,
+    // Sticky outcome: an unresolved or failed stop may never become a
+    // successful stop merely because the handle was already reaped.
+    stop_result: Option<bool>,
 }
 fn join(worker: &mut Option<JoinHandle<Result<(), String>>>) -> Result<(), RuntimeError> {
     if let Some(w) = worker.as_ref() {
@@ -852,9 +855,19 @@ fn join(worker: &mut Option<JoinHandle<Result<(), String>>>) -> Result<(), Runti
 }
 impl EventSource for Source {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
-        self.start
+        if self.stop_result.is_some() || self.state.stop.load(Ordering::Acquire) {
+            return Err(RuntimeError::EventSource(
+                "native owner already stopped".into(),
+            ));
+        }
+        let start = self
+            .start
+            .take()
+            .ok_or_else(|| RuntimeError::EventSource("original native start unavailable".into()))?;
+        start
             .try_send(sink)
             .map_err(|_| RuntimeError::EventSource("native start unavailable".into()))?;
+        drop(start);
         self.ready
             .get_mut()
             .map_err(|_| RuntimeError::EventSource("native readiness poisoned".into()))?
@@ -864,10 +877,42 @@ impl EventSource for Source {
     }
     fn stop(&mut self) -> Result<(), RuntimeError> {
         self.state.stop.store(true, Ordering::Release);
-        join(&mut self.worker)
+        // Before EventSource::start the original worker can be waiting
+        // on this sender. Close it before the single bounded join.
+        drop(self.start.take());
+        if let Some(success) = self.stop_result {
+            return if success {
+                Ok(())
+            } else {
+                Err(RuntimeError::EventSource(
+                    "original native owner stop already failed or unestablished".into(),
+                ))
+            };
+        }
+        let result = join(&mut self.worker);
+        self.stop_result = Some(result.is_ok());
+        if result.is_err() {
+            self.state.fail();
+        }
+        result
     }
     fn is_active(&self) -> bool {
         self.worker.as_ref().is_some_and(|w| !w.is_finished())
+    }
+}
+impl Drop for Source {
+    fn drop(&mut self) {
+        // Host may return before EventSource::start. Attempt original
+        // cleanup once; Drop itself is never a native drain receipt.
+        if self.stop_result.is_none() {
+            if let Err(error) = self.stop() {
+                eprintln!("original native source finalization failed: {error}");
+            }
+        }
+        if self.worker.is_some() {
+            self.state.fail();
+            eprintln!("original native worker join unestablished at source finalization");
+        }
     }
 }
 struct Hook {
@@ -954,16 +999,8 @@ impl KeyboardHook for Hook {
     }
 }
 
-pub async fn qualify_native_reading(
-    render_endpoint: bool,
-    interrupt_after_start: bool,
-    edge: bool,
-) -> Result<(), String> {
-    if interrupt_after_start && !render_endpoint {
-        return Err("active interruption requires explicit real render endpoint".into());
-    }
-    let exits = Exits::new();
-    let state = Arc::new(State {
+fn new_state(exits: &Exits, interrupt_after_start: bool) -> Arc<State> {
+    Arc::new(State {
         slot: Mutex::new(None),
         attached: Mutex::new(None),
         exit: exits.sender(),
@@ -981,7 +1018,19 @@ pub async fn qualify_native_reading(
         anchors_completed: AtomicUsize::new(0),
         command_completed: AtomicUsize::new(0),
         cleaned: AtomicBool::new(false),
-    });
+    })
+}
+
+pub async fn qualify_native_reading(
+    render_endpoint: bool,
+    interrupt_after_start: bool,
+    edge: bool,
+) -> Result<(), String> {
+    if interrupt_after_start && !render_endpoint {
+        return Err("active interruption requires explicit real render endpoint".into());
+    }
+    let exits = Exits::new();
+    let state = new_state(&exits, interrupt_after_start);
     let (pre_tx, pre_rx) = sync_channel::<Result<(), String>>(1);
     let (start_tx, start_rx) = sync_channel::<EventSink>(1);
     let (ready_tx, ready_rx) = sync_channel(1);
@@ -992,11 +1041,15 @@ pub async fn qualify_native_reading(
         } else {
             FixtureBrowser::Chrome
         };
-        let result = crate::document_ia2_fixture::with_selected_document_origin(
+        let result = crate::document_ia2_fixture::with_selected_document_origin_while(
             selection,
             RICH_PARAGRAPHS.len(),
             BODY,
+            &|| !s.stop.load(Ordering::Acquire),
             |case| {
+                if s.stop.load(Ordering::Acquire) {
+                    return Err("original native preflight retired before selected output".into());
+                }
                 // Explicit fixture-only choice, no fallback after a failed
                 // endpoint attempt. No human-audible or acoustic claim.
                 let (factory, stream) =
@@ -1005,6 +1058,9 @@ pub async fn qualify_native_reading(
                 let manager =
                     TtsManager::new(factory.clone(), Synthesizer::Sapi5).map_err(failure)?;
                 factory.health().map_err(failure)?;
+                if s.stop.load(Ordering::Acquire) {
+                    return Err("original native preflight retired before host start".into());
+                }
                 let mut speech = Some(SelectedSpeech {
                     factory: factory.clone(),
                     manager,
@@ -1013,6 +1069,9 @@ pub async fn qualify_native_reading(
                 let sink = start_rx
                     .recv_timeout(Duration::from_secs(10))
                     .map_err(failure)?;
+                if s.stop.load(Ordering::Acquire) {
+                    return Err("original native host start retired before acquisition".into());
+                }
                 let (_, port) = s
                     .attached
                     .lock()
@@ -1071,20 +1130,29 @@ pub async fn qualify_native_reading(
         }
         result
     });
-    // Return exact preflight error, not a misleading disconnected
-    // readiness channel. The worker owns the original failure message.
-    match pre_rx.recv_timeout(Duration::from_secs(35)) {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            state.stop.store(true, Ordering::Release);
-            let mut failed_worker = Some(worker);
-            join(&mut failed_worker).map_err(failure)?;
-            return Err(error);
+    // Own the worker and its start sender before any early return.
+    let mut source = Source {
+        state: state.clone(),
+        worker: Some(worker),
+        start: Some(start_tx),
+        ready: Mutex::new(ready_rx),
+        stop_result: None,
+    };
+    // Return exact preflight failure; independently attempt the original
+    // bounded stop even when no EventSource::start has occurred.
+    let preflight = match pre_rx.recv_timeout(Duration::from_secs(35)) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(error),
+        Err(error) => Err(format!("native owner preflight readiness: {error}")),
+    };
+    drop(pre_rx);
+    if let Err(error) = preflight {
+        if let Err(stop_error) = source.stop() {
+            return Err(format!(
+                "{error}; original native finalization failed: {stop_error}"
+            ));
         }
-        Err(error) => {
-            state.stop.store(true, Ordering::Release);
-            return Err(format!("native owner preflight readiness: {error}"));
-        }
+        return Err(error);
     }
     let mut settings = Settings::default();
     settings.voice.synthesizer = Synthesizer::Sapi5;
@@ -1094,12 +1162,7 @@ pub async fn qualify_native_reading(
             worker: None,
             stop: Arc::new(AtomicBool::new(false)),
         }),
-        event_source: Box::new(Source {
-            state: state.clone(),
-            worker: Some(worker),
-            start: start_tx,
-            ready: Mutex::new(ready_rx),
-        }),
+        event_source: Box::new(source),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
         actions: None,
@@ -1147,4 +1210,138 @@ pub async fn qualify_native_reading(
         return Err(format!("native executable did not complete: {reason:?}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod startup_finalization_tests {
+    use super::*;
+
+    fn unstarted_source(
+        state: Arc<State>,
+        worker_body: impl FnOnce(Receiver<EventSink>) -> Result<(), String> + Send + 'static,
+    ) -> Source {
+        let (start, receive) = sync_channel(1);
+        let (_ready, ready) = sync_channel(1);
+        Source {
+            state,
+            worker: Some(thread::spawn(move || worker_body(receive))),
+            start: Some(start),
+            ready: Mutex::new(ready),
+            stop_result: None,
+        }
+    }
+
+    #[test]
+    fn original_preflight_stop_closes_start_channel_and_joins() -> Result<(), String> {
+        let exits = Exits::new();
+        let state = new_state(&exits, false);
+        let closed = Arc::new(AtomicBool::new(false));
+        let observed = closed.clone();
+        let mut source = unstarted_source(state.clone(), move |start| {
+            if start.recv().is_ok() {
+                return Err("unexpected native start".into());
+            }
+            observed.store(true, Ordering::Release);
+            Ok(())
+        });
+        source.stop().map_err(failure)?;
+        assert!(closed.load(Ordering::Acquire));
+        assert!(state.stop.load(Ordering::Acquire));
+        assert!(source.worker.is_none());
+        assert_eq!(source.stop_result, Some(true));
+        source.stop().map_err(failure)?;
+        // This is an original worker join, not native backing/route proof.
+        assert!(!state.cleaned.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    #[test]
+    fn original_preflight_drop_joins_unstarted_worker() {
+        let exits = Exits::new();
+        let state = new_state(&exits, false);
+        let closed = Arc::new(AtomicBool::new(false));
+        let observed = closed.clone();
+        let source = unstarted_source(state.clone(), move |start| {
+            if start.recv().is_ok() {
+                return Err("unexpected native start".into());
+            }
+            observed.store(true, Ordering::Release);
+            Ok(())
+        });
+        drop(source);
+        assert!(closed.load(Ordering::Acquire));
+        assert!(state.stop.load(Ordering::Acquire));
+        assert!(!state.failed.load(Ordering::Acquire));
+        assert!(!state.cleaned.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn original_preflight_worker_failure_stays_failure_after_join() {
+        let exits = Exits::new();
+        let state = new_state(&exits, false);
+        let mut source = unstarted_source(state.clone(), move |start| {
+            if start.recv().is_ok() {
+                return Err("unexpected native start".into());
+            }
+            Err("controlled original worker failure".into())
+        });
+        let result = source.stop();
+        assert!(
+            matches!(result, Err(RuntimeError::EventSource(ref text)) if text == "controlled original worker failure")
+        );
+        assert!(source.worker.is_none());
+        assert_eq!(source.stop_result, Some(false));
+        assert!(source.stop().is_err());
+        assert!(state.failed.load(Ordering::Acquire));
+        assert!(!state.cleaned.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn original_preflight_timeout_retains_handle_and_sticky_failure() -> Result<(), String> {
+        let exits = Exits::new();
+        let state = new_state(&exits, false);
+        let (release, gate) = sync_channel::<()>(1);
+        let mut source = unstarted_source(state.clone(), move |start| {
+            if start.recv().is_ok() {
+                return Err("unexpected native start".into());
+            }
+            gate.recv().map_err(failure)?;
+            Ok(())
+        });
+        let result = source.stop();
+        assert!(
+            matches!(result, Err(RuntimeError::EventSource(ref text)) if text == "native owner stop deadline")
+        );
+        assert!(source.worker.is_some());
+        assert_eq!(source.stop_result, Some(false));
+        assert!(source.stop().is_err());
+        assert!(source.worker.is_some());
+        assert!(state.failed.load(Ordering::Acquire));
+        // Only fixture teardown releases the independently blocked benign
+        // worker. This never retroactively qualifies the original stop.
+        release.send(()).map_err(failure)?;
+        join(&mut source.worker).map_err(failure)?;
+        assert!(source.stop().is_err());
+        assert!(!state.cleaned.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    #[test]
+    fn original_preflight_revoked_before_launch_does_not_exercise() {
+        let called = std::cell::Cell::new(false);
+        let result = crate::document_ia2_fixture::with_selected_document_origin_while(
+            FixtureBrowser::Edge,
+            RICH_PARAGRAPHS.len(),
+            BODY,
+            &|| false,
+            |_| {
+                called.set(true);
+                Err("unexpected native fixture exercise".into())
+            },
+        );
+        assert!(
+            matches!(result, Err(ref text) if text == "original native fixture retired before launch")
+        );
+        assert!(!called.get());
+    }
 }

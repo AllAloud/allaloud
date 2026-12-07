@@ -234,11 +234,12 @@ fn launch_owned_browser(body: &str) -> Result<(Browser, u32, Vec<u16>), String> 
 fn launch_owned_browser_with(
     body: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> Result<(Browser, u32, Vec<u16>), String> {
-    launch_selected_browser_with(FixtureBrowser::Chrome, body)
+    launch_selected_browser_with(FixtureBrowser::Chrome, &|| true, body)
 }
 
 fn launch_selected_browser_with(
     selection: FixtureBrowser,
+    preflight_current: &dyn Fn() -> bool,
     body: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> Result<(Browser, u32, Vec<u16>), String> {
     use std::io::Write;
@@ -270,6 +271,9 @@ fn launch_selected_browser_with(
     } else {
         None
     };
+    if !preflight_current() {
+        return Err("original native fixture retired before browser launch".into());
+    }
     let child = Command::new(executable)
         .arg(format!(
             "--user-data-dir={}",
@@ -1167,6 +1171,35 @@ pub(super) fn with_selected_document_writer(
     body: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
     exercise: impl FnOnce(OwnedStructureOrigin<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
+    with_selected_document_writer_while(selection, expected_children, &|| true, body, exercise)
+}
+
+/// Pre-pin cancellation only. Never substitute this predicate for the
+/// original root, transfer credit or reading/retirement authority.
+#[cfg(feature = "native-preview-qualification")]
+pub(super) fn with_selected_document_origin_while(
+    selection: FixtureBrowser,
+    expected_children: usize,
+    body: &str,
+    preflight_current: &dyn Fn() -> bool,
+    exercise: impl FnOnce(OwnedStructureOrigin<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    with_selected_document_writer_while(
+        selection,
+        Some(expected_children),
+        preflight_current,
+        |file| std::io::Write::write_all(file, body.as_bytes()),
+        exercise,
+    )
+}
+
+fn with_selected_document_writer_while(
+    selection: FixtureBrowser,
+    expected_children: Option<usize>,
+    preflight_current: &dyn Fn() -> bool,
+    body: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    exercise: impl FnOnce(OwnedStructureOrigin<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     let _fixture = FIXTURE_BROWSER_LOCK
@@ -1185,7 +1218,11 @@ pub(super) fn with_selected_document_writer(
     } else {
         None
     };
-    let (mut browser, pid, title) = launch_selected_browser_with(selection, body)?;
+    if !preflight_current() {
+        return Err("original native fixture retired before launch".into());
+    }
+    let (mut browser, pid, title) =
+        launch_selected_browser_with(selection, preflight_current, body)?;
     let edge_owner = if selection == FixtureBrowser::Edge {
         let handle = HANDLE(
             browser
@@ -1214,6 +1251,9 @@ pub(super) fn with_selected_document_writer(
     let mut last_count = None;
     let mut max_count = None::<i32>;
     let (render, original_id) = loop {
+        if !preflight_current() {
+            return Err("original native fixture retired during readiness".into());
+        }
         if browser
             .process
             .as_mut()
@@ -1225,7 +1265,11 @@ pub(super) fn with_selected_document_writer(
             return Err("owned Chromium exited before structure readiness".to_owned());
         }
         if let Some(render) = exact_render(pid, &title) {
-            let current = || browser_current() && exact_render(pid, &title) == Some(render);
+            let current = || {
+                preflight_current()
+                    && browser_current()
+                    && exact_render(pid, &title) == Some(render)
+            };
             if let Ok(root) = FixtureIa2Node::open_render(render, current) {
                 if let Ok(count) = root.child_count(current) {
                     readiness_samples = readiness_samples.saturating_add(1);
@@ -1234,7 +1278,10 @@ pub(super) fn with_selected_document_writer(
                     max_count = Some(max_count.map_or(count, |prior| prior.max(count)));
                     let ready =
                         expected_edge_children.map_or(count > 0, |expected| count == expected);
-                    if ready && (expected_edge_children.is_none() || current()) {
+                    if ready
+                        && preflight_current()
+                        && (expected_edge_children.is_none() || current())
+                    {
                         if let Some(expected) = expected_edge_children {
                             eprintln!("owned Edge complete root readiness: expected={expected} samples={readiness_samples} first={first_count:?} last={last_count:?} max={max_count:?}");
                         }
@@ -1256,6 +1303,9 @@ pub(super) fn with_selected_document_writer(
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    if !preflight_current() {
+        return Err("original native fixture retired before root pin".into());
+    }
     let current = || {
         browser_current()
             && exact_render(pid, &title) == Some(render)
