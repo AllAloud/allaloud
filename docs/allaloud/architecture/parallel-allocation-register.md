@@ -679,3 +679,82 @@ guest readiness and bounded safe execution, not parallel agent access.
 Aiserver 5.2 GiB free at latest preflight; 5 GiB hard floor.
 Eighth OpenSpec47776257822 and native text47776267528 passed; combined
 CI47776248007 still running at inspection. Release HOLD unchanged.
+
+## D0 coordinated delivery checkpoint — ninth integration (2026-12-07)
+
+Binding directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7476598383
+
+Eighth f1d3f8ab2f951f9946c865421710dacf3b6d6976 exact CI47776248007
+eight enabled passed (stress included, soak skipped), OpenSpec
+47776257822 and native text47776267528 128 assertions passed across
+both architectures. W5 a2540a47 accepted as scoped evidence.
+
+Ninth isolated 3d788583b7f5971d9ee40cb243d980cdb2903404 on
+integration/review-developer-preview-9 merges:
+- W3-TEXT 41ed1c6f exact CI47780111020/OpenSpec47780116877/native
+  47780122245 pass; retired anchor and grapheme-safe review correction.
+  Inherited native suite not proof of each new portable edge.
+- W3-APP f5641ad6 two-file per-action oracle; review21bed508 exact
+  portable47780014261 passed. Optional review workflow excluded.
+  Four historical real journals still reject false repeat pass.
+
+Clean merges/fmt/diff; Cargo.lock and full baseline workflow unchanged.
+CI47782782934 command stress enabled, OpenSpec47782795508 dispatched.
+No mandatory repin before combined green. W1-HOST fa2b4ef6 excluded:
+CI47779979904 Windows existing committed_host_reading_retains_exact_
+demand_under_writer_contention fails at line841; owner diagnose and
+preserve oracle, no retry-only fix. Stable accepted host unchanged.
+
+Founder test readiness:
+- Remote Commander Mac connection verified. Windows 11 guest running.
+  Read-only current-user Parallels preflight confirms native Arm64 OS
+  and process, session1, interactive, three installed SAPI voices.
+  PowerShell7 unavailable. No install, elevation, setting change,
+  binary transfer or AllAloud execution. Actual endpoint, Chromium,
+  DLL/runtime, incumbent coexistence and independent stop unverified.
+- Corrected Windows8490956f exact build-only47781316771 both arch
+  pass. ARM artifact16041928184 archive5893748 bytes, GitHub digest
+  4094f3258b241a4560f6ab8d512e562eebc79bec13c78d345f0d795afb552160;
+  x64 artifact16041139881 digest
+  9f46ebb4ff6c385354e981410b6083c37e3a7d0c0b4af05ea7926493bce798b6.
+  Both prior cd29b0ff artifacts superseded, HOLD no guest use.
+- W1-WINDOWS qualify existing Windows PowerShell5.1 no-build runner,
+  verify owned independent emergency stop in actual current-user
+  session. No install. W2/W5 independently review corrected exact
+  archive/exe/runner/manifest, safe-stop delta and startup safety.
+  D0 reserves first completion-only slot after review, no concurrent
+  access. Interruption follows reviewed completion; acoustic/physical
+  independent. Native x64 separate.
+
+Other gates:
+- W1-HOST/W2 correct actual failed Windows contention regression and
+  pre-reducer startup drain, no speculative redesign.
+- Stock notification identity still unresolved; per-action oracle
+  correction not runtime fix. Prior denied proposal remains review-only.
+- W3-TEXT typed C0/IME disabled, no speculative expansion.
+- W3-APP actual BlindBase private synthetic protocol after safe slot,
+  exact build and independent witness.
+- Mac b84aa5f9/local c12f6925 source-only monitor-fault drain and
+  original invocation/progress/terminal/anchor oracle. Prior denied
+  publication still needs normal authorization; hosted sealed Apple
+  Silicon artifact, independent input/AVSpeech gates remain.
+- Linux e446e11f/290a90a4 corrected retained range and postclaim
+  refusal, four native selectors, exact receipt. W3 independent source
+  review before normal operator execution approval. W2 negative health
+  must prevent new invocation, even on Busy; release witness cannot
+  block/reenter wire mutex. No runner allowlist change or bypass,
+  production lock adoption or Wayland.
+- W5 verify source-specific ninth and corrected Windows artifact,
+  actual native readiness, failed host regression and all gates.
+  No unchanged full matrix or cross-ref pass transfer.
+
+Issue updates:
+#2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7476604624
+#3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7476606244
+#4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7476607813
+#5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7476609359
+
+Recovery 14 GiB free; preserve 5 GiB floor. Development/builds aiserver
+or hosted only. No founder build, activation, main merge, release,
+infrastructure purchase, policy bypass or oracle relaxation. Assignments
+posted, subsequent execution not yet verified. Product HOLD.
