@@ -2466,3 +2466,71 @@ with every original retained slot empty, delegate absent and not
 speaking/paused; unresolved owner preserved on failed close.
 No actual Apple SDK/native qualification or publication approval.
 No founder access, production activation, release or new budget.
+
+## Eleventh common security fix and Edge artifact review
+
+D0 binding issue6 comment7485192335; exact06ed1667 combined
+CI47842244996 all8 enabled PASS (optional soak skipped), OpenSpec
+47842260678 PASS. Tenth->eleventh only serde_json1.0.154->1.0.157
+and checksum, no dependency-edge/ignore change. Fixed lock SHA256
+cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0.
+Integrated isolated W2 merge d4eef747; core/runtime/lock identical
+to exact common. Separate native text47842275225 ARM64 failed
+Independent Unicode text and review effects, x64 passed; preserve
+W3-TEXT/D0 failure, no pass transfer from common. No local build.
+
+Independently verified actual historical Edge45cd7957 archives
+47805412741, exact six members/CRC/manifest/lock/fixture/runner/
+native PE32+ and executable SHA256, actual browser log and seven
+PS5.1 wrapper cases each. Both have old vulnerable lock: HOLD,
+historical scoped evidence only. Original partial-root1086 failure
+47804005951 preserved, no audio or actual reader run.
+ARM64 artifact16053798662 archive5912683 bytes SHA256
+4115609d68aa5b5164b3c6dbacdfc6ead48eb75d700bb88ef3e3212ca9eab6dd
+exe14650880 SHA256
+4590bba96913f3ccbe0027a5a757f4388e720187fe4a770e37d1c28bcdae0850
+browser611b42ac92ca99a157d0a7c1c835530e044dace17a389cf5aa4a5fbc67ad22c0
+wrapper3967ba464c2389dc09f21b2c317cb38b319f7bef3d7cb494a500c6848eef83e1.
+Native AA64 small root3, large1086->5000 samples6, nodes10001,
+source4800046 bytes, windows5000/pages20002/peak1235457,
+elapsed214353694us, two tests pass.
+x64 artifact16053782214 archive6218572 bytes SHA256
+9fe31f288273f0ac44dff6a7e09d7731c50d1e8decad5461810c968cdcb72e5b
+exe16637952 SHA256
+4cc035e2aa6a66db6d9279dab60eb16c5879b253ad92b5571528f2a55701178a
+browser3d5ddb6d5fa7bbaf83a72d67a856c5978f452338cadd1a3bf112284801e336c8
+wrapperecc961f8bce479ef152914c4efc931e79670ab02d84468cb2ab2b43f6501bb27.
+Native8664 small root3, large1086->5000 samples7, nodes10001,
+source4800045 bytes/windows5000/pages20002/peak1235457,
+elapsed179617774us, two tests pass. Shared historical runner
+4f85ceb2cc7377837988d7d9e5116edaee8f15284377b6e65c2f860e367609c8.
+No execution/transfer. Removed only own temporary archive/exe.
+
+D0 secure Windows edb7140469d0a0e35c5e4cfc7e0e42f49b2e218e
+exact parent06ed1667, fixed lock hash matches. Old->new eight
+common files plus isolated artifact workflow only. Native Windows
+and xa11y source, Edge fixture and no-build runner unchanged.
+Run47879841560 exact RustSec audit PASS; both patched common
+parent/lock pre-build checks PASS, native jobs still building at
+inspection. Preserve actual Edge 5000/native refetch and wrapper
+gates, no historical pass transfer. New exact archive/executable/
+receipt hashes required before D0 exclusive completion slot.
+Independent actual render endpoint and actual reader original
+handle/console stop readiness still required. No native x64 credit
+from ARM guest. No founder access or old artifact execution.
+
+Mac70893054 native unused-startup regression source accepted:
+actual original registered port empty accounting/no active tag,
+same original TLS Arc/native can_close, deliberate Drop, original
+lifetime retired/old TLS access Stale and empty W2 accounting.
+Exactly one UnusedSelectedClosed receipt plus distinctive controlled
+attach refusal, no command/pending. Not proof of playback,
+positive health, whole-host or unresolved backing drainage.
+Apple SDK native run unestablished, prior publication restriction
+preserved. Future exact artifact must use patched lock; no alternate
+transfer. Linux11c3299b source acceptance unchanged; final patched
+overlay, original content-call fence/Arc/operator and actual
+independent selected-route/drain proof remain prerequisites.
+Old vulnerable overlay not run. No new W2 implementation defect
+demonstrated. D0/W1/W3/W5 coordination, 5.1GiB disk observed,
+no heavy build, no unrelated cleanup, activation or release.

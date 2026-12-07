@@ -167,3 +167,23 @@ handle observation and actual console cooperative stop before the
 first completion-only slot. Interruption requires separate approval
 after reviewed completion. Do not run the commands above against
 the superseded binaries.
+
+## Eleventh checkpoint — fixed dependency required
+
+All earlier reader artifacts, including the Edge-qualified
+45cd7957 bundles, are historical evidence only because they
+use serde_json1.0.154. Do not transfer or execute them.
+The new reviewed common is 06ed16672df4b7aa38647104d86d76d5b82e5968,
+fixed serde_json1.0.157, lock SHA256
+cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0.
+Secure candidate edb71404 build workflow47879841560 requires
+exact lock audit before native compilation, explicit Edge
+selection and unchanged actual native browser and wrapper gates.
+Both parent/lock checks and audit passed at review; build and
+native fixture qualification pending. Verify the NEW artifact
+source/common/lock/audit, executable and runner SHA256, native
+PE32+ architecture and exact actual browser/PS5.1 receipts
+before any D0-approved completion slot. No reuse of old hashes
+as a launch authorization. Actual selected endpoint and genuine
+native terminal/drain and independent stop/acoustic proof remain
+separate. The earlier Chrome-only instructions are superseded.
