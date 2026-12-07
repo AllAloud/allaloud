@@ -1,5 +1,5 @@
 //! Proposed crate-local qualification-only module (events/qualification.rs).
-//! Include with #[cfg(test)] only. No public lock access, generic production
+//! Tests and explicit native qualification feature only. No lock handle, generic production
 //! extension or change to live-state lock policy. Caller performs only
 //! synchronous portable assertions, never provider/native/speech work.
 use super::EventSink;
