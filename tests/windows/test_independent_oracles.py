@@ -25,6 +25,60 @@ class OracleTests(unittest.TestCase):
             move2=dict(move,event_id="i:2")
             with (p/"fixture-events.jsonl").open("a") as f:f.write(json.dumps(move2)+"\n")
             self.assertTrue(verify_effects(p,"Chess",[row("chess-move-delivered")]))
+    def test_chess_expanded_actions_and_speech(self):
+        for suite, sources in (("Chess", ("notation", "board")), ("ChessHidden", ("board",))):
+            with self.subTest(suite=suite), tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp)
+                actions = [("move", "board", "1:e2e4", 100)]
+                actions += [("move-notification", source, "1:True", 101) for source in sources]
+                actions += [("rewind", "board", "e2", 200), ("move", "board", "2:e2e4", 300)]
+                actions += [("move-notification", source, "2:True", 301) for source in sources]
+                actions += [("focus", "notation" if suite == "Chess" else "explorer", "", 400)]
+                phases = [row(name) for name in (
+                    "chess-move-delivered", "chess-notification-sources", "chess-move-announcement",
+                    "chess-rewind-effect", "chess-repeat-delivered", "chess-repeat-announced",
+                    "chess-pane-navigation")]
+                def write_journal(events):
+                    records = [dict(event_id=f"i:{i}", kind=kind, control=control,
+                                    value=value, t_ms=ms, qpc_ticks=ms*10000,
+                                    qpc_frequency=10000000)
+                               for i, (kind, control, value, ms) in enumerate(events, 1)]
+                    (p/"fixture-events.jsonl").write_text("".join(json.dumps(e)+"\n" for e in records))
+                def write_speech(times):
+                    records = [dict(kind="speak", text="White pawn e2 to e4", t_ms=ms) for ms in times]
+                    (p/"speech.jsonl").write_text("".join(json.dumps(e)+"\n" for e in records))
+                write_journal(actions)
+                write_speech([150, 350])
+                self.assertFalse(verify_effects(p, suite, phases))
+                for times in ([150], [150, 151, 350], [150, 250], [50, 150, 350], [350, 351]):
+                    with self.subTest(times=times):
+                        write_speech(times)
+                        self.assertTrue(verify_effects(p, suite, phases))
+                write_speech([150])
+                failed_repeat = [dict(r, status="failed") if r["name"] == "chess-repeat-announced" else r
+                                 for r in phases]
+                self.assertFalse(verify_effects(p, suite, failed_repeat))
+                write_speech([150, 350])
+                mutations = [
+                    actions + [("move", "board", "3:e2e4", 500)],
+                    actions + [("move", "board", "1:e2e4", 500)],
+                    [e for e in actions if e[0] != "rewind"],
+                    actions + [("rewind", "board", "e2", 500)],
+                    [e if e[2] != "2:True" else (e[0], e[1], "1:True", e[3]) for e in actions],
+                    actions + [("move-notification", "board", "2:True", 500)],
+                    [e for e in actions if not (e[0] == "move-notification" and e[1] == "board" and e[2] == "2:True")],
+                ]
+                for i, events in enumerate(mutations):
+                    with self.subTest(mutation=i):
+                        write_journal(events)
+                        self.assertTrue(verify_effects(p, suite, phases))
+                # A genuinely interrupted run may have only a first-action
+                # prefix, but it cannot certify rewind or second delivery.
+                write_journal(actions[:1+len(sources)])
+                write_speech([150])
+                self.assertFalse(verify_effects(p, suite, phases[:3]))
+                self.assertTrue(verify_effects(p, suite, phases))
+
     def test_emergency_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)
