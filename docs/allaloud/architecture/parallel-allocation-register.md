@@ -844,3 +844,79 @@ Disk14GiB, preserve5GiB floor. All development/builds aiserver/hosted.
 No founder build, activation, main merge, release, purchases, policy
 bypass or oracle relaxation. Assignments posted, subsequent execution
 not verified. Product HOLD.
+
+## D0 coordinated delivery checkpoint — eleventh integration (2026-12-07)
+
+Binding directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7485192335
+
+Tenth 33f087fb0f5979ed3fdbfd19d10deac27e3beba9 exact CI47787549606
+failed RustSec; other seven enabled passed (stress included, soak
+skipped). OpenSpec47787563679 passed. W5 3bd85384 independently
+verified audit log146521429234: RUSTSEC-2026-0649 serde_json1.0.154,
+fixed >=1.0.157. Prior lock unchanged, no startup-correction causality.
+Actual Windows startup and contention tests pass, runtime311/0/3
+ignored. Isolated startup scope accepted, full tenth not qualified.
+
+D0 executed targeted cargo update -p serde_json --precise 1.0.157
+on aiserver. Only package version/checksum two lines changed in lock,
+all other dependency edges unchanged; no ignore or audit weakening.
+Eleventh isolated common06ed16672df4b7aa38647104d86d76d5b82e5968 on
+integration/review-developer-preview-11, direct child tenth.
+Combined CI47842244996 stress enabled, OpenSpec47842260678 and native
+text47842275225 dispatched; exact RustSec job already passed at
+inspection, combined pending. New artifacts MUST use patched lock;
+historical vulnerable pins evidence-only, no founder execution.
+
+Windows actual Edge milestone: 45cd7957/47805412741 both architecture
+jobs passed original 5000 paragraphs/10001 nodes/20002 pages,
+complete-root pre-pin readiness, actual refetch/coverage/End/charge/
+cleanup and PS5.1 wrapper. Independent small773ac94f/47806137505
+both passed. Earlier actual1086 partial-root failure47804005951
+preserved; no deadline change, post-pin retry or smaller substitution.
+D0 independently downloaded ARM archive16053798662:
+5912683 bytes SHA256
+4115609d68aa5b5164b3c6dbacdfc6ead48eb75d700bb88ef3e3212ca9eab6dd;
+CRC and six members verified, native PE aa64, exe14650880 SHA256
+4590bba96913f3ccbe0027a5a757f4388e720187fe4a770e37d1c28bcdae0850;
+runner4f85ceb2cc7377837988d7d9e5116edaee8f15284377b6e65c2f860e367609c8;
+browser611b42ac92ca99a157d0a7c1c835530e044dace17a389cf5aa4a5fbc67ad22c0;
+wrapper3967ba464c2389dc09f21b2c317cb38b319f7bef3d7cb494a500c6848eef83e1.
+Manifest source45cd7957, eighth common f1d3f8ab and vulnerable old
+lock confirmed, native_execution not-run. Evidence-only; HOLD binary.
+D0 dry merge-tree06ed1667+45cd7957 conflict-free. Windows owner
+assigned exact platform reconciliation, patched lock, hosted Edge
+native gates/wrapper/sealed new artifacts and audit. No endpoint
+retry, old executable reuse, installation or founder local build.
+
+Other gates:
+- W1-HOST stable accepted isolated startup scope, native owner handles
+  partial pre-EventSource::start cleanup. No speculative changes.
+- W1-MAC3051a7c6/local70893054 no-speech unused owner regression
+  source-only. W2 review; patched platform lock with preserved Apple
+  additions, normal prior denied publication approval and hosted
+  SDK artifact needed. Independent input/AVSpeech and native drain
+  unestablished. No bypass or local build.
+- Linux0fa11c37/ed55e84b six-case source correction; W3 test-only
+  expect and exact receipt correction pending. Historical sixth
+  overlay vulnerable lock evidence-only. Rebase exact isolated
+  source/lock/receipt on patched common, preserve bounded native
+  dependency provenance, original content fence and charge. Normal
+  execution approval only after independent W3/W2 review; no runner
+  changes/bypass, general X11 or Wayland activation.
+- W3-TEXT ordinary/review stable, typed C0/IME excluded; W3-APP
+  patched Edge support and later private BlindBase slot. Stock
+  notification unresolved; denied private proposal review-only.
+- W5 verify exact audit fix, common qualification and patched
+  platform artifacts, 52 source-specific gates; no pass transfer.
+
+Issue updates:
+#2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7485199639
+#3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7485202069
+#4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7485204226
+#5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7485206531
+
+Disk5.7GiB at recovery, preserve5GiB floor; no heavy local builds.
+No founder executable execution, installation, activation, main
+merge, release, policy bypass, budget/audit/oracle relaxation.
+First completion-only slot after exact patched artifact and native
+preflight. Assignments posted, execution not verified. Product HOLD.
