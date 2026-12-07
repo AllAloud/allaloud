@@ -41,22 +41,58 @@ $oldTemp=$env:TEMP
 $oldTmp=$env:TMP
 $result=[ordered]@{source=$ExpectedSource;target=$target;case=$Case;executable_sha256=$exeHash;runner_sha256=$runnerHash;start_utc=[DateTime]::UtcNow.ToString('o');native_protocol='failed-or-blocked';acoustic='requires-independent-witness';physical_input='not-tested';coexistence='not-tested';rollback='not-tested'}
 $process=$null
+$started=$false
+$stdoutFile=$null
+$stderrFile=$null
+$stdoutCopy=$null
+$stderrCopy=$null
 try {
  $env:TEMP=$fixtureRoot
  $env:TMP=$fixtureRoot
  $arguments=@('qualify-native-reading','--render-endpoint')
  if ($Case -eq 'interruption') {$arguments+='--interrupt-after-start'}
  Write-Host 'Private synthetic test. Ctrl+C in this console requests cooperative stop after host attachment. D0 must have independent emergency stop ready.'
- $options=@{FilePath=$exe;ArgumentList=$arguments;WorkingDirectory=$evidence;NoNewWindow=$true;PassThru=$true;RedirectStandardOutput=(Join-Path $evidence 'stdout.txt');RedirectStandardError=(Join-Path $evidence 'stderr.txt')}
- $process=Start-Process @options
+ # Own the native process handle from creation. Windows PowerShell
+ # 5.1 Start-Process -PassThru can return a null ExitCode even after
+ # WaitForExit; opening a handle later races a fast child exit.
+ $stdoutFile=[IO.File]::Open((Join-Path $evidence 'stdout.txt'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+ $stderrFile=[IO.File]::Open((Join-Path $evidence 'stderr.txt'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+ $info=[Diagnostics.ProcessStartInfo]::new()
+ $info.FileName=$exe
+ # Arguments are the fixed synthetic flags above, not user-supplied text.
+ $info.Arguments=$arguments -join ' '
+ $info.WorkingDirectory=$evidence
+ $info.UseShellExecute=$false
+ $info.CreateNoWindow=$false
+ $info.RedirectStandardOutput=$true
+ $info.RedirectStandardError=$true
+ $process=[Diagnostics.Process]::new()
+ $process.StartInfo=$info
+ if (!$process.Start()) { throw 'Original child launch did not create a process' }
+ $started=$true
+ # Drain both pipes concurrently; never block on a full stderr pipe.
+ $stdoutCopy=$process.StandardOutput.BaseStream.CopyToAsync($stdoutFile)
+ $stderrCopy=$process.StandardError.BaseStream.CopyToAsync($stderrFile)
+ # Private live identity for the independent D0 emergency-stop observer.
+ # The observer must verify the actual live image/session and retain its
+ # own original handle; this receipt alone is not a stop or drain proof.
+ [ordered]@{pid=$process.Id;creation_utc=$process.StartTime.ToUniversalTime().ToString('o');launcher_session=[Diagnostics.Process]::GetCurrentProcess().SessionId;image_path=$exe;exe_sha256=$exeHash} |
+  ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'launch-receipt.json')
  if (!$process.WaitForExit(90000)) {
   $result.native_protocol='deadline-unestablished-drain'
   $process.Kill()
   if (!$process.WaitForExit(2000)) { throw 'Emergency termination unestablished; stop test slot' }
   throw 'Outer deadline; forced termination is not native drain evidence'
  }
- $result.exit_code=$process.ExitCode
- if ($process.ExitCode -ne 0) { throw "Native qualification failed: $($process.ExitCode)" }
+ $exitCode=$process.ExitCode
+ if ($null -eq $exitCode) { throw 'Original native process exit code unavailable' }
+ $result.exit_code=$exitCode
+ if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutCopy,$stderrCopy),2000)) {
+  $result.native_protocol='log-drain-unestablished'
+  throw 'Original redirected logs did not close; no successful qualification'
+ }
+ $result.log_drain='passed'
+ if ($exitCode -ne 0) { throw "Native qualification failed: $exitCode" }
  if (@(Get-ChildItem -LiteralPath $fixtureRoot -Force).Count -ne 0) {
   $result.native_protocol='fixture-cleanup-unestablished'
   throw 'Private fixture resources remain; review before another test'
@@ -65,14 +101,23 @@ try {
 } finally {
  try {
   if ($null -ne $process) {
-   if (!$process.HasExited) {
+   if ($started -and !$process.HasExited) {
     $result.native_protocol='emergency-termination-unestablished-drain'
     $process.Kill()
-    [void]$process.WaitForExit(2000)
+    if (!$process.WaitForExit(2000)) { throw 'Emergency termination unestablished; stop test slot' }
+   }
+   if ($null -ne $stdoutCopy -and $null -ne $stderrCopy -and $result.log_drain -ne 'passed') {
+    try {
+     if ([Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutCopy,$stderrCopy),2000)) {
+      $result.log_drain='passed'
+     } else { $result.log_drain='unestablished' }
+    } catch { $result.log_drain='unestablished' }
    }
    $process.Dispose()
   }
  } finally {
+  if ($null -ne $stdoutFile) { $stdoutFile.Dispose() }
+  if ($null -ne $stderrFile) { $stderrFile.Dispose() }
   $env:TEMP=$oldTemp
   $env:TMP=$oldTmp
   $result.end_utc=[DateTime]::UtcNow.ToString('o')

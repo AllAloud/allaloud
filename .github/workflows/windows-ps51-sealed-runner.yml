@@ -50,3 +50,41 @@ jobs:
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/stdout.txt
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/stderr.txt
           if-no-files-found: warn
+      - name: Reseal exact reader bytes with qualified PS5.1 wrapper
+        shell: pwsh
+        run: |
+          $q='openspec/changes/stabilize-windows-baseline/qualification'
+          $old=Join-Path $env:RUNNER_TEMP 'sealed-actual'
+          $receiptPath=Join-Path $env:RUNNER_TEMP 'ps51-receipt.json'
+          $receipt=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
+          $m=Get-Content -Raw -LiteralPath (Join-Path $old 'build-manifest.json') | ConvertFrom-Json
+          $arch='${{ matrix.arch }}'
+          $exeHash=if ($arch -eq 'arm64') {'c6b32fcc5fb0b45b5637d38fae2959b98fe9f0f0d7b71e541db4839ee79366a1'} else {'494f6f82c022aeb4b00c5e02978cb3e7ade23a856ba1a799463b681e64403df1'}
+          $oldArchive=if ($arch -eq 'arm64') {'4094f3258b241a4560f6ab8d512e562eebc79bec13c78d345f0d795afb552160'} else {'9f46ebb4ff6c385354e981410b6083c37e3a7d0c0b4af05ea7926493bce798b6'}
+          $oldId=if ($arch -eq 'arm64') {'16041928184'} else {'16041139881'}
+          $runnerHash=(Get-FileHash -Algorithm SHA256 -LiteralPath "$q/run-prebuilt-native-reading.ps1").Hash
+          $originalRunnerHash='2a7127eb792dfc3ab5106f757007124de2c5298dd95380174093500c37502a72'
+          if ($m.source -cne '8490956f1f1e320c27df098b3ebcaa6ee257a58c' -or $m.common -cne 'f1d3f8ab2f951f9946c865421710dacf3b6d6976' -or $m.architecture -cne $arch -or $m.native_execution -cne 'not-run' -or $m.build -cne 'passed' -or $m.source_gates -cne 'passed' -or $m.executable_sha256 -ne $exeHash -or $m.runner_sha256 -ne $originalRunnerHash -or (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $old 'okur.exe')).Hash -ne $exeHash -or $receipt.sealed_exe_sha256 -ne $exeHash -or $receipt.runner_sha256 -ne $runnerHash -or $receipt.original_runner_sha256 -ne $originalRunnerHash -or $receipt.architecture -cne $arch -or $receipt.cases.Count -ne 7 -or @($receipt.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) {throw 'Exact original artifact or wrapper qualification mismatch'}
+          $dest=Join-Path $env:RUNNER_TEMP 'ps51-resealed'
+          [void](New-Item -ItemType Directory -Path $dest)
+          Copy-Item -LiteralPath (Join-Path $old 'okur.exe') -Destination $dest
+          Copy-Item -LiteralPath "$q/run-prebuilt-native-reading.ps1","$q/windows-prebuilt-native-reading.md" -Destination $dest
+          Copy-Item -LiteralPath $receiptPath -Destination $dest
+          $m.runner_sha256=$runnerHash
+          $m.runtime_prerequisites=@('existing Windows/MSVC runtime for imports','supported installed Chrome','installed SAPI5 voice','active supported render endpoint','native Windows PowerShell 5.1')
+          $m | Add-Member -NotePropertyName runner_source -NotePropertyValue $env:GITHUB_SHA
+          $m | Add-Member -NotePropertyName wrapper_qualification -NotePropertyValue 'native PS5.1 benign process only'
+          $m | Add-Member -NotePropertyName wrapper_qualification_run -NotePropertyValue $env:GITHUB_RUN_ID
+          $m | Add-Member -NotePropertyName wrapper_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath $receiptPath).Hash
+          $m | Add-Member -NotePropertyName original_artifact_id -NotePropertyValue $oldId
+          $m | Add-Member -NotePropertyName original_archive_sha256 -NotePropertyValue $oldArchive
+          $m | Add-Member -NotePropertyName original_runner_sha256 -NotePropertyValue $originalRunnerHash
+          $m | ConvertTo-Json -Depth 7 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $dest 'build-manifest.json')
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dest 'okur.exe')).Hash -ne $exeHash) {throw 'Reader bytes changed during reseal'}
+          $m | ConvertTo-Json -Depth 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-test-only-ps51-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ps51-resealed
+          if-no-files-found: error
+          retention-days: 7
