@@ -530,14 +530,58 @@ try {
         Wait-Condition { @(Read-FixtureEvents | Where-Object { $_.kind -eq 'ready' -and $_.pid -eq $fixtureProcess.Id }).Count -eq 1 } 'text fixture ready'
         Record $phase 'passed' 'Independent native RichEdit and read-only fixture ready'
         $initial="First line`nA😀é אב نَ`nLast line"
+        # Observe the actual target after a single native Tab before sending
+        # any editing chord. Focus capture can overlap the next input, and
+        # a runner foreground displacement must never qualify another window.
+        function Check-TextFocus([string]$Name,[string]$Control,[string]$Label) {
+            $script:phase=$Name
+            $original=Get-LabForeground
+            if ($original.pid -ne $fixtureProcess.Id -or !$original.handle) {throw 'Original text fixture foreground unavailable'}
+            $before=@(Read-FixtureEvents).Count
+            $debugBefore=@(Get-Content $debug).Count
+            $speechBefore=@(Read-Speech).Count
+            $started=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $marker='focus event role=Edit name=Some("{0}")' -f $Label
+            Invoke-Lab keys --allow $fixtureApp --title $title 'Tab'
+            Wait-Condition {
+                $current=Get-LabForeground
+                if ($current.pid -ne $fixtureProcess.Id -or $current.handle -ne $original.handle) {
+                    @{phase=$Name;expected_pid=$fixtureProcess.Id;expected_handle=$original.handle;foreground=$current} |
+                        ConvertTo-Json -Compress -Depth 4 | Add-Content -Encoding utf8 (Join-Path $diag 'text-focus-refusals.jsonl')
+                    throw 'Original fixture foreground displaced during text focus transition; no input replay'
+                }
+                $events=@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object {
+                    $_.kind -eq 'focus' -and $_.pid -eq $fixtureProcess.Id -and $_.control -ceq $Control
+                })
+                if ($events.Count -gt 1) {throw 'Repeated original fixture focus transition'}
+                $published=@(Get-Content $debug | Select-Object -Skip $debugBefore | Where-Object { $_.Contains($marker) })
+                $spoken=@(Read-Speech | Select-Object -Skip $speechBefore | Where-Object {
+                    $_.t_ms -ge $started -and $_.text.Contains($Label)
+                })
+                $events.Count -eq 1 -and $published.Count -ge 1 -and $spoken.Count -ge 1
+            } 'independent fixture focus and fresh native reader focus feedback'
+            Record $Name 'passed' 'Single independent native Tab focus, matching native publication and fresh reader focus feedback; not acoustic evidence'
+        }
         # Each checkpoint has a new independent event, from the exact owned PID.
         # SelectionStart/Length are native UTF-16 coordinates; nonempty ranges
         # do not assert an active endpoint when the control does not expose it.
         function Check-TextState([string]$Name,[string]$Text,[int]$Start,[int]$Length,[string]$Control='edit') {
             $script:phase=$Name
             $before=@(Read-FixtureEvents).Count
+            $original=Get-LabForeground
+            if ($original.pid -ne $fixtureProcess.Id -or !$original.handle) {throw 'Original text fixture foreground unavailable before checkpoint'}
             Invoke-Lab keys --allow $fixtureApp --title $title 'F8'
-            Wait-Condition { @(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'snapshot' -and $_.pid -eq $fixtureProcess.Id }).Count -ge 1 } $Name
+            Wait-Condition {
+                $snapshots=@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'snapshot' -and $_.pid -eq $fixtureProcess.Id })
+                if ($snapshots.Count -ge 1) {return $true}
+                $current=Get-LabForeground
+                if ($current.pid -ne $fixtureProcess.Id -or $current.handle -ne $original.handle) {
+                    @{phase=$Name;expected_pid=$fixtureProcess.Id;expected_handle=$original.handle;foreground=$current} |
+                        ConvertTo-Json -Compress -Depth 4 | Add-Content -Encoding utf8 (Join-Path $diag 'text-focus-refusals.jsonl')
+                    throw 'Original fixture displaced before independent F8 checkpoint; no input replay'
+                }
+                $false
+            } $Name
             $snapshots=@(Read-FixtureEvents | Select-Object -Skip $before | Where-Object { $_.kind -eq 'snapshot' -and $_.pid -eq $fixtureProcess.Id })
             if ($snapshots.Count -ne 1 -or $snapshots[0].control -cne $Control) {throw 'Checkpoint count or native focus mismatch'}
             $actual=$snapshots[0].value | ConvertFrom-Json
@@ -644,7 +688,16 @@ public static class AllAloudTextReviewClipboard {
             Wait-Condition { @(Read-Speech | Select-Object -Skip $before | Where-Object { $_.text.Trim() -ceq 'd' }).Count -ge 1 } 'review moved to d' 5
             Record $phase 'passed' 'Review feedback reached d while native caret stayed at start'
         } catch {Record $phase 'failed' 'Expected independent review movement feedback unavailable'; $failed=$true}
-        Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' 'a' 'Delete' 'Backspace'
+        Check-TextFocus 'text-review-readonly-focus' 'readonly' 'Synthetic readonly editor'
+        $readonlyBefore=@(Read-FixtureEvents).Count
+        Invoke-Lab keys --allow $fixtureApp --title $title 'a' 'Delete' 'Backspace'
+        $phase='text-review-readonly'
+        Wait-Condition {
+            $delivered=@(Read-FixtureEvents | Select-Object -Skip $readonlyBefore | Where-Object {
+                $_.pid -eq $fixtureProcess.Id -and $_.kind -eq 'ordinary-edit-key' -and $_.control -ceq 'readonly'
+            } | ForEach-Object value)
+            ($delivered -join ',') -ceq 'Delete,Back'
+        } 'independent read-only Delete and Backspace delivery'
         Check-TextState 'text-review-readonly' 'Immutable synthetic text' -1 -1 'readonly'
         if (@(Read-FixtureEvents | Where-Object kind -eq 'unexpected-change').Count) {throw 'Read-only text was mutated'}
 
@@ -693,7 +746,8 @@ public static class AllAloudTextReviewClipboard {
         Check-OrdinaryEffect 'text-review-ordinary-readonly-paste' 'readonly' 'Ctrl+V' 'Ctrl+V' 'Immutable synthetic text' 0 'Pasted from clipboard' 'Paste'
         if((Get-Clipboard -Raw) -cne 'synthetic paste canary'){throw 'Read-only paste altered the independent clipboard sentinel'}
         if (@(Read-FixtureEvents | Where-Object kind -eq 'unexpected-change').Count) {throw 'Read-only text was mutated'}
-        Invoke-Lab keys --allow $fixtureApp --title $title 'Tab' 'End'
+        Check-TextFocus 'text-review-ordinary-focus' 'plain' 'Synthetic ordinary editor'
+        Invoke-Lab keys --allow $fixtureApp --title $title 'End'
         $plainInitial='A😀é x'
         Check-TextState 'text-review-ordinary-start' $plainInitial $plainInitial.Length 0 'plain'
         $afterBackspace='A😀é '
