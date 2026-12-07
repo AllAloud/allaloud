@@ -161,7 +161,8 @@ for r,pin in ((47780122245,ordinary),):
     runs.append(receipt)
 import struct
 import zipfile
-ci=run(47782782934,ninth)
+ci=run(47782782934,ninth,"success")
+assert collections.Counter(j["conclusion"] for j in ci["jobs"])=={"success":8,"skipped":1}
 spec=run(47782795508,ninth,"success")
 components=[run(r,pin,"success") for r,pin in (
     (47780111020,ordinary),(47780116877,ordinary),
@@ -255,7 +256,22 @@ for j in ps51["jobs"]:
     ps51["logs"].append({"job":j["id"],"sha256":sha(p)})
 ps51["scope"]="Benign wrapper-only first completion case failed both architectures; later cases not reached; underlying caught error/manifest not retained, no real reader executed."
 startup_successor=run(47784281693,"398e12ebb0b1a4dc4d5fb1af1e50073f1cc2a8f9")
-ps51_successor=run(47784395525,"391aa5f493bafad3225eb4c42daeda0d73e71cff")
+ps51_successor=run(47784395525,"391aa5f493bafad3225eb4c42daeda0d73e71cff","failure")
+ps51_successor["architectures"]={}
+for arch,j in (("arm64",146510873682),("x64",146510874128)):
+    d=evidence/"47784395525"/f"ps51-wrapper-only-{arch}"/f"ps51-runner-only-{arch}"/"completion"
+    a=artifact(47784395525,f"ps51-wrapper-only-{arch}","391aa5f493bafad3225eb4c42daeda0d73e71cff")
+    m=read(d/"run-manifest.json")
+    assert m["source"]==win and m["case"]=="completion"
+    assert m["exit_code"] is None and m["native_protocol"]=="failed-or-blocked"
+    assert m["runner_sha256"].lower()==bundles[arch]["files"]["run-prebuilt-native-reading.ps1"]["sha256"]
+    assert m["executable_sha256"].lower()!=bundles[arch]["files"]["okur.exe"]["sha256"]
+    assert (d/"stdout.txt").read_text().strip()=="benign process fixture stdout"
+    assert (d/"stderr.txt").read_text().strip()=="benign process fixture stderr"
+    p=evidence/"47784395525"/f"{j}.log"
+    assert "Exact caught error: Native qualification failed:" in p.read_text()
+    ps51_successor["architectures"][arch]={"artifact":a,"manifest":m,"log_sha256":sha(p),"files":{x.name:sha(x) for x in d.iterdir() if x.is_file()}}
+ps51_successor["scope"]="First benign completion case failed on both architectures: null exit_code despite both expected redirected streams. Actual reader not executed. Other six cases not reached. Exact process-exit observation correction required; never infer success from streams alone."
 receipt={"ps51_successor":ps51_successor,"ps51_wrapper_failure":ps51,"startup_successor":startup_successor,"ci":ci,"openspec":spec,"components":components,"ordinary_native_runs":runs,"excluded_host_failure":failure,"windows_build":build,"superseded_build_hold":old,"windows_bundles":bundles,"linux_source":linux,"mac_source":"b84aa5f9 / c12f6925 local source only; Apple SDK/native not run; normal publication approval and independent native input/route required","release":"HOLD"}
 (out/"w5-ninth-candidate-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
 print("Verified 88 diagnostic file hashes, 54 snapshots, 128 native assertions; both sealed Windows archives and PE imports; excluded host failure; ninth CI",ci["status"],ci["conclusion"])

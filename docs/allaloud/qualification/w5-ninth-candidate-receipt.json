@@ -95,7 +95,68 @@
           }
         ]
       }
-    ]
+    ],
+    "architectures": {
+      "arm64": {
+        "artifact": {
+          "id": 16042754596,
+          "name": "ps51-wrapper-only-arm64",
+          "digest": "sha256:69dce944cda87636d0643f5b5293135732223da15d8d02d153217ad4aa957f79",
+          "size_in_bytes": 1027
+        },
+        "manifest": {
+          "source": "8490956f1f1e320c27df098b3ebcaa6ee257a58c",
+          "target": "aarch64-pc-windows-msvc",
+          "case": "completion",
+          "executable_sha256": "7859CD520725C50E43F4E30E4DCA216D98A675B7D6362977A17DBE41F10F0370",
+          "runner_sha256": "2A7127EB792DFC3AB5106F757007124DE2C5298DD95380174093500C37502A72",
+          "start_utc": "2026-12-07T08:53:45.3159926Z",
+          "native_protocol": "failed-or-blocked",
+          "acoustic": "requires-independent-witness",
+          "physical_input": "not-tested",
+          "coexistence": "not-tested",
+          "rollback": "not-tested",
+          "exit_code": null,
+          "end_utc": "2026-12-07T08:53:45.6747158Z"
+        },
+        "log_sha256": "7fc416000a558ea47451d5fc96673789cf026045614c6e939432c7eecdb98fc4",
+        "files": {
+          "stderr.txt": "bf536e7eb3d995a99d0141f26e3f8139a87cec6451b209af3d9ba1193aa2c04b",
+          "run-manifest.json": "4ad95bc17bc7b1a56c7f03cdde12dce878ba886204deadfacca459e6f91f4ec8",
+          "stdout.txt": "5f5774470165999a870be854df6dd63967a05091f64e46cc7fad39bf3d714333"
+        }
+      },
+      "x64": {
+        "artifact": {
+          "id": 16043622112,
+          "name": "ps51-wrapper-only-x64",
+          "digest": "sha256:ef8bcaa44458ae85df7a258c1723b3e1a51ae7f9592d9b4ca049a2e393732ed9",
+          "size_in_bytes": 1016
+        },
+        "manifest": {
+          "source": "8490956f1f1e320c27df098b3ebcaa6ee257a58c",
+          "target": "x86_64-pc-windows-msvc",
+          "case": "completion",
+          "executable_sha256": "BA0DC0248B5B19AAC0DDE9A55F574A35FE0EA74722B3F8520C27CBC61A1D3A42",
+          "runner_sha256": "2A7127EB792DFC3AB5106F757007124DE2C5298DD95380174093500C37502A72",
+          "start_utc": "2026-12-07T08:53:11.0724913Z",
+          "native_protocol": "failed-or-blocked",
+          "acoustic": "requires-independent-witness",
+          "physical_input": "not-tested",
+          "coexistence": "not-tested",
+          "rollback": "not-tested",
+          "exit_code": null,
+          "end_utc": "2026-12-07T08:53:11.1835587Z"
+        },
+        "log_sha256": "e4df69c6b706c6eec221857612d233faeea9d1c8b7d1313a96b92836ebf5d1bb",
+        "files": {
+          "stderr.txt": "bf536e7eb3d995a99d0141f26e3f8139a87cec6451b209af3d9ba1193aa2c04b",
+          "run-manifest.json": "26e2bab2132ea23128df43227446001e2c838875b7c8e5be91d2002dfdb8f4e2",
+          "stdout.txt": "5f5774470165999a870be854df6dd63967a05091f64e46cc7fad39bf3d714333"
+        }
+      }
+    },
+    "scope": "First benign completion case failed on both architectures: null exit_code despite both expected redirected streams. Actual reader not executed. Other six cases not reached. Exact process-exit observation correction required; never infer success from streams alone."
   },
   "ps51_wrapper_failure": {
     "run_id": 47784081941,

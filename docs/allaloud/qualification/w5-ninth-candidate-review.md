@@ -109,3 +109,21 @@ Mac b84aa5f9/c12f6925 source-only evidence; Apple SDK execution,
 normal publication approval, independent native input and AVSpeech
 health/drain unresolved. BlindBase actual tasks remain NOT RUN.
 No package promotion, no activation or release. HOLD.
+
+## Completed follow-up — ninth common and PS5.1 diagnostic successor
+
+Exact combined CI47782782934 completed all8 enabled PASS, command
+stress included, soak skipped. Strict local OpenSpec29/29.
+391aa5f4 / 47784395525 both wrapper jobs FAIL with retained
+failure artifacts16042754596 ARM64 and16043622112 x64. Independently
+inspected manifest, stdout, stderr and job logs: both first
+benign completion cases emit expected two streams; exit_code null,
+native_protocol failed-or-blocked, caught "Native qualification
+failed:" with no numeric code. Distinct benign helper hash, exact
+sealed runner hash retained. Missing exit-status observation is the
+specific blocker; mechanism/root cause not yet proven. No actual
+reader execution, later six wrapper cases not reached. Require
+exact owned process exit code (including nonzero 23), timeout/kill,
+residue and authorization/refusal tests on both native shells; do
+not convert null to zero or derive success from streams. D0 slot
+remains HOLD. No guest PowerShell installation or local build.
