@@ -616,6 +616,19 @@ fn acknowledged_walk(
     rich_count: usize,
     host: Option<&mut PublishHost<'_>>,
 ) -> Result<(), String> {
+    acknowledged_walk_with_expiry(sink, case, cancel_staged, rich_count, host, false)
+}
+
+// Isolated negative-control candidate only. The normal fixture never
+// chooses this path, and this candidate never seals a reader executable.
+fn acknowledged_walk_with_expiry(
+    sink: &EventSink,
+    case: OwnedStructureOrigin<'_>,
+    cancel_staged: bool,
+    rich_count: usize,
+    host: Option<&mut PublishHost<'_>>,
+    prove_expiry: bool,
+) -> Result<(), String> {
     let rich = rich_count != 0;
     let large = rich_count == LARGE_PARAGRAPHS;
     let (mut context, key) = fixture_context();
@@ -858,6 +871,68 @@ fn acknowledged_walk(
                 report("native-owner-credit", &error);
                 failure(error)
             })?;
+            if prove_expiry {
+                // The original native owner and exact first-page credit
+                // already exist. Observe their actual current predicate,
+                // then allow the ORIGINAL observed deadline to expire.
+                // No mocked clock, newer generation, renewal, or replay.
+                assert!(rich && !large && !cancel_staged);
+                assert_eq!(progress.get(), Progress::default());
+                assert!(current());
+                let expiry = last_positive_expiry.get().ok_or("original lease absent")?;
+                let remaining = expiry.saturating_duration_since(Instant::now());
+                assert!(remaining <= std::time::Duration::from_millis(250));
+                std::thread::sleep(remaining);
+                assert!(Instant::now() >= expiry);
+                assert!(!first_negative.get());
+                assert!(!sink.is_closed());
+                assert_eq!(sink.document_epoch().current(), epoch);
+                assert!(original_ticket.validate().is_ok());
+                assert!(!case.cancel.is_cancelled());
+                let refusal = native.acquire(
+                    request,
+                    continuation,
+                    destination,
+                    &current,
+                    case.cancel,
+                    rich.then_some((case.expected_title, rich_count)),
+                );
+                assert_eq!(
+                    refusal.err().as_deref(),
+                    Some("pending or retired original native traversal")
+                );
+                assert!(first_negative.get());
+                assert_eq!(last_positive_expiry.get(), Some(expiry));
+                assert_eq!(
+                    original_credit.validate(),
+                    Err(DocumentAdmissionError::Stale)
+                );
+                assert!(native.pending.is_none());
+                assert!(native
+                    .walker
+                    .as_ref()
+                    .is_some_and(|walk| walk.accepted_nodes() == 0));
+                assert!(destination.iter().all(|byte| *byte == 0));
+                assert_eq!(progress.get(), Progress::default());
+                // Drop actual acquired destination and original walker,
+                // then the original assembly and transaction. Release
+                // native backing before its charge; no claimed End.
+                drop(acquired);
+                drop(consumer);
+                drop(coverage);
+                drop(cancel);
+                drop_charge.set(Some(cache()?));
+                drop(owner);
+                assert!(drained.get());
+                drop(rich_pipeline);
+                drop(transaction);
+                assert_eq!(cache()?, baseline_cache);
+                assert_eq!(ingress()?, baseline_ingress);
+                sink.invalidate_live(okur_runtime::events::LiveInvalidation::DocumentRetired);
+                assert!(sink.is_closed());
+                println!("DOC-P01 deterministic original-expiry refusal: pages=0 nodes=0 untouched_destination=true native_owner_drained=true cache_baseline=true ingress_baseline=true");
+                return Ok(());
+            }
             native
                 .acquire(
                     request,
@@ -1476,6 +1551,7 @@ struct AcknowledgedSource {
     cancel_staged: bool,
     rich_count: usize,
     browser: FixtureBrowser,
+    prove_expiry: bool,
 }
 impl EventSource for AcknowledgedSource {
     fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
@@ -1492,7 +1568,7 @@ impl EventSource for AcknowledgedSource {
             }, |case| acknowledged_walk(&sink, case, false, LARGE_PARAGRAPHS, None))
         } else if self.rich_count != 0 {
             let body = "<p>Alpha e&#x301; document</p><p>Beta native &#x1f600; text</p><p>Gamma final paragraph</p>";
-            crate::document_ia2_fixture::with_selected_document_origin(self.browser, RICH_PARAGRAPHS.len(), body, |case| acknowledged_walk(&sink, case, false, RICH_PARAGRAPHS.len(), None))
+            crate::document_ia2_fixture::with_selected_document_origin(self.browser, RICH_PARAGRAPHS.len(), body, |case| acknowledged_walk_with_expiry(&sink, case, false, RICH_PARAGRAPHS.len(), None, self.prove_expiry))
         } else {
             with_owned_structure_origin(|case| acknowledged_walk(&sink, case, self.cancel_staged, 0, None))
         }.map_err(RuntimeError::EventSource)?;
@@ -1511,6 +1587,15 @@ async fn run_acknowledged(
     rich_count: usize,
     browser: FixtureBrowser,
 ) -> Result<(), String> {
+    run_acknowledged_with_expiry(cancel_staged, rich_count, browser, false).await
+}
+
+async fn run_acknowledged_with_expiry(
+    cancel_staged: bool,
+    rich_count: usize,
+    browser: FixtureBrowser,
+    prove_expiry: bool,
+) -> Result<(), String> {
     use okur_core::settings::{Settings, Synthesizer};
     use okur_core::settings_layers::SettingsLayers;
     use okur_core::{AomNode, Role, VirtualBuffer};
@@ -1525,6 +1610,7 @@ async fn run_acknowledged(
             cancel_staged,
             rich_count,
             browser,
+            prove_expiry,
         }),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(NoUi),
@@ -1590,4 +1676,10 @@ async fn edge_ia2_closed_rich_semantic_publication() -> Result<(), String> {
 #[ignore = "explicit installed native Edge qualification, actual large refetch and cleanup"]
 async fn edge_ia2_large_forward_semantic_coverage() -> Result<(), String> {
     run_acknowledged(false, LARGE_PARAGRAPHS, FixtureBrowser::Edge).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "explicit isolated native negative-control qualification only"]
+async fn original_authority_expiry_diagnostic() -> Result<(), String> {
+    run_acknowledged_with_expiry(false, RICH_PARAGRAPHS.len(), FixtureBrowser::Edge, true).await
 }

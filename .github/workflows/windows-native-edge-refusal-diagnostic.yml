@@ -1,0 +1,93 @@
+# Private hosted build and artifact only. Never execute reader here.
+name: W3 original Edge authority expiry negative control
+on:
+  push:
+    branches: ['review/w3-edge-original-expiry-diagnostic-11']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+jobs:
+  advisory:
+    name: RustSec advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and run pinned cargo-audit binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          archive="$d/cargo-audit.tgz"
+          curl --fail --location --silent --show-error --retry 3 \
+            'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz' \
+            -o "$archive"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$d"
+          binary="$(find "$d" -type f -name cargo-audit -print -quit)"
+          test -x "$binary"
+          "$binary" audit --version
+          "$binary" audit --file Cargo.lock --db "$d/advisory-db" --deny unsound
+          git -C "$d/advisory-db" rev-parse HEAD
+  native-reading:
+    needs: advisory
+    name: Validate original expiry diagnostic (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact native toolchain
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
+      - name: Verify exact patched common lock before build
+        shell: pwsh
+        run: |
+          $common=(git rev-parse HEAD^).Trim()
+          if ($common -cne 'f1201726ad108d21ab2ab3a7efe6abab966f7d82') { throw 'Unexpected patched common parent' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash -ne 'cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0') { throw 'Patched common lock mismatch' }
+      - name: Exact source and architecture gates
+        shell: pwsh
+        run: |
+          & ./.agents/scripts/check-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-crate-layers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-structure.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Actual original Edge lease expiry negative control
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification original_authority_expiry_diagnostic -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/edge-original-expiry.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/edge-original-expiry.txt"
+          if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored' -or ([regex]::Matches($log,'owned Edge native image/session/architecture verified')).Count -ne 1 -or $log -notmatch 'owned Edge complete root readiness: expected=3' -or ([regex]::Matches($log,'DOC-P01 refusal phase=original-local error="lease-absent" pages=0 nodes=0 fields=0 sink_closed=false epoch_matches=true post_failure_lease_present=false post_failure_lease_matches=None last_observed_lease_expired=Some\(true\)')).Count -ne 1 -or $log -notmatch 'DOC-P01 deterministic original-expiry refusal: pages=0 nodes=0 untouched_destination=true native_owner_drained=true cache_baseline=true ingress_baseline=true') { throw 'Exact original expiry negative-control evidence missing' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edge-original-expiry-evidence-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/edge-original-expiry.txt
+          if-no-files-found: error
+          retention-days: 7
