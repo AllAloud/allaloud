@@ -83,30 +83,130 @@ impl SettingsFolder {
     /// Writes `values` into the file at `path`, changing only what differs, through a
     /// temporary file so that a failure never leaves half a file.
     fn write(path: &Path, values: &Values, heading: &str) -> std::io::Result<()> {
-        let existing = std::fs::read_to_string(path).ok();
+        let existing = match std::fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
         if existing.is_none() && values.is_empty() {
             return Ok(());
         }
-        let mut document = match existing.as_deref() {
-            Some(text) => text
-                .parse::<toml_edit::DocumentMut>()
-                .map_err(std::io::Error::other)?,
-            None => {
-                let mut document = toml_edit::DocumentMut::new();
-                document.decor_mut().set_prefix(heading);
-                document
+        let existing_text = existing
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok());
+        let mut recovering = false;
+        let mut document = if existing.is_some() {
+            match existing_text.and_then(|text| text.parse::<toml_edit::DocumentMut>().ok()) {
+                Some(document) => document,
+                None => {
+                    // Never replace an unreadable original unless we have a
+                    // validated recovery copy. The original bytes are kept
+                    // before any replacement, only on an explicit save.
+                    let (text, _) = read_last_good(path).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "settings recovery unavailable",
+                        )
+                    })?;
+                    recovering = true;
+                    text.parse::<toml_edit::DocumentMut>()
+                        .map_err(std::io::Error::other)?
+                }
             }
+        } else {
+            let mut document = toml_edit::DocumentMut::new();
+            document.decor_mut().set_prefix(heading);
+            document
         };
         sync(document.as_table_mut(), values);
         let text = document.to_string();
-        if existing.as_deref() == Some(text.as_str()) {
-            return Ok(());
+        let readable =
+            parse_values(&text).is_some_and(|layer| SettingsLayers::layer_is_readable(&layer));
+        if recovering && !readable {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid settings recovery",
+            ));
         }
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        write_whole(path, &text)
+        if let Some(bytes) = existing.as_deref().filter(|_| recovering) {
+            preserve_unreadable_layer(path, bytes)?;
+        }
+        if existing_text != Some(text.as_str()) {
+            write_layer_snapshot(path, &text)?;
+        }
+        // A partially readable hand-edited layer may still have useful
+        // siblings, but must never replace the last wholly readable copy.
+        if readable {
+            let backup = last_good_path(path);
+            if std::fs::read_to_string(&backup).ok().as_deref() != Some(text.as_str()) {
+                write_layer_snapshot(&backup, &text)?;
+            }
+        }
+        Ok(())
     }
+}
+
+/// Recovery sidecars are not .toml layers and are never enumerated as profiles.
+fn last_good_path(path: &Path) -> PathBuf {
+    path.with_extension("toml.last-good")
+}
+
+fn read_last_good(path: &Path) -> Option<(String, Values)> {
+    let text = std::fs::read_to_string(last_good_path(path)).ok()?;
+    let values = parse_values(&text)?;
+    SettingsLayers::layer_is_readable(&values).then_some((text, values))
+}
+
+/// Exclusive sibling files avoid overwriting a prior interrupted temporary
+/// file or corrupt-original copy. New Unix copies are owner-readable only;
+/// Windows inherits the existing private configuration directory's ACL.
+fn private_layer_file(path: &Path, label: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path
+        .file_name()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .to_os_string();
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    name.push(format!(".{label}-{}-{time}-{serial}", std::process::id()));
+    let sibling = path.with_file_name(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&sibling)?;
+    Ok((sibling, file))
+}
+
+fn preserve_unreadable_layer(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let (_, mut file) = private_layer_file(path, "unreadable")?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn write_layer_snapshot(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let (temporary, mut file) = private_layer_file(path, "tmp")?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        // Only the exact temporary file created by this operation.
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Writes `text` as the file at `path` through a temporary file, on the disk before it takes
@@ -522,15 +622,33 @@ impl okur_core::ui::notifications::NotificationRuleStore for SettingsFolder {
 }
 
 /// A settings file's values; `None` when there is no file or it cannot be read (logged).
-fn read_values(path: &Path) -> Option<Values> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let table: toml::Table = toml::from_str(&text)
-        .map_err(|e| tracing::warn!(?path, error = %e, "settings file not read"))
-        .ok()?;
+fn parse_values(text: &str) -> Option<Values> {
+    let table: toml::Table = toml::from_str(text).ok()?;
     match serde_json::to_value(table) {
         Ok(Value::Object(values)) => Some(values),
         _ => None,
     }
+}
+
+fn read_values(path: &Path) -> Option<Values> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            if let Some(values) = parse_values(&text) {
+                return Some(values);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {}
+        // Missing (including deliberately deleted) or inaccessible files
+        // do not acquire authority from a stale sidecar.
+        Err(_) => return None,
+    }
+    let recovered = read_last_good(path).map(|(_, values)| values);
+    if recovered.is_some() {
+        tracing::warn!("unreadable settings layer; using validated last-good copy");
+    } else {
+        tracing::warn!("unreadable settings layer; no validated recovery copy");
+    }
+    recovered
 }
 
 /// The names of the `.toml` files of `folder`, without the extension, unread.
@@ -1123,6 +1241,119 @@ mod tests {
         assert_eq!(restarted.resolve(Some("notepad"), None).voice.rate, -3);
         assert_eq!(restarted.resolve(Some("notepad"), None).voice.volume, 80);
         assert!(!std::fs::read_to_string(&path)?.contains("99"));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn last_good_recovery_preserves_original_and_allows_explicit_save() -> std::io::Result<()> {
+        let root = folder("last-good");
+        let files = SettingsFolder::at(&root);
+        let mut layers = SettingsLayers::default();
+        let before = layers.resolve(None, None);
+        let mut after = before.clone();
+        after.voice.rate = 4;
+        after.voice.volume = 65;
+        layers.change(&Scope::Global, &before, &after, None);
+        files.save(&layers);
+        let primary = root.join(GLOBAL);
+        let backup = last_good_path(&primary);
+        assert_eq!(std::fs::read(&primary)?, std::fs::read(&backup)?);
+        // Simulate a corrupt original and an abandoned, incomplete temporary
+        // save. Neither is accepted as configuration on restart.
+        let corrupt = b"[voice\nrate = ";
+        std::fs::write(&primary, corrupt)?;
+        let abandoned = root.join("settings.toml.tmp-interrupted");
+        std::fs::write(&abandoned, "[voice]\nrate = 10")?;
+        let restarted = SettingsFolder::at(&root);
+        let mut recovered = restarted.load();
+        let before = recovered.resolve(None, None);
+        assert_eq!(before.voice.rate, 4);
+        assert_eq!(before.voice.volume, 65);
+        assert_eq!(std::fs::read(&primary)?, corrupt);
+        let mut after = before.clone();
+        after.voice.rate = -3;
+        recovered.change(&Scope::Global, &before, &after, None);
+        restarted.save(&recovered);
+        assert_eq!(
+            SettingsFolder::at(&root).load().resolve(None, None).voice,
+            after.voice
+        );
+        assert_eq!(std::fs::read(&primary)?, std::fs::read(&backup)?);
+        let originals: Vec<_> = std::fs::read_dir(&root)?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.toml.unreadable-")
+            })
+            .collect();
+        assert_eq!(originals.len(), 1);
+        if let Some(original) = originals.first() {
+            assert_eq!(std::fs::read(original.path())?, corrupt);
+        }
+        assert!(abandoned.exists());
+        std::fs::remove_file(&primary)?;
+        // Explicit deletion is not silently undone by an old backup.
+        assert_eq!(
+            SettingsFolder::at(&root).load().resolve(None, None).voice,
+            Settings::default().voice
+        );
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn failed_snapshot_replacement_does_not_overwrite_last_good() -> std::io::Result<()> {
+        let root = folder("last-good-failed-replacement");
+        let files = SettingsFolder::at(&root);
+        let mut layers = SettingsLayers::default();
+        let before = layers.resolve(None, None);
+        let mut after = before.clone();
+        after.voice.rate = 3;
+        layers.change(&Scope::Global, &before, &after, None);
+        files.save(&layers);
+        let primary = root.join(GLOBAL);
+        let backup = last_good_path(&primary);
+        let original = std::fs::read(&backup)?;
+        // An existing directory cannot be atomically replaced by a file.
+        // Exercise the actual snapshot rename failure without permission
+        // changes or a fabricated write-success receipt.
+        let blocked = root.join("blocked.toml");
+        std::fs::create_dir(&blocked)?;
+        assert!(write_layer_snapshot(&blocked, "[voice]\nrate = 9").is_err());
+        assert!(blocked.is_dir());
+        assert_eq!(std::fs::read(&primary)?, original);
+        assert_eq!(std::fs::read(&backup)?, original);
+        assert!(!std::fs::read_dir(&root)?
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("blocked.toml.tmp-")));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_last_good_is_not_used_or_overwritten() -> std::io::Result<()> {
+        let root = folder("invalid-last-good");
+        std::fs::create_dir_all(&root)?;
+        let primary = root.join(GLOBAL);
+        let backup = last_good_path(&primary);
+        std::fs::write(&primary, "[voice")?;
+        std::fs::write(&backup, "[voice]\nrate = 99")?;
+        let files = SettingsFolder::at(&root);
+        let mut layers = files.load();
+        let before = layers.resolve(None, None);
+        assert_eq!(before, Settings::default());
+        let mut after = before.clone();
+        after.voice.rate = 4;
+        layers.change(&Scope::Global, &before, &after, None);
+        files.save(&layers);
+        assert_eq!(std::fs::read_to_string(&primary)?, "[voice");
+        assert_eq!(std::fs::read_to_string(&backup)?, "[voice]\nrate = 99");
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }

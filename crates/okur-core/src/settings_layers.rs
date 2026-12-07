@@ -57,6 +57,16 @@ impl SettingsLayers {
         }
     }
 
+    /// Whether an entire saved layer is readable without dropping any invalid
+    /// values. Use the same defaults and merge semantics as ordinary resolution.
+    /// Unknown keys are retained for format compatibility; this does not grant
+    /// a provider, command binding or native output capability.
+    pub fn layer_is_readable(layer: &Values) -> bool {
+        let mut merged = to_values(&Settings::default());
+        merge(&mut merged, layer);
+        serde_json::from_value::<Settings>(Value::Object(merged)).is_ok()
+    }
+
     /// The settings in force for `application` and `site`, from the most specific layer down.
     /// An application whose settings are disabled (Manage Application Settings) has those for
     /// all applications.

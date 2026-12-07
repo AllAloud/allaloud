@@ -1711,6 +1711,30 @@ impl SettingsTree {
         let Some(spec) = SETTINGS.iter().find(|s| s.id == id) else {
             return Outcome::Nothing;
         };
+        let restore = |dialog: &Self| {
+            let messages = dialog.pane_control(spec).and_then(|control| {
+                let value = match control.kind {
+                    ControlKind::Slider { value, .. } => Value::Number(value),
+                    ControlKind::Choice { selected, .. } | ControlKind::Radios { selected, .. } => {
+                        Value::Selected(selected)
+                    }
+                    ControlKind::CheckBox { checked } => Value::Checked(checked),
+                    _ => return None,
+                };
+                Some(ToUi::DialogSet {
+                    id: dialog.id,
+                    control: control.id,
+                    value,
+                })
+            });
+            Outcome::Changed(
+                messages.into_iter().collect(),
+                msg::settings_value_rejected().to_string(),
+            )
+        };
+        if !spec.scopes.allows(&self.scope()) {
+            return restore(self);
+        }
         let new = match (spec.kind, value) {
             (Kind::Choice(choices), Value::Selected(i)) => {
                 choices().into_iter().nth(*i).map(|c| c.value)
@@ -1718,7 +1742,9 @@ impl SettingsTree {
             (Kind::Check { on, off }, Value::Checked(checked)) => {
                 Some(if *checked { on.value() } else { off.value() })
             }
-            (Kind::Range { min, max }, Value::Number(n)) => Some(Json::from((*n).clamp(min, max))),
+            (Kind::Range { min, max }, Value::Number(n)) if (min..=max).contains(n) => {
+                Some(Json::from(*n))
+            }
             (Kind::Voice, Value::Selected(0)) => Some(Json::Null),
             (Kind::Voice, Value::Selected(i)) => self
                 .voices
@@ -1727,11 +1753,11 @@ impl SettingsTree {
             _ => None,
         };
         let Some(new) = new else {
-            return Outcome::Nothing;
+            return restore(self);
         };
         let before = self.items();
         if !registry::set(&mut self.draft, spec.id, new) {
-            return Outcome::Nothing;
+            return restore(self);
         }
         self.changed = true;
         // The pane already shows it.
@@ -2029,6 +2055,33 @@ mod tests {
         assert!(items
             .iter()
             .any(|i| i.text == "Enable Mouse Echo" && i.checked == Some(false)));
+    }
+
+    #[test]
+    fn invalid_settings_center_pane_value_is_rejected_without_dirtying_draft() {
+        let mut dialog = tree(Flavor::Center);
+        let before = dialog.draft.clone();
+        assert!(!dialog.changed);
+        let outcome = dialog.pane_changed("voice.rate", &Value::Number(99));
+        assert_eq!(
+            outcome,
+            Outcome::Changed(
+                vec![ToUi::DialogSet {
+                    id: 7,
+                    control: "pane:voice.rate".into(),
+                    value: Value::Number(0),
+                }],
+                msg::settings_value_rejected().to_string()
+            )
+        );
+        assert_eq!(dialog.draft, before);
+        assert!(!dialog.changed);
+        assert!(matches!(
+            dialog.pane_changed("voice.rate", &Value::Number(4)),
+            Outcome::Send(_)
+        ));
+        assert_eq!(dialog.draft.voice.rate, 4);
+        assert!(dialog.changed);
     }
 
     /// Space changes the selected setting to its next value, Shift+Space back; the item is
