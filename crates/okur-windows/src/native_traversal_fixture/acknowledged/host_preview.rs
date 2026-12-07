@@ -1,0 +1,1138 @@
+//! Explicit executable composition. The browser worker owns all COM calls;
+//! the existing host reducer owns reading and the W2 port owns selection.
+//! Modeled input and an owned immutable page are qualification only.
+use super::*;
+use crate::tts::sapi5::tagged::{StreamObservation, TaggedSapiFactory, BACKING_BYTES};
+use okur_core::semantic_contract::*;
+use okur_core::{
+    settings::{Settings, Synthesizer},
+    settings_layers::SettingsLayers,
+    AomNode, Role, VirtualBuffer,
+};
+use okur_runtime::command_admission::{
+    Composition, Eligibility, InputDecision, InputOrigin, InputOwner, KeySide, NativeAuthority,
+    NativeInput, NativeWitness, OutputAvailability, PhysicalKey, ReaderMode, SystemGesture,
+};
+use okur_runtime::events::{
+    document_publication::{DocumentReadingBinding, DocumentReadingOrigin},
+    LiveEnvelope,
+};
+use okur_runtime::hook::SharedHookMode;
+use okur_runtime::host::{
+    committed_reading::{HostReading, ReadingService},
+    ExitReason, ExitSender, SharedReadingOwner,
+};
+use okur_runtime::speech::{output_port::*, TtsManager};
+use std::{
+    sync::{
+        atomic::AtomicUsize,
+        mpsc::{sync_channel, Receiver, SyncSender},
+        Mutex,
+    },
+    task::{Wake, Waker},
+    thread::{self, JoinHandle, Thread},
+    time::Duration,
+};
+
+const ROUTE: Route = Route {
+    backend_revision: 1,
+    settings_revision: 1,
+};
+const PAUSE: Duration = Duration::from_millis(2);
+const BODY: &str =
+    "<p>Alpha e&#x301; document</p><p>Beta native &#x1f600; text</p><p>Gamma final paragraph</p>";
+
+fn rejected(e: DocumentAdmissionError) -> ErrorCode {
+    if e == DocumentAdmissionError::WouldBlock {
+        ErrorCode::Busy
+    } else {
+        ErrorCode::Stale
+    }
+}
+fn witness() -> NativeWitness {
+    NativeWitness {
+        input_epoch: 1,
+        layout_revision: 1,
+        scope: fixture_context().0.resolved.scope,
+    }
+}
+struct OwnerWake(Thread);
+impl Wake for OwnerWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+struct State {
+    slot: Mutex<Option<Session>>,
+    attached: Mutex<Option<(EventSink, OutputPort)>>,
+    exit: ExitSender,
+    armed: AtomicBool,
+    paired: AtomicBool,
+    ended: AtomicBool,
+    interrupt_after_start: bool,
+    interrupt_requested: AtomicBool,
+    stop: AtomicBool,
+    failed: AtomicBool,
+    acquisitions: AtomicUsize,
+    native_completed: AtomicUsize,
+    native_cancelled: AtomicUsize,
+    active_stop_observed: AtomicUsize,
+    anchors_completed: AtomicUsize,
+    command_completed: AtomicUsize,
+    cleaned: AtomicBool,
+}
+impl State {
+    fn fail(&self) {
+        self.failed.store(true, Ordering::Release);
+        self.exit.send(ExitReason::RuntimeFault);
+    }
+}
+struct Session {
+    publication: HostPublication,
+    binding: Arc<DocumentReadingBinding>,
+    manager: TtsManager,
+    port: OutputPort,
+    demand: Option<ClosedRefetchRequest>,
+    fetching: bool,
+    prepared: Option<PreparedDispatch>,
+    dispatch: Option<NativeDispatch>,
+    backing: Option<NativeBackingReservation>,
+    observed: Option<StreamObservation>,
+    progress: Option<(NativeProgressReceipt, bool)>,
+    mark_due: bool,
+    terminal: Option<ReleasedNativeDispatch>,
+    terminal_completed: bool,
+    anchor_pending: Option<OutputTag>,
+    last_anchor: Option<(u64, u64)>,
+    cancel_sent: bool,
+}
+impl Session {
+    fn output_tag(&self) -> Option<OutputTag> {
+        self.dispatch
+            .as_ref()
+            .map(NativeDispatch::tag)
+            .or_else(|| self.prepared.as_ref().map(PreparedDispatch::tag))
+            .or_else(|| self.terminal.as_ref().map(ReleasedNativeDispatch::tag))
+    }
+    fn drained(&self) -> bool {
+        self.output_tag().is_none()
+            && self.backing.is_none()
+            && self.progress.is_none()
+            && self.observed.is_none()
+            && !self.mark_due
+            && self.anchor_pending.is_none()
+    }
+    fn host_step(
+        &mut self,
+        reading: Option<&mut HostReading>,
+        state: &State,
+    ) -> Result<(), ErrorCode> {
+        let mut reading = reading;
+        let tx = &self.publication.transaction;
+        if let Some((receipt, mark)) = self.progress.as_mut() {
+            let disposition = if *mark
+                && reading
+                    .as_ref()
+                    .is_some_and(|r| r.pending_tag() == Some(receipt.tag()))
+            {
+                reading
+                    .as_deref_mut()
+                    .ok_or(ErrorCode::Fault)?
+                    .acknowledge_mark(tx, receipt)?
+            } else {
+                receipt.acknowledge(&self.port)?
+            };
+            if disposition == CallbackDisposition::InvalidOrder {
+                return Err(ErrorCode::Fault);
+            }
+            // This variant requests real cooperative host shutdown
+            // only after the exact original native START was reduced,
+            // before granting another semantic mark or consuming END.
+            let interrupt = state.interrupt_after_start
+                && !*mark
+                && disposition == CallbackDisposition::Current
+                && reading
+                    .as_ref()
+                    .is_some_and(|r| r.pending_tag() == Some(receipt.tag()))
+                && self.backing.is_some()
+                && !state.interrupt_requested.swap(true, Ordering::AcqRel);
+            self.progress = None;
+            if interrupt {
+                self.mark_due = false;
+                state.exit.send(ExitReason::Interrupted);
+                return Ok(());
+            }
+        }
+        if let Some(receipt) = self.terminal.as_mut() {
+            let tag = receipt.tag();
+            let for_reading = reading
+                .as_ref()
+                .is_some_and(|r| r.pending_tag() == Some(tag));
+            let disposition = if for_reading {
+                reading
+                    .as_deref_mut()
+                    .ok_or(ErrorCode::Fault)?
+                    .acknowledge_terminal(tx, receipt)?
+            } else {
+                receipt.acknowledge(&self.port)?
+            };
+            if disposition == CallbackDisposition::InvalidOrder {
+                return Err(ErrorCode::Fault);
+            }
+            self.terminal = None;
+            if for_reading && self.terminal_completed && disposition == CallbackDisposition::Current
+            {
+                self.anchor_pending = Some(tag);
+            }
+            self.terminal_completed = false;
+        }
+        let Some(r) = reading else {
+            return Ok(());
+        };
+        let doc = &mut self.publication.handoff;
+        if let Some(tag) = self.anchor_pending {
+            if r.retired() || state.failed.load(Ordering::Acquire) {
+                // A retired or failed reading cannot publish a new coordinate.
+                self.anchor_pending = None;
+            } else {
+                let parts = doc.host_parts(tx).map_err(rejected)?;
+                parts.check_original().map_err(rejected)?;
+                let anchor = r
+                    .completed_window_anchor(tx, tag)?
+                    .ok_or(ErrorCode::Fault)?;
+                if anchor.key != self.publication.key
+                    || self.last_anchor.is_some_and(|(line, utf8)| {
+                        anchor.global_line <= line || anchor.global_utf8 <= utf8
+                    })
+                    || anchor.original.occurrence < anchor.range.logical_start
+                    || anchor.original.occurrence >= anchor.range.logical_end
+                {
+                    return Err(ErrorCode::Fault);
+                }
+                parts.check_original().map_err(rejected)?;
+                self.last_anchor = Some((anchor.global_line, anchor.global_utf8));
+                self.anchor_pending = None;
+                state.anchors_completed.fetch_add(1, Ordering::AcqRel);
+                eprintln!(
+                    "native terminal anchor: line={} utf8={}",
+                    anchor.global_line, anchor.global_utf8
+                );
+            }
+        }
+        if r.retired() {
+            if self.fetching {
+                match doc.withdraw_pending_refetch(tx) {
+                    Ok(()) => {}
+                    Err(DocumentAdmissionError::WouldBlock) => return Err(ErrorCode::Busy),
+                    Err(_) => doc.retire_pending_refetch(),
+                }
+            }
+            self.fetching = false;
+            self.demand = None;
+            doc.withdraw_host_reading(tx, r);
+            r.reconcile_withdrawn_output()?;
+            return Ok(());
+        }
+        if state.failed.load(Ordering::Acquire)
+            || state.interrupt_requested.load(Ordering::Acquire)
+            || self.fetching
+        {
+            return Ok(());
+        }
+        if let Some(request) = self.demand {
+            {
+                let parts = doc.host_parts(tx).map_err(rejected)?;
+                parts.check_original().map_err(rejected)?;
+                r.validate_native_demand(tx, parts.directory, request)?;
+                parts
+                    .directory
+                    .validate_unclaimed_closed_refetch(tx, request)
+                    .map_err(rejected)?;
+            }
+            doc.start_refetch(tx, request).map_err(rejected)?;
+            self.fetching = true;
+            return Ok(());
+        }
+        let parts = doc.host_parts(tx).map_err(rejected)?;
+        parts.check_original().map_err(rejected)?;
+        let result = r.service(
+            tx,
+            parts.directory,
+            &self.manager,
+            ROUTE,
+            512,
+            Some(parts.end),
+        )?;
+        parts.check_original().map_err(rejected)?;
+        match result {
+            ReadingService::Demand(request) => self.demand = Some(request),
+            ReadingService::End => {
+                state.ended.store(true, Ordering::Release);
+            }
+            ReadingService::Unknown { .. } => return Err(ErrorCode::Fault),
+            _ => {}
+        }
+        Ok(())
+    }
+    fn native_output(
+        &mut self,
+        factory: &TaggedSapiFactory,
+        state: &State,
+        retiring: bool,
+    ) -> Result<(), ErrorCode> {
+        if self.progress.is_some() || self.terminal.is_some() || self.anchor_pending.is_some() {
+            return Ok(());
+        }
+        if self.dispatch.is_none() {
+            if retiring {
+                // Prepared owns no native payload. W2 reaps the exact token.
+                self.prepared = None;
+                return Ok(());
+            }
+            if self.prepared.is_none() {
+                self.prepared = self.port.take_dispatch()?;
+            }
+            if let Some(prepared) = &self.prepared {
+                match self.port.begin_native_call(prepared) {
+                    Ok(dispatch) => {
+                        self.dispatch = Some(dispatch);
+                        self.prepared = None;
+                    }
+                    Err(ErrorCode::CancelledBeforeDispatch) => {
+                        self.prepared = None;
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            return Ok(());
+        }
+        let dispatch = self.dispatch.as_mut().ok_or(ErrorCode::Fault)?;
+        let cancelled = self.port.control().cancellation_requested(dispatch.tag());
+        if !dispatch.manager_invocation_committed() {
+            if retiring && !cancelled {
+                // Wait for the existing C1/W2 retirement fence.
+                return Ok(());
+            }
+            if cancelled {
+                if let Some(backing) = self.backing.as_mut() {
+                    backing.release_after_drain(backing.identity())?;
+                    self.backing = None;
+                }
+                let d = self.dispatch.take().ok_or(ErrorCode::Fault)?;
+                self.terminal = Some(d.release(NativeTerminal::Cancelled));
+                return Ok(());
+            }
+            if self.backing.is_none() {
+                self.backing = Some(self.manager.reserve_fenced_native_backing(
+                    &self.port,
+                    ROUTE,
+                    dispatch,
+                    BACKING_BYTES,
+                )?);
+            }
+            match self
+                .manager
+                .invoke_fenced_speech(&self.port, ROUTE, dispatch)
+            {
+                Ok(()) | Err(ErrorCode::CancelledBeforeDispatch) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+        if cancelled && !self.cancel_sent && self.observed.is_none() {
+            self.manager
+                .cancel_fenced_speech(&self.port, ROUTE, dispatch)?;
+            self.cancel_sent = true;
+        }
+        if self.mark_due {
+            if cancelled || retiring || state.interrupt_requested.load(Ordering::Acquire) {
+                self.mark_due = false;
+                return Ok(());
+            }
+            if let Some(mark) = dispatch.logical_start_mark(dispatch.tag().id()) {
+                self.progress = Some((dispatch.retain_progress(NativeProgress::Mark(mark))?, true));
+            }
+            self.mark_due = false;
+            return Ok(());
+        }
+        if self.observed.is_none() {
+            self.observed = factory.observe().map_err(|error| {
+                eprintln!("original SAPI observation failed; no native drain inferred: {error}");
+                ErrorCode::Fault
+            })?;
+        }
+        let Some(observation) = self.observed else {
+            return Ok(());
+        };
+        let backing = self.backing.as_mut().ok_or(ErrorCode::Fault)?;
+        match observation {
+            StreamObservation::Started(identity) => {
+                if identity != backing.identity() {
+                    return Err(ErrorCode::Fault);
+                }
+                self.progress = Some((dispatch.retain_progress(NativeProgress::Started)?, false));
+                self.mark_due = true;
+            }
+            StreamObservation::Drained {
+                identity,
+                outcome,
+                active_stop_observed,
+            } => {
+                if identity != backing.identity() {
+                    return Err(ErrorCode::Fault);
+                }
+                backing.release_after_drain(identity)?;
+                self.backing = None;
+                let d = self.dispatch.take().ok_or(ErrorCode::Fault)?;
+                self.terminal = Some(d.release(outcome));
+                self.terminal_completed = outcome == NativeTerminal::Completed;
+                self.cancel_sent = false;
+                if outcome == NativeTerminal::Completed {
+                    state.native_completed.fetch_add(1, Ordering::AcqRel);
+                } else if outcome == NativeTerminal::Cancelled {
+                    state.native_cancelled.fetch_add(1, Ordering::AcqRel);
+                    if active_stop_observed {
+                        state.active_stop_observed.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+            }
+        }
+        self.observed = None;
+        Ok(())
+    }
+}
+
+struct SharedOwner(Arc<State>);
+impl SharedReadingOwner for SharedOwner {
+    fn attach(&mut self, sink: &EventSink, port: &OutputPort) -> Result<(), RuntimeError> {
+        let mut attached = self
+            .0
+            .attached
+            .lock()
+            .map_err(|_| RuntimeError::EventSource("attachment poisoned".into()))?;
+        if attached.is_some() {
+            return Err(RuntimeError::EventSource("duplicate attachment".into()));
+        }
+        *attached = Some((sink.clone(), port.clone()));
+        Ok(())
+    }
+    fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode> {
+        let slot = self.0.slot.try_lock().map_err(|_| ErrorCode::Busy)?;
+        let session = slot.as_ref().ok_or(ErrorCode::Busy)?;
+        if session.publication.transaction.terminal().is_some() {
+            return Ok(None);
+        }
+        Ok(Some(session.binding.clone()))
+    }
+    fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode> {
+        let mut slot = self.0.slot.try_lock().map_err(|_| ErrorCode::Busy)?;
+        slot.as_mut()
+            .ok_or(ErrorCode::Busy)?
+            .host_step(reading, &self.0)
+    }
+    fn native_drained(&mut self, _reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
+        let slot = self.0.slot.try_lock().map_err(|_| ErrorCode::Busy)?;
+        let s = slot.as_ref().ok_or(ErrorCode::Busy)?;
+        if s.fetching || s.demand.is_some() || s.anchor_pending.is_some() {
+            return Ok(false);
+        }
+        // Only one native operation owner exists in this executable.
+        // An empty host tag is NOT evidence that prepared/native backing
+        // and retained callbacks have drained, even after retirement.
+        Ok(s.drained())
+    }
+}
+
+struct SelectedSpeech {
+    factory: Arc<TaggedSapiFactory>,
+    manager: TtsManager,
+}
+
+fn native_loop(
+    case: &OwnedStructureOrigin<'_>,
+    publication: HostPublication,
+    sink: &EventSink,
+    port: OutputPort,
+    state: &Arc<State>,
+    ready: &SyncSender<Result<(), String>>,
+    speech: SelectedSpeech,
+) -> Result<(), String> {
+    let admission = sink.command_admission().ok_or("missing registered C1")?;
+    let SelectedSpeech { factory, manager } = speech;
+    let diagnostics = state.clone();
+    admission
+        .register_terminal_observer(Arc::new(move |record| {
+            if record.intent.command != &okur_core::command::Command::SayAll
+                || record.outcome != okur_runtime::command_admission::TerminalOutcome::Completed
+                || diagnostics.command_completed.fetch_add(1, Ordering::AcqRel) != 0
+            {
+                diagnostics.fail();
+            }
+        }))
+        .map_err(failure)?;
+    let key = publication.key;
+    let context = publication.context;
+    let generation = publication.generation;
+    let epoch = publication.epoch;
+    // The handoff already owns the original negative receipt. Do not mint a replacement.
+    let current = || (case.current)() && (case.foreground)() && !sink.is_closed();
+    if !current() {
+        return Err("owned native foreground unavailable".into());
+    }
+    if sink
+        .publish_live_contexts(generation, &[context])
+        .map_err(failure)?
+        != generation
+    {
+        return Err("original publication changed before binding".into());
+    }
+    let broker = sink.native_broker();
+    let owner = broker
+        .register_owner(ProviderInstanceId::FIRST)
+        .map_err(failure)?;
+    owner
+        .register_command_waker(&Waker::from(Arc::new(OwnerWake(thread::current()))))
+        .map_err(failure)?;
+    let binding = Arc::new(
+        publication
+            .transaction
+            .bind_reading(
+                &admission,
+                DocumentReadingOrigin {
+                    root: key.root,
+                    scope: key.scope,
+                    generation,
+                    document_epoch: epoch,
+                },
+            )
+            .map_err(failure)?,
+    );
+    let mut focus = okur_core::FocusEvent::new(Role::Document);
+    focus.name = Some(case.expected_title.into());
+    let metadata = LiveMetadata {
+        schema: LIVE_VERSION,
+        source: key.source,
+        source_seq: key
+            .source_sequence
+            .checked_next()
+            .ok_or("source sequence exhausted")?,
+        scope: key.scope,
+        matching: ScopeMatch::ObjectRevision,
+        observed_at: broker.now(),
+        enqueued_at: broker.now(),
+        causal: None,
+        target: context.resolved.object,
+        revision: context.resolved.revision,
+        text_revision: None,
+        sensitivity: context.sensitivity,
+    };
+    let envelope = LiveEnvelope::new(
+        generation,
+        metadata,
+        okur_core::AccessibilityEvent::Focus(focus),
+    )
+    .map_err(failure)?;
+    if !matches!(
+        sink.send_live(envelope, &context.resolved, Some(epoch)),
+        Admission::Accepted(_)
+    ) {
+        return Err("original native focus rejected".into());
+    }
+    let baseline_cache = publication.baseline_cache;
+    let baseline_ingress = publication.baseline_ingress;
+    *state.slot.lock().map_err(failure)? = Some(Session {
+        publication,
+        binding,
+        manager,
+        port: port.clone(),
+        demand: None,
+        fetching: false,
+        prepared: None,
+        dispatch: None,
+        backing: None,
+        observed: None,
+        progress: None,
+        mark_due: false,
+        terminal: None,
+        terminal_completed: false,
+        anchor_pending: None,
+        last_anchor: None,
+        cancel_sent: false,
+    });
+    ready.send(Ok(())).map_err(failure)?;
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut renewed = None;
+    let mut health_renewed: Option<Instant> = None;
+    // One original route observation, not another queue. Retain its
+    // exact W2 ticket and timestamp across output-ledger contention.
+    let mut pending_health: Option<(HealthTicket, HealthEvidence)> = None;
+    // Retain the first independent failure. Neither context loss nor
+    // output health loss may reopen/reacquire an original authority.
+    let mut shutdown_failure: Option<(&'static str, String)> = None;
+    let mut exiting = false;
+    while !state.stop.load(Ordering::Acquire) {
+        if Instant::now() >= deadline {
+            return Err("native host deadline".into());
+        }
+        if state.interrupt_requested.load(Ordering::Acquire)
+            || state.failed.load(Ordering::Acquire)
+            || sink.is_closed()
+        {
+            exiting = true;
+        }
+        if !sink.is_closed() && !exiting {
+            if !current() {
+                shutdown_failure = Some(("context", "original native context lost".into()));
+            } else if renewed.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(70)) {
+                match sink.publish_live_contexts(generation, &[context]) {
+                    Ok(actual) if actual == generation => renewed = Some(Instant::now()),
+                    Ok(_) => {
+                        shutdown_failure = Some(("context", "original generation changed".into()));
+                    }
+                    Err(error) => shutdown_failure = Some(("context", failure(error))),
+                }
+            }
+            // Do not acquire or report a new health witness after a
+            // negative observation of the original document context.
+            if shutdown_failure.is_none()
+                && pending_health.is_none()
+                && health_renewed.is_none_or(|t| t.elapsed() >= Duration::from_millis(70))
+            {
+                match port.health_ticket() {
+                    Ok(ticket) => {
+                        // The selected route has already delivered real
+                        // preflight START/END. Renew by observing only that
+                        // exact route, never inserting another utterance.
+                        let evidence = match factory.health() {
+                            Ok(()) => HealthEvidence::SelectedUsable {
+                                observed_at: Instant::now(),
+                            },
+                            Err(error) => {
+                                eprintln!(
+                                    "original selected SAPI health observation failed: {error}"
+                                );
+                                HealthEvidence::Unknown
+                            }
+                        };
+                        pending_health = Some((ticket, evidence));
+                    }
+                    Err(ErrorCode::Busy) => {}
+                    Err(error) => shutdown_failure = Some(("health", failure(error))),
+                }
+            }
+            if let Some((ticket, evidence)) = pending_health.filter(|_| shutdown_failure.is_none())
+            {
+                match port.report_health(ticket, evidence) {
+                    Ok(output) => {
+                        pending_health = None;
+                        match evidence {
+                            HealthEvidence::SelectedUsable { observed_at }
+                                if output.availability == OutputAvailability::Usable =>
+                            {
+                                health_renewed = Some(observed_at);
+                            }
+                            _ => {
+                                shutdown_failure = Some((
+                                    "health",
+                                    "original selected speech route no longer qualified".into(),
+                                ));
+                            }
+                        }
+                    }
+                    Err(ErrorCode::Busy)
+                        if matches!(evidence, HealthEvidence::SelectedUsable { .. }) => {}
+                    Err(error) => shutdown_failure = Some(("health", failure(error))),
+                }
+            }
+            if let Some((kind, error)) = shutdown_failure.as_ref() {
+                // Revoke immediately; retain the original Session and voice
+                // to service exact cancellation and native receipts.
+                eprintln!("original {kind} lost; cooperative drain requested: {error}");
+                admission.emergency_stop();
+                state.fail();
+                exiting = true;
+                pending_health = None;
+            } else if health_renewed.is_some()
+                && !state.armed.load(Ordering::Acquire)
+                && admission.ready_for_generation(generation)
+            {
+                let preparation = admission.begin_prepare().map_err(failure)?;
+                let lease = sink
+                    .live_lease(ProviderInstanceId::FIRST)
+                    .ok_or("missing lease")?;
+                let expires_at = lease
+                    .expires_at
+                    .min(port.health_deadline().map_err(failure)?);
+                admission
+                    .publish(
+                        preparation,
+                        Eligibility {
+                            observed_at: Instant::now(),
+                            lease,
+                            native: witness(),
+                            document_epoch: epoch,
+                            mode: ReaderMode::BrowseDocument,
+                            composition: Composition::Idle,
+                            output: OutputAvailability::Usable,
+                            focus_read_supported: false,
+                            native_activate_supported: false,
+                            expires_at,
+                        },
+                    )
+                    .map_err(failure)?;
+                state.armed.store(true, Ordering::Release);
+            }
+        }
+        // Move the one original ownership slot out before any native call.
+        let session = state.slot.lock().map_err(failure)?.take();
+        if let Some(mut s) = session {
+            let result = (|| -> Result<(), ErrorCode> {
+                if s.fetching && !sink.is_closed() && !exiting {
+                    let request = s.demand.ok_or(ErrorCode::Fault)?;
+                    let tx = &s.publication.transaction;
+                    let progress = s.publication.progress;
+                    let step = s
+                        .publication
+                        .handoff
+                        .step_refetch(
+                            tx,
+                            DocumentPageAllowance::new(3, 32 * 1024)?,
+                            16 * 1024,
+                            |observed| {
+                                if observed != request || !current() {
+                                    Err(DocumentAdmissionError::Stale)
+                                } else {
+                                    Ok(())
+                                }
+                            },
+                            |credit| {
+                                if state.acquisitions.fetch_add(1, Ordering::AcqRel) != 0 {
+                                    return Err(DocumentAdmissionError::InvalidChunk);
+                                }
+                                let root = reacquire_first_window(
+                                    case,
+                                    credit,
+                                    progress,
+                                    RICH_PARAGRAPHS.len(),
+                                    &current,
+                                )
+                                .map_err(|e| {
+                                    eprintln!("native refetch: {e}");
+                                    DocumentAdmissionError::Stale
+                                })?;
+                                credit.validate()?;
+                                Ok(AcquiredRefetch {
+                                    observation: ClosedRefetchObservation {
+                                        source: key.source,
+                                        before: context.resolved,
+                                        after: context.resolved,
+                                        range: request.descriptor().anchor.range,
+                                        sensitivity: context.sensitivity,
+                                    },
+                                    permission: context.permission,
+                                    root,
+                                    table: None,
+                                })
+                            },
+                        )
+                        .map_err(rejected)?;
+                    if step == RefetchStep::Installed {
+                        s.fetching = false;
+                        s.demand = None;
+                    }
+                }
+                s.native_output(&factory, state, exiting)
+            })();
+            // Always restore ownership, including Busy and failures.
+            let drained = s.drained() && !s.fetching && s.demand.is_none();
+            *state.slot.lock().map_err(failure)? = Some(s);
+            match result {
+                Ok(()) | Err(ErrorCode::Busy) => {}
+                Err(e) => return Err(failure(e)),
+            }
+            if !exiting && state.ended.load(Ordering::Acquire) && drained {
+                let a = port.accounting().map_err(failure)?;
+                if a.entries == 0 && a.charged_bytes == 0 && a.native_backing_bytes == 0 {
+                    if a.completed == 0
+                        || a.completed != state.native_completed.load(Ordering::Acquire) as u64
+                        || state.acquisitions.load(Ordering::Acquire) != 1
+                        || state.anchors_completed.load(Ordering::Acquire) == 0
+                        || a.failed != 0
+                        || a.unknown != 0
+                        || state.command_completed.load(Ordering::Acquire) != 1
+                    {
+                        return Err(format!("native completion mismatch: {a:?}"));
+                    }
+                    eprintln!("native host completed: {a:?}, original acquisitions=1");
+                    exiting = true;
+                    state.exit.send(ExitReason::Interrupted);
+                }
+            }
+        }
+        thread::park_timeout(PAUSE);
+    }
+    let session = state
+        .slot
+        .lock()
+        .map_err(failure)?
+        .take()
+        .ok_or("owner lost")?;
+    if !exiting || !session.drained() || session.fetching || session.demand.is_some() {
+        return Err("native owner stopped before exact drain".into());
+    }
+    let counts = port.accounting().map_err(failure)?;
+    if counts.entries != 0
+        || counts.rendering != 0
+        || counts.charged_bytes != 0
+        || counts.native_backing_bytes != 0
+    {
+        return Err(format!("original output charges remain: {counts:?}"));
+    }
+    if let Some((kind, _)) = shutdown_failure.as_ref() {
+        eprintln!("{kind}-loss shutdown output accounting is zero; native owner finalization still required");
+    }
+    if state.interrupt_after_start && shutdown_failure.is_none() {
+        if !state.interrupt_requested.load(Ordering::Acquire)
+            || counts.started != 1
+            || counts.interrupted != 1
+            || counts.completed != 0
+            || counts.failed != 0
+            || counts.unknown != 0
+            || state.native_cancelled.load(Ordering::Acquire) != 1
+            || state.active_stop_observed.load(Ordering::Acquire) != 1
+            || state.anchors_completed.load(Ordering::Acquire) != 0
+            || state.ended.load(Ordering::Acquire)
+        {
+            return Err(format!(
+                "actual active interruption not established: {counts:?}"
+            ));
+        }
+        eprintln!(
+            "native host actual active stream stop and exact drain: {counts:?}; no acoustic claim"
+        );
+    }
+    drop(session);
+    drop(owner);
+    if sink.document_cache_usage().map(|x| x.0) != Some(baseline_cache)
+        || sink.ingress_bytes().map(|x| x.0) != Some(baseline_ingress)
+    {
+        return Err("original document or ingress charge remains".into());
+    }
+    Ok(())
+}
+
+struct Source {
+    state: Arc<State>,
+    worker: Option<JoinHandle<Result<(), String>>>,
+    start: SyncSender<EventSink>,
+    ready: Mutex<Receiver<Result<(), String>>>,
+}
+fn join(worker: &mut Option<JoinHandle<Result<(), String>>>) -> Result<(), RuntimeError> {
+    if let Some(w) = worker.as_ref() {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !w.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(RuntimeError::EventSource(
+                    "native owner stop deadline".into(),
+                ));
+            }
+            thread::sleep(PAUSE);
+        }
+    }
+    if let Some(w) = worker.take() {
+        w.join()
+            .map_err(|_| RuntimeError::EventSource("native worker panicked".into()))?
+            .map_err(RuntimeError::EventSource)?;
+    }
+    Ok(())
+}
+impl EventSource for Source {
+    fn start(&mut self, sink: EventSink) -> Result<(), RuntimeError> {
+        self.start
+            .try_send(sink)
+            .map_err(|_| RuntimeError::EventSource("native start unavailable".into()))?;
+        self.ready
+            .get_mut()
+            .map_err(|_| RuntimeError::EventSource("native readiness poisoned".into()))?
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| RuntimeError::EventSource("native startup deadline".into()))?
+            .map_err(RuntimeError::EventSource)
+    }
+    fn stop(&mut self) -> Result<(), RuntimeError> {
+        self.state.stop.store(true, Ordering::Release);
+        join(&mut self.worker)
+    }
+    fn is_active(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| !w.is_finished())
+    }
+}
+struct Hook {
+    state: Arc<State>,
+    worker: Option<JoinHandle<Result<(), String>>>,
+    stop: Arc<AtomicBool>,
+}
+impl KeyboardHook for Hook {
+    fn start(&mut self, _: HookCallback) -> Result<(), RuntimeError> {
+        Err(RuntimeError::Hook("legacy route prohibited".into()))
+    }
+    fn supports_shared_admission(&self) -> bool {
+        true
+    }
+    fn shared_hook_mode(&self) -> SharedHookMode {
+        SharedHookMode::TypedFocus
+    }
+    fn start_shared(&mut self, mut owner: InputOwner) -> Result<(), RuntimeError> {
+        use okur_core::input::{Key, KeyEvent, Modifiers};
+        let state = self.state.clone();
+        let stop = self.stop.clone();
+        self.worker = Some(thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !state.armed.load(Ordering::Acquire) {
+                    if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+                        return Err("input readiness deadline".into());
+                    }
+                    thread::sleep(PAUSE);
+                }
+                let input = |key, code, down| NativeInput {
+                    physical: PhysicalKey {
+                        device: Some(1),
+                        code,
+                        side: KeySide::Unspecified,
+                    },
+                    logical: KeyEvent::new(key, Modifiers::none(), down),
+                    authority: NativeAuthority::Current(witness()),
+                    origin: InputOrigin::Physical,
+                    system: SystemGesture::Eligible,
+                    composition: Composition::Idle,
+                    context_transition: false,
+                    modifier_local: true,
+                };
+                if !matches!(
+                    owner.offer(&input(Key::Insert, 50, true)),
+                    InputDecision::ConsumeLocal(_)
+                ) {
+                    return Err("modeled modifier rejected".into());
+                }
+                let mut down = input(Key::DownArrow, 1, true);
+                down.logical.modifiers.insert = true;
+                let InputDecision::ConsumeCommand { pair, .. } = owner.offer(&down) else {
+                    return Err("modeled SayAll not committed".into());
+                };
+                if owner.offer(&input(Key::DownArrow, 1, false))
+                    != InputDecision::ConsumeLocal(pair)
+                    || !matches!(
+                        owner.offer(&input(Key::Insert, 50, false)),
+                        InputDecision::ConsumeLocal(_)
+                    )
+                {
+                    return Err("modeled pair failed".into());
+                }
+                state.paired.store(true, Ordering::Release);
+                while !stop.load(Ordering::Acquire) {
+                    thread::sleep(PAUSE);
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                state.fail();
+            }
+            result
+        }));
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), RuntimeError> {
+        self.stop.store(true, Ordering::Release);
+        join(&mut self.worker)
+    }
+    fn is_active(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| !w.is_finished())
+    }
+}
+
+pub async fn qualify_native_reading(
+    render_endpoint: bool,
+    interrupt_after_start: bool,
+) -> Result<(), String> {
+    if interrupt_after_start && !render_endpoint {
+        return Err("active interruption requires explicit real render endpoint".into());
+    }
+    let exits = Exits::new();
+    let state = Arc::new(State {
+        slot: Mutex::new(None),
+        attached: Mutex::new(None),
+        exit: exits.sender(),
+        armed: AtomicBool::new(false),
+        paired: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
+        interrupt_after_start,
+        interrupt_requested: AtomicBool::new(false),
+        stop: AtomicBool::new(false),
+        failed: AtomicBool::new(false),
+        acquisitions: AtomicUsize::new(0),
+        native_completed: AtomicUsize::new(0),
+        native_cancelled: AtomicUsize::new(0),
+        active_stop_observed: AtomicUsize::new(0),
+        anchors_completed: AtomicUsize::new(0),
+        command_completed: AtomicUsize::new(0),
+        cleaned: AtomicBool::new(false),
+    });
+    let (pre_tx, pre_rx) = sync_channel::<Result<(), String>>(1);
+    let (start_tx, start_rx) = sync_channel::<EventSink>(1);
+    let (ready_tx, ready_rx) = sync_channel(1);
+    let s = state.clone();
+    let worker = thread::spawn(move || {
+        let result = crate::document_ia2_fixture::with_owned_document_origin(BODY, |case| {
+            // Explicit fixture-only choice, no fallback after a failed
+            // endpoint attempt. No human-audible or acoustic claim.
+            let (factory, stream) =
+                TaggedSapiFactory::selected(render_endpoint).map_err(failure)?;
+            let factory = Arc::new(factory);
+            let manager = TtsManager::new(factory.clone(), Synthesizer::Sapi5).map_err(failure)?;
+            factory.health().map_err(failure)?;
+            let mut speech = Some(SelectedSpeech {
+                factory: factory.clone(),
+                manager,
+            });
+            pre_tx.send(Ok(())).map_err(failure)?;
+            let sink = start_rx
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(failure)?;
+            let (_, port) = s
+                .attached
+                .lock()
+                .map_err(failure)?
+                .take()
+                .ok_or("missing W2 attachment")?;
+            let result = acknowledged_walk(
+                &sink,
+                case,
+                false,
+                RICH_PARAGRAPHS.len(),
+                Some(&mut |case, publication| {
+                    let selected = speech.take().ok_or("duplicate speech owner")?;
+                    let result = native_loop(
+                        case,
+                        publication,
+                        &sink,
+                        port.clone(),
+                        &s,
+                        &ready_tx,
+                        selected,
+                    );
+                    // Unresolved native inventory is a fault, not a release receipt.
+                    // COM-backed manager disposal stays on this original apartment.
+                    if result.is_err() {
+                        if let Ok(mut slot) = s.slot.lock() {
+                            drop(slot.take());
+                        }
+                    }
+                    result
+                }),
+            );
+            // The voice and stream are destroyed on the original MTA.
+            // No successful cleanup report for an uncertain operation.
+            drop(speech);
+            if result.is_err() {
+                drop(factory);
+                drop(stream);
+                return result;
+            }
+            factory.finish().map_err(failure)?;
+            drop(factory);
+            if let Some(stream) = stream {
+                stream.finish().map_err(failure)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = &result {
+            eprintln!("native reading owner: {e}");
+            let _ = pre_tx.try_send(Err(e.clone()));
+            let _ = ready_tx.try_send(Err(e.clone()));
+            s.fail();
+        } else {
+            s.cleaned.store(true, Ordering::Release);
+        }
+        result
+    });
+    // Return exact preflight error, not a misleading disconnected
+    // readiness channel. The worker owns the original failure message.
+    match pre_rx.recv_timeout(Duration::from_secs(35)) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            state.stop.store(true, Ordering::Release);
+            let mut failed_worker = Some(worker);
+            join(&mut failed_worker).map_err(failure)?;
+            return Err(error);
+        }
+        Err(error) => {
+            state.stop.store(true, Ordering::Release);
+            return Err(format!("native owner preflight readiness: {error}"));
+        }
+    }
+    let mut settings = Settings::default();
+    settings.voice.synthesizer = Synthesizer::Sapi5;
+    let platform = Platform {
+        keyboard_hook: Box::new(Hook {
+            state: state.clone(),
+            worker: None,
+            stop: Arc::new(AtomicBool::new(false)),
+        }),
+        event_source: Box::new(Source {
+            state: state.clone(),
+            worker: Some(worker),
+            start: start_tx,
+            ready: Mutex::new(ready_rx),
+        }),
+        synthesizers: Arc::new(SilentSynthesizers),
+        ui_spawner: Box::new(NoUi),
+        actions: None,
+        clock: None,
+        sounds: None,
+        start_options: None,
+    };
+    let config = Config {
+        layers: SettingsLayers::with_global(&settings),
+        settings,
+        settings_folder: None,
+        first_start: false,
+        speech_log: None,
+        buffer: VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)),
+        is_fixture: false,
+        console: false,
+    };
+    let reason = okur_runtime::host::run_with_shared_reading(
+        platform,
+        config,
+        exits,
+        SessionId::FIRST,
+        ROUTE,
+        Box::new(SharedOwner(state.clone())),
+    )
+    .await
+    .map_err(failure)?;
+    if !matches!(reason, ExitReason::Interrupted)
+        || state.failed.load(Ordering::Acquire)
+        || !state.paired.load(Ordering::Acquire)
+        || !state.cleaned.load(Ordering::Acquire)
+        || state.command_completed.load(Ordering::Acquire) != 1
+        || state.acquisitions.load(Ordering::Acquire) != 1
+        || if interrupt_after_start {
+            !state.interrupt_requested.load(Ordering::Acquire)
+                || state.ended.load(Ordering::Acquire)
+                || state.native_completed.load(Ordering::Acquire) != 0
+                || state.native_cancelled.load(Ordering::Acquire) != 1
+                || state.active_stop_observed.load(Ordering::Acquire) != 1
+        } else {
+            !state.ended.load(Ordering::Acquire)
+                || state.native_completed.load(Ordering::Acquire) == 0
+        }
+    {
+        return Err(format!("native executable did not complete: {reason:?}"));
+    }
+    Ok(())
+}
