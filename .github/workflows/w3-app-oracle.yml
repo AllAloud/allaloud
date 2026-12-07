@@ -1,0 +1,23 @@
+# Focused portable verification of the independent fixture oracle.
+name: W3-APP portable fixture oracles
+on:
+  push:
+    branches: ["review/w3-app-chess-action-oracle"]
+    paths:
+      - '.github/workflows/w3-app-oracle.yml'
+      - 'tests/windows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixture-oracles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify fixture and independent evidence assertions
+        run: python3 -B -m unittest discover -s tests/windows -p 'test_*.py' -v
