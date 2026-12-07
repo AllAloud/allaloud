@@ -1,0 +1,197 @@
+{
+  "scope": "eighth follow-up; historical synthetic oracle review only",
+  "oracle_local_source_pin": "f5641ad66656fa3c01fbd950a548d7c0e61b57d1",
+  "source_hashes": {
+    "tests/windows/independent_oracles.py": "8cb8d3ab0d7be9f7cf5e77eb0d207d20e1fe92ea38e7b026e8fa785fe36fcedb",
+    "tests/windows/test_independent_oracles.py": "868be3f07f75fefdc4921598c305f26e6e07831a980579d19332249f17e83cce",
+    "tests/windows/qualification_evidence.py": "04dccfbb42e6f090bfdb3ccb019310f450e8b4666ceb8f76cda505d8fd3a76da"
+  },
+  "native_runs": [
+    {
+      "arch": "x64",
+      "suite": "Chess",
+      "source_run": 47701172947,
+      "source_pin": "08d7ad9314b62dc0b3a48f2af0220475fcb4b7fb",
+      "journal_sha256": "a85e6c604060341013f9adeaee2b9347caa167537f1620786ca60bbc789c2bf6",
+      "speech_sha256": "4c3e59407bffa4d631e3b681e043394674105bb8ad7bb5a60b0aa7d8bdd3ceb3",
+      "results_sha256": "e8f5b3d32d22401d286d403b202b1b40bacf303f9568573972cc2ce0d2f07903",
+      "actions": [
+        [
+          "move",
+          "board",
+          "1:e2e4"
+        ],
+        [
+          "rewind",
+          "board",
+          "e2"
+        ],
+        [
+          "move",
+          "board",
+          "2:e2e4"
+        ]
+      ],
+      "notification_sources": {
+        "1": [
+          "notation",
+          "board"
+        ],
+        "2": [
+          "notation",
+          "board"
+        ]
+      },
+      "matching_utterances": 1,
+      "historical_repeat_outcome": "FAIL",
+      "oracle_original_pass_assertions_consistent": true,
+      "counterfactual_repeat_pass_rejected": true
+    },
+    {
+      "arch": "x64",
+      "suite": "ChessHidden",
+      "source_run": 47701172947,
+      "source_pin": "08d7ad9314b62dc0b3a48f2af0220475fcb4b7fb",
+      "journal_sha256": "dc221151ed596b858fe2fa7778b63755f0952a84d0b80a9c58eb79ccd0a0ea53",
+      "speech_sha256": "e6c1a888f67732a20a33a4269a38d028052125230b92cc211670dc52dd648bad",
+      "results_sha256": "f5e124648b4a4b543bfd59fc5c00fb7f7dc341bdabf2a1bd510b5b89028ed05f",
+      "actions": [
+        [
+          "move",
+          "board",
+          "1:e2e4"
+        ],
+        [
+          "rewind",
+          "board",
+          "e2"
+        ],
+        [
+          "move",
+          "board",
+          "2:e2e4"
+        ]
+      ],
+      "notification_sources": {
+        "1": [
+          "board"
+        ],
+        "2": [
+          "board"
+        ]
+      },
+      "matching_utterances": 1,
+      "historical_repeat_outcome": "FAIL",
+      "oracle_original_pass_assertions_consistent": true,
+      "counterfactual_repeat_pass_rejected": true
+    },
+    {
+      "arch": "arm64",
+      "suite": "Chess",
+      "source_run": 47701172947,
+      "source_pin": "08d7ad9314b62dc0b3a48f2af0220475fcb4b7fb",
+      "journal_sha256": "eaf8b14d6508f93881bcecd485298e3182b5d72b7142079bb5c3c10184a53bd5",
+      "speech_sha256": "02420ea54d929e11511e257011907f1e86a23529a6298a6243f1593456d96b70",
+      "results_sha256": "b9375d4ebe666a8bbb052ce28512288deb782f32d487060da27e624f33688603",
+      "actions": [
+        [
+          "move",
+          "board",
+          "1:e2e4"
+        ],
+        [
+          "rewind",
+          "board",
+          "e2"
+        ],
+        [
+          "move",
+          "board",
+          "2:e2e4"
+        ]
+      ],
+      "notification_sources": {
+        "1": [
+          "notation",
+          "board"
+        ],
+        "2": [
+          "notation",
+          "board"
+        ]
+      },
+      "matching_utterances": 1,
+      "historical_repeat_outcome": "FAIL",
+      "oracle_original_pass_assertions_consistent": true,
+      "counterfactual_repeat_pass_rejected": true
+    },
+    {
+      "arch": "arm64",
+      "suite": "ChessHidden",
+      "source_run": 47701172947,
+      "source_pin": "08d7ad9314b62dc0b3a48f2af0220475fcb4b7fb",
+      "journal_sha256": "8260da108e97f34e8f1b2b029f33f8868f45fbbd962282b4dcb1fd45fb1f3204",
+      "speech_sha256": "9c29fc232be0a34b5bdafca44c6971a47449ea72ab496fc979ab6afe34919c93",
+      "results_sha256": "66c02e9f35808d1ae6d0d87752dc69380c94731fa693b69eebfc6a83e65d83f7",
+      "actions": [
+        [
+          "move",
+          "board",
+          "1:e2e4"
+        ],
+        [
+          "rewind",
+          "board",
+          "e2"
+        ],
+        [
+          "move",
+          "board",
+          "2:e2e4"
+        ]
+      ],
+      "notification_sources": {
+        "1": [
+          "board"
+        ],
+        "2": [
+          "board"
+        ]
+      },
+      "matching_utterances": 1,
+      "historical_repeat_outcome": "FAIL",
+      "oracle_original_pass_assertions_consistent": true,
+      "counterfactual_repeat_pass_rejected": true
+    }
+  ],
+  "blindbase_protocol": {
+    "scope": "local uncommitted protocol inspected, not published by W5",
+    "protocol_sha256": "ea61d8b604071865eb289a806d12391d511838b07f3dd2ade6ceadd4d5e3814b",
+    "blank_receipt_sha256": "6e99780b0ac3a18cf55926d749527b5ea7c4a356cb7f1f72b647b00091760b0d",
+    "synthetic_pgn_sha256": "d3ee58d820974994f48dce6badfdf1b1148769ae8c747764d4f448d46f6ad6dc",
+    "cases": [
+      {
+        "id": "BB-01",
+        "outcome": "NOT_RUN"
+      },
+      {
+        "id": "BB-02",
+        "outcome": "NOT_RUN"
+      },
+      {
+        "id": "BB-03",
+        "outcome": "NOT_RUN"
+      },
+      {
+        "id": "BB-04",
+        "outcome": "NOT_RUN"
+      },
+      {
+        "id": "BB-05",
+        "outcome": "NOT_RUN"
+      }
+    ],
+    "execution": "NOT RUN"
+  },
+  "release": "HOLD"
+}
