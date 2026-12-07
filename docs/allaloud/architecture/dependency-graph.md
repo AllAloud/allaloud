@@ -103,4 +103,4 @@ Topological order: W0-INTEGRATION, W0-IDENTITY, W0-CONTRACT, W0-LAB, W0-BRL-DESI
 
 See work-packages.csv for exclusive paths and gates. Shared runtime owner serializes W1-ARBITRATION and W1-COMMAND; native owners cannot alter shared ports. Lab and native fixture edits coordinated. Heavy builds remote, one local heavy job at a time, stop below 5GiB free.
 
-Developer Preview subset: see developer-preview.md and developer-preview-acceptance.csv. W1-HOST serializes common host integration; native adapters, W2 output and W3 text/document ownership remain unchanged. Existing full product gates remain normative.
+Developer Preview subset: see developer-preview.md and developer-preview-acceptance.csv. The technical dependency graph is unchanged. Active staffing is consolidated per developer-preview-delivery-team.md and the active delivery owner columns in work-packages.csv: W2 serializes shared product integration, W1-WINDOWS owns Windows, W1-MAC owns Mac/Linux, W5 owns independent lab/application qualification. Existing full product gates remain normative.

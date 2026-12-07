@@ -74,10 +74,11 @@ workflow evidence before separate package delivery.
 ## Coordination and approval
 
 D0 owns review/merge, exact pins, common reference qualification and release
-acceptance. W1-HOST owns common executable/host attachment only; W2 owns
-output; W3-WEB owns document recovery; W3-TEXT owns text/review semantics;
-native owners retain their adapters. W5 collects independent evidence and
-does not rewrite oracles; W3-APP-FIXTURES owns synthetic fixture and task data.
+acceptance. The active five-role delivery team is defined in
+developer-preview-delivery-team.md: W1-WINDOWS owns native Windows, W1-MAC
+owns native macOS/Linux, W2 owns all shared runtime/product semantics and
+configuration, W5 owns independent qualification and application fixtures.
+Historical standalone lanes hand off and pause; all technical gates remain.
 Compatible isolated work may begin without repeat approval. Breaking shared
 changes, production adoption and activation require exact approval.
 No public release, main merge or production activation without founder approval.

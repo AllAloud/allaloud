@@ -1200,3 +1200,7 @@ failure remains binding; confirm genuine cooperative stop before
 reader execution. Native x64 and Linux operator gates separate.
 Binding amendment:
 https://github.com/AllAloud/allaloud/issues/6#issuecomment-7493776065
+
+## Active staffing consolidation — 2026-12-07
+
+Five active roles: D0, W1-WINDOWS, W1-MAC (also Linux), W2 (all shared product), W5 (independent qualification/application lab). Former standalone lanes transfer ownership after final handoff and pause. Preserve branches and evidence. See developer-preview-delivery-team.md; binding issue #6 comment7494700493. Supersedes historical staffing only, all gates remain.
