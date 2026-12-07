@@ -236,3 +236,19 @@ enforce this narrower authorization by itself. No previous artifact
 or successful diagnostic run authorizes execution. Actual selected
 endpoint, independent original live handle and console stop,
 incumbent coexistence/recovery and D0 exclusive slot remain required.
+
+## Fifteenth checkpoint — exact ARM64 seal accepted, console gate HOLD
+
+Exact41e4e6bb ARM64 artifact16094120583 passed the full large
+document, startup, fixed-lock audit and wrapper gates. Independent
+W2 verification matches the D0 receipt. Actual x64 failed and full
+cross-platform reliability remains HOLD. No narrower separate
+artifact needed for ARM. Founder amendment permits coordinated
+platform-agent testing, not uncoordinated access. W1-WINDOWS has
+claimed the first slot. Earlier remote console Ctrl+C failed;
+no actual reader until an operator confirms cooperative stop on
+the dedicated Windows console and remains available, independent
+owned live handle/endpoint readiness and D0-arranged completion
+slot. Completion only with exact reviewed ARM64 bytes and runner,
+interruption after separate review. Physical acoustic, actual native
+speech and drain evidence remain unestablished.

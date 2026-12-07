@@ -2710,3 +2710,70 @@ source/bytes/receipt review before any authorized slot.
 Linux and Mac external normal operator approval remains unavailable
 or pending; no alternate transfer/execution or more source churn.
 No founder access, common repin, heavy build or production change.
+
+## Fifteenth: final ARM64 seal accepted and x64 first-fault diagnosis
+
+D0 issue6 comment7492897356 and founder amendment7493776065.
+Exact41e4e6bb/47892240555 audit PASS, ARM64 PASS, x64 FAIL.
+Independently downloaded final ARM64 artifact16094120583:
+archive5925655 SHA256
+931e697f4b14e7d133e4b18fb2105d2609ad12c4b115d6ed51f6b2321067eab2
+exe14685696 SHA256
+86e0ebc27fe84b5832af33724f32600d1107a75d8f367c45d7b80f0859f591c4.
+Exact seven members/CRC, streaming native PE32+ AA64, source,
+common06ed1667, patched lock, all four fixture source hashes,
+runner and runbook verified against tree. Startup receipt
+ed87a40f2c534a7359e6d399f54f3bf2389b11c0c84b3440e00ce60d499503b3
+5/5; Edge5a00b62d0a7bacf98a6880c0ef35860b623e232673b7073c752dc7d65ff2da9c
+2/2, native root1086->5000 in3 samples,10001 nodes,5001 fields,
+4800045 bytes,5000 windows,20002 pages,1235457 peak,246315260us.
+Wrapper6296b5133db155f6d88e0d85b26e2ec473105fffdce1aba3e30cc80a07f5353e
+all seven distinct benign PS5.1 classifications PASS.
+Runner4f85ceb2cc7377837988d7d9e5116edaee8f15284377b6e65c2f860e367609c8.
+ACCEPT build/document/wrapper scope only; actual reader never run.
+No new ARM build/smaller separate artifact required. Full product
+large-document reliability still HOLD. Founder permits direct
+platform-agent test access, coordinated exclusive slot. W1-WINDOWS
+claimed first reserved benign stop slot; W2 remains independent
+reviewer, no concurrent device access. Previous remote Ctrl+C ping
+test failed; no verified remote cooperative console route, requires
+actual operator at dedicated Windows console and independent owned
+handle/selected endpoint readiness. Completion only after safe
+preflight; interruption separately approved. No forced process
+termination as drain, no superseded artifact, install or local build.
+
+Actual x64 failure artifact16091333964 2105 bytes SHA256
+8a9f99e840a64643fd8e3b2a10876d5b6262c17fc3e419333ad2da29be04e249,
+CRC/two logs verified. Startup20c282a035de39271276dde51dce0ba800e6cad2b8c644921e72c4bb98fe5d66
+5/5; Edge9535e81d411da1757c9ab887d232052a8aa8a6c051f2bacd6c5abbfdf99c5a67
+small pass, full root5000 then original-ticket negative at pages1415,
+nodes709,fields355, closed sink, epoch mismatch, last expired,
+459751us since renewal; native prepare Stale at459961us.
+NativeObservationLifetime private stop=false and no transitions in
+this fixture; closed ingress retires ticket. Existing supervisor
+started before synchronous EventSource.start samples every100ms,
+250ms lease expiry can fault and advance epoch. Strong plausible
+mechanism, not established winning boundary. LiveState::publish
+refuses expiry under actual writer, no stale revival. Existing
+fault_bounded emits first winner after atomic failed swap, epoch
+advance and callback. b01f8a70 exact test-only logging Once plus
+x64 diagnostic workflow, no new shared authority/lock/native call,
+restricted RUST_LOG=off,okur_runtime::events=error. Source ACCEPT
+scoped, run47905623683 pending. Green result alone not causal fix;
+expected final DocumentRetired distinct from premature fault.
+No increased lease/deadline or replay.
+
+Controlled381c0d81 actual archives16094051016/16092417267 verified
+CRC/digest and logs0f17f6912644849ee385de0f84848dc872ee738c7c263fdef6aca19573b6f0e6/
+527aadad10f0ee81b045e308652d164efb103b27c009ccef201b7ec0d4b59d60:
+each4/0/0, cancelled credit/origin, expired lease251654/251129us,
+nonexpired writer Busy7022/4031us; original bound, zero accepted
+pages, native owner drained, ledger baseline, no replay.
+W3 fd8baf66 archive16093381466 verified, log
+da88c219df9220709782f05a00b2b0c4ee03f35ea4e74f749eda91a2ec4a6970,
+1/0/0 actual acquire-entry expiry250627us, untouched destination,
+native owner/cache/ingress baseline. All nine controls first refusal
+sink open/epoch matched, unlike actual x64 retirement. Scope
+accepted, not historical failure reproduced or corrected.
+Removed only own temporary archives/exe. Mac/Linux authorization
+external; no new shared defect, common pin, heavy build or activation.
