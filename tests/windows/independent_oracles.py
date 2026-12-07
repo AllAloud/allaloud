@@ -19,8 +19,10 @@ def verify_effects(root: Path, suite, rows):
         "Keyboard": {"keyboard-printable-pairs", "keyboard-repeat-pairs", "keyboard-selection-effect",
                      "keyboard-selection-replacement", "keyboard-button-activation", "keyboard-disabled-skipped",
                      "keyboard-readonly-unchanged", "keyboard-shortcuts", "keyboard-reverse-tab"},
-        "Chess": {"chess-move-delivered", "chess-notification-sources", "chess-pane-navigation"},
-        "ChessHidden": {"chess-move-delivered", "chess-notification-sources", "chess-pane-navigation"},
+        "Chess": {"chess-move-delivered", "chess-notification-sources", "chess-move-announcement",
+                  "chess-rewind-effect", "chess-repeat-delivered", "chess-repeat-announced", "chess-pane-navigation"},
+        "ChessHidden": {"chess-move-delivered", "chess-notification-sources", "chess-move-announcement",
+                        "chess-rewind-effect", "chess-repeat-delivered", "chess-repeat-announced", "chess-pane-navigation"},
         "Protected": {"protected-ordinary-before", "protected-focus", "protected-input-delivered",
                       "protected-ordinary-after", "protected-diagnostic-redaction"},
         "Console": {"console-input-delivered", "console-independent-output"},
@@ -76,11 +78,69 @@ def verify_effects(root: Path, suite, rows):
             require("keyboard-shortcuts", [e["value"] for e in matching("shortcut","status")] == ["F8","Escape"])
             require("keyboard-reverse-tab", len(matching("focus","edit")) >= 2)
         elif suite in ("Chess","ChessHidden"):
-            require("chess-move-delivered", len(matching("move","board","1:e2e4")) == 1 and len(matching("move")) == 1)
-            expected = {"board","notation"} if suite == "Chess" else {"board"}
-            sources = matching("move-notification",value="1:True")
-            require("chess-notification-sources", len(sources) == len(expected) and {e["control"] for e in sources} == expected)
+            # The completed expanded fixture has two independent moves, not
+            # two deliveries of the first move. A partial run can only contain
+            # an ordered prefix; later failed phases do not erase earlier effects.
+            actions = [(e["kind"], e["control"], e["value"]) for e in journal
+                       if e["kind"] in ("move", "rewind")]
+            expected_actions = [("move", "board", "1:e2e4"),
+                                ("rewind", "board", "e2"),
+                                ("move", "board", "2:e2e4")]
+            prefix = actions == expected_actions[:len(actions)]
+            first = prefix and len(actions) >= 1
+            rewind = prefix and len(actions) >= 2
+            repeat = actions == expected_actions
+            require("chess-move-delivered", first)
+            require("chess-rewind-effect", rewind)
+            expected = {"board", "notation"} if suite == "Chess" else {"board"}
+            # Each source receipt must follow its own move and precede the
+            # next action. Wrong/extra sources cannot satisfy either phase.
+            by_action = {1: [], 2: []}
+            action_number = None
+            source_order = True
+            for e in journal:
+                if e["kind"] == "move":
+                    action_number = {"1:e2e4": 1, "2:e2e4": 2}.get(e["value"])
+                elif e["kind"] == "rewind":
+                    action_number = None
+                elif e["kind"] in ("move-notification", "notification-unavailable"):
+                    if action_number is None:
+                        source_order = False
+                    else:
+                        by_action[action_number].append(e)
+            def sources_ok(number):
+                sources = by_action[number]
+                return (len(sources) == len(expected)
+                        and {e["control"] for e in sources} == expected
+                        and all(e["kind"] == "move-notification"
+                                and e["value"] == f"{number}:True" for e in sources))
+            require("chess-notification-sources", first and source_order and sources_ok(1))
+            require("chess-repeat-delivered", repeat and source_order and sources_ok(1) and sources_ok(2))
             require("chess-pane-navigation", bool(matching("focus","notation" if suite == "Chess" else "explorer")))
+            if {"chess-move-announcement", "chess-repeat-announced"}.intersection(passed):
+                # The live harness still checks its original bounded speech
+                # windows. This independent cross-check uses only recorded
+                # fixture action boundaries and history, not causal identity.
+                moves = matching("move", "board")
+                rewinds = matching("rewind", "board")
+                speeches = [e for e in read_jsonl(root / "speech.jsonl")
+                            if e.get("kind") == "speak" and re.search(
+                                r"White\s+pawn\s+e2\s+to\s+e4", e.get("text", ""), re.I)]
+                clocks = all(type(e.get("t_ms")) is int for e in moves + rewinds + speeches)
+                if first and clocks:
+                    start = moves[0]["t_ms"]
+                    end = rewinds[0]["t_ms"] if rewind else float("inf")
+                    first_count = sum(start <= e["t_ms"] < end for e in speeches)
+                    first_ok = start < end and first_count == 1
+                else:
+                    first_ok = False
+                require("chess-move-announcement", first_ok)
+                second_ok = (repeat and clocks and source_order and sources_ok(1) and sources_ok(2)
+                             and moves[0]["t_ms"] < rewinds[0]["t_ms"] <= moves[1]["t_ms"]
+                             and sum(e["t_ms"] >= moves[1]["t_ms"] for e in speeches) == 1)
+                if "chess-move-announcement" in passed:
+                    second_ok = second_ok and first_ok and len(speeches) == 2
+                require("chess-repeat-announced", second_ok)
         elif suite == "Protected":
             require("protected-ordinary-before", len(matching("ordinary-match","ordinary","True")) == 1)
             require("protected-focus", len(matching("focus","protected")) == 1)
