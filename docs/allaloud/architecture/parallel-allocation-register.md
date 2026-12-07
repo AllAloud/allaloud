@@ -758,3 +758,89 @@ Recovery 14 GiB free; preserve 5 GiB floor. Development/builds aiserver
 or hosted only. No founder build, activation, main merge, release,
 infrastructure purchase, policy bypass or oracle relaxation. Assignments
 posted, subsequent execution not yet verified. Product HOLD.
+
+## D0 coordinated delivery checkpoint — tenth integration (2026-12-07)
+
+Binding directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7477316759
+
+Ninth 3d788583b7f5971d9ee40cb243d980cdb2903404 exact CI47782782934
+eight enabled passed (stress included, soak skipped), OpenSpec47782795508
+passed. W5 78ea1b74 scoped evidence accepted.
+
+Tenth isolated 33f087fb0f5979ed3fdbfd19d10deac27e3beba9 on
+integration/review-developer-preview-10 merges 398e12eb, including
+original startup drain and exact contention fixture correction.
+CI47784281693 seven enabled passed. Prior fa2b4ef6 failed Windows
+evidence preserved; original expiry cause not proven. Actual lock
+probes, same current original context renewal, unchanged state epoch,
+exact Busy/tag/anchor assertions retained. No deadline increase.
+Clean merge/fmt/diff, Cargo.lock/baseline workflow unchanged.
+Combined CI47787549606 stress enabled, OpenSpec47787563679 dispatched.
+No mandatory repin before combined qualification.
+
+Founder guest actual preflight (D0):
+- Native Arm64 current-user interactive session1, PS5.1.26100.9974.
+  Three SAPI voices, one audio output, default SAPI AudioOutput available;
+  not actual independent MMDevice/render or acoustic evidence.
+- VCRUNTIME140 present, Edge installed under ProgramFiles(x86).
+  Chrome absent at both program-file paths, LocalAppData and registered
+  app path. Current exact fixture requires Chrome; no reader execution.
+- Benign independent Process handle preflight: fixed native PowerShell
+  sleep child, verified original full image/creation/session, killed
+  only owned child, WaitForExit 4ms, original handle exited. This is
+  same-current-user controlled handle proof, not actual reader shutdown
+  or dedicated independent console witness.
+- No AllAloud binary transferred/executed, no local compile, install,
+  elevation, system configuration or incumbent reader change.
+
+D0 independently downloaded and verified corrected PS5.1 ARM reseal
+16044301232 (bb77d146, workflow47785008823 both arch 7 benign cases).
+Archive5896126 SHA256
+c19870a93edfd7d84c2c09f468c4e891c364937117fae05e0ade95a913bc3218;
+CRC all good, native PE aa64, exe14611456 SHA256
+c6b32fcc5fb0b45b5637d38fae2959b98fe9f0f0d7b71e541db4839ee79366a1;
+runner7365 SHA256
+d8205439a4965b5414f75fe2417c5672a80c2bd21c60309aa79b89a4b94acdb1;
+receipt ec7d3118b0c5eff951a52f6f7861b9af29509a96bd20f78362896cf9dd0a3850.
+Manifest reader8490956f, common eighth, runner bb77d146,
+build/source passed, native_execution not-run. Prior null-exit
+failure47784395525 preserved. Build-only accepted; no guest readiness.
+
+Priority:
+- W1-WINDOWS/W3-WEB/W3-APP qualify explicit opt-in existing Edge
+  private original IA2 fixture on hosted both arch, preserve Chrome
+  and exact original provider/acquisition/refetch/cleanup oracles.
+  No automatic fallback, external executable injection, profile reuse,
+  installation or default change. Exact sealed no-build PS5.1 successor,
+  W2/W5 independent verification, D0 first completion-only slot.
+  Actual independent console and original process stop witness required;
+  acoustic/physical separate, x64 native remains separate.
+- W1-HOST stable API, accepted startup drain limited scope;
+  partial pre-EventSource::start resources native-owner responsibility.
+- Mac 4024fb53/local e4b309d4 idle owner cleanup source-only. Native
+  SDK/fixture artifact and normal prior denied publication approval
+  outstanding, independent input/AVSpeech gate, no bypass/local build.
+- Linux 3b2c7ca3/11c3299b source health-before-dispatch and release
+  witness outside mutex; separate original Arc identity713c28da.
+  W3 metadata-to-GetText fence gap7476784520 requires correction:
+  same original credit/destination/current lease after metadata and
+  immediately before native content; no content call on Busy/Stale/
+  Protected or repeat invoked call. Regenerate exact receipt/selectors,
+  independent W3/W2 review before normal authorized execution.
+  No historical runner changes/bypass, production lock or Wayland.
+- W3-TEXT stable ordinary/review, typed C0/IME excluded.
+- W3-APP actual private BlindBase subsequent D0 slot, stock notification
+  correction remains P0 independent. No previously denied proposal
+  execution or inferred causal identity. W5 verify exact artifacts,
+  tenth CI and per-platform gates; no unchanged full matrix.
+
+Issue updates:
+#2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7477324274
+#3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7477326124
+#4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7477328124
+#5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7477329917
+
+Disk14GiB, preserve5GiB floor. All development/builds aiserver/hosted.
+No founder build, activation, main merge, release, purchases, policy
+bypass or oracle relaxation. Assignments posted, subsequent execution
+not verified. Product HOLD.
