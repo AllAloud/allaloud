@@ -41,8 +41,12 @@ jobs:
           $q = 'openspec/changes/stabilize-windows-baseline/qualification'
           & "$q/test-ps51-sealed-runner.ps1" -Architecture '${{ matrix.arch }}' -Bundle "$env:RUNNER_TEMP/sealed-actual" -Receipt "$env:RUNNER_TEMP/ps51-receipt.json"
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: always()
         with:
           name: ps51-wrapper-only-${{ matrix.arch }}
-          path: ${{ runner.temp }}/ps51-receipt.json
-          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/ps51-receipt.json
+            ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/run-manifest.json
+            ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/stdout.txt
+            ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/stderr.txt
+          if-no-files-found: warn

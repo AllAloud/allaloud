@@ -42,7 +42,15 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
   if (!$caught -or (Test-Path -LiteralPath $dir)) { throw "$Name was not refused before launch" }
  } else {
   $r=Get-Content -Raw -LiteralPath (Join-Path $dir 'run-manifest.json') | ConvertFrom-Json
-  if ($r.native_protocol -cne $Expected -or $r.case -cne $Case -or $r.executable_sha256 -ne $dummyHash) { throw "$Name unexpected evidence: $($r.native_protocol)" }
+  if ($r.native_protocol -cne $Expected -or $r.case -cne $Case -or $r.executable_sha256 -ne $dummyHash) {
+   Write-Host "Exact caught error: $caught"
+   Write-Host ($r | ConvertTo-Json -Depth 6)
+   foreach ($log in @('stdout.txt','stderr.txt')) {
+    $path=Join-Path $dir $log
+    if (Test-Path -LiteralPath $path) { Write-Host "$log"; Get-Content -LiteralPath $path | Write-Host }
+   }
+   throw "$Name unexpected evidence: $($r.native_protocol)"
+  }
   if (($Expected -eq 'passed-process-pending-independent-review') -eq [bool]$caught) { throw "$Name unexpected exit classification" }
   if (!(Test-Path -LiteralPath (Join-Path $dir 'stdout.txt')) -or !(Test-Path -LiteralPath (Join-Path $dir 'stderr.txt'))) { throw "$Name redirected logs absent" }
   if ($Mode -eq 'failure' -and $r.exit_code -ne 23) { throw 'Nonzero exit was not retained' }
