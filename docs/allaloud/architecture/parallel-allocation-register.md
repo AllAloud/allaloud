@@ -1204,3 +1204,59 @@ https://github.com/AllAloud/allaloud/issues/6#issuecomment-7493776065
 ## Active staffing consolidation — 2026-12-07
 
 Five active roles: D0, W1-WINDOWS, W1-MAC (also Linux), W2 (all shared product), W5 (independent qualification/application lab). Former standalone lanes transfer ownership after final handoff and pause. Preserve branches and evidence. See developer-preview-delivery-team.md; binding issue #6 comment7494700493. Supersedes historical staffing only, all gates remain.
+
+## Consolidated delivery review — 2026-12-08
+
+Binding directions: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7497855394
+
+W3-WEB/HOST/TEXT final handoffs accepted (7497224234/7497229372/
+7497230952). Shared accepted06ed1667/dca81f36 unchanged, no separate
+unmerged shared adoption. Preserve all old branches/worktrees.
+Linux/application final handoffs not independently located in current
+receipts; W1-MAC/W5 recover existing evidence. Five active roles remain.
+
+Windows e5c81156784026418b263c5252c02ca2037cd8a5 / 47928558666
+all3 jobs PASS incl audit. D0 independently verified native receipt
+archives and CRC: x64 16109047038 2411B SHA256
+0f6bc94bd5e3ec61e9d16903bc26f855dfd2d3206033c4ce9b28a1b47e68c74d,
+ARM64 16108617861 2407B SHA256
+a25c131fc5abe179f88a46adde4e453d37d16289192c272f45c35a6e1fd777ab.
+Native3/3 each: distinct exact installed token, real default,
+native rate/volume readback, invalid/alias refusal, unchanged system
+default, no speech. Accept scoped component. Tagged selected_profile
+is still unadopted seam; native tests exercise underlying Sapi5Engine
+helpers, not actual tagged route lifecycle. No DP07/08 product pass.
+Next joint W1-WINDOWS/W2 integrated actual selected profile and
+idle controls/retirement/drain/negative config/stop evidence.
+Preserve exact41e4e6bb ARM speech experiment independently of this
+product delta. Dedicated console operator and independent stop still
+needed; no old-binary replacement or repeated failed remote Ctrl+C.
+
+Shared19e9003a source review: numeric range validation, UI rejection
+and prior draft preservation, lower-layer/sibling semantics, validated
+last-good per-file recovery and original corrupt-byte preservation.
+Exact lock unchanged. Provisional component review, integration HOLD:
+OpenSpec47929913873 passed; prior ef8e32e8 CI47928614341 overall fail
+(macOS portable cancelled, seven other enabled pass); final
+47929908242 Windows147020911068 fails No unwrap, expect or panicking
+macros; rest pending at inspection, exact log unavailable until
+run completes. W2 diagnose/fix real gate without relaxation.
+Further required: accessible distinct apply/save/backup/recovery
+outcomes, restart/I/O failure tests and original profile recovery;
+save currently void/log-only, primary may commit while backup fails,
+no all-or-nothing promise. preserve_unreadable_layer may leave
+partial exclusive sibling on write/sync failure; never accept as
+complete preserved original. No broad store rewrite. Dry merge-tree
+19e9003a+e5c81156 conflict-free; not merged. Joint integrated candidate
+after corrected shared qualification; W5 independent native effect.
+
+W5 current published qualification33d5a9af unchanged; no new final
+report located. Recover private application handoff, CFG01/02/03
+native keyboard, actual settings effect/restart/rollback, stop/acoustic
+and BlindBase evidence. W1-MAC published81075d5a and Linux a93f446a
+unchanged; normal publication/authorized native execution blockers
+persist in available evidence. Request actionable operator path, no
+reassignment bypass, local compile or speculative source-only work.
+x64 first-fault diagnostic b01f8a70 green without cause. No blind
+reruns. Disk8.5GiB, 5GiB floor. Product HOLD, no main merge,
+activation or release. No founder access this round.

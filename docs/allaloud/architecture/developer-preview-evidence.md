@@ -115,3 +115,13 @@ finite command. Actual reader execution HOLD until genuine dedicated
 console stop and independent live handle readiness, final artifact
 review and actual route. No smaller substitute or product gate waiver.
 [Binding directions](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7492897356).
+
+### Consolidated team first delivery review (2026-12-08)
+
+Native SAPI profile e5c81156 / 47928558666 passed six native metadata
+tests, actual selected installed ID/default and rate/volume readback;
+not actual tagged route/audio. Shared19e9003a configuration/recovery
+source reviewed, OpenSpec passed, Windows quality gate failed;
+integration withheld. No change to accepted common or ARM speech
+experiment. Joint integrated configuration/native product milestone
+and W5 actual acceptance assigned. [Review](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7497855394).
