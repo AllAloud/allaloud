@@ -567,3 +567,77 @@ allocation/full checkout, hosted CI. Windows first, Mac/Linux
 independent. No activation, main merge, release, budget/oracle
 relaxation, unapproved infrastructure or policy bypass. Assignments
 posted, subsequent execution not yet verified. Product HOLD.
+
+## D0 coordinated delivery checkpoint — eighth integration (2026-12-07)
+
+Binding directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7475652507
+
+Seventh a34fd2441fc5a73a44f71d170b23627bd1deba3d passed exact
+CI47712948983 eight enabled (stress included, soak skipped), OpenSpec
+47712956862, native text47712963643 102 assertions and browser
+47712971675 36 assertions. W5 d6fb08c4 accepted as scoped evidence.
+
+Eighth isolated f1d3f8ab2f951f9946c865421710dacf3b6d6976 on
+integration/review-developer-preview-8 merges:
+- W1-HOST 5694c9fd exact CI47714005454 seven enabled passed; actual
+  controlled delayed backing/stop, Busy terminal and exact original
+  release/retry. Controlled 512-byte payload excludes wrapper overhead.
+  No production API change or physical allocation bound claim.
+- W3-TEXT 46b364c7 exact CI47714505032/OpenSpec47714507611/native
+  47714510427 both architecture jobs passed; ordinary correlated
+  unstructured removal requires actual contiguous removal/caret and
+  unchanged surroundings; paste/undo require observed change.
+  Structured/browser/replay unaffected. Preserve 13 additional IDs.
+
+Clean merges/fmt/diff, original Cargo.lock and baseline-build unchanged.
+Initial formatting transport timeout resolved by read-only retry.
+Combined CI47776248007 stress enabled, OpenSpec47776257822, native
+text47776267528 dispatched. No mandatory repin before combined green.
+
+Critical delivery:
+- W1-HOST/W2 freeze stable shared API, assist native owners, qualify
+  actual health-loss cooperative drain or retain uncertainty. No more
+  speculative renderer/architecture/duplicate fixture work.
+- Windows 46f4c38e exact47714396035 x64/ARM64 build-only PASS; actual
+  endpoint remains BLOCKED. cc556c5b runbook/script delivered. Need
+  approved interactive non-founder native x64/ARM64, active supported
+  default render endpoint, installed SAPI voice and independent acoustic
+  witness. No repeated hosted endpoint, infrastructure changes or
+  founder Mac. Actual native stream, interruption and drain unqualified.
+- Notification independent P0. Review-only 7088e1d2 script hash
+  ad2ccab78f45ce11025d0a6231c29527746cf449634e81a14f8c3a2d64909c9a
+  recorded; earlier refusal not bypassed. Exact operator authorization
+  through normal permitted mechanism needed, not granted here.
+  Private deliberate activity lineage fixture cannot prove stock
+  empty-activity/stale-ticket causality. W1-WINDOWS/W2 continue supported
+  stock correction. W3-APP inspect conflicting independent chess count
+  oracle, correct per-action identity preserving delivery, rewind,
+  repeat, source counts and same-action coalescing.
+- W3-TEXT ordinary scope accepted, new typed C0/IME remains disabled.
+  Only demonstrated ordinary regression fixes; W5 inspect exact cases.
+- W3-WEB review Linux corrected extraction. Current 723daadf operator
+  request premature: malformed native-tests tail, separate retained
+  range case missing, postclaim lifetime and pre-reservation capacity
+  need correction. Regenerate exact source/lock/receipt and request
+  before normal operator approval. No known-malformed execution,
+  historical runner changes, alternative runner bypass or Wayland.
+- Mac d3e18219/local df7dcb9e source compatibility only; exact normal
+  publication request and approved Apple Silicon environment needed.
+  Independent input/AVSpeech health and terminal/drain open. No
+  denied-publication retry, alternate transfer or founder Mac.
+- W5 independently verify eighth and native per-case ordinary text,
+  build-only classification, operator prerequisites and 52 gates.
+  W3-APP finish private real BlindBase protocol and safe stop/rollback.
+  No unchanged full native matrix, package promotion or pass transfer.
+
+Issue updates:
+#2 https://github.com/AllAloud/allaloud/issues/2#issuecomment-7475660624
+#3 https://github.com/AllAloud/allaloud/issues/3#issuecomment-7475662307
+#4 https://github.com/AllAloud/allaloud/issues/4#issuecomment-7475664167
+#5 https://github.com/AllAloud/allaloud/issues/5#issuecomment-7475665775
+
+Recovery 6.1 GiB free; preserve 5 GiB floor, no new heavy local
+allocation, hosted CI. Windows first, Mac/Linux independent.
+Assignments posted, execution not yet verified. Product HOLD.
+No activation, main merge, release, infrastructure purchase,
+budget/oracle relaxation or policy bypass.
