@@ -920,3 +920,70 @@ No founder executable execution, installation, activation, main
 merge, release, policy bypass, budget/audit/oracle relaxation.
 First completion-only slot after exact patched artifact and native
 preflight. Assignments posted, execution not verified. Product HOLD.
+
+## D0 coordinated delivery checkpoint — twelfth coordination (2026-12-07)
+
+Binding directives: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7490953817
+
+Eleventh 06ed16672df4b7aa38647104d86d76d5b82e5968 exact CI47842244996
+eight enabled PASS (stress included, soak skipped), OpenSpec47842260678
+PASS. W5 ad8971d7/W2 43443ff4 independently verified package-only
+serde_json security remediation, exact patched lock
+cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0.
+Accepted common for isolated native work, not product activation.
+
+Native text47842275225 separate ARM64 failure retained: x64 64/64,
+ARM64 50 pass/1 fail/13 not reached, missing readonly snapshot and
+actual foreground displacement. Cause not established as dependency
+regression. Test-only dca81f36 adds two actual focus transition gates
+and foreground checkpoint refusal, no deadline/runtime/lock change.
+Native47880382300 both arch PASS, OpenSpec47880396492 PASS,
+CI47880389477 pending Windows at inspection. Scoped follow-up accepted,
+no common merge until exact component CI and independent per-case review.
+
+D0 independently downloaded secure edb71404/47879841560 both archives:
+ARM64 16088367581, 5924618 bytes,
+SHA256 9a40e4755f6f86e8fb3144277b42c632ed86e30c638ccf8947f461ae5ac0b4e2,
+exe49126613e6e0a423840dfc51b7d18fd227478ce7295e6862969039f3c7387fb6;
+x64 16086319267, 6236236 bytes,
+SHA256 f035ab9c234487208f9b069975cd8ff78e353ead3b0e13ba998da8d66d0e3fe2,
+exe95139209944aec18f82793549a0ba6924419026e63767a1ad031e1558e55ad1d.
+CRC, PE aa64/8664, source/common/lock and exe/runner hashes match.
+Audit, actual Edge2/2 and PS5.1 benign wrapper7/7 each passed.
+5000 paragraphs/10001 nodes/20002 pages, cache1235457 bytes,
+total traversal243.920/171.999s ARM64/x64. Separate small handoff
+bf48f698/47880159829 both PASS, acquisition1/writer Busy4.
+No actual speech reader execution or acoustic proof.
+
+D0 requires native pre-start finalization correction before founder
+slot. Exact6295b663/47881805586 both arch PASS five original-worker
+tests each. Bounded2s join/closed start channel and sticky failure,
+pre-revoked no browser; not native drain proof. W2/W5 review exact
+source/logs. W1-WINDOWS assigned final direct-child06ed1667 artifact
+with accepted platform+startup correction, exact lock/audit/native
+Edge/wrapper/startup gates and new sealed bytes. No reuse of old
+exe, no common pin churn for test-only harness, no hosted endpoint
+retry. Current secure artifacts build-only HOLD guest use.
+First completion-only D0 slot after final exact artifact and actual
+endpoint/console/independent stop preflight; no founder builds/install/
+settings/elevation, no concurrent access, x64 native separate.
+
+Linux a93f446a/c48518cb exact patched overlay f7584419,
+extracted a7e1847b4e731885ff74b8880974d7c11473e1367b2ddb1e9a2e2b8803314283,
+receipt bcdf6364291113083c7e6a4ee1a2f5e63afbf5aae16697b720ca71899c6e9d39,
+lock b4db7cd8cac8b59b2e110961b08a740d60bdf4481ec2035ff902552a41f7204f.
+Matches W3 prior independent lock derivation; final six-case source
+and receipt require independent W3/W2 review and normal explicit
+operator authorization for exact compile/audit/supervisor selectors.
+No historical runner change or bypass. General X11/Wayland excluded.
+Mac81075d5a local44ed4ac6 patched source-only lock
+0aa8e2babe91fe4cf23fa148358131477c84fc9f3c7213135db350c26f7e17b4;
+280 common+10 Apple entries; no exact platform native audit/build.
+Prior denied publication still requires normal authorization, no
+alternate transfer/retry/local compile. Native input/AVSpeech open.
+Stock notification independent P0, private proposal review-only,
+typed C0/IME excluded; BlindBase later private slot.
+W5 verify exact native evidence and all 52 gates. Disk8.5GiB, 5GiB
+floor, heavy builds hosted. No main merge/activation/release,
+policy/audit/oracle relaxation. Assignments posted, execution
+not yet verified. Product HOLD.
