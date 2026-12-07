@@ -509,7 +509,7 @@ impl ScreenReaderEngine {
                     let text = field_lines
                         .get(caret_line)
                         .filter(|t| !t.trim().is_empty())?;
-                    let column = crate::editing::line_around_caret(context).0.chars().count();
+                    let column = crate::editing::review_line_column(context, caret_line, text)?;
                     lines.iter().enumerate().find_map(|(line, shown)| {
                         let at = shown.text.find(text.as_str())?;
                         let before = shown.text.get(..at)?.chars().count();
@@ -541,8 +541,8 @@ impl ScreenReaderEngine {
         // 1062/s2].
         if self.app_mode != super::AppMode::VirtualBuffer {
             let context = self.last_text.as_ref()?;
-            let line = crate::editing::lines_and_caret_line(context).1;
-            let column = crate::editing::line_around_caret(context).0.chars().count();
+            let (lines, line) = crate::editing::lines_and_caret_line(context);
+            let column = crate::editing::review_line_column(context, line, lines.get(line)?)?;
             return Some(OkurPlace::Text {
                 line,
                 column: Some(column),
@@ -721,6 +721,19 @@ impl ScreenReaderEngine {
             && !event.modifiers.shift
             && !event.modifiers.insert;
         match (event.key, event.modifiers.is_empty(), ctrl) {
+            // Page/scan boundaries must not turn a retired anchor back into
+            // a live position. Only explicit activation or routing can
+            // establish a new review position; retain the refusal sentinel.
+            (Key::PageUp | Key::PageDown, true, _)
+                if self.okur_place == Some(OkurPlace::Retired) =>
+            {
+                return Some(())
+            }
+            (Key::Home | Key::End, _, true)
+                if self.okur_place == Some(OkurPlace::Retired) && self.okur_scans() =>
+            {
+                return Some(())
+            }
             (Key::UpArrow | Key::DownArrow, true, _) => {
                 self.move_okur_line(event.key == Key::DownArrow);
             }
@@ -921,11 +934,21 @@ impl ScreenReaderEngine {
 
     /// Home or End: the line's first or last character, quietly [obs, 752/s13, s14].
     fn okur_line_end(&mut self, end: bool) {
-        let Some((line, _, text)) = self.okur_text_place() else {
+        let Some(OkurPlace::Text { line, .. }) = self.okur_place else {
             return;
         };
+        let lines = self.okur_lines();
+        let Some(text) = lines.get(line) else {
+            return;
+        };
+        // End selects the start of the final logical grapheme, not an
+        // interior combining mark or ZWJ component. Native caret unchanged.
         let column = if end {
-            text.len().checked_sub(1)
+            text.chars()
+                .count()
+                .checked_sub(1)
+                .and_then(|last| crate::editing::grapheme_at_scalar(text, last))
+                .map(|(start, _)| start)
         } else {
             (!text.is_empty()).then_some(0)
         };
