@@ -125,3 +125,17 @@ source reviewed, OpenSpec passed, Windows quality gate failed;
 integration withheld. No change to accepted common or ARM speech
 experiment. Joint integrated configuration/native product milestone
 and W5 actual acceptance assigned. [Review](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7497855394).
+
+### Consolidated second milestone (2026-12-08)
+
+Exact a4290402 / 47936499139 all8 enabled PASS, OpenSpec PASS.
+Published integration/review-developer-preview-13. One existing
+tempfile dependency edge accepted; no version change. Shared
+settings persistence/recovery receipts qualified in portable scope.
+Windows26c0f4ef / 47935526674 native prepared owner2/2 each
+independently verified; no actual active speech or product apply.
+Integrated voice/settings transaction and native UI/restart/rollback
+acceptance assigned. Existing ARM seal remains separate; genuine
+dedicated console stop and observer needed. Mac owner-reported
+advisory scan passed, Mac/Linux native approval blockers persist.
+[Review](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7499615398).

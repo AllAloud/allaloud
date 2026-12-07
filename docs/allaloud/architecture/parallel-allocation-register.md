@@ -1260,3 +1260,68 @@ reassignment bypass, local compile or speculative source-only work.
 x64 first-fault diagnostic b01f8a70 green without cause. No blind
 reruns. Disk8.5GiB, 5GiB floor. Product HOLD, no main merge,
 activation or release. No founder access this round.
+
+## Consolidated second milestone review — 2026-12-08
+
+Binding directions: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7499615398
+
+ACCEPT exact shared a4290402b45b3da9c6ad1370c218c0db5163b730,
+published as integration/review-developer-preview-13. Exact
+47936499139 all eight enabled jobs PASS (soak skipped),
+OpenSpec47936504140 PASS. Prior Windows neutral_platform_cfg failure
+preserved. Actual lock diff exactly one okur-runtime dependency edge
+to already locked tempfile3.27.0, same package/version/checksum.
+D0 accepts edge and exact audit. Shared portable settings/recovery
+receipts, complete synced original preservation before noclobber,
+actual primary/backup failure distinctions, latest generation and
+idle announcement accepted. Native applied voice, visual/muted result,
+all-file atomicity and full settings acceptance not established.
+
+ACCEPT Windows26c0f4ef364105c66c22889d7be1fc3effd884f0 scoped
+prepared owner, exact47935526674 audit and both native jobs PASS.
+D0 independently verified archives and CRC:
+ARM6416111752134 1548B SHA256
+f6d5d23802b44963714c6b17cd5aa71efe8d8fe89707f0c3fa19a4845505bd6b;
+x6416111073867 1543B SHA256
+c566f47d58580fafce81097f5bea5cc7f37bc0cf5e2954b2e1e7b7759a51c01b.
+Actual2/2 each, private unprobed bound route refused claim,
+native idle controls/readback, invalid unchanged, original disposal
+before replacement, native write then injected verification failure
+sticky/no retry/disposal. No actual active speech/selected endpoint
+or spontaneous native fault evidence. Proven-route finish checks
+native DONE/last stream/event queue/no operation; active drain open.
+Dry merge-tree a4290402+26c0f4ef clean51f4b239, not integrated.
+Historical platform workflow old common pin retained as evidence.
+
+Next joint integrated product milestone: W2 shared typed apply
+transaction, W1-WINDOWS native owner/route; actual settings keyboard
+edit -> pending validated profile -> original route retirement and
+independent drain -> verified new exact native profile and route ->
+actual applied receipt -> persistence of that revision -> distinct
+save/backup/recovery outcomes -> restart. Invalid requests do not
+invoke or falsely persist; Busy/Stale preserve original authority;
+uncertain native failure disarms, recoverable prior profile retained,
+no fallback/replay/stale revival. Accessible status even when
+muted/unavailable, no forced speech interruption. W5 independent
+CFG01/02/03, actual native effect/restart/rollback, full relevant
+qualification. Use new shared pin and exact new audit for successor.
+No additional isolated metadata milestones as substitutes.
+
+Exact secure ARM41e4e6bb existing completion-only experiment
+remains separate and available, no rebuild necessary. Dedicated
+console operator, benign cooperative Ctrl+C early return, independent
+live handle and actual selected endpoint, acoustic witness required.
+Remote bridge previously failed. W1/W5 coordinate user-assisted slot,
+continue eligible work if absent. No reader execution this round.
+W5 published qualification33d5a9af unchanged at review, no new
+independent final report found. Full DP gates remain open.
+
+W1-MAC83ac403f documents owner-run audit of exact44ed4ac6 290
+dependencies with pinned cargo-audit0.23.0, DB b5747e8b, exit0.
+Accept reported advisory-only scope, not D0 independent rerun or
+registry/yank check; three unmaintained warnings. Linux source
+a93f446a/f7584419 recovered. Normal publication/native execution
+approval unavailable; no build/native fixture. Ask precise normal
+operator step or pause blocked work, no reassignment bypass or
+founder build. Disk7.5GiB, hard5GiB floor. No main merge,
+activation or release. Product HOLD.
