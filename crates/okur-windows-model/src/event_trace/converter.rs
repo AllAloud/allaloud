@@ -251,7 +251,46 @@ pub fn mouse_point_event(chain: &[UiaNode], point: &TracePoint) -> okur_core::Ac
 /// How long the same UIA notification again is not said, in milliseconds.
 pub(super) const NOTIFICATION_REPEAT_MS: u128 = 2000;
 
+/// Historical compatibility decision, not causal identity. This deliberately
+/// contains no text or provider identifier and is not persisted in the replay.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotificationCompatibilityDecision {
+    Publish,
+    EqualTextWithinCompatibilityWindow,
+}
+
 impl EventConverter {
+    /// Observe the exact existing rule without changing converter state.
+    /// Only the historical rule is diagnosed; a repeated text is not proof
+    /// of a repeated action. Scoped native admission must use its own origin.
+    pub fn notification_compatibility_decision(
+        &self,
+        event: &TraceEvent,
+    ) -> Option<NotificationCompatibilityDecision> {
+        let notification = event.notification.as_ref()?;
+        // Match the dispatch ordering of converted(), not just presence of
+        // a notification field in an invalid mixed replay record.
+        if event.point.is_some()
+            || event.mouse.is_some()
+            || event.event == "live_region_change"
+            || (event.event == "alert" && event.region.is_some())
+            || matches!(
+                event.event.as_str(),
+                "uia_live_region" | "console_update" | "tool_tip_shown" | "uia_window_opened"
+            )
+        {
+            return None;
+        }
+        let repeat = self.last_notification.as_ref().is_some_and(|(text, at)| {
+            *text == notification.text && event.t_ms.saturating_sub(*at) < NOTIFICATION_REPEAT_MS
+        });
+        Some(if repeat {
+            NotificationCompatibilityDecision::EqualTextWithinCompatibilityWindow
+        } else {
+            NotificationCompatibilityDecision::Publish
+        })
+    }
+
     /// The engine events for one captured event, in order (usually one, or none).
     pub fn convert(&mut self, event: &TraceEvent) -> Vec<okur_core::AccessibilityEvent> {
         let mut events = self.converted(event);
@@ -359,11 +398,9 @@ impl EventConverter {
             return vec![okur_core::AccessibilityEvent::Toast { text, sender }];
         }
         if let Some(notification) = &event.notification {
-            let repeat = self.last_notification.as_ref().is_some_and(|(text, at)| {
-                *text == notification.text
-                    && event.t_ms.saturating_sub(*at) < NOTIFICATION_REPEAT_MS
-            });
-            if repeat {
+            if self.notification_compatibility_decision(event)
+                == Some(NotificationCompatibilityDecision::EqualTextWithinCompatibilityWindow)
+            {
                 return Vec::new();
             }
             self.last_notification = Some((notification.text.clone(), event.t_ms));

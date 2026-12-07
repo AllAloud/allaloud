@@ -756,10 +756,27 @@ fn a_notification_is_said_once_while_it_repeats() {
         _ => None,
     };
     assert_eq!(
+        converter.notification_compatibility_decision(&notify(1_000)),
+        Some(NotificationCompatibilityDecision::Publish)
+    );
+    assert_eq!(
         said(converter.convert(&notify(1_000))),
         Some("Suggestions available".to_owned())
     );
+    assert_eq!(
+        converter.notification_compatibility_decision(&notify(1_500)),
+        Some(NotificationCompatibilityDecision::EqualTextWithinCompatibilityWindow)
+    );
+    // Diagnostic queries cannot refresh the last accepted timestamp.
+    assert_eq!(
+        converter.notification_compatibility_decision(&notify(1_500)),
+        Some(NotificationCompatibilityDecision::EqualTextWithinCompatibilityWindow)
+    );
     assert_eq!(said(converter.convert(&notify(1_500))), None);
+    assert_eq!(
+        converter.notification_compatibility_decision(&notify(3_000)),
+        Some(NotificationCompatibilityDecision::Publish)
+    );
     assert_eq!(
         said(converter.convert(&notify(4_000))),
         Some("Suggestions available".to_owned())
