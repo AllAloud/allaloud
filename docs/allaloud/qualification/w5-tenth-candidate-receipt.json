@@ -1,0 +1,1192 @@
+{
+  "tenth": {
+    "run_id": 47787549606,
+    "reader_sha": "33f087fb0f5979ed3fdbfd19d10deac27e3beba9",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "metadata_sha256": "e517399fb088199314d63de26eb7979fa20bf1afff338c423f692224eb8d3772",
+    "jobs": [
+      {
+        "id": 146521428984,
+        "name": "Windows (gate, clippy, tests)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "No unwrap, expect or panicking macros",
+            "conclusion": "success"
+          },
+          {
+            "name": "Crate layers and structure ratchets",
+            "conclusion": "success"
+          },
+          {
+            "name": "Clippy (warnings, indexing and string slicing denied)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146521429234,
+        "name": "RustSec advisories",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify and run pinned cargo-audit binary",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146521429323,
+        "name": "Format and reference data",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Formatting",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reference data and engine code in separate commits",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146521429340,
+        "name": "Shared command admission stress",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run rustup toolchain install",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Extended actual shared admission offers",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146521429381,
+        "name": "macos-latest (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146521429427,
+        "name": "ubuntu-24.04 (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "success"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146521429538,
+        "name": "macos-latest (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146521429663,
+        "name": "ubuntu-24.04 (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146521431477,
+        "name": "Controlled synthetic ingress soak",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      }
+    ]
+  },
+  "openspec": {
+    "run_id": 47787563679,
+    "reader_sha": "33f087fb0f5979ed3fdbfd19d10deac27e3beba9",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "metadata_sha256": "36a05dc6b1a8f3c7c7c8102f90eae2ddb96b690535a39ae9fe5e4b0c2f0ce87d",
+    "jobs": [
+      {
+        "id": 146521472833,
+        "name": "validate",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/setup-node@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install pinned OpenSpec CLI",
+            "conclusion": "success"
+          },
+          {
+            "name": "Validate baseline specifications and proposals",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/setup-node@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ]
+  },
+  "host": {
+    "run_id": 47784281693,
+    "reader_sha": "398e12ebb0b1a4dc4d5fb1af1e50073f1cc2a8f9",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "metadata_sha256": "82a7dc9d03500a2e22010f20bc7aa2bb28b88b772ab6fc027e6a2f42b5e3c582",
+    "jobs": [
+      {
+        "id": 146510508927,
+        "name": "macos-latest (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146510509239,
+        "name": "RustSec advisories",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify and run pinned cargo-audit binary",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146510509294,
+        "name": "ubuntu-24.04 (platform-neutral crates)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests of the engine, the accessibility types and parity replay",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146510509354,
+        "name": "ubuntu-24.04 (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "success"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146510509369,
+        "name": "macos-latest (experimental native workspace)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Linux native UI and input build dependencies",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "The whole workspace builds",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146510509377,
+        "name": "Windows (gate, clippy, tests)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "No unwrap, expect or panicking macros",
+            "conclusion": "success"
+          },
+          {
+            "name": "Crate layers and structure ratchets",
+            "conclusion": "success"
+          },
+          {
+            "name": "Clippy (warnings, indexing and string slicing denied)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Tests (hermetic; parity replay, corpus manifest and baselines included)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run Swatinem/rust-cache@v2",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146510509576,
+        "name": "Format and reference data",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Rust (the version rust-toolchain.toml pins)",
+            "conclusion": "success"
+          },
+          {
+            "name": "Formatting",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reference data and engine code in separate commits",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146510511290,
+        "name": "Controlled synthetic ingress soak",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      },
+      {
+        "id": 146510513075,
+        "name": "Shared command admission stress",
+        "status": "completed",
+        "conclusion": "skipped",
+        "steps": []
+      }
+    ]
+  },
+  "host_logs": [
+    {
+      "run": 47784281693,
+      "job": 146510509377,
+      "log_sha256": "afbc1e8c14fd6786748b4ab049d6a382ba9b451c60860c985dff3b297f87e5ea",
+      "runtime": 311,
+      "ignored": 3,
+      "scope": "Common fixture; actual writer lock and original startup owner, not platform partial native resource drain"
+    },
+    {
+      "run": 47787549606,
+      "job": 146521428984,
+      "log_sha256": "405214fbdc2d586dc276c8b55b12391b526ea91bee72ae1f2cce6a26d08e9456",
+      "runtime": 311,
+      "ignored": 3,
+      "scope": "Common fixture; actual writer lock and original startup owner, not platform partial native resource drain"
+    }
+  ],
+  "security_failure": {
+    "job": 146521429234,
+    "log_sha256": "315115879c054f583e0930a11d248f42826a364a2c0a36b8186551e000291e74",
+    "advisory": "RUSTSEC-2026-0649",
+    "crate": "serde_json",
+    "locked": "1.0.154",
+    "patched": ">=1.0.157",
+    "scope": "Actual CI audit failure; same lock as ninth; exposure not independently characterized; no override or upgrade by W5."
+  },
+  "wrapper": {
+    "run_id": 47785008823,
+    "reader_sha": "bb77d146c8181c1c07d2ad9c225da97949965f12",
+    "attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "metadata_sha256": "63560a13adb04b2c47901cc51759c8288bb304a43f008a6345a321d98eca6582",
+    "jobs": [
+      {
+        "id": 146512931197,
+        "name": "wrapper (arm64, windows-11-vs2026-arm, aarch64-pc-windows-msvc)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Existing exact Rust toolchain for benign helper only",
+            "conclusion": "success"
+          },
+          {
+            "name": "Actual native Windows PowerShell 5.1 wrapper execution",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reseal exact reader bytes with qualified PS5.1 wrapper",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146512931781,
+        "name": "wrapper (x64, windows-latest, x86_64-pc-windows-msvc)",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Set up job",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run git config --global core.autocrlf false",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/download-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Existing exact Rust toolchain for benign helper only",
+            "conclusion": "success"
+          },
+          {
+            "name": "Actual native Windows PowerShell 5.1 wrapper execution",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Reseal exact reader bytes with qualified PS5.1 wrapper",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/upload-artifact@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Post Run actions/checkout@v4",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ]
+  },
+  "resealed_bundles": {
+    "arm64": {
+      "artifact": {
+        "id": 16044301232,
+        "name": "windows-native-test-only-ps51-arm64-bb77d146c8181c1c07d2ad9c225da97949965f12",
+        "digest": "sha256:c19870a93edfd7d84c2c09f468c4e891c364937117fae05e0ade95a913bc3218",
+        "size_in_bytes": 5896126
+      },
+      "proof_artifact": {
+        "id": 16043518257,
+        "name": "ps51-wrapper-only-arm64",
+        "digest": "sha256:cf08549553b4f987d1988b1c133ca6d12b54a6a3f99e3575972a45df138276e8",
+        "size_in_bytes": 5854
+      },
+      "original_artifact": {
+        "id": 16041928184,
+        "name": "windows-native-test-only-arm64-8490956f1f1e320c27df098b3ebcaa6ee257a58c",
+        "digest": "sha256:4094f3258b241a4560f6ab8d512e562eebc79bec13c78d345f0d795afb552160",
+        "size_in_bytes": 5893748
+      },
+      "files": {
+        "build-manifest.json": {
+          "bytes": 2923,
+          "sha256": "684447505754592fbf65c60a656f92aa4fc77a2072a0897f92a8e805ff4bc249"
+        },
+        "okur.exe": {
+          "bytes": 14611456,
+          "sha256": "c6b32fcc5fb0b45b5637d38fae2959b98fe9f0f0d7b71e541db4839ee79366a1"
+        },
+        "ps51-receipt.json": {
+          "bytes": 2031,
+          "sha256": "ec7d3118b0c5eff951a52f6f7861b9af29509a96bd20f78362896cf9dd0a3850"
+        },
+        "run-prebuilt-native-reading.ps1": {
+          "bytes": 7365,
+          "sha256": "d8205439a4965b5414f75fe2417c5672a80c2bd21c60309aa79b89a4b94acdb1"
+        },
+        "windows-prebuilt-native-reading.md": {
+          "bytes": 4538,
+          "sha256": "ad4866640a1fcf1acae1db07e4fd5e525552378e632279a6356a505114499697"
+        }
+      },
+      "wrapper_receipt": {
+        "classification": "PS5.1 wrapper only; actual reader never executed",
+        "source": "8490956f1f1e320c27df098b3ebcaa6ee257a58c",
+        "sealed_exe_sha256": "c6b32fcc5fb0b45b5637d38fae2959b98fe9f0f0d7b71e541db4839ee79366a1",
+        "runner_sha256": "D8205439A4965B5414F75FE2417C5672A80C2BD21C60309AA79B89A4B94ACDB1",
+        "original_runner_sha256": "2a7127eb792dfc3ab5106f757007124de2c5298dd95380174093500c37502a72",
+        "fixture_sha256": "132A8C9CAB09B2428C34DCE36B05B1C0201DB7D8661C75C5BAFDEA258CD2A6E7",
+        "architecture": "arm64",
+        "ps_version": "5.1.26100.9974",
+        "interactive": true,
+        "cases": [
+          {
+            "case": "completion",
+            "result": "PASS",
+            "expected": "passed-process-pending-independent-review"
+          },
+          {
+            "case": "interruption",
+            "result": "PASS",
+            "expected": "passed-process-pending-independent-review"
+          },
+          {
+            "case": "nonzero",
+            "result": "PASS",
+            "expected": "failed-or-blocked"
+          },
+          {
+            "case": "residual",
+            "result": "PASS",
+            "expected": "fixture-cleanup-unestablished"
+          },
+          {
+            "case": "wrong-digest",
+            "result": "PASS",
+            "expected": "prelaunch-refused"
+          },
+          {
+            "case": "unauthorized",
+            "result": "PASS",
+            "expected": "prelaunch-refused"
+          },
+          {
+            "case": "deadline",
+            "result": "PASS",
+            "expected": "deadline-unestablished-drain"
+          }
+        ]
+      },
+      "benign_manifests": {
+        "completion": {
+          "outcome": "passed-process-pending-independent-review",
+          "exit_code": 0,
+          "elapsed_seconds": 0.12101,
+          "manifest_sha256": "1d6b33f98b783a6c046f2096f7bfedcaa85bc10d586fd54ebaaefd444d4f802d"
+        },
+        "interruption": {
+          "outcome": "passed-process-pending-independent-review",
+          "exit_code": 0,
+          "elapsed_seconds": 0.021395,
+          "manifest_sha256": "216edaf21751c3610693fda442c74076762b6b75a9920d6337688a495e8d17ec"
+        },
+        "nonzero": {
+          "outcome": "failed-or-blocked",
+          "exit_code": 23,
+          "elapsed_seconds": 0.055781,
+          "manifest_sha256": "0c621f19062b37067b1dd8a40613dd3cf227f933049b6796f0512bcfb3313fab"
+        },
+        "residual": {
+          "outcome": "fixture-cleanup-unestablished",
+          "exit_code": 0,
+          "elapsed_seconds": 0.007747,
+          "manifest_sha256": "4bcdaa1b61ecdc18126cd54f44581e0fc1eca2875bfbf8833fd97b201503f133"
+        },
+        "deadline": {
+          "outcome": "deadline-unestablished-drain",
+          "exit_code": null,
+          "elapsed_seconds": 90.006686,
+          "manifest_sha256": "113c28e8b0d46841b246df26529698eeb7dec675ca71825da7dee4e565eebcca"
+        }
+      },
+      "unique_imports": [
+        "advapi32.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "api-ms-win-core-winrt-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "bcryptprimitives.dll",
+        "combase.dll",
+        "dwmapi.dll",
+        "gdi32.dll",
+        "kernel32.dll",
+        "ntdll.dll",
+        "ole32.dll",
+        "oleacc.dll",
+        "oleaut32.dll",
+        "propsys.dll",
+        "user32.dll",
+        "vcruntime140.dll",
+        "version.dll",
+        "winmm.dll",
+        "wintrust.dll"
+      ],
+      "scope": "7 benign wrapper cases PASS. Reader bytes unchanged. Chrome-only native fixture not executed. Prelaunch refusals attested by wrapper receipt; no independent launch receipt in archived proof."
+    },
+    "x64": {
+      "artifact": {
+        "id": 16044570707,
+        "name": "windows-native-test-only-ps51-x64-bb77d146c8181c1c07d2ad9c225da97949965f12",
+        "digest": "sha256:b762da44f1302e5245c04b0ba4de6e485e00e755b866e86c36854463d30cb69a",
+        "size_in_bytes": 6204966
+      },
+      "proof_artifact": {
+        "id": 16043163417,
+        "name": "ps51-wrapper-only-x64",
+        "digest": "sha256:efc23274532d48beadcc41120d78892a4bd43bcb517ef1818da0d52c66bdd36d",
+        "size_in_bytes": 5788
+      },
+      "original_artifact": {
+        "id": 16041139881,
+        "name": "windows-native-test-only-x64-8490956f1f1e320c27df098b3ebcaa6ee257a58c",
+        "digest": "sha256:9f46ebb4ff6c385354e981410b6083c37e3a7d0c0b4af05ea7926493bce798b6",
+        "size_in_bytes": 6202588
+      },
+      "files": {
+        "build-manifest.json": {
+          "bytes": 2919,
+          "sha256": "dc125c0cbf3e41adb50eaefd90bc8c2928236a1311daa8905c0a6df287cd5531"
+        },
+        "okur.exe": {
+          "bytes": 16600576,
+          "sha256": "494f6f82c022aeb4b00c5e02978cb3e7ade23a856ba1a799463b681e64403df1"
+        },
+        "ps51-receipt.json": {
+          "bytes": 2030,
+          "sha256": "d30b858740462d715339adaed5794cfce972c5cdceeb8b33f17431381626becb"
+        },
+        "run-prebuilt-native-reading.ps1": {
+          "bytes": 7365,
+          "sha256": "d8205439a4965b5414f75fe2417c5672a80c2bd21c60309aa79b89a4b94acdb1"
+        },
+        "windows-prebuilt-native-reading.md": {
+          "bytes": 4538,
+          "sha256": "ad4866640a1fcf1acae1db07e4fd5e525552378e632279a6356a505114499697"
+        }
+      },
+      "wrapper_receipt": {
+        "classification": "PS5.1 wrapper only; actual reader never executed",
+        "source": "8490956f1f1e320c27df098b3ebcaa6ee257a58c",
+        "sealed_exe_sha256": "494f6f82c022aeb4b00c5e02978cb3e7ade23a856ba1a799463b681e64403df1",
+        "runner_sha256": "D8205439A4965B5414F75FE2417C5672A80C2BD21C60309AA79B89A4B94ACDB1",
+        "original_runner_sha256": "2a7127eb792dfc3ab5106f757007124de2c5298dd95380174093500c37502a72",
+        "fixture_sha256": "373AED9C06CCB78AF78A923B7ABF860F5106B00ED524289C6FC85D7C7A8DDA7A",
+        "architecture": "x64",
+        "ps_version": "5.1.26100.33822",
+        "interactive": true,
+        "cases": [
+          {
+            "case": "completion",
+            "result": "PASS",
+            "expected": "passed-process-pending-independent-review"
+          },
+          {
+            "case": "interruption",
+            "result": "PASS",
+            "expected": "passed-process-pending-independent-review"
+          },
+          {
+            "case": "nonzero",
+            "result": "PASS",
+            "expected": "failed-or-blocked"
+          },
+          {
+            "case": "residual",
+            "result": "PASS",
+            "expected": "fixture-cleanup-unestablished"
+          },
+          {
+            "case": "wrong-digest",
+            "result": "PASS",
+            "expected": "prelaunch-refused"
+          },
+          {
+            "case": "unauthorized",
+            "result": "PASS",
+            "expected": "prelaunch-refused"
+          },
+          {
+            "case": "deadline",
+            "result": "PASS",
+            "expected": "deadline-unestablished-drain"
+          }
+        ]
+      },
+      "benign_manifests": {
+        "completion": {
+          "outcome": "passed-process-pending-independent-review",
+          "exit_code": 0,
+          "elapsed_seconds": 0.081907,
+          "manifest_sha256": "410525df8e3ca388b422b53cc6b098e9e27862aebd888ce1fecb969ba19cc0d2"
+        },
+        "interruption": {
+          "outcome": "passed-process-pending-independent-review",
+          "exit_code": 0,
+          "elapsed_seconds": 0.013143,
+          "manifest_sha256": "232b5f60ad154b45556666763172de2ca5166ac27f793c63b768e01c9327ebc9"
+        },
+        "nonzero": {
+          "outcome": "failed-or-blocked",
+          "exit_code": 23,
+          "elapsed_seconds": 0.069534,
+          "manifest_sha256": "0c0c74d0240e7c36494843c7752c504dc8ccb76efacd1cbd58bef595c569da61"
+        },
+        "residual": {
+          "outcome": "fixture-cleanup-unestablished",
+          "exit_code": 0,
+          "elapsed_seconds": 0.009831,
+          "manifest_sha256": "a8a2276fae0c0146be4488939d4413195180f0a07b4477d56c6fed490a534108"
+        },
+        "deadline": {
+          "outcome": "deadline-unestablished-drain",
+          "exit_code": null,
+          "elapsed_seconds": 90.012623,
+          "manifest_sha256": "0b5d055e54715806e8fc0094f8a8e3c719dd58d8ceb7df63770c5a7aee962ae5"
+        }
+      },
+      "unique_imports": [
+        "advapi32.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "api-ms-win-core-winrt-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "bcryptprimitives.dll",
+        "combase.dll",
+        "dwmapi.dll",
+        "gdi32.dll",
+        "kernel32.dll",
+        "ntdll.dll",
+        "ole32.dll",
+        "oleacc.dll",
+        "oleaut32.dll",
+        "propsys.dll",
+        "user32.dll",
+        "vcruntime140.dll",
+        "version.dll",
+        "winmm.dll",
+        "wintrust.dll"
+      ],
+      "scope": "7 benign wrapper cases PASS. Reader bytes unchanged. Chrome-only native fixture not executed. Prelaunch refusals attested by wrapper receipt; no independent launch receipt in archived proof."
+    }
+  },
+  "guest_preflight": "D0 reported native ARM64 interactive, PS5.1, SAPI voices/output token, VC runtime, Edge installed/Chrome absent, benign owned child termination; W5 did not access guest. Actual selected MMDevice, real reader stop and independent acoustic observation not established.",
+  "release": "HOLD"
+}

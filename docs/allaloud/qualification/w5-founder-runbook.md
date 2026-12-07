@@ -157,3 +157,29 @@ notation and explorer focus, speech per distinct occurrence and no
 duplicate per action; independent stop and incumbent recovery. Do not
 claim real application acceptance from synthetic chess. Native x64 must
 be qualified on a separate native x64 host. Release remains HOLD.
+
+## Tenth checkpoint — qualified shell, still blocked native slot
+
+Corrected bb77d146 wrapper passed 7 benign cases per architecture
+on PS5.1 (47785008823). Exact reader8490956f bytes unchanged.
+The old null-exit runner must not be used. Neither corrected
+Chrome-only reseal is guest-ready: D0 found Edge installed but Chrome
+absent. Await explicitly supported and natively qualified Edge
+fixture, exact sealed successor and D0 review of current security
+audit failure (RUSTSEC-2026-0649). Do not install Chrome or switch
+browser defaults, silently fall back, or run the existing bundle.
+
+D0's current-user guest reports native Arm64, interactive session,
+three SAPI voices, one output token and default SAPI AudioOutput,
+VCRUNTIME140, native PS5.1. Token presence is not independent active
+render endpoint or selected ISpAudio evidence. Verify actual
+selected supported route, exact native stream identity, callbacks
+and drain. Same-user benign original-process kill (reported4ms)
+does not prove reader cooperative stop. Before actual approved
+completion slot, D0 confirms independent observer can retain
+original live owned handle and actual console cooperative Ctrl+C
+is reachable. Verify exact identity from private launch receipt and
+independent live observations. Never infer normal exit or native
+drain from forced kill. No concurrent agents. Completion first,
+interruption only after independent review. Separate virtual
+audio evidence from physical acoustic and input/coexistence proof.
