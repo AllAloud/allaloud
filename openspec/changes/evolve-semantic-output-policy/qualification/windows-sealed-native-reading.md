@@ -187,3 +187,19 @@ before any D0-approved completion slot. No reuse of old hashes
 as a launch authorization. Actual selected endpoint and genuine
 native terminal/drain and independent stop/acoustic proof remain
 separate. The earlier Chrome-only instructions are superseded.
+
+## Twelfth checkpoint — startup-finalization successor mandatory
+
+Secure Edge edb71404 archives are independently verified but
+superseded for founder testing. D0 requires the final startup
+safety correction (6295b663, five controlled original-worker
+tests per architecture passed). Final exact1e693f86, common
+06ed1667, same fixed lock, workflow47884188638 must pass audit,
+startup, native Edge and wrapper gates and produce new sealed
+artifacts with the startup receipt. No previous executable or
+hash grants launch authority. The actual worker join regression
+does not certify native speech drainage; an already invoked OS
+operation can outlive its stop deadline. D0 must independently
+verify the original console/handle stop and selected actual
+endpoint before the completion-only slot. No guest access until
+the final exact receipt is approved.

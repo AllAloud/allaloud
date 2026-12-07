@@ -2534,3 +2534,71 @@ independent selected-route/drain proof remain prerequisites.
 Old vulnerable overlay not run. No new W2 implementation defect
 demonstrated. D0/W1/W3/W5 coordination, 5.1GiB disk observed,
 no heavy build, no unrelated cleanup, activation or release.
+
+## Twelfth: secure Edge receipts and mandatory startup finalization
+
+D0 issue6 comment7490953817 accepts security-fixed06ed1667
+for isolated native development only. Independently downloaded
+actual secure edb71404 artifacts47879841560. Verified exact archive
+CRC/six members, manifest source/common/audit/lock and actual
+native PE32+ executable digest, source fixture/runner/runbook
+hashes, actual Edge receipt and seven benign PS5.1 classifications.
+ARM64 artifact16088367581 archive5924618 bytes SHA256
+9a40e4755f6f86e8fb3144277b42c632ed86e30c638ccf8947f461ae5ac0b4e2
+exe14689792 SHA256
+49126613e6e0a423840dfc51b7d18fd227478ce7295e6862969039f3c7387fb6
+browser329aa39965905ffd95e4700bbcb4b088a237a72874b6e0d2de4e333d42b482ef
+wrapper48a3f49d0afb75173e5380a1f0028482a3d9fa2fc6a54d936d804c08991cb197.
+x64 artifact16086319267 archive6236236 bytes SHA256
+f035ab9c234487208f9b069975cd8ff78e353ead3b0e13ba998da8d66d0e3fe2
+exe16695808 SHA256
+95139209944aec18f82793549a0ba6924419026e63767a1ad031e1558e55ad1d
+browser27f144464ad183f4eef18ced291380575ded754542395ccf68823c3f73069e24
+wrapper2d250c618e6aaeb18f7aad80649a758b0061c09e8d6890a38b7b41440570e383.
+Exact patched lock cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0.
+Same runner4f85ceb2cc7377837988d7d9e5116edaee8f15284377b6e65c2f860e367609c8.
+Actual native Edge small and large 2/0/0 per arch; readiness ARM
+2170->5000 samples4, x64 1086->5000 samples8; both nodes10001,
+source4800045 bytes, windows5000, pages20002, peak cache1235457.
+Elapsed243919985/171998653us, not first audible latency. Separate
+bf48f698/47880159829 small handoff both green. No speech executable
+execution. Secure artifacts superseded for founder use, HOLD.
+Removed only own temporary files.
+
+6295b663 independent source and actual47881805586 logs: original
+worker preflight stop, early Drop, sticky worker failure, actual
+2s timeout retained handle, pre-revoked browser refusal, five
+passed each x64/ARM64 (2.01s). Source owns original worker/start
+before any early return, closes sender and attempts one bounded
+join, sticky failure/unestablished on timeout; no inferred drain
+from Drop or handle reap. Explicit stop checks before browser
+launch/readiness/root pin/selected output/host acquisition;
+already invoked native calls may outlive timeout. Original pinned
+provider identity remains for cleanup. No wider deadline, oracle,
+new authority or atomic native cancellation claim. Source and
+benign native-thread scope accepted; independent actual original
+owner stop and physical playback/drain remain required.
+Final1e693f8643b11be62dc82538fbdd44097bb24187 direct parent06ed1667,
+same patched lock; native platform/core/runtime/xa11y byte
+identical to6295b663. Workflow47884188638 RustSec PASS at review,
+native build/gates in progress. Exact startup5, Edge2, wrapper7
+gates and startup receipt hash included. New sealed exact artifacts
+required before D0 exclusive completion-only slot; do not use
+old secure edb71404 bytes. No endpoint retry on hosted.
+
+Linux f7584419 exact preview_host/output/ssip_wire identical
+to prior reviewed11c3299b. Rechecked negative health disarm/fault
+before poll, no new dispatch on Busy/negative/retirement; original
+cancel/terminal retained. Actual external release witness outside
+wire mutex, exact result retained through Busy and wire.finish
+checks original identity/terminal/reply drain. Scope source ACCEPT,
+actual concrete witness unqualified. W3 reviews patched seven-file
+overlay and registry provenance; normal authorized compile/audit
+and six supervisor cases required. No denied execution or bypass.
+Native text harness dca81f36 exact component47880389477 completed
+seven enabled green, stress and soak skipped, native47880382300
+green. D0 owns merge and prior ARM failure record. Mac patched
+source-only candidate remains no actual native compile/run.
+No independently demonstrated shared W2 defect remaining.
+No founder access, production activation, main merge, audit/oracle
+relaxation or heavy local build.
