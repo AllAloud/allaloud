@@ -2,7 +2,7 @@
 name: Windows explicit Edge native document and PS5.1 private artifact
 on:
   push:
-    branches: ['review/windows-preview-edge-diagnostic-seal-11']
+    branches: ['review/w5-ps51-architecture-reseal-11']
 permissions:
   contents: read
 env:
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Exact native toolchain
         shell: pwsh
         run: |
@@ -67,7 +67,9 @@ jobs:
       - name: Verify exact patched common lock before build
         shell: pwsh
         run: |
-          $common=(git rev-parse HEAD^).Trim()
+          $parent=(git rev-parse HEAD^).Trim()
+          if ($parent -cne '41e4e6bb8212d2099314505551d050efb83813a7') { throw 'Unexpected original sealed source parent' }
+          $common=(git rev-parse HEAD^^).Trim()
           if ($common -cne '06ed16672df4b7aa38647104d86d76d5b82e5968') { throw 'Unexpected patched common parent' }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash -ne 'cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0') { throw 'Patched common lock mismatch' }
       - name: Build explicit executable
@@ -103,7 +105,9 @@ jobs:
         run: |
           $source=(git rev-parse HEAD).Trim()
           if ($source -cne $env:GITHUB_SHA) { throw 'Unexpected source SHA' }
-          $common=(git rev-parse HEAD^).Trim()
+          $parent=(git rev-parse HEAD^).Trim()
+          if ($parent -cne '41e4e6bb8212d2099314505551d050efb83813a7') { throw 'Unexpected original sealed source parent' }
+          $common=(git rev-parse HEAD^^).Trim()
           if ($common -cne '06ed16672df4b7aa38647104d86d76d5b82e5968') { throw 'Unexpected common parent' }
           $target='${{ matrix.target }}'
           $arch='${{ matrix.arch }}'
@@ -186,7 +190,7 @@ jobs:
           $receiptPath=Join-Path $env:RUNNER_TEMP 'ps51-receipt.json'
           $r=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
           $m=Get-Content -Raw -LiteralPath (Join-Path $bundle 'build-manifest.json') | ConvertFrom-Json
-          if ($r.source -cne $m.source -or $r.sealed_exe_sha256 -ne $m.executable_sha256 -or $r.runner_sha256 -ne $m.runner_sha256 -or $r.browser -cne 'edge' -or $r.cases.Count -ne 7 -or @($r.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Wrapper receipt mismatch' }
+          if ($r.source -cne $m.source -or $r.sealed_exe_sha256 -ne $m.executable_sha256 -or $r.runner_sha256 -ne $m.runner_sha256 -or $r.browser -cne 'edge' -or $r.cases.Count -ne 8 -or $r.qualified_runtime_assembly -cne 'mscorlib' -or !$r.psreadline_version -or @($r.cases | Where-Object {$_.case -ceq 'wrong-architecture' -and $_.expected -ceq 'prelaunch-refused'}).Count -ne 1 -or @($r.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Wrapper receipt mismatch' }
           $m | Add-Member -NotePropertyName wrapper_qualification -NotePropertyValue 'native PS5.1 benign process only'
           $m | Add-Member -NotePropertyName wrapper_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath $receiptPath).Hash
           Copy-Item -LiteralPath $receiptPath -Destination $bundle

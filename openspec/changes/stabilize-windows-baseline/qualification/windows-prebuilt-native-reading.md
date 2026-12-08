@@ -2,7 +2,7 @@
 
 D0 approval and a single coordinated test slot are mandatory. This artifact is an opt-in synthetic executable, not a release or installer. Founder ARM64 Parallels guest is permitted for testing only. Native x64 Windows requires separate native x64. Never disable incumbent screen reader, change defaults, install drivers, elevate, intercept physical keys, access unrelated content or run concurrent agents.
 
-Prerequisites: native Windows PowerShell 5.1 or PowerShell 7 (use only the exact independently qualified wrapper for the selected shell), installed native Microsoft Edge at the explicit standard installation path, installed SAPI5 voice and active supported default render endpoint, existing Windows/MSVC runtime according to actual PE import inventory, private temporary evidence directory, independent emergency stop and listener. D0 confirms connectivity, audio, authorization, foreground and coexistence before use. No installation to resolve missing dependency. The synthetic fixture is compiled into okur.exe.
+Prerequisites: native Windows PowerShell 5.1 (this exact wrapper is qualified only for PS5.1), installed native Microsoft Edge at the explicit standard installation path, installed SAPI5 voice and active supported default render endpoint, existing Windows/MSVC runtime according to actual PE import inventory, private temporary evidence directory, independent emergency stop and listener. D0 confirms connectivity, audio, authorization, foreground and coexistence before use. No installation to resolve missing dependency. The synthetic fixture is compiled into okur.exe.
 
 Download exact private Actions artifact via approved authenticated channel. D0 verifies artifact archive digest and hosted manifest (source/common SHA, target, PE machine, lock and fixture source hashes, exe and runner SHA256, actual imports). Extract in new private workspace. Independently verify hashes BEFORE executing the runner. Run one case per authorized slot in a dedicated native interactive Windows PowerShell 5.1 console:
 
@@ -22,3 +22,22 @@ The dedicated console must be interactive; a remote stdout pipe is not proof Ctr
 ## Explicit Edge fixture
 
 The bundle requires explicit -Browser edge; it invokes the opt-in --edge flag. The prior Chrome CLI route remains unchanged. No fallback to default browser, Chrome install, browser path supplied by the operator, existing profile, or settings modification. A separate private profile is created under the unique test scratch directory. The original owned process is checked against the installed image identity, native architecture and session before provider acquisition, and retained through native document/refetch/cleanup. If the installed Edge is incompatible, exits or delegates to an unverified process, the test fails closed. D0 first completion-only slot remains required.
+
+## Interactive PSReadLine architecture regression
+
+The original 41e4e6bb seal failed before evidence-directory creation on
+the founder's actual native ARM64 PowerShell 5.1.26100.9974 console.
+PSReadLine 2.0.0 supplied an identically named RuntimeInformation type
+with only OSDescription; the old architecture properties were null.
+An independent benign guest test in a fresh interactive console
+observed the collision and verified that the assembly-qualified
+mscorlib type returned native ARM64 for both OS and process.
+The corrected runner explicitly requires Windows PowerShell 5.1
+and retains both architecture comparisons, PE, source, digest and
+all original authorization, endpoint, stop and drain requirements.
+No module removal, profile changes or alternate reader launch.
+The hosted wrapper suite requires PSReadLine loaded, records both
+assembly identities/version and includes wrong-architecture refusal.
+The historical seal remains evidence only after this preflight failure.
+Do not execute actual reader until the new exact seal is independently
+qualified and D0 coordinates the original console/recovery slot.
