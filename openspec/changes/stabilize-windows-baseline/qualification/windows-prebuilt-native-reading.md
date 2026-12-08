@@ -211,3 +211,33 @@ selection due to a double-escaped workflow regular expression, before
 compilation. The b32b3a75 correction verifies the exact pattern and
 preserves the original reader ancestry. The successor diagnostic seal
 requires its separate PCM synthesis receipt and two controlled tests.
+
+
+### Successful isolated physical guest speech and reader reseal
+
+The exact diagnostic source 5be327ae, hosted run 48042848790,
+artifact 16159822045, passed the native ARM64 file synthesis test
+(three segments, 361176 PCM bytes) and both controlled regressions.
+The founder's authorized ARM64 guest render-only slot on December 8
+at 11:10:06 UTC verified the original executable digest, live handle,
+session, three exact START/END pairs and successful completion. The
+original process exited 0 without forced termination and both logs
+drained. The independent listener confirmed all three samples audible.
+Native real endpoint stream numbers were [1, 1, 1], with offsets
+0 -> 125420 -> 212726 -> 331776. This reproduces the old invalid
+monotonic-number premise and validates the serial fresh-queue correction
+on a real endpoint. It does not yet prove the complete reader path.
+
+The successor reader seal includes the identical non-test SAPI adapter
+and already qualified diagnostic test source. Replace the inappropriate
+hosted file-event assertion with the separately qualified synthesis
+assertions. Do not execute real endpoint tests unattended on CI.
+Record PCM synthesis and interactive event acceptance separately.
+Retain all original shared compatibility, startup, foreground,
+Edge small/large, RustSec, exact lock/source, PE and PS5.1 wrapper gates.
+The full reader still requires an explicitly authorized interactive
+completion test, original C1/W2 dispatch/refetch/terminal anchors,
+original native event and resource drain evidence, and acoustic witness.
+No approval or result is transferred from the isolated speech test.
+x64 large-document failures remain independent. No user computer access
+during preparation of this reseal.

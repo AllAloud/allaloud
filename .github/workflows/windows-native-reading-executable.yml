@@ -2,7 +2,7 @@
 name: Windows explicit Edge native document and PS5.1 private artifact
 on:
   push:
-    branches: ['review/w5-sapi-fresh-queue-11']
+    branches: ['review/w5-sapi-reading-reseal-11']
 permissions:
   contents: read
 env:
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 6
+          fetch-depth: 10
       - name: Exact native toolchain
         shell: pwsh
         run: |
@@ -68,11 +68,13 @@ jobs:
         shell: pwsh
         run: |
           $parent=(git rev-parse HEAD~1).Trim()
-          if ($parent -cne '924c8cad00f9600ce80bfc6aeed49b1ed9e51139') { throw 'Unexpected original foreground corrected parent' }
-          if ((git rev-parse HEAD~2).Trim() -cne 'ba49526c6f40cc3204790e271989560f84e6c2cf') { throw 'Unexpected shared compatibility corrected ancestor' }
-          if ((git rev-parse HEAD~3).Trim() -cne 'e913aff7588efdbdf9bbd9ccabc9046e2b43050d') { throw 'Unexpected PS5.1 corrected ancestor' }
-          if ((git rev-parse HEAD~4).Trim() -cne '41e4e6bb8212d2099314505551d050efb83813a7') { throw 'Unexpected original sealed source ancestor' }
-          $common=(git rev-parse HEAD~5).Trim()
+          if ($parent -cne '5be327ae86a799c7d0c2208af83e4bd6e3f65901') { throw 'Unexpected qualified diagnostic source' }
+          if ((git rev-parse HEAD~4).Trim() -cne 'ee4e8d1f6ee1365ad966e877389ebee377526e0d') { throw 'Unexpected SAPI corrected reader ancestor' }
+          if ((git rev-parse HEAD~5).Trim() -cne '924c8cad00f9600ce80bfc6aeed49b1ed9e51139') { throw 'Unexpected original foreground corrected ancestor' }
+          if ((git rev-parse HEAD~6).Trim() -cne 'ba49526c6f40cc3204790e271989560f84e6c2cf') { throw 'Unexpected shared compatibility corrected ancestor' }
+          if ((git rev-parse HEAD~7).Trim() -cne 'e913aff7588efdbdf9bbd9ccabc9046e2b43050d') { throw 'Unexpected PS5.1 corrected ancestor' }
+          if ((git rev-parse HEAD~8).Trim() -cne '41e4e6bb8212d2099314505551d050efb83813a7') { throw 'Unexpected original sealed source ancestor' }
+          $common=(git rev-parse HEAD~9).Trim()
           if ($common -cne '06ed16672df4b7aa38647104d86d76d5b82e5968') { throw 'Unexpected patched common parent' }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash -ne 'cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0') { throw 'Patched common lock mismatch' }
       - name: Exact shared compatibility startup and ordinary failure regressions
@@ -110,17 +112,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/foreground-preflight.txt"
           if ($log -notmatch 'test result: ok. 4 passed; 0 failed; 0 ignored' -or $log -notmatch 'fixture_foreground_already_current_and_consumed_never_request' -or $log -notmatch 'fixture_foreground_stale_identity_never_requests' -or $log -notmatch 'fixture_foreground_request_requires_independent_exact_observation' -or $log -notmatch 'fixture_foreground_identity_lost_during_request_never_grants_authority') { throw 'Exact foreground regression evidence missing' }
-      - name: SAPI fresh queue refusal and real serial private PCM streams
+      - name: SAPI fresh queue refusal and native PCM synthesis (not playback events)
         shell: pwsh
         run: |
           cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification sapi_fresh_queue_ -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/sapi-fresh-queue.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/sapi-fresh-queue.txt"
-          if ($log -notmatch 'test result: ok. 2 passed; 0 failed; 1 ignored' -or $log -notmatch 'sapi_fresh_queue_refuses_unproven_previous_terminal.*ok' -or $log -notmatch 'sapi_fresh_queue_preserves_native_text_boundary.*ok') { throw 'Exact fresh queue refusal regression evidence missing' }
-          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification sapi_fresh_queue_actual_original_voice_serial_streams -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/sapi-fresh-queue-native.txt"
+          if ($log -notmatch 'test result: ok. 2 passed; 0 failed; 2 ignored' -or $log -notmatch 'sapi_fresh_queue_refuses_unproven_previous_terminal.*ok' -or $log -notmatch 'sapi_fresh_queue_preserves_native_text_boundary.*ok' -or $log -notmatch 'sapi_fresh_queue_actual_original_render_serial_streams.*ignored') { throw 'Exact fresh queue refusal regression evidence missing' }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification tts::sapi5::tagged::fresh_queue_tests::sapi_fresh_queue_actual_original_voice_serial_streams -- --exact --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/sapi-fresh-queue-native.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/sapi-fresh-queue-native.txt"
-          if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored' -or $log -notmatch 'original SAPI serial-stream qualification: numbers=.*exact_start_end_and_pcm=3' -or ([regex]::Matches($log,'SAPI controlled route probe: exact START/END and completed stream')).Count -ne 3 -or $log -notmatch 'SAPI controlled native PCM drained: bytes=') { throw 'Exact native serial-stream evidence missing' }
+          if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored' -or $log -notmatch 'original SAPI serial PCM synthesis: numbers=.*completed_segments=3' -or ([regex]::Matches($log,'private PCM synthesis segment: index=')).Count -ne 3 -or $log -notmatch 'SAPI controlled native PCM drained: bytes=') { throw 'Exact native serial-stream evidence missing' }
       - name: Actual native Edge private document and retained refetch
         shell: pwsh
         run: |
@@ -134,11 +136,13 @@ jobs:
           $source=(git rev-parse HEAD).Trim()
           if ($source -cne $env:GITHUB_SHA) { throw 'Unexpected source SHA' }
           $parent=(git rev-parse HEAD~1).Trim()
-          if ($parent -cne '924c8cad00f9600ce80bfc6aeed49b1ed9e51139') { throw 'Unexpected original foreground corrected parent' }
-          if ((git rev-parse HEAD~2).Trim() -cne 'ba49526c6f40cc3204790e271989560f84e6c2cf') { throw 'Unexpected shared compatibility corrected ancestor' }
-          if ((git rev-parse HEAD~3).Trim() -cne 'e913aff7588efdbdf9bbd9ccabc9046e2b43050d') { throw 'Unexpected PS5.1 corrected ancestor' }
-          if ((git rev-parse HEAD~4).Trim() -cne '41e4e6bb8212d2099314505551d050efb83813a7') { throw 'Unexpected original sealed source ancestor' }
-          $common=(git rev-parse HEAD~5).Trim()
+          if ($parent -cne '5be327ae86a799c7d0c2208af83e4bd6e3f65901') { throw 'Unexpected qualified diagnostic source' }
+          if ((git rev-parse HEAD~4).Trim() -cne 'ee4e8d1f6ee1365ad966e877389ebee377526e0d') { throw 'Unexpected SAPI corrected reader ancestor' }
+          if ((git rev-parse HEAD~5).Trim() -cne '924c8cad00f9600ce80bfc6aeed49b1ed9e51139') { throw 'Unexpected original foreground corrected ancestor' }
+          if ((git rev-parse HEAD~6).Trim() -cne 'ba49526c6f40cc3204790e271989560f84e6c2cf') { throw 'Unexpected shared compatibility corrected ancestor' }
+          if ((git rev-parse HEAD~7).Trim() -cne 'e913aff7588efdbdf9bbd9ccabc9046e2b43050d') { throw 'Unexpected PS5.1 corrected ancestor' }
+          if ((git rev-parse HEAD~8).Trim() -cne '41e4e6bb8212d2099314505551d050efb83813a7') { throw 'Unexpected original sealed source ancestor' }
+          $common=(git rev-parse HEAD~9).Trim()
           if ($common -cne '06ed16672df4b7aa38647104d86d76d5b82e5968') { throw 'Unexpected common parent' }
           $target='${{ matrix.target }}'
           $arch='${{ matrix.arch }}'
@@ -195,7 +199,11 @@ jobs:
             shared_compatibility_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/shared-compatibility.txt").Hash
             foreground_preflight='four-controlled-one-shot-and-refusal-regressions-passed'
             foreground_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/foreground-preflight.txt").Hash
-            sapi_fresh_queue='two-controlled-regressions-and-three-exact-serial-native-streams-passed'
+            sapi_fresh_queue='two-controlled-regressions-passed'
+            sapi_pcm_synthesis='three-exact-serial-synthesis-segments-passed-no-playback-claim'
+            sapi_render_events='requires-independent-interactive-reading-test'
+            prior_diagnostic_source='5be327ae86a799c7d0c2208af83e4bd6e3f65901'
+            prior_diagnostic_run=48042848790
             sapi_fresh_queue_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/sapi-fresh-queue.txt").Hash
             sapi_fresh_queue_native_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/sapi-fresh-queue-native.txt").Hash
             startup_finalization='five-original-worker-tests-passed'
