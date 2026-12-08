@@ -95,6 +95,39 @@ enum Commands {
         #[arg(short, long, default_value = "auto")]
         engine: String,
     },
+    #[cfg(all(windows, feature = "native-preview-qualification"))]
+    /// Qualify explicit native reading of a private synthetic document.
+    QualifyNativeReading {
+        /// Explicit actual render endpoint. No file or silent fallback.
+        #[arg(long)]
+        render_endpoint: bool,
+        /// Request cooperative host interruption only after genuine native START.
+        #[arg(long, requires = "render_endpoint")]
+        interrupt_after_start: bool,
+        /// Explicit installed native Edge private fixture. Default remains Chrome.
+        #[arg(long)]
+        edge: bool,
+        /// Explicit private selected-profile experiment (requires actual endpoint).
+        #[arg(long, requires = "render_endpoint")]
+        selected_profile: bool,
+        /// Exact installed SAPI token ID; omitted means actual SAPI default.
+        #[arg(long, requires = "selected_profile")]
+        profile_voice: Option<String>,
+        #[arg(long, requires = "selected_profile", allow_hyphen_values = true)]
+        profile_rate: Option<i32>,
+        #[arg(long, requires = "selected_profile")]
+        profile_volume: Option<u16>,
+    },
+    #[cfg(all(windows, feature = "native-preview-qualification"))]
+    /// Qualify private native selected settings, with no reader input hook.
+    QualifyNativeSettings {
+        /// Explicit real endpoint; no file or silent fallback.
+        #[arg(long)]
+        render_endpoint: bool,
+        /// Existing marked absolute private settings fixture, never default settings.
+        #[arg(long)]
+        private_settings: std::path::PathBuf,
+    },
     #[cfg(windows)]
     /// Portable beta: prefer a qualified installed natural voice.
     BetaStart {
@@ -152,6 +185,53 @@ pub async fn main() -> i32 {
     crate::system::init();
 
     match cli.command {
+        #[cfg(all(windows, feature = "native-preview-qualification"))]
+        Some(Commands::QualifyNativeSettings {
+            render_endpoint,
+            private_settings,
+        }) => {
+            if !render_endpoint {
+                eprintln!("Native settings qualification requires explicit render endpoint");
+                return 1;
+            }
+            return match okur_windows::qualify_native_settings(private_settings).await {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("Native settings qualification: {error}");
+                    1
+                }
+            };
+        }
+        #[cfg(all(windows, feature = "native-preview-qualification"))]
+        Some(Commands::QualifyNativeReading {
+            render_endpoint,
+            interrupt_after_start,
+            edge,
+            selected_profile,
+            profile_voice,
+            profile_rate,
+            profile_volume,
+        }) => {
+            let profile = selected_profile.then(|| okur_windows::NativeReadingProfile {
+                voice_id: profile_voice,
+                rate: profile_rate.unwrap_or(0),
+                volume: profile_volume.unwrap_or(100),
+            });
+            return match okur_windows::qualify_native_reading(
+                render_endpoint,
+                interrupt_after_start,
+                edge,
+                profile,
+            )
+            .await
+            {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("Native reading qualification: {error}");
+                    1
+                }
+            };
+        }
         Some(Commands::Run {
             engine,
             voice,
