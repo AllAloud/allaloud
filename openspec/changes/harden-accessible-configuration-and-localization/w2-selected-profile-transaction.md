@@ -210,3 +210,39 @@ against this exact API; W1-MAC handles integrated packaging,
 W5 independently qualifies actual keyboard and persisted
 restart. New shared targeted run required; no claim new tests
 passed before hosted results. Full baseline already green.
+
+## Fifth review: shared compatibility reconciliation
+
+D0 binding issue6 comment7523369661 adopts exact f75296a8
+as fourteenth common (full48007541980 all8 enabled, OpenSpec
+48007711075), accepts e5f28906 targeted scope only
+(48009495996 catalog7/core4/runtime6). W5 isolated render
+diagnostic5be327ae reported three real audible samples and
+three START/END pairs with repeated stream1; no full native
+reader claim. W57b8044df sealed reading candidate separate.
+
+Reconciled exact ba49526c shared host and speech/thread diff
+only, preserving current settings-only host. W5 found silent
+legacy manager could receive actual SAPI5 configure request
+and fail shared-reader startup. Both shared-reading and private
+settings entry now use SpeechThread::start_shared_compatibility,
+with actual NoSpeech manager; never enqueue Configure or Preview
+to that compatibility worker. No ordinary provider mismatch
+gate relaxation, no new backend, no false actual audible
+feedback. Existing silent compatibility history/control remain;
+only actual native selected owner proves native effect.
+All three W5 controlled compatibility regressions retained
+(including ordinary mismatch must fail and actual local owner
+host startup with Sapi5 profile); they were qualified on W5
+seal, must pass again on exact combined source. No separate
+shared build or historical workflow repin. W1 reconciles
+W5 native fresh-queue/terminal/PCM and foreground fixes with
+its guarded current native owner; W2 composes only final
+reviewed native delta on this shared candidate, W1-MAC owns
+packaging. No blanket merge of 7b8044df.
+
+Unexpected preexisting 15041 unstaged corpus deletions match
+D0 observation, no staged or other changes before this
+reconciliation. No corpus restore, deletion, reset, clean,
+stage or commit; only exact owned shared paths staged.
+Full native integration remains unqualified.
