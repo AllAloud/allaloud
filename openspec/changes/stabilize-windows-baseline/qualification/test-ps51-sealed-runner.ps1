@@ -2,7 +2,15 @@
 param([ValidateSet('arm64','x64')][string]$Architecture,[string]$Bundle,[string]$Receipt)
 $ErrorActionPreference='Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Actual Windows PowerShell 5.1 required' }
-if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant() -ne $Architecture -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant() -ne $Architecture) { throw 'Native PS5.1 architecture required' }
+# Exercise the same module-loaded environment as a real interactive console.
+# An installed newer PSReadLine need not reproduce the old type collision.
+Import-Module PSReadLine -ErrorAction Stop
+$readline=Get-Module PSReadLine
+if (!$readline) { throw 'PSReadLine regression environment unavailable' }
+$unqualifiedAssembly=[Runtime.InteropServices.RuntimeInformation].Assembly.GetName().Name
+$qualifiedAssembly=[System.Runtime.InteropServices.RuntimeInformation, mscorlib].Assembly.GetName().Name
+if ($qualifiedAssembly -cne 'mscorlib') { throw 'Genuine framework architecture type unavailable' }
+if ([System.Runtime.InteropServices.RuntimeInformation, mscorlib]::OSArchitecture.ToString().ToLowerInvariant() -ne $Architecture -or [System.Runtime.InteropServices.RuntimeInformation, mscorlib]::ProcessArchitecture.ToString().ToLowerInvariant() -ne $Architecture) { throw 'Native PS5.1 architecture required' }
 if (![Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Hosted interactive session unavailable; do not infer compatibility' }
 $source=(git rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $source -cne $env:GITHUB_SHA) { throw 'Unexpected exact hosted source' }
@@ -34,14 +42,15 @@ $mockRunner=Join-Path $dummy 'run-prebuilt-native-reading.ps1'
 $results=@()
 $originalTemp=$env:TEMP
 $originalTmp=$env:TMP
-function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected,[string]$Hash=$dummyHash,[bool]$Authorized=$true) {
+function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected,[string]$Hash=$dummyHash,[bool]$Authorized=$true,[string]$RequestedArchitecture=$Architecture) {
  $dir=Join-Path $root $Name
  $env:ALLALOUD_PS51_FIXTURE_MODE=$Mode
  $caught=$null
- try { & $mockRunner -ExpectedSource $source -ExpectedExeSha256 $Hash -ExpectedRunnerSha256 $runnerHash -Architecture $Architecture -Case $Case -Browser edge -EvidenceDirectory $dir -AuthorizedTestSlot:$Authorized } catch { $caught=$_.Exception.Message }
+ try { & $mockRunner -ExpectedSource $source -ExpectedExeSha256 $Hash -ExpectedRunnerSha256 $runnerHash -Architecture $RequestedArchitecture -Case $Case -Browser edge -EvidenceDirectory $dir -AuthorizedTestSlot:$Authorized } catch { $caught=$_.Exception.Message }
  if ($env:TEMP -ne $originalTemp -or $env:TMP -ne $originalTmp) { throw "$Name did not restore process environment" }
  if ($Expected -eq 'prelaunch-refused') {
   if (!$caught -or (Test-Path -LiteralPath $dir)) { throw "$Name was not refused before launch" }
+  if ($Name -eq 'wrong-architecture' -and $caught -cne 'Native Windows and PowerShell architecture required') { throw "Wrong-architecture refusal occurred at the wrong boundary: $caught" }
  } else {
   $r=Get-Content -Raw -LiteralPath (Join-Path $dir 'run-manifest.json') | ConvertFrom-Json
   if ($r.native_protocol -cne $Expected -or $r.case -cne $Case -or $r.browser -cne 'edge' -or $r.executable_sha256 -ne $dummyHash) {
@@ -69,9 +78,11 @@ $results+=Invoke-Case 'interruption' 'interruption' 'interruption' 'passed-proce
 $results+=Invoke-Case 'nonzero' 'completion' 'failure' 'failed-or-blocked'
 $results+=Invoke-Case 'residual' 'completion' 'residual' 'fixture-cleanup-unestablished'
 $results+=Invoke-Case 'wrong-digest' 'completion' 'completion' 'prelaunch-refused' ('0'*64)
+$wrongArchitecture=if ($Architecture -eq 'arm64') {'x64'} else {'arm64'}
+$results+=Invoke-Case 'wrong-architecture' 'completion' 'completion' 'prelaunch-refused' $dummyHash $true $wrongArchitecture
 $results+=Invoke-Case 'unauthorized' 'completion' 'completion' 'prelaunch-refused' $dummyHash $false
 # Bounded benign process exercises the original 90s guard and actual owned-process kill.
 $results+=Invoke-Case 'deadline' 'completion' 'deadline' 'deadline-unestablished-drain'
 $env:ALLALOUD_PS51_FIXTURE_MODE=$null
-[ordered]@{classification='PS5.1 wrapper only; actual reader never executed';source=$source;sealed_exe_sha256=$exeHash;runner_sha256=$runnerHash;browser='edge';fixture_sha256=$dummyHash;architecture=$Architecture;ps_version=$PSVersionTable.PSVersion.ToString();interactive=$true;cases=$results} | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath $Receipt
+[ordered]@{classification='PS5.1 wrapper only; actual reader never executed';source=$source;sealed_exe_sha256=$exeHash;runner_sha256=$runnerHash;browser='edge';fixture_sha256=$dummyHash;architecture=$Architecture;ps_version=$PSVersionTable.PSVersion.ToString();interactive=$true;psreadline_version=$readline.Version.ToString();unqualified_runtime_assembly=$unqualifiedAssembly;qualified_runtime_assembly=$qualifiedAssembly;cases=$results} | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath $Receipt
 Get-Content -LiteralPath $Receipt

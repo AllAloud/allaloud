@@ -343,7 +343,13 @@ impl Session {
                 .invoke_fenced_speech(&self.port, ROUTE, dispatch)
             {
                 Ok(()) | Err(ErrorCode::CancelledBeforeDispatch) => return Ok(()),
-                Err(e) => return Err(e),
+                Err(e) => {
+                    eprintln!(
+                        "original W2 tagged invocation failed: {e:?}; native_attempt_committed={}",
+                        dispatch.manager_invocation_committed()
+                    );
+                    return Err(e);
+                }
             }
         }
         if cancelled && !self.cancel_sent && self.observed.is_none() {
@@ -483,8 +489,14 @@ fn native_loop(
     let epoch = publication.epoch;
     // The handoff already owns the original negative receipt. Do not mint a replacement.
     let current = || (case.current)() && (case.foreground)() && !sink.is_closed();
-    if !current() {
-        return Err("owned native foreground unavailable".into());
+    if !(case.current)() {
+        return Err("original native document identity unavailable before binding".into());
+    }
+    if sink.is_closed() {
+        return Err("original native sink closed before binding".into());
+    }
+    if !(case.foreground)() {
+        return Err("original native foreground lost before binding".into());
     }
     if sink
         .publish_live_contexts(generation, &[context])
@@ -755,7 +767,10 @@ fn native_loop(
             *state.slot.lock().map_err(failure)? = Some(s);
             match result {
                 Ok(()) | Err(ErrorCode::Busy) => {}
-                Err(e) => return Err(failure(e)),
+                Err(e) => {
+                    eprintln!("original native session operation failed: {e:?}; original owner retirement follows");
+                    return Err(failure(e));
+                }
             }
             if !exiting && state.ended.load(Ordering::Acquire) && drained {
                 let a = port.accounting().map_err(failure)?;
@@ -1105,6 +1120,17 @@ pub async fn qualify_native_reading(
                 if s.stop.load(Ordering::Acquire) {
                     return Err("original native preflight retired before host start".into());
                 }
+                // Sole pre-admission foreground attempt. Never reacquire
+                // foreground as a recovery after publication or binding.
+                if let Err(error) = (case.prepare_foreground)() {
+                    drop(manager);
+                    factory.finish().map_err(failure)?;
+                    drop(factory);
+                    if let Some(stream) = stream {
+                        stream.finish().map_err(failure)?;
+                    }
+                    return Err(error);
+                }
                 let mut speech = Some(SelectedSpeech {
                     factory: factory.clone(),
                     manager,
@@ -1122,32 +1148,38 @@ pub async fn qualify_native_reading(
                     .map_err(failure)?
                     .take()
                     .ok_or("missing W2 attachment")?;
-                let result = acknowledged_walk(
-                    &sink,
-                    case,
-                    false,
-                    RICH_PARAGRAPHS.len(),
-                    Some(&mut |case, publication| {
-                        let selected = speech.take().ok_or("duplicate speech owner")?;
-                        let result = native_loop(
-                            case,
-                            publication,
-                            &sink,
-                            port.clone(),
-                            &s,
-                            &ready_tx,
-                            selected,
-                        );
-                        // Unresolved native inventory is a fault, not a release receipt.
-                        // COM-backed manager disposal stays on this original apartment.
-                        if result.is_err() {
-                            if let Ok(mut slot) = s.slot.lock() {
-                                drop(slot.take());
+                let result = if !(case.foreground)() {
+                    Err("original native foreground lost before publication".into())
+                } else if sink.is_closed() {
+                    Err("original native sink closed before publication".into())
+                } else {
+                    acknowledged_walk(
+                        &sink,
+                        case,
+                        false,
+                        RICH_PARAGRAPHS.len(),
+                        Some(&mut |case, publication| {
+                            let selected = speech.take().ok_or("duplicate speech owner")?;
+                            let result = native_loop(
+                                case,
+                                publication,
+                                &sink,
+                                port.clone(),
+                                &s,
+                                &ready_tx,
+                                selected,
+                            );
+                            // Unresolved native inventory is a fault, not a release receipt.
+                            // COM-backed manager disposal stays on this original apartment.
+                            if result.is_err() {
+                                if let Ok(mut slot) = s.slot.lock() {
+                                    drop(slot.take());
+                                }
                             }
-                        }
-                        result
-                    }),
-                );
+                            result
+                        }),
+                    )
+                };
                 // The voice and stream are destroyed on the original MTA.
                 // No successful cleanup report for an uncertain operation.
                 drop(speech);

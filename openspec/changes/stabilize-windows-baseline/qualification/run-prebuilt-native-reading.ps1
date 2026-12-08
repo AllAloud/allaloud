@@ -13,7 +13,11 @@ param(
 $ErrorActionPreference='Stop'
 if (!$AuthorizedTestSlot) { throw 'D0-coordinated authorized test slot required' }
 if (![Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Interactive session required' }
-if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant() -ne $Architecture -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant() -ne $Architecture) { throw 'Native Windows and PowerShell architecture required' }
+# PSReadLine 2.0.0 in an interactive PS5.1 console defines a conflicting
+# RuntimeInformation type with no architecture properties. Bind the actual
+# .NET Framework assembly, never the unqualified PowerShell type cache.
+if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Exact native Windows PowerShell 5.1 required' }
+if ([System.Runtime.InteropServices.RuntimeInformation, mscorlib]::OSArchitecture.ToString().ToLowerInvariant() -ne $Architecture -or [System.Runtime.InteropServices.RuntimeInformation, mscorlib]::ProcessArchitecture.ToString().ToLowerInvariant() -ne $Architecture) { throw 'Native Windows and PowerShell architecture required' }
 $m=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'build-manifest.json') | ConvertFrom-Json
 $target=if ($Architecture -eq 'arm64') {'aarch64-pc-windows-msvc'} else {'x86_64-pc-windows-msvc'}
 $exe=Join-Path $PSScriptRoot 'okur.exe'

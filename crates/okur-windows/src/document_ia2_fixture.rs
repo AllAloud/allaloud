@@ -1,6 +1,7 @@
 //! Opt-in native capability test of an isolated Chromium process.
-//! It never uses foreground lookup, an existing browser profile, keyboard
-//! input, or a user's existing document. No production authority is implied.
+//! Structural tests never use foreground lookup, an existing browser profile,
+//! keyboard input, or a user's existing document. The explicit reading
+//! fixture alone may request activation of its own private window before admission. No production authority is implied.
 use crate::document_text_probe::{decode_fixture_utf8, MAX_PROBE_UTF16};
 use okur_core::semantic_contract::CancellationToken;
 use std::cell::Cell;
@@ -1078,6 +1079,8 @@ pub(super) struct OwnedStructureOrigin<'a> {
     pub current: &'a dyn Fn() -> bool,
     #[cfg(feature = "native-preview-qualification")]
     pub foreground: &'a dyn Fn() -> bool,
+    #[cfg(feature = "native-preview-qualification")]
+    pub prepare_foreground: &'a dyn Fn() -> Result<(), String>,
     pub cancel: &'a CancellationToken,
     // The expected title is synthetic oracle data, not a native claim.
     pub expected_title: &'a str,
@@ -1343,17 +1346,61 @@ fn with_selected_document_writer_while(
         Ok(root)
     };
     #[cfg(feature = "native-preview-qualification")]
-    let foreground = || {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetForegroundWindow, SetForegroundWindow, GA_ROOT,
+    };
+    // SAFETY: read-only root query on the original pinned render window.
+    #[cfg(feature = "native-preview-qualification")]
+    let original_top = unsafe { GetAncestor(render, GA_ROOT) };
+    #[cfg(feature = "native-preview-qualification")]
+    let exact_original_window = || {
         current()
-            && exact_top(pid, &title).is_some_and(|top| {
-                // SAFETY: read-only check of the exact owned browser window.
-                (unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }) == top
-            })
+            && !original_top.is_invalid()
+            && exact_top(pid, &title) == Some(original_top)
+            && unsafe { GetAncestor(render, GA_ROOT) } == original_top
+            && unsafe { IsWindowVisible(original_top) }.as_bool()
+    };
+    #[cfg(feature = "native-preview-qualification")]
+    let foreground = || exact_original_window() && unsafe { GetForegroundWindow() } == original_top;
+    #[cfg(feature = "native-preview-qualification")]
+    let preflight_used = Cell::new(false);
+    #[cfg(feature = "native-preview-qualification")]
+    let prepare_foreground = || {
+        let valid = || preflight_current() && exact_original_window();
+        establish_fixture_foreground(
+            &preflight_used,
+            &valid,
+            &foreground,
+            || {
+                if !valid() {
+                    return false;
+                }
+                // SAFETY: one supported activation request to the revalidated
+                // original private window. No substitute or input injection.
+                unsafe { SetForegroundWindow(original_top) }.as_bool()
+            },
+            || {
+                // Bounded pre-admission observation, not a lease extension.
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while valid() {
+                    if foreground() {
+                        return true;
+                    }
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                false
+            },
+        )
     };
     let result = exercise(OwnedStructureOrigin {
         current: &current,
         #[cfg(feature = "native-preview-qualification")]
         foreground: &foreground,
+        #[cfg(feature = "native-preview-qualification")]
+        prepare_foreground: &prepare_foreground,
         cancel: &cancel,
         expected_title: &expected_title,
         open: &open,
@@ -1361,6 +1408,127 @@ fn with_selected_document_writer_while(
     drop(apartment);
     let cleanup = browser.close();
     result.and(cleanup)
+}
+
+/// An activation API result alone is never a foreground witness.
+#[cfg(feature = "native-preview-qualification")]
+fn establish_fixture_foreground(
+    used: &Cell<bool>,
+    current: &dyn Fn() -> bool,
+    foreground: &dyn Fn() -> bool,
+    request: impl FnOnce() -> bool,
+    observe_after_request: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    if used.replace(true) {
+        return Err("original foreground preparation already consumed".into());
+    }
+    if !current() {
+        return Err("original foreground preflight identity lost".into());
+    }
+    if foreground() {
+        eprintln!("owned foreground preflight: original already foreground");
+        return Ok(());
+    }
+    if !current() {
+        return Err("original foreground preflight identity lost before request".into());
+    }
+    let requested = request();
+    let observed = observe_after_request();
+    let verified = observed && current() && foreground();
+    eprintln!("owned foreground preflight: activation_return={requested} independently_verified={verified}");
+    if !verified {
+        return Err("original foreground activation unestablished before native admission".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "native-preview-qualification"))]
+mod fixture_foreground_tests {
+    use super::*;
+
+    #[test]
+    fn fixture_foreground_already_current_and_consumed_never_request() {
+        let used = Cell::new(false);
+        let requests = Cell::new(0);
+        let request = || {
+            requests.set(requests.get() + 1);
+            false
+        };
+        assert!(
+            establish_fixture_foreground(&used, &|| true, &|| true, request, &|| false).is_ok()
+        );
+        assert!(
+            establish_fixture_foreground(&used, &|| true, &|| false, request, &|| false).is_err()
+        );
+        assert_eq!(requests.get(), 0);
+    }
+
+    #[test]
+    fn fixture_foreground_stale_identity_never_requests() {
+        let requests = Cell::new(0);
+        assert!(establish_fixture_foreground(
+            &Cell::new(false),
+            &|| false,
+            &|| false,
+            || {
+                requests.set(1);
+                true
+            },
+            || true
+        )
+        .is_err());
+        assert_eq!(requests.get(), 0);
+    }
+
+    #[test]
+    fn fixture_foreground_request_requires_independent_exact_observation() {
+        for (returned, observed) in [(true, false), (false, true), (true, true), (false, false)] {
+            let foreground = Cell::new(false);
+            let requests = Cell::new(0);
+            let used = Cell::new(false);
+            let request = || {
+                requests.set(requests.get() + 1);
+                returned
+            };
+            let result = establish_fixture_foreground(
+                &used,
+                &|| true,
+                &|| foreground.get(),
+                request,
+                || {
+                    foreground.set(observed);
+                    observed
+                },
+            );
+            assert_eq!(result.is_ok(), observed);
+            foreground.set(false);
+            assert!(
+                establish_fixture_foreground(&used, &|| true, &|| false, request, || false)
+                    .is_err()
+            );
+            assert_eq!(requests.get(), 1);
+        }
+    }
+
+    #[test]
+    fn fixture_foreground_identity_lost_during_request_never_grants_authority() {
+        let current = Cell::new(true);
+        let foreground = Cell::new(false);
+        assert!(establish_fixture_foreground(
+            &Cell::new(false),
+            &|| current.get(),
+            &|| foreground.get(),
+            || {
+                current.set(false);
+                true
+            },
+            || {
+                foreground.set(true);
+                true
+            },
+        )
+        .is_err());
+    }
 }
 
 /// Independent bounded structural fixture. The native tree may contain
