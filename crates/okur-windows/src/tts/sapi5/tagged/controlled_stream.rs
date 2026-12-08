@@ -198,6 +198,26 @@ impl ControlledStream {
             )
         }
         .map_err(|e| stage("ISpVoice::Speak(route probe)", e))?;
+        Self::observe_probe_while(engine, controlled, stream, before, current)
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe_probe(
+        engine: &Sapi5Engine,
+        controlled: Option<&Self>,
+        stream: u32,
+        before: Option<u64>,
+    ) -> Result<u32, TtsError> {
+        Self::observe_probe_while(engine, controlled, stream, before, &|| true)
+    }
+
+    fn observe_probe_while(
+        engine: &Sapi5Engine,
+        controlled: Option<&Self>,
+        stream: u32,
+        before: Option<u64>,
+        current: &dyn Fn() -> bool,
+    ) -> Result<u32, TtsError> {
         let deadline = Instant::now() + Duration::from_secs(10);
         let (mut started, mut ended) = (false, false);
         let notify = unsafe { engine.voice.GetNotifyEventHandle() };

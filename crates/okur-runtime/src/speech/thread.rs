@@ -288,6 +288,10 @@ pub struct SpeechThread {
     /// Speech muted (Insert+Space, S): nothing is sent or logged.
     /// Speech On Demand between its commands: kept, not spoken.
     unspoken: bool,
+    // Explicit compatibility lane in a shared native-output host.
+    // The selected OutputPort owner, not this silent legacy worker, owns
+    // voice configuration and preview. Ordinary speech remains unchanged.
+    shared_output_compatibility: bool,
     /// What was said lately, for the Speech History viewer.
     recent: std::collections::VecDeque<String>,
     /// A key's name just said, which the speech after it follows.
@@ -303,6 +307,12 @@ impl SpeechThread {
         build: impl FnOnce() -> TtsManager + Send + 'static,
     ) -> Self {
         Self::start_with_timeout(log, build, Duration::from_secs(15))
+    }
+
+    pub(crate) fn start_shared_compatibility() -> Self {
+        let mut thread = Self::start(None, TtsManager::silent);
+        thread.shared_output_compatibility = true;
+        thread
     }
 
     fn start_with_timeout(
@@ -496,6 +506,7 @@ impl SpeechThread {
             catalogs,
             report_to,
             unspoken: false,
+            shared_output_compatibility: false,
             recent: std::collections::VecDeque::new(),
             key_label: Mutex::new(KeyLabelHold::default()),
         }
@@ -1044,12 +1055,17 @@ impl SpeechOutput for SpeechThread {
         text: &str,
         _restore: &okur_core::settings::VoiceSettings,
     ) {
+        if self.shared_output_compatibility {
+            return;
+        }
         self.record(SpeechLogKind::Speak, text, true);
         self.send(Request::Preview(Box::new(voice.clone()), text.to_owned()));
     }
 
     fn configure(&mut self, voice: &okur_core::settings::VoiceSettings) {
-        self.send(Request::Configure(Box::new(voice.clone())));
+        if !self.shared_output_compatibility {
+            self.send(Request::Configure(Box::new(voice.clone())));
+        }
     }
 
     fn set_dictionary(&mut self, entries: &[okur_core::dictionary::DictionaryEntry]) {
@@ -1061,6 +1077,49 @@ impl SpeechOutput for SpeechThread {
 mod tests {
     use super::*;
     use okur_core::settings::Synthesizer;
+
+    #[test]
+    fn shared_compatibility_keeps_silent_worker_separate_from_selected_voice(
+    ) -> Result<(), okur_core::semantic_contract::ErrorCode> {
+        use okur_core::settings::{VoiceContext, VoiceSettings};
+        let mut speech = SpeechThread::start_shared_compatibility();
+        assert!(speech.is_healthy());
+        let voice = VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            rate: 4,
+            volume: 65,
+            ..VoiceSettings::default()
+        };
+        speech.configure(&voice);
+        speech.set_cursor_voice(VoiceContext::PcCursor);
+        speech.preview_voice(&voice, "synthetic preview", &voice);
+        speech.speak("synthetic compatibility text", false);
+        speech.stop();
+        assert!(speech.idle().wait(Duration::from_secs(2)));
+        let manager = speech
+            .tts
+            .lock()
+            .map_err(|_| okur_core::semantic_contract::ErrorCode::Fault)?;
+        assert_eq!(manager.kind, Synthesizer::NoSpeech);
+        assert_eq!(manager.engine_name(), "No Speech");
+        assert!(manager.settings.is_none());
+        assert!(manager.preview.is_none());
+        assert_eq!(voice.synthesizer, Synthesizer::Sapi5);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_compatibility_does_not_relax_ordinary_provider_failure() {
+        use okur_core::settings::VoiceSettings;
+        let mut speech = SpeechThread::start(None, TtsManager::silent);
+        assert!(speech.is_healthy());
+        speech.configure(&VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            ..VoiceSettings::default()
+        });
+        assert!(!speech.idle().wait(Duration::from_secs(2)));
+        assert!(!speech.is_healthy());
+    }
 
     /// Calls are logged as they are made and carried out on the speech thread, in order.
     #[test]

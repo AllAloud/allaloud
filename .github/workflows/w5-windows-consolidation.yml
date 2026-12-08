@@ -1,0 +1,122 @@
+# Focused integration review only; no product package, activation or playback.
+name: W5 consolidated W1 Windows and W2 settings qualification
+on:
+  push:
+    branches: ['review/w5-windows-consolidation-13']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  RUST_BACKTRACE: 1
+jobs:
+  advisory:
+    name: RustSec advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and run pinned cargo-audit binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          archive="$d/cargo-audit.tgz"
+          curl --fail --location --silent --show-error --retry 3 \
+            'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz' \
+            -o "$archive"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$d"
+          binary="$(find "$d" -type f -name cargo-audit -print -quit)"
+          test -x "$binary"
+          "$binary" audit --version
+          "$binary" audit --file Cargo.lock --db "$d/advisory-db" --deny unsound
+          git -C "$d/advisory-db" rev-parse HEAD
+  native:
+    name: Consolidated Windows gates (${{ matrix.arch }})
+    needs: advisory
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Exact combined source, lock and native toolchain
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD~1).Trim() -cne 'ec8497f465e2f9995a3fcde02656ab3eb6772c5f') { throw 'Unexpected consolidated review source' }
+          if ((git rev-parse 'HEAD~1^1').Trim() -cne '1721fc80c3f6fac3d1a433d31925d519a8ecc269' -or (git rev-parse 'HEAD~1^2').Trim() -cne 'e5f289067eb89815772c374624e9382d1f0c91c6') { throw 'Unexpected W1/W2 merge parents' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath Cargo.lock).Hash -ne 'ca9033786299b4d31c710c396d5dea32a77c1552c962d9751eab87c110e4e97e') { throw 'Integrated lock mismatch' }
+          $version=(Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain="$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch 'host: ${{ matrix.target }}') { throw 'Unexpected Rust host' }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          & ./.agents/scripts/check-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Actual Windows CLI compilation
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" check --locked -p okur --bin okur --features native-preview-qualification 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/w5-cli-check.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Shared core and settings transaction regressions
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-core --test catalog 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/w5-catalog.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          function Check-Shared($crate,$selector,$count,$receipt) {
+            cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p $crate --lib $selector -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/w5-$receipt.txt"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/w5-$receipt.txt"
+            if ($log -notmatch "test result: ok\. $count passed; 0 failed; 0 ignored") { throw "Unexpected exact $receipt test inventory" }
+          }
+          Check-Shared okur-core selected_profile_ 4 core-profile
+          Check-Shared okur-runtime selected_profile_ 6 runtime-profile
+          Check-Shared okur-runtime shared_compatibility_ 3 compatibility
+      - name: Native profile, owner, foreground and settings lifecycle tests (no playback)
+        shell: pwsh
+        run: |
+          function Check-Native($selector,$passed,$ignored,$receipt) {
+            cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification --lib $selector -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/w5-$receipt.txt"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/w5-$receipt.txt"
+            if ($log -notmatch "test result: ok\. $passed passed; 0 failed; $ignored ignored") { throw "Unexpected exact $receipt test inventory" }
+          }
+          Check-Native native_exact_profile_ 3 0 native-profile
+          Check-Native native_profile_owner_ 4 0 native-owner
+          Check-Native native_settings_host_ 4 0 settings-host
+          Check-Native fixture_foreground_tests 4 0 foreground
+          Check-Native startup_finalization_tests 5 0 startup
+          Check-Native sapi_fresh_queue_ 2 2 fresh-queue
+          $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/w5-fresh-queue.txt"
+          if ($log -notmatch 'sapi_fresh_queue_actual_original_render_serial_streams.*ignored') { throw 'Real render must remain explicitly ignored' }
+      - name: Real private file synthesis, no audible output
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification --lib tts::sapi5::tagged::fresh_queue_tests::sapi_fresh_queue_actual_original_voice_serial_streams -- --exact --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/w5-pcm.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/w5-pcm.txt"
+          if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored' -or ([regex]::Matches($log,'private PCM synthesis segment: index=')).Count -ne 3 -or $log -notmatch 'original SAPI serial PCM synthesis: numbers=.*completed_segments=3' -or $log -notmatch 'SAPI controlled native PCM drained: bytes=') { throw 'Exact PCM synthesis receipt absent' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: w5-consolidated-review-${{ matrix.arch }}
+          path: ${{ runner.temp }}/w5-*.txt
+          if-no-files-found: warn
+          retention-days: 14
