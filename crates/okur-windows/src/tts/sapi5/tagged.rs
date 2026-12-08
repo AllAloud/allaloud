@@ -131,6 +131,9 @@ impl SelectedVoice {
                 "original SAPI operation still owned before submission",
             ));
         }
+        if !self.configuration_valid || !self.route_proven {
+            return Err(failure("original SAPI selected route not proven and valid"));
+        }
         let voice = &self.engine.voice;
         let info = event_source_info(&self.engine)?;
         let done = unsafe { WaitForSingleObject(voice.SpeakCompleteEvent(), 0) };

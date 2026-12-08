@@ -155,3 +155,29 @@ fn native_profile_owner_retired_probe_never_speaks() -> Result<(), String> {
     println!("SAPI selected settings pre-invocation refusal: actual_prepared_stream=true speak_attempted=false events=0 position_unchanged=true");
     Ok(())
 }
+
+#[test]
+fn native_profile_owner_fresh_queue_requires_proven_valid_route() -> Result<(), String> {
+    let _audio = crate::TEST_AUDIO_LOCK.lock().map_err(|_| "audio lock")?;
+    let _mta = crate::com::Mta::enter().map_err(|_| "native MTA")?;
+    let engine = profile::select_exact(None, 0, 100).map_err(err)?;
+    let (factory, stream) = TaggedSapiFactory::prepare_selected(engine, false).map_err(err)?;
+    let stream = stream.ok_or("private prepared stream absent")?;
+    let before = stream.position().map_err(err)?;
+    {
+        let mut selected = factory.voice().map_err(err)?;
+        let voice = selected.as_mut().ok_or("original voice absent")?;
+        assert!(!voice.route_proven);
+        assert!(voice.fresh_queue_position().is_err());
+        voice.configuration_valid = false;
+        assert!(voice.fresh_queue_position().is_err());
+        assert!(voice.operation.is_none());
+        assert_eq!(event_source_info(&voice.engine).map_err(err)?.ulCount, 0);
+    }
+    assert_eq!(stream.position().map_err(err)?, before);
+    assert!(factory.health().is_err());
+    factory.finish().map_err(err)?;
+    drop(factory);
+    drop(stream);
+    Ok(())
+}

@@ -246,3 +246,32 @@ D0 observation, no staged or other changes before this
 reconciliation. No corpus restore, deletion, reset, clean,
 stage or commit; only exact owned shared paths staged.
 Full native integration remains unqualified.
+
+## Sixth review: integrated Windows settings source
+
+D0 issue6 comment7526291520 and W1 acknowledgement7526536123.
+W5 exact35c3f8c5 /48107803584 independently accepted focused
+combined compilation and 43 assertions per architecture (catalog7,
+core4, runtime6, compatibility3, native metadata3, owner4,
+settings host4, foreground4, startup5, fresh queue2, private PCM1).
+No native interactive settings or linked package claim.
+Merged exact shared73ed4e01 and native d24ff8f2 (mergecefdeaea),
+without conflict and without historical W5 workflow import.
+Retained verbatim the stronger W5 helper-level configuration_valid
+and route_proven guard in fresh_queue_position plus exact fourth
+native_profile_owner_fresh_queue_requires_proven_valid_route
+regression. The latter checks actual private prepared stream,
+zero event count, unchanged PCM extent, refused health and
+original disposal, not fabricated speech or terminal. W1 caller
+guard, pre-invocation cooperative stop, exact route cut and finish,
+foreground and PS5.1 correction preserved. Native active purge
+remains independently unqualified. All shared compatibility,
+settings-only, profile receipts and file persistence tests retained.
+Exact Cargo.lock unchanged from accepted common f75296a8.
+Normal combined full CI with command stress and audit, OpenSpec;
+W1-MAC owns one coordinated focused package workflow on direct
+packaging-only child after D0 review of exact source and manifest.
+No duplicate W5 focused workflow, ordinary activation, old seal
+repin, founder access or public release. Preexisting 15041 corpus
+deletions unchanged in worktree, no corpus history delta. Root
+20GiB, /tmp3.3GiB before work; heavy qualification hosted.
