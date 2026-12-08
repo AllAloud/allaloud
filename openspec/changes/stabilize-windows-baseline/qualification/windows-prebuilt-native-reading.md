@@ -178,3 +178,36 @@ or qualifies document reading. Use exact test name with --exact
 observation, isolated TEMP, exit code and full logs. Native render
 requires independent acoustic witness. No product activation or
 interruption until the full reader gates pass independently.
+
+
+### Distinguish file synthesis and real output events
+
+Microsoft SAPI documents the output-specific semantics explicitly:
+https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ms723597(v=vs.85)
+and native GetStatus remarks:
+https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee125009(v=vs.85).
+File output does not provide the voice playback event/active-status
+contract. Event delivery for an actual output destination:
+https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ms720164(v=vs.85).
+This accounts for the previous observed PCM growth, completion signal
+and absent events. The old failed event gate is retained as historical
+evidence, not relabeled as a pass. It is inappropriate as a file-only
+acceptance condition. The real output gate still requires exact events.
+
+The diagnostic harness now runs a separate original-voice private WAV
+synthesis test on the native ARM64 hosted builder: verify installed
+token, bind the exact file, perform three bounded serial Speak calls
+with actual completion event and positive PCM extent for each, verify
+the original route before/after, release voice, close and check actual
+non-silent PCM16. No active audio status, event inference, W2 tag,
+keyboard, or acoustic assertion. The isolated render test still
+uses the unchanged production-candidate tagged fresh-queue and exact
+native event helpers, and remains explicitly ignored until an authorized
+interactive slot. No changes to the existing reader qualification
+workflow or non-test provider code.
+
+The initial isolated diagnostic run 48041018197 failed at toolchain
+selection due to a double-escaped workflow regular expression, before
+compilation. The b32b3a75 correction verifies the exact pattern and
+preserves the original reader ancestry. The successor diagnostic seal
+requires its separate PCM synthesis receipt and two controlled tests.

@@ -693,13 +693,76 @@ mod fresh_queue_tests {
         Ok(())
     }
 
-    /// A real native, file-output experiment on one original selected
-    /// SAPI voice, without browser, hook, user audio, or W2 tag fabrication.
-    /// Uses the actual fresh-queue check and actual submission method.
+    /// Independent PCM synthesis, not a playback-event oracle.
+    /// SAPI documents that a file stream need not produce voice events
+    /// or active rendering status. Never synthesize W2 callbacks here.
     #[test]
-    #[ignore = "explicit installed SAPI private PCM qualification"]
+    #[ignore = "explicit installed SAPI private PCM synthesis qualification"]
     fn sapi_fresh_queue_actual_original_voice_serial_streams() -> Result<(), String> {
-        serial_streams(false)
+        let error = |e: TtsError| e.to_string();
+        let _apartment = crate::com::Mta::enter().map_err(|e| e.to_string())?;
+        let mut engine = Sapi5Engine::new_on_initialized_mta().map_err(error)?;
+        let (id, _, _) = super::super::voice_tokens()
+            .into_iter()
+            .next()
+            .ok_or("no installed SAPI voice")?;
+        engine.set_voice(&id).map_err(error)?;
+        let actual = unsafe { engine.voice.GetVoice() }
+            .and_then(|token| unsafe { token.GetId() })
+            .map(super::super::owned)
+            .map_err(|e| e.to_string())?;
+        if actual != id {
+            return Err("original selected voice token mismatch".into());
+        }
+        let controlled = ControlledStream::open(&engine).map_err(error)?;
+        let original = controlled.identity().map_err(error)?;
+        let mut numbers = [0u32; 3];
+        for (index, text) in [
+            "AllAloud synthetic speech route probe.",
+            "Alpha e\u{301} document",
+            "Beta native 😀 text",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            controlled_stream::check_current(&engine, original).map_err(error)?;
+            let before = controlled.position().map_err(error)?;
+            let wide = native_text(text).map_err(error)?;
+            let mut stream = 0u32;
+            // SAFETY: fixed synthetic input and the exact private file output.
+            // SAPI copies the original null-terminated UTF-16 on submission.
+            unsafe {
+                engine.voice.Speak(
+                    PCWSTR(wide.as_ptr()),
+                    (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32,
+                    Some(&mut stream),
+                )
+            }
+            .map_err(|e| e.to_string())?;
+            if stream == 0 {
+                return Err("missing original PCM stream number".into());
+            }
+            let complete = unsafe { engine.voice.SpeakCompleteEvent() };
+            if complete.is_invalid()
+                || unsafe { WaitForSingleObject(complete, 10_000) } != WAIT_OBJECT_0
+            {
+                return Err("original PCM synthesis completion unestablished".into());
+            }
+            controlled_stream::check_current(&engine, original).map_err(error)?;
+            let after = controlled.position().map_err(error)?;
+            if after <= before {
+                return Err("original PCM extent did not increase".into());
+            }
+            numbers[index] = stream;
+            eprintln!(
+                "private PCM synthesis segment: index={index} stream={stream} bytes_delta={}",
+                after - before
+            );
+        }
+        drop(engine);
+        controlled.finish().map_err(error)?;
+        eprintln!("original SAPI serial PCM synthesis: numbers={numbers:?} completed_segments=3; no playback events or acoustic claim");
+        Ok(())
     }
 
     // Never run automatically on the hosted runner or an unattended user
@@ -707,14 +770,10 @@ mod fresh_queue_tests {
     #[test]
     #[ignore = "explicit supervised selected render endpoint diagnostic"]
     fn sapi_fresh_queue_actual_original_render_serial_streams() -> Result<(), String> {
-        serial_streams(true)
-    }
-
-    fn serial_streams(render_endpoint: bool) -> Result<(), String> {
         let error = |e: TtsError| e.to_string();
         let _apartment = crate::com::Mta::enter().map_err(|e| e.to_string())?;
-        let (factory, controlled) = TaggedSapiFactory::selected(render_endpoint).map_err(error)?;
-        if render_endpoint == controlled.is_some() {
+        let (factory, controlled) = TaggedSapiFactory::selected(true).map_err(error)?;
+        if controlled.is_some() {
             return Err("unexpected original selected route".into());
         }
         let mut numbers = [0u32; 3];
@@ -730,25 +789,15 @@ mod fresh_queue_tests {
                 let stream = selected
                     .submit_fresh_stream(&native_text(text).map_err(error)?)
                     .map_err(error)?;
-                ControlledStream::observe_probe(
-                    &selected.engine,
-                    controlled.as_ref(),
-                    stream,
-                    before,
-                )
-                .map_err(error)?;
+                ControlledStream::observe_probe(&selected.engine, None, stream, before)
+                    .map_err(error)?;
                 numbers[index + 1] = stream;
             }
             selected.fresh_queue_position().map_err(error)?;
         }
         factory.finish().map_err(error)?;
         drop(factory);
-        if let Some(controlled) = controlled {
-            controlled.finish().map_err(error)?;
-            eprintln!("original SAPI serial-stream qualification: numbers={numbers:?} exact_start_end_and_pcm=3");
-        } else {
-            eprintln!("original SAPI render serial-stream diagnostic: numbers={numbers:?} exact_start_end_and_completion=3; acoustic witness separate");
-        }
+        eprintln!("original SAPI render serial-stream diagnostic: numbers={numbers:?} exact_start_end_and_completion=3; acoustic witness separate");
         Ok(())
     }
 }
