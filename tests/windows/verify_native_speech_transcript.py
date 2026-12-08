@@ -6,10 +6,15 @@ text and native receipt order, not acoustic output or independent stop.
 """
 import argparse
 import json
+import re
 from pathlib import Path
 
 PREFIX = "synthetic_speech_json "
 PROFILE_PREFIX = "synthetic_selected_profile_json "
+ORIGIN_PREFIX = "synthetic_fixture_origin_json "
+ANCHOR_PREFIX = "native terminal anchor: "
+SOURCE_PARAGRAPHS = ("Alpha e\u0301 document", "Beta native 😀 text", "Gamma final paragraph")
+SPOKEN_PARAGRAPHS = ("Alpha e\u0301 document", "Beta native GRINNING FACE text", "Gamma final paragraph")
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_OPERATIONS = 64
 IDENTITY = ("tag", "epoch", "document_epoch", "manager_revision", "stream")
@@ -19,6 +24,16 @@ STAGES = ("submitted", "started", "ended", "drained")
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def decode_json(text):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, "duplicate JSON field")
+            result[key] = value
+        return result
+    return json.loads(text, object_pairs_hook=unique)
 
 
 def verify(log, expected, case="completion", expected_profile=None):
@@ -33,10 +48,10 @@ def verify(log, expected, case="completion", expected_profile=None):
     for line in log.split("\n"):
         if line.startswith(PREFIX):
             require(len(records) < MAX_OPERATIONS * len(STAGES), "extra speech records")
-            records.append(json.loads(line[len(PREFIX):]))
+            records.append(decode_json(line[len(PREFIX):]))
         elif line.startswith(PROFILE_PREFIX):
             require(not profiles, "duplicate selected-profile receipt")
-            profiles.append(json.loads(line[len(PROFILE_PREFIX):]))
+            profiles.append(decode_json(line[len(PROFILE_PREFIX):]))
     if expected_profile is not None:
         require(isinstance(expected_profile, dict)
                 and set(expected_profile) == {"voice_id", "rate", "volume"}
@@ -89,10 +104,115 @@ def verify(log, expected, case="completion", expected_profile=None):
             "acoustic": "not-established-by-transcript"}
 
 
+
+def fixture_expectation(log, launch_pid):
+    """Independent golden oracle for this particular immutable document.
+
+    Only the nonce and PID vary. Their source is the separately emitted
+    fixture identity, bound to the verified original launch PID. The
+    pronunciation rules below deliberately cover only this fixed grammar.
+    """
+    require(type(launch_pid) is int and 0 < launch_pid <= 0xffffffff,
+            "invalid original launch PID")
+    origins = [decode_json(line[len(ORIGIN_PREFIX):]) for line in log.split("\n")
+               if line.startswith(ORIGIN_PREFIX)]
+    require(len(origins) == 1 and isinstance(origins[0], dict)
+            and set(origins[0]) == {"title", "pid"}
+            and type(origins[0]["pid"]) is int and origins[0]["pid"] == launch_pid
+            and isinstance(origins[0]["title"], str), "fixture origin missing or mismatched")
+    title = origins[0]["title"]
+    match = re.fullmatch(r"AllAloud-IA2-fixture-([1-9][0-9]{0,9})-([1-9][0-9]{0,38})", title)
+    require(match is not None and int(match.group(1)) == launch_pid,
+            "fixture title outside original generated grammar")
+    pid, nonce = match.groups()
+    spoken_title = ("All Aloud dash IA 2 dash fixture dash "
+                    + " ".join(pid) + " dash " + " ".join(nonce))
+    offsets = [0]
+    for source in (title, *SOURCE_PARAGRAPHS[:-1]):
+        offsets.append(offsets[-1] + len(source.encode("utf-8")) + 1)
+    return [spoken_title, *SPOKEN_PARAGRAPHS], offsets
+
+
+def read_bounded(path):
+    require(path.is_file() and path.stat().st_size <= MAX_LOG_BYTES,
+            "missing or oversized evidence file")
+    return path.read_text(encoding="utf-8-sig")
+
+
+def verify_run(directory, expected_source, expected_exe, expected_profile=None):
+    """Verify captured receipts; not a substitute for native stop or hearing."""
+    require(re.fullmatch(r"[a-f0-9]{40}", expected_source or "") is not None
+            and re.fullmatch(r"[a-fA-F0-9]{64}", expected_exe or "") is not None,
+            "independently approved source and executable digest required")
+    manifest = decode_json(read_bounded(directory / "run-manifest.json"))
+    launch = decode_json(read_bounded(directory / "launch-receipt.json"))
+    ready = decode_json(read_bounded(directory / "observer-ready.json"))
+    finish = decode_json(read_bounded(directory / "observer-finish.json"))
+    require(all(isinstance(item, dict) for item in (manifest, launch, ready, finish)),
+            "malformed run receipts")
+    require(manifest.get("source") == expected_source
+            and isinstance(manifest.get("executable_sha256"), str)
+            and manifest["executable_sha256"].lower() == expected_exe.lower()
+            and manifest.get("native_protocol") == "passed-process-pending-independent-review"
+            and manifest.get("log_drain") == "passed"
+            and manifest.get("independent_observer") == "original-exit-observed"
+            and bool(manifest.get("supervisor_release_utc"))
+            and type(manifest.get("exit_code")) is int and manifest["exit_code"] == 0,
+            "original sealed run did not complete")
+    require(isinstance(launch.get("exe_sha256"), str)
+            and launch["exe_sha256"].lower() == expected_exe.lower(),
+            "original launched executable mismatch")
+    for key in ("pid", "creation_utc", "image_path", "exe_sha256"):
+        require(launch.get(key) is not None and launch[key] == ready.get(key) == finish.get(key),
+                "original child observer identity mismatch: " + key)
+    for key in ("launcher_pid", "launcher_creation_utc", "launcher_session"):
+        require(launch.get(key) is not None and launch[key] == ready.get(key),
+                "original launcher observer identity mismatch: " + key)
+    require(ready.get("retained_original_handle") is True
+            and type(ready.get("observer_pid")) is int and ready["observer_pid"] > 0
+            and ready["observer_pid"] not in (launch.get("pid"), launch.get("launcher_pid"))
+            and ready["observer_pid"] == finish.get("observer_pid")
+            and bool(ready.get("observer_creation_utc"))
+            and finish.get("status") == "observed-original-exit"
+            and finish.get("forced") is False
+            and type(finish.get("exit_code")) is int and finish["exit_code"] == 0,
+            "independent original exit evidence absent or forced")
+    for name in ("fixture-temp", "observer-temp"):
+        scratch = directory / name
+        require(scratch.is_dir() and not any(scratch.iterdir()),
+                "private fixture cleanup not established: " + name)
+    log = read_bounded(directory / "stderr.txt")
+    read_bounded(directory / "stdout.txt")
+    expected, offsets = fixture_expectation(log, launch.get("pid"))
+    case = manifest.get("case")
+    if expected_profile is not None:
+        require(manifest.get("selected_natural_voice") == expected_profile.get("voice_id"),
+                "requested sealed voice mismatch")
+    else:
+        require(not manifest.get("selected_natural_voice")
+                and not any(line.startswith(PROFILE_PREFIX) for line in log.split("\n")),
+                "selected-profile run requires independent expected voice")
+    result = verify(log, expected, case, expected_profile)
+    anchors = []
+    for line in log.split("\n"):
+        if line.startswith(ANCHOR_PREFIX):
+            anchor = re.fullmatch(r"native terminal anchor: line=([0-9]+) utf8=([0-9]+)", line)
+            require(anchor is not None, "malformed terminal anchor")
+            anchors.append(tuple(map(int, anchor.groups())))
+    required_anchors = list(enumerate(offsets)) if case == "completion" else []
+    require(anchors == required_anchors, "missing, extra or incorrect terminal anchors")
+    return {**result, "fixture_origin": "passed", "terminal_anchors": len(anchors),
+            "sealed_run_receipts": "passed", "native_cleanup_receipts": "passed",
+            "physical_input": "not-established-by-receipts",
+            "coexistence": "not-established-by-receipts"}
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--log", required=True, type=Path)
-    parser.add_argument("--expected", required=True, type=Path,
+    parser.add_argument("--log", type=Path)
+    parser.add_argument("--run-directory", type=Path, help="sealed reader evidence directory")
+    parser.add_argument("--expected-source")
+    parser.add_argument("--expected-exe")
+    parser.add_argument("--expected", type=Path,
                         help="independent JSON array of exact expected native input strings")
     parser.add_argument("--case", choices=("completion", "interruption"), default="completion")
     parser.add_argument("--expected-voice", help="independently selected exact installed token")
@@ -100,13 +220,17 @@ def main():
     parser.add_argument("--expected-volume", type=int, default=100)
     args = parser.parse_args()
     try:
-        require(args.log.stat().st_size <= MAX_LOG_BYTES, "log exceeds bounded fixture size")
-        require(args.expected.stat().st_size <= MAX_LOG_BYTES, "expected oracle exceeds bounded size")
         profile = ({"voice_id": args.expected_voice, "rate": args.expected_rate,
                     "volume": args.expected_volume} if args.expected_voice else None)
-        result = verify(args.log.read_text(encoding="utf-8-sig"),
-                        json.loads(args.expected.read_text(encoding="utf-8-sig")),
-                        args.case, profile)
+        if args.run_directory:
+            require(args.log is None and args.expected is None,
+                    "sealed run and raw transcript modes are mutually exclusive")
+            result = verify_run(args.run_directory, args.expected_source, args.expected_exe, profile)
+        else:
+            require(args.log is not None and args.expected is not None,
+                    "raw mode needs both log and independent expected array")
+            result = verify(read_bounded(args.log), decode_json(read_bounded(args.expected)),
+                            args.case, profile)
         print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError) as error:
         parser.exit(1, f"native speech transcript refused: {error}\n")

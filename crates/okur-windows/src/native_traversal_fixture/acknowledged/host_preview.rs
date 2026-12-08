@@ -1070,7 +1070,11 @@ pub async fn qualify_native_reading(
     if interrupt_after_start && !render_endpoint {
         return Err("active interruption requires explicit real render endpoint".into());
     }
+    // Establish the original console stop receiver before any native
+    // preflight, including provider startup and the audible route probe.
+    let mut console_stop = tokio::signal::windows::ctrl_c().map_err(failure)?;
     let exits = Exits::new();
+    let early_exit = exits.sender();
     let state = new_state(&exits, interrupt_after_start);
     let (pre_tx, pre_rx) = sync_channel::<Result<(), String>>(1);
     let (start_tx, start_rx) = sync_channel::<EventSink>(1);
@@ -1091,6 +1095,13 @@ pub async fn qualify_native_reading(
                 if s.stop.load(Ordering::Acquire) {
                     return Err("original native preflight retired before selected output".into());
                 }
+                // This is the immutable generated fixture title, not
+                // observed speech. The separate verifier binds its PID to
+                // the launch receipt and independently derives expected text.
+                eprintln!(
+                    "synthetic_fixture_origin_json {}",
+                    serde_json::json!({"title": case.expected_title, "pid": std::process::id()})
+                );
                 // Explicit fixture-only choice, no fallback after a failed
                 // endpoint attempt. No human-audible or acoustic claim.
                 let (factory, manager, stream) = match profile.as_ref() {
@@ -1130,6 +1141,12 @@ pub async fn qualify_native_reading(
                     }
                 };
                 if s.stop.load(Ordering::Acquire) {
+                    drop(manager);
+                    factory.finish().map_err(failure)?;
+                    drop(factory);
+                    if let Some(stream) = stream {
+                        stream.finish().map_err(failure)?;
+                    }
                     return Err("original native preflight retired before host start".into());
                 }
                 // Sole pre-admission foreground attempt. Never reacquire
@@ -1151,24 +1168,26 @@ pub async fn qualify_native_reading(
                     factory: factory.clone(),
                     manager,
                 });
-                pre_tx.send(Ok(())).map_err(failure)?;
-                let sink = start_rx
-                    .recv_timeout(Duration::from_secs(10))
-                    .map_err(failure)?;
-                if s.stop.load(Ordering::Acquire) {
-                    return Err("original native host start retired before acquisition".into());
-                }
-                let (_, port) = s
-                    .attached
-                    .lock()
-                    .map_err(failure)?
-                    .take()
-                    .ok_or("missing W2 attachment")?;
-                let result = if !(case.foreground)() {
-                    Err("original native foreground lost before publication".into())
-                } else if sink.is_closed() {
-                    Err("original native sink closed before publication".into())
-                } else {
+                let result = (|| {
+                    pre_tx.send(Ok(())).map_err(failure)?;
+                    let sink = start_rx
+                        .recv_timeout(Duration::from_secs(10))
+                        .map_err(failure)?;
+                    if s.stop.load(Ordering::Acquire) {
+                        return Err("original native host start retired before acquisition".into());
+                    }
+                    let (_, port) = s
+                        .attached
+                        .lock()
+                        .map_err(failure)?
+                        .take()
+                        .ok_or("missing W2 attachment")?;
+                    if !(case.foreground)() {
+                        return Err("original native foreground lost before publication".into());
+                    }
+                    if sink.is_closed() {
+                        return Err("original native sink closed before publication".into());
+                    }
                     acknowledged_walk(
                         &sink,
                         case,
@@ -1195,11 +1214,14 @@ pub async fn qualify_native_reading(
                             result
                         }),
                     )
-                };
+                })();
+                // No host acquisition entered: the original preflight
+                // owner is still idle and must establish its own finish.
+                let preflight_only = speech.is_some();
                 // The voice and stream are destroyed on the original MTA.
                 // No successful cleanup report for an uncertain operation.
                 drop(speech);
-                if result.is_err() {
+                if result.is_err() && !preflight_only {
                     drop(factory);
                     drop(stream);
                     return result;
@@ -1209,7 +1231,7 @@ pub async fn qualify_native_reading(
                 if let Some(stream) = stream {
                     stream.finish().map_err(failure)?;
                 }
-                Ok(())
+                result
             },
         );
         if let Err(e) = &result {
@@ -1232,13 +1254,31 @@ pub async fn qualify_native_reading(
     };
     // Return exact preflight failure; independently attempt the original
     // bounded stop even when no EventSource::start has occurred.
-    let preflight = match pre_rx.recv_timeout(Duration::from_secs(35)) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => Err(error),
-        Err(error) => Err(format!("native owner preflight readiness: {error}")),
+    let preflight = async {
+        use std::sync::mpsc::TryRecvError;
+        let deadline = Instant::now() + Duration::from_secs(35);
+        loop {
+            match pre_rx.try_recv() {
+                Ok(result) => return result,
+                Err(TryRecvError::Disconnected) => {
+                    return Err("original native preflight disconnected".into())
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            if Instant::now() >= deadline {
+                return Err("original native preflight deadline".into());
+            }
+            tokio::time::sleep(PAUSE).await;
+        }
+    };
+    let preflight = tokio::select! {
+        biased;
+        _ = console_stop.recv() => Err("original native preflight console stop".into()),
+        result = preflight => result,
     };
     drop(pre_rx);
     if let Err(error) = preflight {
+        state.stop.store(true, Ordering::Release);
         if let Err(stop_error) = source.stop() {
             return Err(format!(
                 "{error}; original native finalization failed: {stop_error}"
@@ -1272,16 +1312,24 @@ pub async fn qualify_native_reading(
         is_fixture: false,
         console: false,
     };
-    let reason = okur_runtime::host::run_with_shared_reading(
+    let host = okur_runtime::host::run_with_shared_reading(
         platform,
         config,
         exits,
         SessionId::FIRST,
         ROUTE,
         Box::new(SharedOwner(state.clone())),
-    )
-    .await
-    .map_err(failure)?;
+    );
+    tokio::pin!(host);
+    let reason = tokio::select! {
+        biased;
+        event = console_stop.recv() => {
+            // Retire via the existing host path even during startup handoff.
+            early_exit.send(if event.is_some() { ExitReason::Interrupted } else { ExitReason::RuntimeFault });
+            host.await
+        }
+        result = &mut host => result,
+    }.map_err(failure)?;
     if !matches!(reason, ExitReason::Interrupted)
         || state.failed.load(Ordering::Acquire)
         || !state.paired.load(Ordering::Acquire)
@@ -1296,7 +1344,8 @@ pub async fn qualify_native_reading(
                 || state.active_stop_observed.load(Ordering::Acquire) != 1
         } else {
             !state.ended.load(Ordering::Acquire)
-                || state.native_completed.load(Ordering::Acquire) == 0
+                || state.native_completed.load(Ordering::Acquire) != RICH_PARAGRAPHS.len() + 1
+                || state.anchors_completed.load(Ordering::Acquire) != RICH_PARAGRAPHS.len() + 1
         }
     {
         return Err(format!("native executable did not complete: {reason:?}"));
@@ -1321,6 +1370,26 @@ mod startup_finalization_tests {
             ready: Mutex::new(ready),
             stop_result: None,
         }
+    }
+
+    #[test]
+    fn synthetic_fixture_golden_pronunciation_is_exact() -> Result<(), String> {
+        use okur_core::settings::{Punctuation, TextProcessing};
+        for (source, expected) in [
+            (
+                "AllAloud-IA2-fixture-5608-1796767151366928200",
+                "All Aloud dash IA 2 dash fixture dash 5 6 0 8 dash 1 7 9 6 7 6 7 1 5 1 3 6 6 9 2 8 2 0 0",
+            ),
+            ("Alpha e\u{301} document", "Alpha e\u{301} document"),
+            ("Beta native 😀 text", "Beta native GRINNING FACE text"),
+            ("Gamma final paragraph", "Gamma final paragraph"),
+        ] {
+            let actual = okur_core::pronounce::spoken_bounded(
+                source, Punctuation::Most, TextProcessing::default(), &[], 512,
+            ).map_err(failure)?;
+            assert_eq!(actual, expected);
+        }
+        Ok(())
     }
 
     #[test]

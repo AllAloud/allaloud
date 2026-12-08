@@ -2,13 +2,16 @@
 import copy
 import json
 import unittest
-from verify_native_speech_transcript import PREFIX, PROFILE_PREFIX, STAGES, verify
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from verify_native_speech_transcript import (PREFIX, PROFILE_PREFIX, ORIGIN_PREFIX, STAGES,
+                                              fixture_expectation, verify, verify_run)
 
 TEXTS = ["Alpha e\u0301 document", "Beta native 😀 text", "Gamma final paragraph"]
 
 
-def fixture(case="completion"):
-    texts = TEXTS if case == "completion" else TEXTS[:1]
+def fixture(case="completion", texts=TEXTS):
+    texts = texts if case == "completion" else texts[:1]
     records = []
     for index, text in enumerate(texts, start=1):
         for stage in STAGES:
@@ -79,6 +82,120 @@ class NativeSpeechTranscriptTests(unittest.TestCase):
             verify(log(fixture()), [])
         with self.assertRaises(ValueError):
             verify("no receipts", TEXTS)
+
+
+# Explicit golden values, not calculated from the verifier under test.
+PID = 5608
+TITLE = "AllAloud-IA2-fixture-5608-1796767151366928200"
+ORIGIN = ORIGIN_PREFIX + json.dumps({"title": TITLE, "pid": PID})
+EXPECTED = [
+    "All Aloud dash IA 2 dash fixture dash 5 6 0 8 dash 1 7 9 6 7 6 7 1 5 1 3 6 6 9 2 8 2 0 0",
+    "Alpha e\u0301 document",
+    "Beta native GRINNING FACE text",
+    "Gamma final paragraph",
+]
+ANCHORS = [(0, 0), (1, 46), (2, 65), (3, 87)]
+SOURCE = "a" * 40
+EXE = "B" * 64
+PROFILE = {"voice_id": "exact-synthetic-token", "rate": 0, "volume": 100}
+
+
+def sealed_fixture(directory, case="completion"):
+    launch = {"pid": PID, "creation_utc": "original-child-creation",
+              "image_path": "synthetic.exe", "exe_sha256": EXE,
+              "launcher_pid": 12, "launcher_creation_utc": "original-launcher-creation",
+              "launcher_session": 1}
+    ready = {**launch, "retained_original_handle": True, "observer_pid": 13,
+             "observer_creation_utc": "original-observer-creation"}
+    finish = {"pid": PID, "creation_utc": launch["creation_utc"],
+              "image_path": launch["image_path"], "exe_sha256": EXE,
+              "observer_pid": 13, "status": "observed-original-exit",
+              "forced": False, "exit_code": 0}
+    manifest = {"source": SOURCE, "executable_sha256": EXE, "case": case,
+                "native_protocol": "passed-process-pending-independent-review",
+                "log_drain": "passed", "independent_observer": "original-exit-observed",
+                "supervisor_release_utc": "original-release",
+                "exit_code": 0, "selected_natural_voice": PROFILE["voice_id"]}
+    for name, receipt in (("launch-receipt", launch), ("observer-ready", ready),
+                          ("observer-finish", finish), ("run-manifest", manifest)):
+        (directory / (name + ".json")).write_text(json.dumps(receipt), encoding="utf-8")
+    for name in ("fixture-temp", "observer-temp"):
+        (directory / name).mkdir()
+    anchors = ["native terminal anchor: line=%s utf8=%s" % anchor
+               for anchor in ANCHORS] if case == "completion" else []
+    (directory / "stderr.txt").write_text(
+        "\n".join([ORIGIN, PROFILE_PREFIX + json.dumps(PROFILE),
+                   log(fixture(case, EXPECTED)), *anchors]), encoding="utf-8")
+    (directory / "stdout.txt").write_text("", encoding="utf-8")
+
+
+class SealedReaderTests(unittest.TestCase):
+    def test_golden_fixture_independent_title_and_utf8_anchors(self):
+        expected, offsets = fixture_expectation(ORIGIN, PID)
+        self.assertEqual(expected, EXPECTED)
+        self.assertEqual(list(enumerate(offsets)), ANCHORS)
+        for invalid in ("", ORIGIN + "\n" + ORIGIN,
+                        ORIGIN_PREFIX + json.dumps({"title": TITLE, "pid": 1}),
+                        ORIGIN_PREFIX + json.dumps({"title": "other", "pid": PID})):
+            with self.assertRaises(ValueError):
+                fixture_expectation(invalid, PID)
+
+    def test_completion_and_interruption_complete_receipt_sets(self):
+        for case, count in (("completion", 4), ("interruption", 1)):
+            with self.subTest(case=case), TemporaryDirectory() as root:
+                directory = Path(root)
+                sealed_fixture(directory, case)
+                result = verify_run(directory, SOURCE, EXE, PROFILE)
+                self.assertEqual(result["operations"], count)
+                self.assertEqual(result["terminal_anchors"], 4 if case == "completion" else 0)
+                self.assertEqual(result["sealed_run_receipts"], "passed")
+                self.assertEqual(result["acoustic"], "not-established-by-transcript")
+
+    def test_rejects_wrong_process_forced_exit_or_missing_gate(self):
+        mutations = [("observer-ready", "pid", 99),
+                     ("observer-ready", "retained_original_handle", False),
+                     ("observer-finish", "forced", True),
+                     ("observer-finish", "exit_code", 1),
+                     ("run-manifest", "supervisor_release_utc", None),
+                     ("run-manifest", "native_protocol", "fixture-cleanup-unestablished")]
+        for name, key, value in mutations:
+            with self.subTest(name=name, key=key), TemporaryDirectory() as root:
+                directory = Path(root)
+                sealed_fixture(directory)
+                path = directory / (name + ".json")
+                receipt = json.loads(path.read_text())
+                receipt[key] = value
+                path.write_text(json.dumps(receipt))
+                with self.assertRaises(ValueError):
+                    verify_run(directory, SOURCE, EXE, PROFILE)
+
+    def test_rejects_residue_wrong_text_and_anchor(self):
+        for mode in ("residual", "wrong-text", "wrong-anchor", "missing-anchor"):
+            with self.subTest(mode=mode), TemporaryDirectory() as root:
+                directory = Path(root)
+                sealed_fixture(directory)
+                path = directory / "stderr.txt"
+                if mode == "residual":
+                    (directory / "fixture-temp" / "owned-residual").touch()
+                elif mode == "wrong-text":
+                    path.write_text(path.read_text().replace("GRINNING FACE", "wrong"))
+                elif mode == "wrong-anchor":
+                    path.write_text(path.read_text().replace("line=2 utf8=65", "line=2 utf8=64"))
+                else:
+                    path.write_text("\n".join(line for line in path.read_text().splitlines()
+                                               if not line.startswith("native terminal anchor: line=0")))
+                with self.assertRaises(ValueError):
+                    verify_run(directory, SOURCE, EXE, PROFILE)
+
+    def test_refuses_unapproved_source_and_missing_independent_voice(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            sealed_fixture(directory)
+            for source, exe, profile in (("c" * 40, EXE, PROFILE),
+                                         (SOURCE, "d" * 64, PROFILE),
+                                         (SOURCE, EXE, None)):
+                with self.assertRaises(ValueError):
+                    verify_run(directory, source, exe, profile)
 
 
 if __name__ == "__main__":

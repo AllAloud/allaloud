@@ -44,3 +44,23 @@ For the founder's explicit standard natural voice test, append
 `-NaturalVoiceId 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\TokenEnums\\NaturalVoiceEnumerator\\MicrosoftWindows.Voice.en-US.Aria.2'`
 to the new verified command. This selects the exact profile, not the system
 default. No change to system audio settings, user profile or installation.
+
+### Independent exact speech and run-receipt review
+
+The new fixture emits its generated immutable title separately from native
+speech receipts. The independent verifier binds its PID to the original
+launch and derives the exact expected spoken title and three paragraphs,
+including combining characters, emoji names and exact UTF-8 terminal
+anchors. Completion requires all four original utterances; interruption
+requires the first original started/ended/cancelled stream with no terminal
+anchor. The verifier additionally checks the selected token/rate/volume,
+original observer ready/exit identity, log closure and empty private scratch
+roots. From the independently approved bundle and captured evidence, run:
+
+    python verify_native_speech_transcript.py --run-directory <private-evidence> --expected-source <approved-sha> --expected-exe <approved-sha256> --expected-voice <exact-token>
+
+Omit expected voice only for an unselected fixture. The receipt checker does
+not establish physical sound, input, coexistence or rollback by itself.
+The reader registers its console stop before native preflight and carries
+that receiver into the existing host stop path; the 35/10/2 second deadlines
+and original scope remain unchanged.
