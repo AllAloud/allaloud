@@ -1075,20 +1075,30 @@ pub async fn qualify_native_reading(
                 }
                 // Explicit fixture-only choice, no fallback after a failed
                 // endpoint attempt. No human-audible or acoustic claim.
-                let (factory, stream) = match profile.as_ref() {
-                    Some(profile) => TaggedSapiFactory::selected_profile(
-                        render_endpoint,
-                        profile.voice_id.as_deref(),
-                        profile.rate,
-                        profile.volume,
-                    ),
-                    None => TaggedSapiFactory::selected(render_endpoint),
-                }
-                .map_err(failure)?;
-                let factory = Arc::new(factory);
-                let manager =
-                    TtsManager::new(factory.clone(), Synthesizer::Sapi5).map_err(failure)?;
-                factory.health().map_err(failure)?;
+                let (factory, manager, stream) = match profile.as_ref() {
+                    Some(profile) => {
+                        let requested = okur_core::settings::selected_profile::SelectedProfile {
+                            voice_id: profile.voice_id.clone(),
+                            rate: profile.rate,
+                            volume: profile.volume,
+                        };
+                        let selected =
+                            crate::tts::sapi5::tagged::selected_owner::NativeSelectedRoute::open(
+                                &requested, ROUTE,
+                            )?;
+                        let (factory, manager) = selected.into_original_parts();
+                        (factory, manager, None)
+                    }
+                    None => {
+                        let (factory, stream) =
+                            TaggedSapiFactory::selected(render_endpoint).map_err(failure)?;
+                        let factory = Arc::new(factory);
+                        let manager = TtsManager::new(factory.clone(), Synthesizer::Sapi5)
+                            .map_err(failure)?;
+                        factory.health().map_err(failure)?;
+                        (factory, manager, stream)
+                    }
+                };
                 if s.stop.load(Ordering::Acquire) {
                     return Err("original native preflight retired before host start".into());
                 }

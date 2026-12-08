@@ -53,9 +53,9 @@ pub(super) fn set_volume_exact(engine: &mut Sapi5Engine, volume: u16) -> Result<
 // The compatibility catalog deliberately returns a partial list on
 // enumeration errors. It is not an exact-selection proof. Retain only
 // the one matching native token and require witnessed enumeration end.
-fn exact_installed_token(
-    requested: &str,
-) -> Result<windows::Win32::Media::Speech::ISpObjectToken, TtsError> {
+fn visit_installed_tokens(
+    mut visit: impl FnMut(String, windows::Win32::Media::Speech::ISpObjectToken) -> Result<(), TtsError>,
+) -> Result<(), TtsError> {
     use windows::{
         core::PCWSTR,
         Win32::{
@@ -72,16 +72,13 @@ fn exact_installed_token(
         .map_err(|error| stage("exact SAPI voice category selection", error))?;
     let tokens = unsafe { category.EnumTokens(PCWSTR::null(), PCWSTR::null()) }
         .map_err(|error| stage("exact installed SAPI token enumeration", error))?;
-    let mut matched = None;
     for index in 0..=4096 {
         let mut slot: [Option<ISpObjectToken>; 1] = [None];
         let mut fetched = 0;
         unsafe { tokens.Next(1, slot.as_mut_ptr(), Some(&mut fetched)) }
             .map_err(|error| stage("exact installed SAPI token next", error))?;
         match (fetched, slot[0].take()) {
-            (0, None) => {
-                return matched.ok_or_else(|| failure("exact installed SAPI token absent"))
-            }
+            (0, None) => return Ok(()),
             (1, Some(token)) if index < 4096 => {
                 let id = unsafe { token.GetId() }
                     .map(super::super::owned)
@@ -89,12 +86,7 @@ fn exact_installed_token(
                 if !valid_token(&id) {
                     return Err(failure("invalid installed SAPI token identity"));
                 }
-                if id == requested {
-                    if matched.is_some() {
-                        return Err(failure("exact installed SAPI token ambiguous"));
-                    }
-                    matched = Some(token);
-                }
+                visit(id, token)?;
             }
             _ => {
                 return Err(failure(
@@ -104,6 +96,90 @@ fn exact_installed_token(
         }
     }
     Err(failure("installed SAPI token enumeration not exhausted"))
+}
+
+fn exact_installed_token(
+    requested: &str,
+) -> Result<windows::Win32::Media::Speech::ISpObjectToken, TtsError> {
+    let mut matched = None;
+    visit_installed_tokens(|id, token| {
+        if id == requested {
+            if matched.is_some() {
+                return Err(failure("exact installed SAPI token ambiguous"));
+            }
+            matched = Some(token);
+        }
+        Ok(())
+    })?;
+    matched.ok_or_else(|| failure("exact installed SAPI token absent"))
+}
+
+/// Complete native catalog, not the compatibility list that can be partial.
+/// Names are presentation metadata, never a selection key.
+pub(super) fn installed_catalog() -> Result<Vec<okur_core::speech::InstalledVoice>, TtsError> {
+    let mut catalog: Vec<okur_core::speech::InstalledVoice> = Vec::new();
+    let mut bytes = 0usize;
+    visit_installed_tokens(|id, token| {
+        let name = unsafe { token.GetStringValue(windows::core::PCWSTR::null()) }
+            .map(super::super::owned)
+            .map_err(|error| stage("read installed SAPI display name", error))?;
+        if name.is_empty()
+            || name.len() > MAX_TOKEN_BYTES
+            || name.contains('\0')
+            || catalog.iter().any(|voice| voice.id == id)
+        {
+            return Err(failure(
+                "invalid or duplicate installed SAPI catalog identity",
+            ));
+        }
+        bytes = bytes
+            .checked_add(id.len())
+            .and_then(|n| n.checked_add(name.len()))
+            .filter(|n| *n <= 256 * 1024)
+            .ok_or_else(|| failure("installed SAPI catalog exceeds metadata limit"))?;
+        catalog.push(okur_core::speech::InstalledVoice { id, name });
+        Ok(())
+    })?;
+    if catalog.is_empty() {
+        return Err(failure("installed SAPI catalog unavailable"));
+    }
+    Ok(catalog)
+}
+
+/// Verify actual properties again after binding/probing. None is justified
+/// by the original newly constructed voice's independently sampled default,
+/// never by absent readback or the requested ID alone.
+pub(super) fn observed(
+    engine: &Sapi5Engine,
+    requested: &okur_core::settings::selected_profile::SelectedProfile,
+) -> Result<okur_core::settings::selected_profile::SelectedProfile, TtsError> {
+    use okur_core::settings::selected_profile::SelectedProfile;
+    let actual = actual_token(engine)?;
+    let voice_id = match requested.voice_id.as_deref() {
+        Some(id) if actual == id => Some(actual),
+        None if engine.default_voice().as_deref() == Some(actual.as_str()) => None,
+        _ => return Err(failure("actual bound SAPI token differed")),
+    };
+    let (mut rate, mut volume) = (0, 0);
+    unsafe {
+        engine
+            .voice
+            .GetRate(&mut rate)
+            .map_err(|error| stage("actual bound SAPI rate", error))?;
+        engine
+            .voice
+            .GetVolume(&mut volume)
+            .map_err(|error| stage("actual bound SAPI volume", error))?;
+    }
+    let observed = SelectedProfile {
+        voice_id,
+        rate,
+        volume,
+    };
+    if &observed != requested {
+        return Err(failure("actual bound SAPI configuration differed"));
+    }
+    Ok(observed)
 }
 
 pub(super) fn select_exact(

@@ -7,6 +7,7 @@ mod endpoint;
 mod profile;
 #[cfg(test)]
 mod profile_owner_tests;
+pub(crate) mod selected_owner;
 use super::{Sapi5Engine, TtsEngine, TtsError, VoiceInfo};
 use controlled_stream::{diagnose_endpoint, stage, ControlledStream};
 use endpoint::EndpointIdentity;
