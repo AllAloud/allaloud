@@ -11,7 +11,7 @@ use okur_core::{
 };
 use okur_runtime::speech::{
     output_port::{HealthEvidence, HealthTicket, OutputPort, Route},
-    selected_profile::{NativeProfileChange, ProfileControl, ProfileOwner},
+    selected_profile::{NativeProfileChange, ProfileOwner},
     TtsManager,
 };
 use std::{marker::PhantomData, rc::Rc, sync::Arc, time::Instant};
@@ -116,35 +116,34 @@ struct Pending {
 /// Exact transition on the one original native owner. The host's shared
 /// ProfileControl is the only settings request/result mailbox.
 pub(crate) struct WindowsProfileOwner {
-    owner: ProfileOwner,
+    owner: Option<ProfileOwner>,
     port: OutputPort,
     current: Option<NativeSelectedRoute>,
     pending: Option<Pending>,
     ledger_route: Route,
     failed: bool,
+    unresolved_native: bool,
 }
 
 impl WindowsProfileOwner {
-    /// Attach the already verified initial selected native route to the
-    /// actual host-registered port. No second native voice is constructed.
-    pub(crate) fn attach(
+    /// The host has attached the exact preflight catalog and observed
+    /// initial configuration to its one registered port. Transfer the
+    /// shared owner token, never the native COM voice, to this MTA.
+    pub(crate) fn attached(
         port: OutputPort,
         initial: NativeSelectedRoute,
-    ) -> Result<Self, ErrorCode> {
+        owner: ProfileOwner,
+    ) -> Self {
         let ledger_route = initial.route();
-        let owner = ProfileOwner::new(port.clone(), initial.observed().clone(), catalog()?)?;
-        Ok(Self {
-            owner,
+        Self {
+            owner: Some(owner),
             port,
             current: Some(initial),
             pending: None,
             ledger_route,
             failed: false,
-        })
-    }
-
-    pub(crate) fn control(&self) -> ProfileControl {
-        self.owner.control()
+            unresolved_native: false,
+        }
     }
     pub(crate) fn current(&self) -> Option<&NativeSelectedRoute> {
         self.current.as_ref()
@@ -161,6 +160,14 @@ impl WindowsProfileOwner {
         self.failed
     }
 
+    pub(crate) fn disarm(&mut self) {
+        self.failed = true;
+        // Shared control observes owner loss; native resources remain
+        // until the independent original drain, not merely this cut.
+        drop(self.pending.take());
+        drop(self.owner.take());
+    }
+
     /// One phase per original native worker poll; no shared lock is held
     /// across native operations. `original_drained` must be the caller's
     /// existing native dispatch/backing/receipt inventory, not a timer.
@@ -170,7 +177,7 @@ impl WindowsProfileOwner {
             if self.failed {
                 return Ok(());
             }
-            let Some(request) = self.owner.claim()? else {
+            let Some(request) = self.owner.as_ref().ok_or(ErrorCode::Stale)?.claim()? else {
                 return Ok(());
             };
             self.pending = Some(Pending {
@@ -195,7 +202,6 @@ impl WindowsProfileOwner {
                 // Uncertain effect is sticky; do not construct or repeat
                 // a native call, and retain any surviving original owner.
                 self.failed = true;
-                let _ = self.port.control().backend_lost();
                 pending.phase = Phase::Fail;
                 match pending.request.fail() {
                     Err(ErrorCode::Busy) => self.pending = Some(pending),
@@ -251,10 +257,14 @@ impl WindowsProfileOwner {
                     return Ok(false);
                 }
                 // Exactly one native construction. Failure cannot retry.
+                self.unresolved_native = true;
                 self.current = Some(
                     NativeSelectedRoute::open(pending.request.requested(), self.ledger_route)
                         .map_err(|_| ErrorCode::Fault)?,
                 );
+                // A failed native construction/probe may have produced
+                // an uncertain native effect. No empty-slot drain claim.
+                self.unresolved_native = false;
                 pending.phase = Phase::Bind;
             }
             Phase::Bind => {
@@ -298,6 +308,9 @@ impl WindowsProfileOwner {
     /// Existing shutdown path supplies its original native inventory
     /// drain. Do not retire the shared owner before release.
     pub(crate) fn finish(&mut self, original_drained: bool) -> Result<bool, ErrorCode> {
+        if self.unresolved_native {
+            return Err(ErrorCode::Fault);
+        }
         if !original_drained || !self.port.route_ready(self.ledger_route)? {
             return Ok(false);
         }
@@ -305,9 +318,7 @@ impl WindowsProfileOwner {
             current.finish()?;
         }
         drop(self.current.take());
-        drop(self.pending.take());
-        self.failed = true;
-        let _ = self.port.control().backend_lost();
+        self.disarm();
         Ok(true)
     }
 }

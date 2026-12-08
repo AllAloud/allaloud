@@ -2,6 +2,9 @@
 //! the existing host reducer owns reading and the W2 port owns selection.
 //! Modeled input and an owned immutable page are qualification only.
 use super::*;
+
+// Explicit settings-only host wiring, not an activated product route.
+pub(crate) mod settings_host;
 use crate::tts::sapi5::tagged::{StreamObservation, TaggedSapiFactory, BACKING_BYTES};
 use okur_core::semantic_contract::*;
 use okur_core::{
