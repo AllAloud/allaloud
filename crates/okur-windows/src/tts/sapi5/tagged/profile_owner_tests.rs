@@ -125,3 +125,33 @@ fn native_profile_owner_uncertain_write_is_sticky() -> Result<(), String> {
     println!("SAPI tagged prepared owner: actual_write=true injected_verification_failure=true sticky_refusal=true no_retry=true disposed=true no_speech=true");
     Ok(())
 }
+
+// A real prepared private SAPI stream is present, but the original
+// settings session has retired before the audible native invocation.
+// Check the actual position and event inventory, not a modeled receipt.
+#[test]
+fn native_profile_owner_retired_probe_never_speaks() -> Result<(), String> {
+    let _audio = crate::TEST_AUDIO_LOCK.lock().map_err(|_| "audio lock")?;
+    let _mta = crate::com::Mta::enter().map_err(|_| "native MTA")?;
+    let engine = profile::select_exact(None, 0, 100).map_err(err)?;
+    let (factory, stream) = TaggedSapiFactory::prepare_selected(engine, false).map_err(err)?;
+    let stream = stream.ok_or("private stream absent")?;
+    let before = stream.position().map_err(err)?;
+    {
+        let selected = factory.voice().map_err(err)?;
+        let voice = selected.as_ref().ok_or("original voice absent")?;
+        let mut attempted = false;
+        let result =
+            ControlledStream::probe_while(&voice.engine, Some(&stream), &|| false, &mut attempted);
+        assert!(result.is_err() && !attempted);
+        assert_eq!(event_source_info(&voice.engine).map_err(err)?.ulCount, 0);
+        assert!(!voice.route_proven && voice.operation.is_none());
+    }
+    assert_eq!(stream.position().map_err(err)?, before);
+    assert!(factory.health().is_err());
+    factory.finish().map_err(err)?;
+    drop(factory);
+    drop(stream);
+    println!("SAPI selected settings pre-invocation refusal: actual_prepared_stream=true speak_attempted=false events=0 position_unchanged=true");
+    Ok(())
+}

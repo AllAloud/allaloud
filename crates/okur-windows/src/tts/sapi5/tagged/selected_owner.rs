@@ -3,7 +3,7 @@
 //! thread, callback queue, scheduler, settings store or input authority.
 //! The caller continues servicing the original tagged cancellation and
 //! terminal/backing receipts while this transaction is retiring.
-use super::{profile, StreamObservation, TaggedSapiFactory};
+use super::{profile, TaggedSapiFactory};
 use okur_core::{
     semantic_contract::ErrorCode,
     settings::{selected_profile::SelectedProfile, Synthesizer},
@@ -28,7 +28,7 @@ pub(crate) struct NativeSelectedRoute {
 
 impl NativeSelectedRoute {
     pub(crate) fn open(requested: &SelectedProfile, route: Route) -> Result<Self, String> {
-        requested.validate().map_err(|e| e.to_string())?;
+        requested.validate().map_err(|e| format!("{e:?}"))?;
         // Explicit real endpoint only. No controlled-file/silent fallback.
         let (factory, stream) = TaggedSapiFactory::selected_profile(
             true,
@@ -40,25 +40,65 @@ impl NativeSelectedRoute {
         if stream.is_some() {
             return Err("unexpected controlled output in selected endpoint route".into());
         }
+        Self::from_proven_factory(factory, requested, route)
+    }
+
+    pub(crate) fn open_while(
+        requested: &SelectedProfile,
+        route: Route,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
+        requested.validate().map_err(|e| format!("{e:?}"))?;
+        let factory = TaggedSapiFactory::selected_profile_while(
+            requested.voice_id.as_deref(),
+            requested.rate,
+            requested.volume,
+            current,
+        )
+        .map_err(|e| e.to_string())?;
+        // After actual probe completion, still refuse a retired startup.
+        if !current() {
+            factory.finish().map_err(|e| e.to_string())?;
+            return Err("original selected profile retired after native probe".into());
+        }
+        Self::from_proven_factory(factory, requested, route)
+    }
+
+    fn from_proven_factory(
+        factory: TaggedSapiFactory,
+        requested: &SelectedProfile,
+        route: Route,
+    ) -> Result<Self, String> {
         let factory = Arc::new(factory);
-        let manager =
-            TtsManager::new(factory.clone(), Synthesizer::Sapi5).map_err(|e| e.to_string())?;
-        let observed = {
-            let selected = factory.voice().map_err(|e| e.to_string())?;
-            let voice = selected.as_ref().ok_or("selected native voice absent")?;
-            if !voice.route_proven || !voice.configuration_valid {
-                return Err("native selected route unverified".into());
-            }
-            profile::observed(&voice.engine, requested).map_err(|e| e.to_string())?
-        };
-        factory.health().map_err(|e| e.to_string())?;
-        Ok(Self {
-            factory,
-            manager,
-            route,
-            observed,
-            _thread: PhantomData,
-        })
+        let result = (|| {
+            let manager =
+                TtsManager::new(factory.clone(), Synthesizer::Sapi5).map_err(|e| e.to_string())?;
+            let observed = {
+                let selected = factory.voice().map_err(|e| e.to_string())?;
+                let voice = selected.as_ref().ok_or("selected native voice absent")?;
+                if !voice.route_proven || !voice.configuration_valid {
+                    return Err("native selected route unverified".to_owned());
+                }
+                profile::observed(&voice.engine, requested).map_err(|e| e.to_string())?
+            };
+            factory.health().map_err(|e| e.to_string())?;
+            Ok(Self {
+                factory: factory.clone(),
+                manager,
+                route,
+                observed,
+                _thread: PhantomData,
+            })
+        })();
+        if let Err(error) = result {
+            return match factory.finish() {
+                Ok(()) => Err(error),
+                Err(finish) => Err(format!(
+                    "{error}; original selected voice retirement unestablished: {finish}"
+                )),
+            };
+        }
+        result
     }
 
     pub(crate) fn observed(&self) -> &SelectedProfile {
@@ -69,12 +109,6 @@ impl NativeSelectedRoute {
     }
     pub(crate) fn manager(&self) -> &TtsManager {
         &self.manager
-    }
-    pub(crate) fn manager_mut(&mut self) -> &mut TtsManager {
-        &mut self.manager
-    }
-    pub(crate) fn observe(&self) -> Result<Option<StreamObservation>, ErrorCode> {
-        self.factory.observe().map_err(|_| ErrorCode::Fault)
     }
     pub(crate) fn health(&self) -> Result<(), ErrorCode> {
         self.factory.health().map_err(|_| ErrorCode::Fault)?;
@@ -148,11 +182,6 @@ impl WindowsProfileOwner {
     pub(crate) fn current(&self) -> Option<&NativeSelectedRoute> {
         self.current.as_ref()
     }
-    /// This is the original manager/route, not permission to start output.
-    /// The existing native caller uses it to cancel and drain exact tokens.
-    pub(crate) fn current_mut(&mut self) -> Option<&mut NativeSelectedRoute> {
-        self.current.as_mut()
-    }
     pub(crate) fn accepting_output(&self) -> bool {
         self.pending.is_none() && !self.failed && self.current.is_some()
     }
@@ -172,7 +201,17 @@ impl WindowsProfileOwner {
     /// across native operations. `original_drained` must be the caller's
     /// existing native dispatch/backing/receipt inventory, not a timer.
     /// Shared ready() is independently checked before native finish.
-    pub(crate) fn poll(&mut self, original_drained: bool) -> Result<(), ErrorCode> {
+    pub(crate) fn poll(
+        &mut self,
+        original_drained: bool,
+        current: &dyn Fn() -> bool,
+    ) -> Result<(), ErrorCode> {
+        if !current() {
+            if self.pending.is_some() {
+                self.disarm();
+            }
+            return Err(ErrorCode::Stale);
+        }
         if self.pending.is_none() {
             if self.failed {
                 return Ok(());
@@ -186,7 +225,7 @@ impl WindowsProfileOwner {
             });
         }
         let mut pending = self.pending.take().ok_or(ErrorCode::Fault)?;
-        let result = self.step(&mut pending, original_drained);
+        let result = self.step(&mut pending, original_drained, current);
         match result {
             Ok(true) => Ok(()),
             Ok(false) | Err(ErrorCode::Busy) => {
@@ -212,7 +251,12 @@ impl WindowsProfileOwner {
         }
     }
 
-    fn step(&mut self, pending: &mut Pending, original_drained: bool) -> Result<bool, ErrorCode> {
+    fn step(
+        &mut self,
+        pending: &mut Pending,
+        original_drained: bool,
+        current: &dyn Fn() -> bool,
+    ) -> Result<bool, ErrorCode> {
         match &pending.phase {
             Phase::Validate => {
                 // Read-only metadata check before retiring the old route;
@@ -237,9 +281,15 @@ impl WindowsProfileOwner {
                 return Ok(true);
             }
             Phase::Begin => {
-                self.ledger_route = pending
-                    .request
-                    .begin(self.current.as_ref().ok_or(ErrorCode::Stale)?.route())?;
+                let original = self.current.as_ref().ok_or(ErrorCode::Stale)?.route();
+                let result = pending.request.begin(original);
+                // A cut may have committed even if the later original
+                // request-current check returned Stale. Only the token
+                // can identify that exact replacement route.
+                if let Some(route) = pending.request.cut_route() {
+                    self.ledger_route = route;
+                }
+                self.ledger_route = result?;
                 pending.phase = Phase::Drain;
             }
             Phase::Drain => {
@@ -259,8 +309,12 @@ impl WindowsProfileOwner {
                 // Exactly one native construction. Failure cannot retry.
                 self.unresolved_native = true;
                 self.current = Some(
-                    NativeSelectedRoute::open(pending.request.requested(), self.ledger_route)
-                        .map_err(|_| ErrorCode::Fault)?,
+                    NativeSelectedRoute::open_while(
+                        pending.request.requested(),
+                        self.ledger_route,
+                        current,
+                    )
+                    .map_err(|_| ErrorCode::Fault)?,
                 );
                 // A failed native construction/probe may have produced
                 // an uncertain native effect. No empty-slot drain claim.
@@ -294,6 +348,9 @@ impl WindowsProfileOwner {
                 pending.phase = Phase::Publish;
             }
             Phase::Publish => {
+                if !current() {
+                    return Err(ErrorCode::Stale);
+                }
                 pending.request.applied()?;
                 return Ok(true);
             }

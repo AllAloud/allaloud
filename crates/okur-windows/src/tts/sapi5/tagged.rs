@@ -226,6 +226,66 @@ impl TaggedSapiFactory {
         Self::bind_selected(engine, render_endpoint)
     }
 
+    /// The settings-only session owns an independent cooperative stop
+    /// predicate. Keep the original reading fixture's probe unchanged.
+    /// A negative probe never produces route readiness or a drain receipt.
+    pub(super) fn selected_profile_while(
+        voice_id: Option<&str>,
+        rate: i32,
+        volume: u16,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Self, TtsError> {
+        if !current() {
+            return Err(failure(
+                "original profile retired before native construction",
+            ));
+        }
+        let engine = profile::select_exact(voice_id, rate, volume)?;
+        if !current() {
+            return Err(failure("original profile retired before endpoint binding"));
+        }
+        let (factory, controlled) = Self::prepare_selected(engine, true)?;
+        if controlled.is_some() {
+            return Err(failure("unexpected controlled profile destination"));
+        }
+        let mut attempted = false;
+        let result = (|| {
+            let mut selected = factory.voice()?;
+            let voice = selected.as_mut().ok_or_else(unsupported)?;
+            let stream =
+                ControlledStream::probe_while(&voice.engine, None, current, &mut attempted)?;
+            voice.route.check(&voice.engine)?;
+            if !current() {
+                return Err(failure("original profile retired before route receipt"));
+            }
+            voice.last_stream = stream;
+            voice.route_proven = true;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            // A probe may have entered Speak despite an error. Attempt
+            // one scoped stop on this exact private voice, not another
+            // voice, not a global endpoint. Never equate purge or object
+            // destruction with independent native terminal/drain.
+            if attempted {
+                let stopped = (|| {
+                    let mut selected = factory.voice()?;
+                    let voice = selected.as_mut().ok_or_else(unsupported)?;
+                    voice.configuration_valid = false;
+                    voice.engine.stop()
+                })();
+                if let Err(stop_error) = stopped {
+                    eprintln!("original profile probe scoped stop failed: {stop_error}");
+                }
+                eprintln!(
+                    "original profile probe failed after invocation; native drain unestablished"
+                );
+            }
+            return Err(error);
+        }
+        Ok(factory)
+    }
+
     fn bind_selected(
         engine: Sapi5Engine,
         render_endpoint: bool,

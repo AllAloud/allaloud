@@ -8,17 +8,14 @@ use crate::tts::sapi5::tagged::selected_owner::{
 };
 use okur_core::{
     semantic_contract::{ErrorCode, SessionId},
-    settings::{
-        selected_profile::{SelectedProfile, SelectedProfileControl},
-        SpeechMode,
-    },
+    settings::selected_profile::{SelectedProfile, SelectedProfileControl},
     speech::InstalledVoice,
     AomNode, Role, VirtualBuffer,
 };
 use okur_runtime::{
-    command_admission::{InputOwner, OutputAvailability},
+    command_admission::OutputAvailability,
     events::{document_publication::DocumentReadingBinding, EventSink, EventSource},
-    hook::{HookCallback, KeyboardHook, SharedHookMode},
+    hook::{HookCallback, KeyboardHook},
     host::{
         committed_reading::HostReading, Config, ExitReason, ExitSender, Exits, Platform,
         SharedReadingOwner,
@@ -74,7 +71,7 @@ impl SharedReadingOwner for Owner {
             .take()
             .ok_or_else(|| RuntimeError::Speech("original profile worker unavailable".into()))?;
         let owner = ProfileOwner::new(port.clone(), initial.observed, initial.catalog)
-            .map_err(|e| RuntimeError::Speech(e.to_string()))?;
+            .map_err(|e| RuntimeError::Speech(format!("{e:?}")))?;
         let control = owner.control();
         attach
             .try_send(Attached {
@@ -108,44 +105,23 @@ impl SharedReadingOwner for Owner {
     }
 }
 
-/// Hold the host's sole input token without installing any OS hook or
-/// offering reader gestures. This is not native physical input evidence.
-#[derive(Default)]
-struct UiInput(Mutex<Option<InputOwner>>);
-impl KeyboardHook for UiInput {
+/// No input owner and no OS hook. The explicit shared settings host
+/// never calls this legacy-mode placeholder. An accidental invocation
+/// is a failure, not simulated TypedFocus or passive input authority.
+struct NoSettingsHook;
+impl KeyboardHook for NoSettingsHook {
     fn start(&mut self, _: HookCallback) -> Result<(), RuntimeError> {
         Err(RuntimeError::Hook(
-            "legacy input prohibited in selected settings".into(),
+            "settings-only scope has no keyboard hook".into(),
         ))
     }
-    fn supports_shared_admission(&self) -> bool {
-        true
-    }
-    fn shared_hook_mode(&self) -> SharedHookMode {
-        SharedHookMode::TypedFocus
-    }
-    fn start_shared(&mut self, owner: InputOwner) -> Result<(), RuntimeError> {
-        let slot = self
-            .0
-            .get_mut()
-            .map_err(|_| RuntimeError::Hook("settings input owner poisoned".into()))?;
-        if slot.is_some() {
-            return Err(RuntimeError::Hook("duplicate settings input owner".into()));
-        }
-        *slot = Some(owner);
-        Ok(())
-    }
     fn stop(&mut self) -> Result<(), RuntimeError> {
-        drop(
-            self.0
-                .get_mut()
-                .map_err(|_| RuntimeError::Hook("settings input owner poisoned".into()))?
-                .take(),
-        );
-        Ok(())
+        Err(RuntimeError::Hook(
+            "settings-only scope has no keyboard hook".into(),
+        ))
     }
     fn is_active(&self) -> bool {
-        self.0.lock().is_ok_and(|slot| slot.is_some())
+        false
     }
 }
 
@@ -295,7 +271,9 @@ fn worker(
     if state.stop.load(Ordering::Acquire) {
         return Err("original profile preflight retired".into());
     }
-    let initial = NativeSelectedRoute::open(&requested, ROUTE)?;
+    let initial = NativeSelectedRoute::open_while(&requested, ROUTE, &|| {
+        !state.stop.load(Ordering::Acquire)
+    })?;
     let catalog = match catalog() {
         Ok(catalog) => catalog,
         Err(error) => {
@@ -349,7 +327,8 @@ fn worker(
             }
         }
         ready.try_send(Ok(())).map_err(failure)?;
-        while !state.stop.load(Ordering::Acquire) && !sink.is_closed() {
+        let current = || !state.stop.load(Ordering::Acquire) && !sink.is_closed();
+        while current() {
             let empty = match empty_inventory(&port) {
                 Ok(empty) => empty,
                 Err(ErrorCode::Busy) => {
@@ -362,7 +341,7 @@ fn worker(
                 owner.disarm();
                 return Err("unexpected native output inventory in settings-only scope".into());
             }
-            if let Err(error) = owner.poll(true) {
+            if let Err(error) = owner.poll(true, &current) {
                 if error != ErrorCode::Busy {
                     // The exact shared failure is available to the UI;
                     // no automatic replay, fallback or new output.
@@ -385,32 +364,86 @@ fn worker(
         }
         Ok(())
     })();
+    let uncertain = owner.failed();
     let drained = finish(&mut owner, &port, state);
-    result.and(drained)
+    result.and(drained).and_then(|()| {
+        if uncertain {
+            Err("selected profile session had an uncertain native effect or health loss".into())
+        } else {
+            Ok(())
+        }
+    })
 }
 
-/// Await W2's explicit existing Settings Center startup entry before
-/// exposing a command. This scope has no global interception or live
-/// document authority, and accepts only an explicit private settings file.
-pub(crate) async fn run(private_settings: PathBuf) -> Result<(), String> {
-    if !private_settings.is_dir() || !private_settings.join("settings.toml").is_file() {
-        return Err("explicit existing private settings fixture required".into());
+// A deliberate fixture marker and explicit existing absolute directory
+// prevent accidentally resolving the user's usual profile. Never follow
+// a reparse point for the root, marker, settings or fixture children.
+// The approved runner additionally establishes original private custody.
+fn check_private_folder(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    const MARKER: &[u8] = b"allaloud-private-selected-settings-v1\n";
+    fn ordinary(path: &std::path::Path, directory: bool) -> Result<(), String> {
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| "private fixture missing")?;
+        if metadata.file_attributes() & REPARSE_POINT != 0
+            || (directory && !metadata.is_dir())
+            || (!directory && !metadata.is_file())
+        {
+            return Err("private fixture must not be a reparse point or wrong file type".into());
+        }
+        Ok(())
     }
+    if !path.is_absolute() {
+        return Err("explicit absolute private fixture directory required".into());
+    }
+    ordinary(path, true)?;
+    let marker = path.join("allaloud-private-selected-settings.marker");
+    ordinary(&marker, false)?;
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    std::fs::File::open(&marker)
+        .map_err(|_| "private fixture marker unavailable")?
+        .take((MARKER.len() + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "private fixture marker unreadable")?;
+    if bytes != MARKER {
+        return Err("exact private fixture marker required".into());
+    }
+    ordinary(&path.join("settings.toml"), false)?;
+    for entry in std::fs::read_dir(path).map_err(|_| "private fixture directory unreadable")? {
+        let entry = entry.map_err(|_| "private fixture entry unreadable")?;
+        ordinary(&entry.path(), false)?;
+    }
+    Ok(())
+}
+
+/// Feature-gated private settings experiment; no ordinary product
+/// activation, native input interception, document acquisition or fallback.
+pub async fn run(private_settings: PathBuf) -> Result<(), String> {
+    check_private_folder(&private_settings)?;
     let folder = SettingsFolder::at(private_settings);
     let layers = folder.load();
-    if !layers.applications.is_empty()
-        || !layers.sites.is_empty()
-        || !layers.session.is_empty()
-        || !layers.until_focus_moves.is_empty()
-    {
-        return Err("private selected profile requires global-only settings".into());
-    }
     let settings = layers.resolve(None, None);
-    if settings.speech_mode != SpeechMode::Full {
-        return Err("selected route probe requires explicit full speech mode".into());
-    }
-    let requested = SelectedProfile::from_voice(&settings.voice).map_err(failure)?;
+    let config = Config {
+        settings,
+        layers,
+        settings_folder: Some(folder),
+        first_start: false,
+        speech_log: None,
+        buffer: VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)),
+        is_fixture: false,
+        console: false,
+    };
+    // Exact shared preflight runs before creating the native worker.
+    // The shared host independently repeats this same validation.
+    okur_runtime::host::validate_selected_settings_config(&config).map_err(failure)?;
+    let requested = SelectedProfile::from_voice(&config.settings.voice).map_err(failure)?;
+    // Establish a real console event receiver before any audible native
+    // probe. The ordinary host installs its own stop listener only later.
+    // Do not spawn a second input or console worker.
+    let mut console_stop = tokio::signal::windows::ctrl_c().map_err(failure)?;
     let exits = Exits::new();
+    let early_exit = exits.sender();
     let state = Arc::new(State {
         stop: AtomicBool::new(false),
         drained: AtomicBool::new(false),
@@ -446,16 +479,33 @@ pub(crate) async fn run(private_settings: PathBuf) -> Result<(), String> {
         ready: Mutex::new(ready_rx),
         stop_result: None,
     };
-    let initial = match pre_rx.recv_timeout(Duration::from_secs(35)) {
-        Ok(Ok(initial)) => initial,
-        result => {
+    let preflight = async {
+        let deadline = Instant::now() + Duration::from_secs(35);
+        loop {
+            match pre_rx.try_recv() {
+                Ok(result) => return result,
+                Err(TryRecvError::Disconnected) => {
+                    return Err("original profile preflight disconnected".into())
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            if Instant::now() >= deadline {
+                return Err("original profile preflight deadline".into());
+            }
+            tokio::time::sleep(PAUSE).await;
+        }
+    };
+    let preflight = tokio::select! {
+        biased;
+        _ = console_stop.recv() => Err("original profile preflight console stop".into()),
+        result = preflight => result,
+    };
+    let initial = match preflight {
+        Ok(initial) => initial,
+        Err(error) => {
+            state.stop.store(true, Ordering::Release);
             drop(pre_rx);
             drop(attach_tx);
-            let error = match result {
-                Ok(Err(error)) => error,
-                Err(error) => failure(error),
-                Ok(Ok(_)) => "unreachable profile preflight result".into(),
-            };
             source
                 .stop()
                 .map_err(|stop| format!("{error}; original profile stop failed: {stop}"))?;
@@ -464,7 +514,7 @@ pub(crate) async fn run(private_settings: PathBuf) -> Result<(), String> {
     };
     drop(pre_rx);
     let platform = Platform {
-        keyboard_hook: Box::new(UiInput::default()),
+        keyboard_hook: Box::new(NoSettingsHook),
         event_source: Box::new(source),
         synthesizers: Arc::new(SilentSynthesizers),
         ui_spawner: Box::new(crate::ui_spawner::WindowsUiSpawner::for_this_process()),
@@ -473,17 +523,7 @@ pub(crate) async fn run(private_settings: PathBuf) -> Result<(), String> {
         sounds: None,
         start_options: None,
     };
-    let config = Config {
-        settings,
-        layers,
-        settings_folder: Some(folder),
-        first_start: false,
-        speech_log: None,
-        buffer: VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)),
-        is_fixture: false,
-        console: false,
-    };
-    let reason = okur_runtime::host::run_with_shared_reading(
+    let host = okur_runtime::host::run_with_selected_settings(
         platform,
         config,
         exits,
@@ -495,9 +535,18 @@ pub(crate) async fn run(private_settings: PathBuf) -> Result<(), String> {
             attach: Some(attach_tx),
             control: None,
         }),
-    )
-    .await
-    .map_err(failure)?;
+    );
+    tokio::pin!(host);
+    let reason = tokio::select! {
+        biased;
+        event = console_stop.recv() => {
+            // The same original host stop path owns retirement. A signal
+            // arriving in the preflight/startup handoff cannot be lost.
+            early_exit.send(if event.is_some() { ExitReason::Interrupted } else { ExitReason::RuntimeFault });
+            host.await
+        }
+        result = &mut host => result,
+    }.map_err(failure)?;
     if !matches!(reason, ExitReason::Interrupted | ExitReason::Command)
         || state.failed.load(Ordering::Acquire)
         || !state.drained.load(Ordering::Acquire)
@@ -507,4 +556,105 @@ pub(crate) async fn run(private_settings: PathBuf) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod native_settings_host_tests {
+    use super::*;
+
+    fn state() -> Arc<State> {
+        Arc::new(State {
+            stop: AtomicBool::new(false),
+            drained: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            exit: Exits::new().sender(),
+        })
+    }
+
+    fn unstarted(
+        state: Arc<State>,
+        worker: impl FnOnce(Receiver<EventSink>) -> Result<(), String> + Send + 'static,
+    ) -> Source {
+        let (start, receive) = sync_channel(1);
+        let (_ready, ready) = sync_channel(1);
+        Source {
+            state,
+            worker: Some(thread::spawn(move || worker(receive))),
+            start: Some(start),
+            ready: Mutex::new(ready),
+            stop_result: None,
+        }
+    }
+
+    #[test]
+    fn native_settings_host_original_unstarted_source_is_joined() -> Result<(), String> {
+        let state = state();
+        let observed = state.clone();
+        let mut source = unstarted(state.clone(), move |receive| {
+            assert!(receive.recv().is_err());
+            assert!(observed.stop.load(Ordering::Acquire));
+            observed.drained.store(true, Ordering::Release);
+            Ok(())
+        });
+        source.stop().map_err(failure)?;
+        assert!(source.worker.is_none() && state.drained.load(Ordering::Acquire));
+        assert!(!state.failed.load(Ordering::Acquire));
+        source.stop().map_err(failure)?;
+        Ok(())
+    }
+
+    #[test]
+    fn native_settings_host_original_failed_worker_stays_failed() {
+        let state = state();
+        let mut source = unstarted(state.clone(), |_| {
+            Err("controlled original worker failure".into())
+        });
+        assert!(source.stop().is_err());
+        assert!(source.worker.is_none() && state.failed.load(Ordering::Acquire));
+        assert!(!state.drained.load(Ordering::Acquire));
+        assert!(source.stop().is_err());
+    }
+
+    #[test]
+    fn native_settings_host_no_hook_has_no_input_authority() {
+        let mut hook = NoSettingsHook;
+        assert!(!hook.supports_shared_admission());
+        assert!(!hook.is_active());
+        assert!(hook.stop().is_err());
+    }
+
+    #[test]
+    fn native_settings_host_requires_exact_private_marker() -> Result<(), String> {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(failure)?
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "allaloud-settings-marker-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).map_err(failure)?;
+        let _cleanup = Cleanup(path.clone());
+        std::fs::write(
+            path.join("settings.toml"),
+            b"[voice]\nsynthesizer = \"sapi5\"\n",
+        )
+        .map_err(failure)?;
+        assert!(check_private_folder(&path).is_err());
+        let marker = path.join("allaloud-private-selected-settings.marker");
+        std::fs::write(&marker, b"wrong marker").map_err(failure)?;
+        assert!(check_private_folder(&path).is_err());
+        std::fs::write(&marker, b"allaloud-private-selected-settings-v1\n").map_err(failure)?;
+        check_private_folder(&path)?;
+        std::fs::create_dir(path.join("unexpected")).map_err(failure)?;
+        assert!(check_private_folder(&path).is_err());
+        assert!(check_private_folder(std::path::Path::new("relative")).is_err());
+        Ok(())
+    }
 }

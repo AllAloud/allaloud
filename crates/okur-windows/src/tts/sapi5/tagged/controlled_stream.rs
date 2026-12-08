@@ -165,12 +165,31 @@ impl ControlledStream {
     /// obtain independent actual start, end, completion and data growth.
     /// No W2 tag is fabricated for this separate fixture-only probe.
     pub(super) fn probe(engine: &Sapi5Engine, controlled: Option<&Self>) -> Result<u32, TtsError> {
+        Self::probe_while(engine, controlled, &|| true, &mut false)
+    }
+
+    // The settings-only worker checks the original session stop at the
+    // actual invocation and while observing the exact private probe.
+    // 'attempted' is set before entering Speak, even if HRESULT is negative.
+    pub(super) fn probe_while(
+        engine: &Sapi5Engine,
+        controlled: Option<&Self>,
+        current: &dyn Fn() -> bool,
+        attempted: &mut bool,
+    ) -> Result<u32, TtsError> {
+        if !current() {
+            return Err(failure("original route probe retired before preparation"));
+        }
         let before = controlled.map(Self::position).transpose()?;
         let text: Vec<u16> = "AllAloud synthetic speech route probe."
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
         let mut stream = 0u32;
+        if !current() {
+            return Err(failure("original route probe retired before invocation"));
+        }
+        *attempted = true;
         unsafe {
             engine.voice.Speak(
                 PCWSTR(text.as_ptr()),
@@ -188,6 +207,9 @@ impl ControlledStream {
         let mut notifications = 0u32;
         let mut maximum_queued = 0u32;
         loop {
+            if !current() {
+                return Err(failure("original route probe retired during observation"));
+            }
             let info = super::event_source_info(engine)?;
             maximum_queued = maximum_queued.max(info.ulCount);
             if Instant::now() >= deadline {
@@ -245,6 +267,9 @@ impl ControlledStream {
                             eprintln!("SAPI endpoint route probe: actual original START/END and completed stream; no acoustic claim");
                         }
                         _ => return Err(failure("route probe produced no PCM extent")),
+                    }
+                    if !current() {
+                        return Err(failure("original route probe retired before receipt"));
                     }
                     return Ok(stream);
                 }

@@ -118,6 +118,16 @@ enum Commands {
         #[arg(long, requires = "selected_profile")]
         profile_volume: Option<u16>,
     },
+    #[cfg(all(windows, feature = "native-preview-qualification"))]
+    /// Qualify private native selected settings, with no reader input hook.
+    QualifyNativeSettings {
+        /// Explicit real endpoint; no file or silent fallback.
+        #[arg(long)]
+        render_endpoint: bool,
+        /// Existing marked absolute private settings fixture, never default settings.
+        #[arg(long)]
+        private_settings: std::path::PathBuf,
+    },
     #[cfg(windows)]
     /// Portable beta: prefer a qualified installed natural voice.
     BetaStart {
@@ -175,6 +185,23 @@ pub async fn main() -> i32 {
     crate::system::init();
 
     match cli.command {
+        #[cfg(all(windows, feature = "native-preview-qualification"))]
+        Some(Commands::QualifyNativeSettings {
+            render_endpoint,
+            private_settings,
+        }) => {
+            if !render_endpoint {
+                eprintln!("Native settings qualification requires explicit render endpoint");
+                return 1;
+            }
+            return match okur_windows::qualify_native_settings(private_settings).await {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("Native settings qualification: {error}");
+                    1
+                }
+            };
+        }
         #[cfg(all(windows, feature = "native-preview-qualification"))]
         Some(Commands::QualifyNativeReading {
             render_endpoint,

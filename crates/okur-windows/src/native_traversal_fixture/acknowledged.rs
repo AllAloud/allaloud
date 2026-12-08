@@ -19,6 +19,8 @@ use std::time::Instant;
 #[cfg(feature = "native-preview-qualification")]
 mod host_preview;
 #[cfg(feature = "native-preview-qualification")]
+pub use host_preview::settings_host::run as qualify_native_settings;
+#[cfg(feature = "native-preview-qualification")]
 pub use host_preview::{qualify_native_reading, NativeReadingProfile};
 
 const RICH_PARAGRAPHS: [&str; 3] = [

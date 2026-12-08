@@ -37,7 +37,9 @@ pub mod native_context;
 #[cfg_attr(not(test), allow(dead_code))] // retains the exact existing test-only oracles
 mod native_traversal_fixture;
 #[cfg(feature = "native-preview-qualification")]
-pub use native_traversal_fixture::acknowledged::{qualify_native_reading, NativeReadingProfile};
+pub use native_traversal_fixture::acknowledged::{
+    qualify_native_reading, qualify_native_settings, NativeReadingProfile,
+};
 pub mod notification_listener;
 pub mod ocr;
 pub mod process;
