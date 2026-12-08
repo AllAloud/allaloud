@@ -72,3 +72,37 @@ W2 adoption, not a merge into the current shared implementation.
 The physical no-sound failure remains independent; no inference from
 native events, no fallback, and no interruption test until completion
 and an actual acoustic witness pass.
+
+
+## Owned foreground preparation
+
+The ba49526c ARM64 guest completion test passed the previous compatibility
+worker boundary, acquired the private Edge document, and received actual
+SAPI route-probe START/END. With NVDA disabled, the founder independently
+heard the synthetic probe on the second run (09:02:54 UTC). Both original
+reader processes exited 1 without forced termination; the combined old
+foreground check refused. Complete document speech and native drain were
+not established. The independent x64 large-document hosted test failed
+at renew-context Busy with the original sink closed; no x64 seal from
+that run. This change does not attempt to repair that separate failure.
+
+A private browser launch does not guarantee foreground ownership.
+The explicit reading fixture now pins the original top HWND to the
+original render HWND, revalidates the exact original process/render/top
+and visibility, then checks GetForegroundWindow. Before shared host
+admission only, it can make at most one supported SetForegroundWindow
+request for that exact original window. Independently observe the actual
+foreground for at most 500 ms, with no repeat request, no input injection,
+no alternate target, and no OS policy changes. Refusal is a failure.
+Subsequent foreground loss is still fatal; never reactivate after
+publication or binding. Separate diagnostics distinguish original document
+identity, closed sink, and foreground refusal. Structural browser tests
+do not call the activation preparation.
+
+Four controlled tests exercise already-focused and consumed cases,
+stale origin, actual observation independent of API return, and identity
+loss during request. These are not actual foreground or acoustic proof.
+The new exact seal must pass all prior gates plus these tests before
+another original-owner-observed completion run. If Windows denies the
+single request, require a genuine user foreground action; never bypass
+Windows foreground policy or accept an unrelated window.
