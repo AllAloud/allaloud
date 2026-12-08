@@ -1127,7 +1127,7 @@ impl ScreenReaderEngine {
 
     /// The existing idle path announces only actual persistence receipts;
     /// do not interrupt active reading or claim native voice application.
-    fn settings_notice(&mut self) -> Option<String> {
+    pub(super) fn settings_notice(&mut self) -> Option<String> {
         if self.speech.is_speaking()
             || (self.selected_profile_enabled() && self.message_box.is_some())
         {
@@ -1139,6 +1139,7 @@ impl ScreenReaderEngine {
                 .render()
         } else {
             let report = store.take_save_report()?;
+            self.selected_settings_save_pending = false;
             if report.failed != 0 {
                 msg::settings_files_save_failed(
                     report.saved,

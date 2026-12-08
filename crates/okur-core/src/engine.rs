@@ -360,6 +360,9 @@ pub struct ScreenReaderEngine {
         Option<Box<dyn crate::settings::selected_profile::SelectedProfileControl>>,
     pending_selected_profile: Option<selected_profile::PendingProfile>,
     selected_profile_status: Option<String>,
+    selected_settings_only: bool,
+    selected_settings_shown: bool,
+    selected_settings_save_pending: bool,
     /// The settings in their layers; `settings` is what they give where the focus is.
     settings_layers: crate::settings_layers::SettingsLayers,
     /// The application and the site `settings` were looked up for.
@@ -802,6 +805,9 @@ impl ScreenReaderEngine {
             selected_profile_control: None,
             pending_selected_profile: None,
             selected_profile_status: None,
+            selected_settings_only: false,
+            selected_settings_shown: false,
+            selected_settings_save_pending: false,
             settings_layers: crate::settings_layers::SettingsLayers::default(),
             settings_place: (None, None),
             settings_dialog_application: None,
@@ -3503,6 +3509,22 @@ impl ScreenReaderEngine {
     /// verbosity levels'.
     fn settings_outcome(&mut self, outcome: crate::ui::settings::Outcome, tree: bool) {
         use crate::ui::settings::Outcome;
+        if self.selected_settings_only
+            && !matches!(
+                &outcome,
+                Outcome::Nothing
+                    | Outcome::Send(_)
+                    | Outcome::Changed(..)
+                    | Outcome::BeforeFocus(..)
+                    | Outcome::Apply { .. }
+                    | Outcome::Closed
+                    | Outcome::Close
+                    | Outcome::AskToSave
+            )
+        {
+            self.unsupported_profile_change();
+            return;
+        }
         match outcome {
             Outcome::Nothing => {}
             Outcome::Send(messages) => {
@@ -3514,7 +3536,13 @@ impl ScreenReaderEngine {
                 if let Some(ui) = &self.ui {
                     messages.into_iter().for_each(|m| ui.send(m));
                 }
-                self.speech.speak(&said, true);
+                if self.selected_settings_only {
+                    if said == msg::settings_value_rejected().as_str() {
+                        self.profile_status(said);
+                    }
+                } else {
+                    self.speech.speak(&said, true);
+                }
             }
             Outcome::BeforeFocus(messages, said) => {
                 self.said_before_focus = Some(said);
@@ -3533,7 +3561,9 @@ impl ScreenReaderEngine {
                 // draft. Close the explicitly selected-profile draft
                 // instead; reopening reads only the actual kept revision.
                 let selected_request = self.selected_profile_enabled()
-                    && (before.voice != settings.voice || self.pending_selected_profile.is_some());
+                    && (self.selected_settings_only
+                        || before.voice != settings.voice
+                        || self.pending_selected_profile.is_some());
                 self.apply_settings(&scope, &before, &settings, &temporary);
                 if close || selected_request {
                     self.close_settings_dialog(tree);

@@ -291,6 +291,12 @@ impl NativeProfileChange {
         &self.request.requested
     }
 
+    /// Exact replacement route if the original cut was committed, even
+    /// if a subsequent cancellation made begin return Stale.
+    pub fn cut_route(&self) -> Option<Route> {
+        self.route
+    }
+
     pub fn revision(&self) -> u64 {
         self.request.revision
     }
