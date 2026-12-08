@@ -1872,7 +1872,7 @@ where
     let mut speech = if reading_pilot {
         // Existing compatibility engine only, with no physical speech
         // backend and no speech log. The native owner uses only W2.
-        SpeechThread::start(None, TtsManager::silent)
+        SpeechThread::start_shared_compatibility()
     } else {
         SpeechThread::start(speech_log, move || {
             TtsManager::starting(synthesizers, synthesizer)
@@ -3034,15 +3034,20 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn actual_host_local_entry_retains_borrowed_owner_and_drains_on_calling_thread() {
-        exercise_local_owner_drain(true).await;
+        exercise_local_owner_drain(true, okur_core::settings::Synthesizer::NoSpeech).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn actual_host_local_entry_does_not_report_success_without_native_drain() {
-        exercise_local_owner_drain(false).await;
+        exercise_local_owner_drain(false, okur_core::settings::Synthesizer::NoSpeech).await;
     }
 
-    async fn exercise_local_owner_drain(allow_drain: bool) {
+    #[tokio::test(flavor = "current_thread")]
+    async fn shared_compatibility_actual_host_with_sapi_profile_drains() {
+        exercise_local_owner_drain(true, okur_core::settings::Synthesizer::Sapi5).await;
+    }
+
+    async fn exercise_local_owner_drain(allow_drain: bool, kind: okur_core::settings::Synthesizer) {
         let polls = std::cell::Cell::new(0);
         let drained = std::cell::Cell::new(false);
         let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3064,11 +3069,14 @@ mod tests {
             exit: exits.sender(),
             sink: None,
         };
+        let mut config = synthetic_config();
+        config.settings.voice.synthesizer = kind;
+        config.layers = SettingsLayers::with_global(&config.settings);
         let result = tokio::time::timeout(
             Duration::from_secs(3),
             run_with_shared_reading_on_current_thread(
                 platform,
-                synthetic_config(),
+                config,
                 exits,
                 SessionId::FIRST,
                 Route {

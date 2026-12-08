@@ -41,3 +41,34 @@ assembly identities/version and includes wrong-architecture refusal.
 The historical seal remains evidence only after this preflight failure.
 Do not execute actual reader until the new exact seal is independently
 qualified and D0 coordinates the original console/recovery slot.
+
+
+## First physical-guest completion attempt and scoped shared-host repair
+
+The exact e913aff7 ARM64 seal started in the founder's real console.
+The independent original-handle observer verified the live image,
+creation time, session and original exit without forced termination.
+Edge root readiness and the actual SAPI default endpoint/token check
+passed. The route probe reported native START/END for original stream 1,
+but the listening founder reported **no audible sound**. The process
+exited 1: speech worker unhealthy, then ProviderLost, and no independently
+verified native drain. This is not acoustic or reading acceptance.
+
+The source contains a concrete startup defect: a deliberately silent
+compatibility SpeechThread was configured using the real selected SAPI5
+profile, making its NoSpeech backend masquerade as SAPI5. The existing
+ordinary provider-health boundary correctly faults that mismatch.
+The scoped correction gives the shared host an explicit compatibility
+worker whose configure/preview calls cannot acquire or claim a second
+voice. Core settings remain unchanged; the actual selected owner retains
+all native profile/health/dispatch authority. Ordinary worker fault
+checks, output fences, stop/drain deadlines, and native code are unchanged.
+Three exact hosted regressions cover real worker configuration and
+preview isolation, ordinary provider-mismatch failure, and actual shared
+host with a SAPI5 profile. The new seal includes the separate receipt.
+
+This is an isolated qualification candidate for independent review and
+W2 adoption, not a merge into the current shared implementation.
+The physical no-sound failure remains independent; no inference from
+native events, no fallback, and no interruption test until completion
+and an actual acoustic witness pass.
