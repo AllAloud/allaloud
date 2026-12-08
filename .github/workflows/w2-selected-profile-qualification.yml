@@ -1,0 +1,30 @@
+# Exact shared transaction selectors before broader integrated qualification.
+# Dedicated review branch only; no change to normal CI or historical native evidence workflows.
+name: W2 selected-profile targeted qualification
+on:
+  push:
+    branches: ["review/w2-selected-profile-13"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_BUILD_JOBS: 2
+jobs:
+  selected-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Catalog
+        run: cargo test --locked -p okur-core --test catalog
+      - name: Selected profile core regressions
+        run: cargo test --locked -p okur-core --lib selected_profile_ -- --test-threads=1
+      - name: Actual shared transaction and real file
+        run: cargo test --locked -p okur-runtime --lib selected_profile_ -- --test-threads=1

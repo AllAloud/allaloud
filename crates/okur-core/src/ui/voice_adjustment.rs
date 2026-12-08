@@ -153,18 +153,8 @@ impl VoiceAdjustment {
 
     /// The voices offered, the synthesizer's default first.
     fn people(&self) -> Vec<String> {
-        let mut counts = std::collections::BTreeMap::new();
-        for voice in &self.voices {
-            *counts.entry(voice.name.as_str()).or_insert(0usize) += 1;
-        }
         std::iter::once(msg::settings_voice_default().to_string())
-            .chain(self.voices.iter().map(|voice| {
-                if counts.get(voice.name.as_str()).copied().unwrap_or(0) > 1 {
-                    format!("{} ({})", voice.name, voice.id)
-                } else {
-                    voice.name.clone()
-                }
-            }))
+            .chain(super::settings::voice_choice_labels(&self.voices))
             .collect()
     }
 

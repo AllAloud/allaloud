@@ -36,6 +36,7 @@ enum Completion {
     Applied {
         route: Route,
         manager: ManagerIdentity,
+        epoch: u64,
     },
     Rejected,
     Uncertain,
@@ -138,6 +139,7 @@ impl ProfileOwner {
             request,
             route: None,
             manager: None,
+            apply_epoch: None,
             finished: false,
         }))
     }
@@ -227,16 +229,29 @@ impl SelectedProfileControl for ProfileControl {
             }
         } else {
             match &state.slot {
-                Slot::Finished(_, Completion::Applied { route, manager }) => {
+                Slot::Finished(
+                    _,
+                    Completion::Applied {
+                        route,
+                        manager,
+                        epoch,
+                    },
+                ) => {
                     let verified = if manager.current() {
                         self.0.port.profile_route_current(*route, manager.revision)
                     } else {
                         Err(ErrorCode::Stale)
                     };
                     match verified {
-                        Ok(()) => ApplyResult::Applied,
+                        Ok(current)
+                            if current == *epoch
+                                && manager.current()
+                                && self.0.owner_alive.load(Ordering::Acquire) =>
+                        {
+                            ApplyResult::Applied
+                        }
                         Err(ErrorCode::Busy) => return Err(ErrorCode::Busy),
-                        Err(_) => {
+                        Ok(_) | Err(_) => {
                             self.0.port.fail_profile_route();
                             ApplyResult::Uncertain
                         }
@@ -267,12 +282,19 @@ pub struct NativeProfileChange {
     request: Arc<Request>,
     route: Option<Route>,
     manager: Option<ManagerIdentity>,
+    apply_epoch: Option<u64>,
     finished: bool,
 }
 
 impl NativeProfileChange {
     pub fn requested(&self) -> &SelectedProfile {
         &self.request.requested
+    }
+
+    /// Exact replacement route if the original cut was committed, even
+    /// if a subsequent cancellation made begin return Stale.
+    pub fn cut_route(&self) -> Option<Route> {
+        self.route
     }
 
     pub fn revision(&self) -> u64 {
@@ -345,10 +367,21 @@ impl NativeProfileChange {
         if !manager.current() {
             return Err(ErrorCode::Stale);
         }
-        self.shared
+        let epoch = self
+            .shared
             .port
             .profile_route_current(route, manager.revision)?;
-        self.finish(Completion::Applied { route, manager })
+        // Retain the exact first verified receipt across publication Busy.
+        // A later positive probe on a replacement epoch is not that receipt.
+        let original = *self.apply_epoch.get_or_insert(epoch);
+        if original != epoch || !manager.current() {
+            return Err(ErrorCode::Stale);
+        }
+        self.finish(Completion::Applied {
+            route,
+            manager,
+            epoch: original,
+        })
     }
 
     /// Only before the route is cut; an unsupported/missing selection

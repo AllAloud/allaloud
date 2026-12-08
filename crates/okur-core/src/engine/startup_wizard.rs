@@ -13,6 +13,10 @@ use crate::ui::{FromUi, ToUi};
 impl ScreenReaderEngine {
     /// Opens the Startup Wizard on its first page, or brings it to the front.
     pub fn open_startup_wizard(&mut self) -> Option<String> {
+        if self.selected_profile_enabled() {
+            self.unsupported_profile_change();
+            return None;
+        }
         let Some(ui) = &self.ui else {
             let speech = msg::settings_dialog_unavailable().to_string();
             self.speech.speak(&speech, true);

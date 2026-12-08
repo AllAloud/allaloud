@@ -113,3 +113,100 @@ OpenSpec29/29 checked. Exact hosted result required, no product
 acceptance until W1 integrates accepted native delta and W5
 independently observes actual native selection, UI, active old
 owner drain, fresh endpoint, restart and failure behavior.
+
+## D0 third review corrections
+
+D0 issue6 comment7500520515 withheld df435ef3: CI47949130982
+five enabled jobs green; main Linux/Mac/Windows suites stopped
+after core834 pass/3 ignored at catalog5 pass/2 fail. Registered
+only the exact internal voice section key in existing literals
+allowlist (no blanket relaxation); selected-profile-busy now used
+only when no new revision accepted. New regression distinguishes
+Busy/no pending/no save from exact retained pending request.
+Initial native scope refuses unsupported nondefault pitch,
+per-context settings, punctuation/text/caps configuration and
+provider; existing label is metadata. Explicit selected lane
+also refuses startup wizard preview. Existing Settings Center and
+basic voice controls now hold InstalledVoice ID/name pairs; reuse
+Voice Adjustment friendly labels, disambiguate duplicate names,
+all choices store exact ID. Legacy name-only input remains
+supported. New catalog-label and unsupported-initial regression.
+Added controlled independent emergency stop after published apply
+before receipt consumption, requires uncertainty and no rearm.
+Actual native caller must preserve replacement manager/route until
+exact receipt consumption; original independent stop remains.
+Local targeted catalog attempt stopped before compilation due
+missing offline aho-corasick1.1.5. Dedicated targeted workflow runs
+catalog, selected-profile core and all three actual runtime
+transaction selectors before broader CI; no ordinary workflow
+change. W1 native reconciliation9db9f3e3 accepted as base delta,
+W1 native adapter proceeds independently; shared interface
+unchanged. No new package/lock, native execution or release.
+
+Initial manual dispatch returned GitHub404 for new branch-only
+workflow (not registered on default). Use the repository existing
+exact review-branch push-trigger pattern; no default branch edits.
+
+Receipt-fence review found an additional concrete gap: the original
+applied receipt checked current route and manager, but a revoked
+output epoch could gain fresh health on the same route and thereby
+validate the old receipt. Applied completion now retains its exact
+first verified health epoch (also across Busy publishing retries).
+Consumption requires that epoch, live unchanged manager generation
+and live owner; a new healthy epoch is insufficient. Controlled
+regression revokes original epoch, renews actual shared health on
+the same route, and proves rejection/sticky disarm. Independent
+emergency-stop regression also retained. No external native API
+signature change. Targeted workflow now covers four runtime
+selected_profile_ regressions, not two. Native effect remains
+outside controlled proof.
+
+## Bounded settings-only host integration
+
+D0 fourth milestone review issue6 comment7509110770; targeted
+f75296a8/47954322510 actual catalog7/core3/runtime4 all pass.
+Exact full CI48007541980 all8 enabled pass, optional soak skipped;
+OpenSpec48007711075 pass. D0 owns formal common adoption.
+New isolated host::run_with_selected_settings uses same argument
+shape as run_with_shared_reading and existing host event task,
+output port, selected owner and shutdown drain. Explicit private
+validation also exposed as validate_selected_settings_config
+(platform must run BEFORE native construction). Full speech,
+exact supported SAPI global settings, no application/site/session/
+until-focus override, no startup wizard, fixture, speech log,
+console, action/clock/sounds/start options, required private
+settings folder. Host repeats validation. No production caller.
+Passive CommandAdmission only, no claim_input_owner, command
+reducer, hook method call or native document binding. Owner
+source.start must establish actual selected endpoint health;
+host checks fresh original port health before directly opening
+existing Settings Center, not via reader gesture or command.
+Same bounded event task restricts ingress to exact current
+private settings/question/status dialog IPC, faults non-UI
+ingress, acknowledges initial DialogShown within10s, polls
+existing profile owner and receipt path. Core retains old profile
+until exact applied receipt and reports separate actual disk
+outcome. Private draft closes after Apply/OK, status dialogs
+must be acknowledged; normal close waits for pending result and
+save receipt. No change to speech mode, unrelated settings,
+secondary settings workflows or session scope. Reject rather
+than claim a silent probe is acceptable. Independent stop
+and original native retirement/drain unchanged, no synthetic
+farewell speech in private scope. Strict existing ProcessUiHost
+does not restart/replay after disconnect, failed write, encoding
+or decoding error; UI loss is fault, not manufactured close.
+NativeProfileChange::cut_route gives exact original committed
+replacement route even if cancellation wins after cut.
+Controlled regressions: private actual core dialog entry/close
+and less-speech refusal, reject noncurrent/early messages,
+no persistence or native request for refusal; preflight invalid
+scope/mode, actual host partial attach drains with passive
+admission and zero hook method calls. Not actual native keyboard,
+UIA, acoustic, or active old speech drain proof. User may stop
+independently at any time; emergency exit can preclude displaying
+pending status. Ordinary paths and historical artifacts unchanged.
+No new dependency or lock change. W1 implements native source
+against this exact API; W1-MAC handles integrated packaging,
+W5 independently qualifies actual keyboard and persisted
+restart. New shared targeted run required; no claim new tests
+passed before hosted results. Full baseline already green.

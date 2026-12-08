@@ -2798,13 +2798,12 @@ impl OutputPort {
         &self,
         expected: Route,
         manager: u64,
-    ) -> Result<(), ErrorCode> {
+    ) -> Result<u64, ErrorCode> {
         let ledger = self.ledger()?;
         if ledger.route != expected || ledger.native_manager_revision != Some(manager) {
             return Err(ErrorCode::Stale);
         }
-        self.health(&ledger)?;
-        Ok(())
+        self.health(&ledger).map(|health| health.epoch)
     }
 
     /// Independent fail-closed cut. Do not wait for a held ledger, do not
@@ -9202,6 +9201,108 @@ mod tests {
             Err(ErrorCode::Stale)
         );
         assert_eq!(f.port.accounting().map_err(map)?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn selected_profile_revoked_route_receipt_cannot_be_saved() -> Result<(), String> {
+        use crate::speech::selected_profile::ProfileOwner;
+        use okur_core::settings::selected_profile::{
+            ApplyResult, SelectedProfile, SelectedProfileControl,
+        };
+        let map = |e: ErrorCode| e.to_string();
+        let f = Fixture::new()?;
+        let previous = SelectedProfile {
+            voice_id: None,
+            rate: 0,
+            volume: 100,
+        };
+        let requested = SelectedProfile {
+            rate: 4,
+            ..previous.clone()
+        };
+        let owner = ProfileOwner::new(f.port.clone(), previous.clone(), profile_fixture_catalog())
+            .map_err(map)?;
+        let control = owner.control();
+        let revision = control
+            .request(previous.clone(), requested.clone())
+            .map_err(map)?;
+        let mut change = owner.claim().map_err(map)?.ok_or("original request")?;
+        change
+            .begin(Route {
+                backend_revision: 1,
+                settings_revision: 1,
+            })
+            .map_err(map)?;
+        assert_eq!(change.ready(), Ok(true));
+        let manager = profile_fixture_manager();
+        change.bind_verified(&requested, &manager).map_err(map)?;
+        f.ready()?;
+        change.applied().map_err(map)?;
+        // Independent stop after the native result was published but before
+        // the core consumed it must prevent a stale successful commit.
+        f.admission.emergency_stop();
+        assert_eq!(
+            control.result(revision, true),
+            Ok(Some(ApplyResult::Uncertain))
+        );
+        assert!(matches!(f.port.health_ticket(), Err(ErrorCode::Stale)));
+        assert!(matches!(
+            control.request(previous, requested),
+            Err(ErrorCode::Stale)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn selected_profile_renewed_health_cannot_revive_original_receipt() -> Result<(), String>
+    {
+        use crate::speech::selected_profile::ProfileOwner;
+        use okur_core::settings::selected_profile::{
+            ApplyResult, SelectedProfile, SelectedProfileControl,
+        };
+        let map = |e: ErrorCode| e.to_string();
+        let f = Fixture::new()?;
+        let previous = SelectedProfile {
+            voice_id: None,
+            rate: 0,
+            volume: 100,
+        };
+        let requested = SelectedProfile {
+            rate: 4,
+            ..previous.clone()
+        };
+        let owner = ProfileOwner::new(f.port.clone(), previous.clone(), profile_fixture_catalog())
+            .map_err(map)?;
+        let control = owner.control();
+        let revision = control
+            .request(previous.clone(), requested.clone())
+            .map_err(map)?;
+        let mut change = owner.claim().map_err(map)?.ok_or("original request")?;
+        let route = change
+            .begin(Route {
+                backend_revision: 1,
+                settings_revision: 1,
+            })
+            .map_err(map)?;
+        let manager = profile_fixture_manager();
+        change.bind_verified(&requested, &manager).map_err(map)?;
+        f.ready()?;
+        change.applied().map_err(map)?;
+        let old_epoch = f.admission.output_state().epoch;
+        f.port.control().interrupt().map_err(map)?;
+        // The same manager and route can obtain genuinely new usable
+        // health, but it cannot validate the old application receipt.
+        f.ready()?;
+        assert_ne!(f.admission.output_state().epoch, old_epoch);
+        assert_eq!(f.port.route_ready(route), Ok(true));
+        assert!(f.port.health_deadline().is_ok());
+        assert_eq!(
+            control.result(revision, true),
+            Ok(Some(ApplyResult::Uncertain))
+        );
+        assert!(matches!(f.port.health_ticket(), Err(ErrorCode::Stale)));
+        assert_eq!(control.request(previous, requested), Err(ErrorCode::Stale));
         Ok(())
     }
 

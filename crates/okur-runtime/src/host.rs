@@ -1065,7 +1065,16 @@ pub async fn run(
     config: Config,
     exits: Exits,
 ) -> Result<ExitReason, RuntimeError> {
-    run_inner(platform, config, exits, None, None, spawn_worker_event).await
+    run_inner(
+        platform,
+        config,
+        exits,
+        None,
+        None,
+        false,
+        spawn_worker_event,
+    )
+    .await
 }
 
 /// Explicit shared pilot entry for the native and W2 integration owners.
@@ -1084,6 +1093,7 @@ pub async fn run_with_shared_focus_output(
         exits,
         Some(output),
         None,
+        false,
         spawn_worker_event,
     )
     .await
@@ -1114,6 +1124,72 @@ pub async fn run_with_shared_reading(
         exits,
         Some(Box::new(focus)),
         Some(reading),
+        false,
+        spawn_worker_event,
+    )
+    .await
+}
+
+/// Validate before native construction (the platform must do this before
+/// its own preflight) and again at the host boundary. Private global
+/// configuration only; never enable ordinary reader input or actions.
+pub fn validate_selected_settings_config(config: &Config) -> Result<(), RuntimeError> {
+    use okur_core::settings::{selected_profile::SelectedProfile, SpeechMode};
+    if config.first_start
+        || config.is_fixture
+        || config.console
+        || config.speech_log.is_some()
+        || config.settings_folder.is_none()
+        || !config.layers.applications.is_empty()
+        || !config.layers.sites.is_empty()
+        || !config.layers.session.is_empty()
+        || !config.layers.until_focus_moves.is_empty()
+        || config.settings != config.layers.resolve(None, None)
+        || config.settings.speech_mode != SpeechMode::Full
+        || SelectedProfile::from_voice(&config.settings.voice).is_err()
+    {
+        return Err(RuntimeError::Speech(
+            "Unsupported private selected settings configuration".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Private settings-only qualification on the existing host. The supplied
+/// keyboard hook is never started, stopped, queried or given input
+/// authority. No document binding, command reducer or global gestures.
+pub async fn run_with_selected_settings(
+    platform: Platform,
+    config: Config,
+    exits: Exits,
+    session: SessionId,
+    route: Route,
+    owner: Box<dyn SharedReadingOwner + Send>,
+) -> Result<ExitReason, RuntimeError> {
+    validate_selected_settings_config(&config)?;
+    if platform.actions.is_some()
+        || platform.clock.is_some()
+        || platform.sounds.is_some()
+        || platform.start_options.is_some()
+    {
+        return Err(RuntimeError::Hook(
+            "Selected settings excludes application actions".into(),
+        ));
+    }
+    let (focus, connection) = FocusOutput::new(session, route);
+    let reading = ReadingRoute {
+        owner,
+        connection,
+        ready: None,
+        current: None,
+    };
+    run_inner(
+        platform,
+        config,
+        exits,
+        Some(Box::new(focus)),
+        Some(reading),
+        true,
         spawn_worker_event,
     )
     .await
@@ -1146,6 +1222,7 @@ pub async fn run_with_shared_reading_on_current_thread<'a>(
         exits,
         Some(Box::new(focus)),
         Some(reading),
+        false,
         |mut event| {
             event.local_placement = true;
             EventTask::Local(Box::pin(event.run()))
@@ -1235,6 +1312,7 @@ struct EventLoop<O: SharedReadingOwner + ?Sized> {
     event_rx: crate::events::EventReceiver,
     marks_rx: tokio::sync::mpsc::Receiver<u64>,
     reading_pilot: bool,
+    settings_exit: Option<ExitSender>,
     local_placement: bool,
     drain_confirmed: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -1254,6 +1332,7 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
             mut event_rx,
             mut marks_rx,
             reading_pilot,
+            settings_exit,
             local_placement,
             drain_confirmed,
         } = self;
@@ -1298,8 +1377,63 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
         )>(MAX_PAGE_BUILDS);
         // Every engine call is guarded: a panic releases the keyboard and
         // ends this session, rather than continuing with inconsistent state.
+        let settings_start_deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         while event_health.load(std::sync::atomic::Ordering::Acquire) {
             let _work = engine_watch.as_ref().map(|watch| watch.begin());
+            if let Some(exit) = settings_exit.as_ref() {
+                // Same host event task and original native owner. Never
+                // enter ordinary command, document, mark or focus paths.
+                if let Some(reading) = focus_route
+                    .as_mut()
+                    .and_then(|driver| driver.reading.as_mut())
+                {
+                    reading.poll(&event_fault);
+                } else {
+                    event_fault.fault("selected settings owner missing");
+                    break;
+                }
+                if event_fault.is_closed() {
+                    break;
+                }
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(20),
+                    event_rx.recv_scoped(),
+                )
+                .await
+                {
+                    Ok(Some(item)) => match item.event {
+                        AccessibilityEvent::Ui(message) => {
+                            let mut engine = lock_engine(&engine_events);
+                            guard_live(&event_fault, "selected settings UI", || {
+                                engine.selected_settings_ui(&message);
+                            });
+                        }
+                        _ => {
+                            event_fault.fault("non-UI ingress in selected settings");
+                            break;
+                        }
+                    },
+                    Ok(None) => break,
+                    Err(_) => {}
+                }
+                if !event_fault.is_closed() {
+                    let mut engine = lock_engine(&engine_events);
+                    if !engine.selected_settings_shown()
+                        && tokio::time::Instant::now() >= settings_start_deadline
+                    {
+                        event_fault.fault("selected settings UI readiness deadline");
+                        break;
+                    }
+                    if guard_live(&event_fault, "selected settings receipt", || {
+                        engine.selected_settings_tick()
+                    }) == Some(true)
+                    {
+                        exit.send(ExitReason::Command);
+                    }
+                }
+                continue;
+            }
             let serviced = if let (Some(admission), Some(reducer)) =
                 (commands.as_ref(), command_reducer.as_mut())
             {
@@ -1842,6 +1976,7 @@ async fn run_inner<O, F>(
     exits: Exits,
     mut shared_output: Option<Box<dyn SharedFocusOutput>>,
     mut shared_reading: Option<ReadingRoute<O>>,
+    settings_only: bool,
     launch: impl FnOnce(EventLoop<O>) -> EventTask<F>,
 ) -> Result<ExitReason, RuntimeError>
 where
@@ -1917,8 +2052,14 @@ where
     // Deliberate fail-closed gate until all live command effects use typed
     // ports and W2's output fencing is available. No native adapter in the
     // baseline opts in. The fixture path exercises the real single reducer.
-    let hook_mode = hook.shared_hook_mode();
-    if (hook_mode == crate::hook::SharedHookMode::TypedFocus) != shared_output.is_some() {
+    let hook_mode = if settings_only {
+        crate::hook::SharedHookMode::Legacy
+    } else {
+        hook.shared_hook_mode()
+    };
+    if !settings_only
+        && (hook_mode == crate::hook::SharedHookMode::TypedFocus) != shared_output.is_some()
+    {
         return Err(RuntimeError::Hook(
             "Typed focus requires explicit native and W2 opt-in".into(),
         ));
@@ -1929,7 +2070,7 @@ where
         ));
     }
     let shared_admission = match hook_mode {
-        crate::hook::SharedHookMode::Legacy => None,
+        crate::hook::SharedHookMode::Legacy if !settings_only => None,
         mode => {
             if mode == crate::hook::SharedHookMode::DetachedFixture
                 && (!is_fixture || actions.is_some())
@@ -1967,11 +2108,24 @@ where
                 .connection
                 .port()
                 .ok_or_else(|| RuntimeError::Speech("shared reading port not attached".into()))?;
-            reading.owner.attach(&event_tx, &port)?;
+            if let Err(error) = reading.owner.attach(&event_tx, &port) {
+                if settings_only {
+                    stop_startup(
+                        Some(admission),
+                        &mut shared_reading,
+                        &event_tx,
+                        None,
+                        event_listener.as_mut(),
+                    )
+                    .await;
+                }
+                return Err(error);
+            }
         }
     }
     let command_reducer = shared_admission
         .as_ref()
+        .filter(|_| !settings_only)
         .map(CommandAdmission::claim_reducer)
         .transpose()
         .map_err(|_| RuntimeError::Hook("Cannot claim shared command reducer".into()))?;
@@ -2009,7 +2163,12 @@ where
     }
     // Okur's own windows (the Virtual Viewer on screen), drawn by okur-ui.
     let mut ui_closer = None;
-    if let Some(ui) = ProcessUiHost::start(event_tx.clone(), ui_spawner) {
+    let ui = if settings_only {
+        ProcessUiHost::start_selected_settings(event_tx.clone(), ui_spawner)
+    } else {
+        ProcessUiHost::start(event_tx.clone(), ui_spawner)
+    };
+    if let Some(ui) = ui {
         ui_closer = Some(ui.closer());
         engine.set_ui(Box::new(ui));
     }
@@ -2047,10 +2206,23 @@ where
         }
         engine.set_settings_store(Box::new(store));
     }
-    if let Some(control) = shared_reading
+    let profile_control = shared_reading
         .as_mut()
-        .and_then(|reading| reading.owner.selected_profile_control())
-    {
+        .and_then(|reading| reading.owner.selected_profile_control());
+    if settings_only && profile_control.is_none() {
+        stop_startup(
+            shared_admission.as_ref(),
+            &mut shared_reading,
+            &event_tx,
+            None,
+            event_listener.as_mut(),
+        )
+        .await;
+        return Err(RuntimeError::Speech(
+            "Selected settings requires an exact profile owner".into(),
+        ));
+    }
+    if let Some(control) = profile_control {
         if engine.set_selected_profile_control(control).is_err() {
             stop_startup(
                 shared_admission.as_ref(),
@@ -2143,6 +2315,27 @@ where
         });
     }
 
+    if settings_only {
+        let ready = shared_reading
+            .as_ref()
+            .and_then(|reading| reading.connection.port())
+            .is_some_and(|port| port.health_deadline().is_ok());
+        let opened = ready && lock_engine(&engine).open_selected_settings().is_ok();
+        if !opened {
+            stop_startup(
+                shared_admission.as_ref(),
+                &mut shared_reading,
+                &event_tx,
+                None,
+                event_listener.as_mut(),
+            )
+            .await;
+            return Err(RuntimeError::Speech(
+                "Selected settings initial health or UI unavailable".into(),
+            ));
+        }
+    }
+
     // Install low-level keyboard hook
     let engine_cb = Arc::clone(&engine);
 
@@ -2150,7 +2343,9 @@ where
     let hook_fault = event_tx.clone();
     let hook_document = source_document.clone();
     let hook_speech = speech_idle.clone();
-    let hook_result = if let Some(admission) = &shared_admission {
+    let hook_result = if settings_only {
+        Ok(())
+    } else if let Some(admission) = &shared_admission {
         match admission.claim_input_owner() {
             Ok(owner) => hook.start_shared(owner),
             Err(_) => Err(RuntimeError::Hook(
@@ -2255,6 +2450,7 @@ where
         event_rx,
         marks_rx,
         reading_pilot,
+        settings_exit: settings_only.then(|| exit_tx.clone()),
         local_placement: false,
         drain_confirmed: drain_confirmed.clone(),
     });
@@ -2298,7 +2494,7 @@ where
             // continues on its existing Tokio task exactly as before.
             () = &mut event_task, if event_task.is_local() => break ExitReason::RuntimeFault,
             _ = health_tick.tick() => {
-                if !hook.is_active() || !event_listener.is_active() || !speech_idle.is_healthy()
+                if (!settings_only && !hook.is_active()) || !event_listener.is_active() || !speech_idle.is_healthy()
                     || event_task.is_finished()
                 {
                     healthy.store(false, std::sync::atomic::Ordering::Release);
@@ -2323,7 +2519,7 @@ where
     if !reading_pilot {
         event_task.abort();
     }
-    if let Err(error) = hook.stop() {
+    if let Err(error) = if settings_only { Ok(()) } else { hook.stop() } {
         tracing::error!(%error, "keyboard hook stop failed");
         if reading_pilot {
             reason = ExitReason::RuntimeFault;
@@ -2379,7 +2575,8 @@ where
             eng.shutdown_actions();
             // The settings applied last are kept before Okur goes.
             eng.flush_settings();
-            if matches!(reason, ExitReason::EndSession | ExitReason::EmergencyStop) {
+            if settings_only || matches!(reason, ExitReason::EndSession | ExitReason::EmergencyStop)
+            {
                 eng.speech.stop();
                 false
             } else {
@@ -2955,6 +3152,135 @@ mod tests {
             is_fixture: false,
             console: false,
         }
+    }
+
+    #[test]
+    fn selected_profile_settings_host_refuses_non_full_and_detached_layers() -> Result<(), String> {
+        use okur_core::settings::{SpeechMode, Synthesizer};
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let mut config = synthetic_config();
+        config.settings.voice.synthesizer = Synthesizer::Sapi5;
+        config.settings_folder = Some(SettingsFolder::at(root.path()));
+        config.layers = SettingsLayers::with_global(&config.settings);
+        assert!(validate_selected_settings_config(&config).is_ok());
+        config.settings.speech_mode = SpeechMode::Less;
+        config.layers = SettingsLayers::with_global(&config.settings);
+        assert!(validate_selected_settings_config(&config).is_err());
+        config.settings.speech_mode = SpeechMode::Full;
+        config.layers = SettingsLayers::with_global(&config.settings);
+        config
+            .layers
+            .set_for_session(&["speech_mode"], serde_json::json!("less"));
+        assert!(validate_selected_settings_config(&config).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn selected_profile_settings_host_partial_attach_drains_without_input_hook(
+    ) -> Result<(), String> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        struct UntouchedHook(Arc<AtomicUsize>);
+        impl KeyboardHook for UntouchedHook {
+            fn start(&mut self, _: crate::HookCallback) -> Result<(), RuntimeError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Err(RuntimeError::Hook("unexpected hook".into()))
+            }
+            fn shared_hook_mode(&self) -> crate::hook::SharedHookMode {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                crate::hook::SharedHookMode::Legacy
+            }
+            fn start_shared(
+                &mut self,
+                _: crate::command_admission::InputOwner,
+            ) -> Result<(), RuntimeError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Err(RuntimeError::Hook("unexpected input owner".into()))
+            }
+            fn stop(&mut self) -> Result<(), RuntimeError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            fn is_active(&self) -> bool {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
+        struct PartialOwner {
+            sink: Option<EventSink>,
+            drained: Arc<AtomicBool>,
+            passive: Arc<AtomicBool>,
+        }
+        impl SharedReadingOwner for PartialOwner {
+            fn attach(&mut self, sink: &EventSink, _: &OutputPort) -> Result<(), RuntimeError> {
+                self.passive.store(
+                    sink.command_admission().is_some_and(|a| !a.typed_focus()),
+                    Ordering::Release,
+                );
+                self.sink = Some(sink.clone());
+                Err(RuntimeError::Speech(
+                    "controlled partial settings attachment".into(),
+                ))
+            }
+            fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode> {
+                Err(ErrorCode::Fault)
+            }
+            fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode> {
+                if reading.is_some() {
+                    return Err(ErrorCode::Fault);
+                }
+                self.drained.store(
+                    self.sink.as_ref().is_some_and(EventSink::is_closed),
+                    Ordering::Release,
+                );
+                Ok(())
+            }
+            fn native_drained(&mut self, _: Option<&HostReading>) -> Result<bool, ErrorCode> {
+                Ok(self.drained.load(Ordering::Acquire))
+            }
+        }
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let mut config = synthetic_config();
+        config.settings.voice.synthesizer = okur_core::settings::Synthesizer::Sapi5;
+        config.settings_folder = Some(SettingsFolder::at(root.path()));
+        config.layers = SettingsLayers::with_global(&config.settings);
+        let exits = Exits::new();
+        let active = Arc::new(AtomicBool::new(true));
+        let source = StartupExitSource {
+            case: StartupCase::ExitBeforeHook,
+            active: active.clone(),
+            exit: exits.sender(),
+        };
+        let mut platform = synthetic_platform(TestHook::default(), Box::new(source));
+        let touches = Arc::new(AtomicUsize::new(0));
+        platform.keyboard_hook = Box::new(UntouchedHook(touches.clone()));
+        let drained = Arc::new(AtomicBool::new(false));
+        let passive = Arc::new(AtomicBool::new(false));
+        let owner = PartialOwner {
+            sink: None,
+            drained: drained.clone(),
+            passive: passive.clone(),
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            run_with_selected_settings(
+                platform,
+                config,
+                exits,
+                SessionId::FIRST,
+                Route {
+                    backend_revision: 1,
+                    settings_revision: 1,
+                },
+                Box::new(owner),
+            ),
+        )
+        .await;
+        assert!(matches!(result, Ok(Err(RuntimeError::Speech(_)))));
+        assert!(passive.load(Ordering::Acquire));
+        assert!(drained.load(Ordering::Acquire));
+        assert!(!active.load(Ordering::Acquire));
+        assert_eq!(touches.load(Ordering::Relaxed), 0);
+        Ok(())
     }
 
     struct LocalPlacementHook {

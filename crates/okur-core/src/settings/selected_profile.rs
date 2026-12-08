@@ -24,6 +24,17 @@ impl SelectedProfile {
             volume: voice.volume,
         };
         profile.validate()?;
+        // This first vertical route verifies native rate/volume and exact
+        // token, not arbitrary pitch, context, or renderer configuration.
+        let mut supported = VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            profile: voice.profile.clone(),
+            ..VoiceSettings::default()
+        };
+        profile.apply_to(&mut supported);
+        if supported != *voice {
+            return Err(ErrorCode::Unsupported);
+        }
         Ok(profile)
     }
 

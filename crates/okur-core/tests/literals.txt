@@ -301,6 +301,8 @@ okur-core/src/engine.rs: "editable"
 okur-core/src/engine.rs: "punctuation"
 okur-core/src/engine.rs: "true"
 okur-core/src/engine.rs: "voice"
+# Persisted voice section key; not spoken or displayed.
+okur-core/src/engine/selected_profile.rs: "voice"
 okur-core/src/engine/commands.rs: "editable"
 okur-core/src/engine/commands.rs: "id"
 okur-core/src/engine/commands.rs: "multiline"

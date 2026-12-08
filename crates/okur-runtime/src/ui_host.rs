@@ -186,6 +186,23 @@ impl UiCloser {
 impl ProcessUiHost {
     /// Starts `okur-ui` from Okur's own folder with `spawner`; `None` when it is not there.
     pub fn start(events: EventSink, spawner: Box<dyn UiSpawner>) -> Option<Self> {
+        Self::start_with_policy(events, spawner, false)
+    }
+
+    /// Private settings session: a lost UI is a fault, not a user closing
+    /// a dialog or permission to replay an outstanding UI request.
+    pub(crate) fn start_selected_settings(
+        events: EventSink,
+        spawner: Box<dyn UiSpawner>,
+    ) -> Option<Self> {
+        Self::start_with_policy(events, spawner, true)
+    }
+
+    fn start_with_policy(
+        events: EventSink,
+        spawner: Box<dyn UiSpawner>,
+        strict: bool,
+    ) -> Option<Self> {
         let program = program_path()?;
         if !program.exists() {
             tracing::warn!(?program, "okur-ui not found: Okur's windows will not show");
@@ -197,7 +214,11 @@ impl ProcessUiHost {
         std::thread::Builder::new()
             .name("okur-ui writer".to_owned())
             .spawn(move || {
-                let mut running = Running::start(&program, &events, spawner.as_ref(), &open);
+                let mut running =
+                    Running::start(&program, &events, spawner.as_ref(), &open, strict);
+                if strict && running.is_none() {
+                    events.fault("selected settings UI startup failed");
+                }
                 for message in received {
                     let message = match message {
                         Message::Send(message) => message,
@@ -210,6 +231,9 @@ impl ProcessUiHost {
                         }
                     };
                     let Ok(line) = okur_ui_model::encode(&message) else {
+                        if strict {
+                            events.fault("selected settings UI encoding failed");
+                        }
                         continue;
                     };
                     if let Ok(mut open) = open.lock() {
@@ -231,7 +255,12 @@ impl ProcessUiHost {
                         .as_mut()
                         .is_some_and(|r| r.write(&line, shows_dialog, spawner.as_ref()))
                     {
-                        running = Running::start(&program, &events, spawner.as_ref(), &open);
+                        if strict {
+                            events.fault("selected settings UI write failed");
+                            continue;
+                        }
+                        running =
+                            Running::start(&program, &events, spawner.as_ref(), &open, strict);
                         if !running
                             .as_mut()
                             .is_some_and(|r| r.write(&line, shows_dialog, spawner.as_ref()))
@@ -239,6 +268,9 @@ impl ProcessUiHost {
                             tracing::warn!("okur-ui did not take a message");
                         }
                     }
+                }
+                if let Some(running) = running.take().filter(|_| strict) {
+                    running.close(Duration::from_millis(500));
                 }
             })
             .ok()?;
@@ -281,6 +313,7 @@ impl Running {
         events: &EventSink,
         spawner: &dyn UiSpawner,
         open: &Arc<Mutex<OpenWindows>>,
+        strict: bool,
     ) -> Option<Self> {
         let UiProcess {
             child: process,
@@ -312,9 +345,19 @@ impl Running {
                             events.send(AccessibilityEvent::Ui(message));
                         }
                         Err(_) => {
+                            if strict {
+                                events.fault("selected settings UI decoding failed");
+                                break;
+                            }
                             tracing::warn!("unreadable okur-ui message (content omitted)")
                         }
                     }
+                }
+                if strict {
+                    if !events.is_closed() {
+                        events.fault("selected settings UI disconnected");
+                    }
+                    return;
                 }
                 // okur-ui is gone, and every window it showed with it.
                 let gone = open.lock().map(|mut open| open.gone()).unwrap_or_default();
