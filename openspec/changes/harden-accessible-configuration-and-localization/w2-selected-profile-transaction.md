@@ -136,9 +136,13 @@ before receipt consumption, requires uncertainty and no rearm.
 Actual native caller must preserve replacement manager/route until
 exact receipt consumption; original independent stop remains.
 Local targeted catalog attempt stopped before compilation due
-missing offline aho-corasick1.1.5. Manual targeted workflow runs
+missing offline aho-corasick1.1.5. Dedicated targeted workflow runs
 catalog, selected-profile core and all three actual runtime
 transaction selectors before broader CI; no ordinary workflow
 change. W1 native reconciliation9db9f3e3 accepted as base delta,
 W1 native adapter proceeds independently; shared interface
 unchanged. No new package/lock, native execution or release.
+
+Initial manual dispatch returned GitHub404 for new branch-only
+workflow (not registered on default). Use the repository existing
+exact review-branch push-trigger pattern; no default branch edits.

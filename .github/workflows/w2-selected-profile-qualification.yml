@@ -1,7 +1,9 @@
 # Exact shared transaction selectors before broader integrated qualification.
-# Manual only; no change to normal CI or historical native evidence workflows.
+# Dedicated review branch only; no change to normal CI or historical native evidence workflows.
 name: W2 selected-profile targeted qualification
 on:
+  push:
+    branches: ["review/w2-selected-profile-13"]
   workflow_dispatch:
 permissions:
   contents: read
