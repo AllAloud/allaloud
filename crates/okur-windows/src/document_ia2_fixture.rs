@@ -227,6 +227,14 @@ fn owned_edge_current(handle: windows::Win32::Foundation::HANDLE, creation: u64)
         && fixture_creation(handle) == Some(creation)
 }
 
+/// Restrict auxiliary browser files to the original disposable directory.
+fn private_browser_temp(command: &mut Command, directory: &std::path::Path) -> Result<(), String> {
+    let temp = directory.join("temp");
+    std::fs::create_dir(&temp).map_err(|e| format!("fixture private browser temp: {e}"))?;
+    command.env("TEMP", &temp).env("TMP", &temp);
+    Ok(())
+}
+
 /// Start only a newly created private Chromium profile and local fixture.
 fn launch_owned_browser(body: &str) -> Result<(Browser, u32, Vec<u16>), String> {
     launch_owned_browser_with(|file| std::io::Write::write_all(file, body.as_bytes()))
@@ -275,7 +283,9 @@ fn launch_selected_browser_with(
     if !preflight_current() {
         return Err("original native fixture retired before browser launch".into());
     }
-    let child = Command::new(executable)
+    let mut command = Command::new(executable);
+    private_browser_temp(&mut command, &browser.directory)?;
+    let child = command
         .arg(format!(
             "--user-data-dir={}",
             browser.directory.join("profile").display()
@@ -1527,6 +1537,46 @@ mod fixture_foreground_tests {
         )
         .is_err());
     }
+}
+
+#[test]
+fn fixture_browser_auxiliary_temp_is_private_and_removed() -> Result<(), String> {
+    let directory = std::env::temp_dir().join(format!(
+        "AllAloud-private-browser-temp-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
+    let mut browser = Browser {
+        process: None,
+        directory,
+    };
+    let original_temp = std::env::var_os("TEMP");
+    let original_tmp = std::env::var_os("TMP");
+    let mut command = Command::new("unused-fixture-executable");
+    private_browser_temp(&mut command, &browser.directory)?;
+    let private = browser.directory.join("temp");
+    assert!(private.is_dir());
+    for key in ["TEMP", "TMP"] {
+        assert_eq!(
+            command
+                .get_envs()
+                .find_map(|(name, value)| (name == key).then_some(value))
+                .flatten(),
+            Some(private.as_os_str())
+        );
+    }
+    // A database and auxiliary directory represent the actual Edge leak shape.
+    std::fs::create_dir(private.join("auxiliary")).map_err(|e| e.to_string())?;
+    std::fs::write(private.join("fixture.db-wal"), b"synthetic").map_err(|e| e.to_string())?;
+    assert_eq!(std::env::var_os("TEMP"), original_temp);
+    assert_eq!(std::env::var_os("TMP"), original_tmp);
+    browser.close()?;
+    assert!(!browser.directory.exists());
+    Ok(())
 }
 
 /// Independent bounded structural fixture. The native tree may contain

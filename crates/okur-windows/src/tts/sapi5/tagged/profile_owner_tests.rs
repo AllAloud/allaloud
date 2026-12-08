@@ -163,10 +163,12 @@ fn native_profile_owner_fresh_queue_requires_proven_valid_route() -> Result<(), 
     let engine = profile::select_exact(None, 0, 100).map_err(err)?;
     let (factory, stream) = TaggedSapiFactory::prepare_selected(engine, false).map_err(err)?;
     let stream = stream.ok_or("private prepared stream absent")?;
+    assert!(factory.enable_synthetic_transcript().is_err());
     let before = stream.position().map_err(err)?;
     {
         let mut selected = factory.voice().map_err(err)?;
         let voice = selected.as_mut().ok_or("original voice absent")?;
+        assert!(!voice.synthetic_transcript);
         assert!(!voice.route_proven);
         assert!(voice.fresh_queue_position().is_err());
         voice.configuration_valid = false;

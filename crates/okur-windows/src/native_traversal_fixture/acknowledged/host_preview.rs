@@ -1122,7 +1122,11 @@ pub async fn qualify_native_reading(
                 }
                 // Sole pre-admission foreground attempt. Never reacquire
                 // foreground as a recovery after publication or binding.
-                if let Err(error) = (case.prepare_foreground)() {
+                // Enable the transcript only for this immutable synthetic
+                // document, after the actual selected route is proven.
+                if let Err(error) = (case.prepare_foreground)()
+                    .and_then(|()| factory.enable_synthetic_transcript().map_err(failure))
+                {
                     drop(manager);
                     factory.finish().map_err(failure)?;
                     drop(factory);

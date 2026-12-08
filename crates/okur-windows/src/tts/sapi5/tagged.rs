@@ -97,6 +97,9 @@ struct SelectedVoice {
     // A prepared native stream does not grant output authority before
     // the actual independent route probe has completed.
     route_proven: bool,
+    // Opt-in only from the immutable synthetic reading harness. Never
+    // enable this for ordinary providers, settings sessions or user content.
+    synthetic_transcript: bool,
 }
 
 impl SelectedVoice {
@@ -195,6 +198,64 @@ fn verify_fresh_queue(
         )));
     }
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct SyntheticSpeechReceipt<'a> {
+    stage: &'static str,
+    tag: u64,
+    epoch: u64,
+    document_epoch: u64,
+    manager_revision: u64,
+    stream: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<&'static str>,
+}
+
+impl SyntheticSpeechReceipt<'_> {
+    fn write_if_enabled(
+        &self,
+        enabled: bool,
+        mut writer: impl std::io::Write,
+    ) -> std::io::Result<()> {
+        if enabled {
+            writer.write_all(b"synthetic_speech_json ")?;
+            serde_json::to_writer(&mut writer, self).map_err(std::io::Error::other)?;
+            writer.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+}
+
+fn synthetic_receipt(
+    enabled: bool,
+    stage: &'static str,
+    identity: NativeOperationIdentity,
+    stream: u32,
+    text: Option<&str>,
+    outcome: Option<&'static str>,
+) {
+    if !enabled {
+        return;
+    }
+    let tag = identity.tag();
+    let receipt = SyntheticSpeechReceipt {
+        stage,
+        tag: tag.id(),
+        epoch: tag.epoch(),
+        document_epoch: tag.document_epoch(),
+        manager_revision: identity.manager_revision(),
+        stream,
+        text,
+        outcome,
+    };
+    // Diagnostic only: no native receipt or state change can be minted by
+    // this write. Missing/partial output fails the independent transcript oracle.
+    // Text is bounded by native_text and belongs only to the synthetic fixture.
+    // Stream the borrowed text directly; no second retained speech buffer.
+    let _ = receipt.write_if_enabled(true, std::io::stderr().lock());
 }
 
 fn native_text(text: &str) -> Result<[u16; UTF16_CAPACITY], TtsError> {
@@ -446,6 +507,7 @@ impl TaggedSapiFactory {
             claimed: false,
             configuration_valid: true,
             route_proven: false,
+            synthetic_transcript: false,
         };
         Ok((
             Self {
@@ -453,6 +515,23 @@ impl TaggedSapiFactory {
             },
             controlled,
         ))
+    }
+
+    /// Only the explicit immutable synthetic reading harness may call this.
+    /// The actual selected voice and original owner are retained.
+    pub(crate) fn enable_synthetic_transcript(&self) -> Result<(), TtsError> {
+        let mut slot = self.voice()?;
+        let selected = slot.as_mut().ok_or_else(unsupported)?;
+        if !selected.claimed
+            || !selected.configuration_valid
+            || !selected.route_proven
+            || selected.operation.is_some()
+            || selected.synthetic_transcript
+        {
+            return Err(unsupported());
+        }
+        selected.synthetic_transcript = true;
+        Ok(())
     }
 
     pub(crate) fn finish(&self) -> Result<(), TtsError> {
@@ -525,6 +604,7 @@ impl TaggedSapiFactory {
     pub(crate) fn observe(&self) -> Result<Option<StreamObservation>, TtsError> {
         let mut selected = self.voice()?;
         let selected = selected.as_mut().ok_or_else(unsupported)?;
+        let transcript = selected.synthetic_transcript;
         let operation = selected.operation.as_mut().ok_or_else(unsupported)?;
         let voice = &selected.engine.voice;
         let mut event = SPEVENT::default();
@@ -552,10 +632,26 @@ impl TaggedSapiFactory {
             }
             if kind == SPEI_START_INPUT_STREAM.0 && !operation.started && !operation.ended {
                 operation.started = true;
+                synthetic_receipt(
+                    transcript,
+                    "started",
+                    operation.identity,
+                    event.ulStreamNum,
+                    None,
+                    None,
+                );
                 return Ok(Some(StreamObservation::Started(operation.identity)));
             }
             if kind == SPEI_END_INPUT_STREAM.0 && !operation.ended {
                 operation.ended = true;
+                synthetic_receipt(
+                    transcript,
+                    "ended",
+                    operation.identity,
+                    event.ulStreamNum,
+                    None,
+                    None,
+                );
                 return Ok(None);
             }
             return Err(failure("unexpected SAPI event order"));
@@ -621,6 +717,15 @@ impl TaggedSapiFactory {
         };
         let identity = operation.identity;
         let active_stop_observed = operation.active_stop_observed;
+        if let Some(stream) = operation.stream {
+            let outcome = match terminal {
+                NativeTerminal::Completed => "completed",
+                NativeTerminal::Cancelled => "cancelled",
+                NativeTerminal::Failed => "failed",
+                NativeTerminal::Unknown => "unknown",
+            };
+            synthetic_receipt(transcript, "drained", identity, stream, None, Some(outcome));
+        }
         selected.operation = None;
         Ok(Some(StreamObservation::Drained {
             identity,
@@ -710,6 +815,16 @@ impl TtsEngine for TaggedEngine {
                 });
                 let stream = selected.submit_fresh_stream(&wide)?;
                 selected.operation.as_mut().ok_or_else(unsupported)?.stream = Some(stream);
+                // The exact bounded input just accepted by ISpVoice::Speak.
+                // Not an acoustic or terminal claim.
+                synthetic_receipt(
+                    selected.synthetic_transcript,
+                    "submitted",
+                    identity,
+                    stream,
+                    Some(text),
+                    None,
+                );
                 Ok(())
             })
         })();
@@ -838,6 +953,45 @@ impl TtsEngine for TaggedEngine {
 #[cfg(test)]
 mod fresh_queue_tests {
     use super::*;
+
+    #[test]
+    fn sapi_synthetic_transcript_disabled_by_default_and_exact_unicode() -> Result<(), String> {
+        let receipt = SyntheticSpeechReceipt {
+            stage: "submitted",
+            tag: 9,
+            epoch: 2,
+            document_epoch: 3,
+            manager_revision: 4,
+            stream: 1,
+            text: Some("Alpha e\u{301} \"quoted\" 😀\nline"),
+            outcome: None,
+        };
+        let mut output = Vec::new();
+        receipt
+            .write_if_enabled(false, &mut output)
+            .map_err(|e| e.to_string())?;
+        assert!(output.is_empty());
+        receipt
+            .write_if_enabled(true, &mut output)
+            .map_err(|e| e.to_string())?;
+        let serialized = String::from_utf8(output).map_err(|e| e.to_string())?;
+        let line = serialized
+            .strip_prefix("synthetic_speech_json ")
+            .and_then(|text| text.strip_suffix('\n'))
+            .ok_or("synthetic transcript record framing failed")?;
+        let decoded: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        assert_eq!(
+            decoded.get("text").and_then(serde_json::Value::as_str),
+            receipt.text
+        );
+        assert_eq!(
+            decoded.get("tag").and_then(serde_json::Value::as_u64),
+            Some(9)
+        );
+        assert!(decoded.get("outcome").is_none());
+        assert!(!line.contains('\n'));
+        Ok(())
+    }
 
     #[test]
     fn sapi_fresh_queue_refuses_unproven_previous_terminal() {
