@@ -64,3 +64,10 @@ not establish physical sound, input, coexistence or rollback by itself.
 The reader registers its console stop before native preflight and carries
 that receiver into the existing host stop path; the 35/10/2 second deadlines
 and original scope remain unchanged.
+
+The Windows PS5.1 pipe sends fixed ASCII readiness bytes through the original
+redirected stream, not the console encoding or text overload. The child accepts
+only that exact marker with EOF, optionally preceded by a single UTF-8 preamble
+emitted by the framework StreamWriter. No other encoding, suffix or partial
+marker releases native initialization. The transcript mutation tests explicitly
+use UTF-8 on every platform.

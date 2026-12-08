@@ -16,12 +16,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("unexpected private child TEMP".into());
     }
     const READY: &[u8] = b"AllAloud-native-reading-supervised-v1\n";
-    let mut received = [0u8; READY.len()];
-    let mut extra = [0u8; 1];
-    let mut input = std::io::stdin().lock();
-    input.read_exact(&mut received)?;
-    if received != READY || input.read(&mut extra)? != 0 {
-        return Err("benign gate refused".into());
+    let mut received = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take((READY.len() + 4) as u64)
+        .read_to_end(&mut received)?;
+    let marker = received.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&received);
+    if marker != READY {
+        return Err(format!("benign gate refused exact bounded bytes: {received:02x?}").into());
     }
     println!("benign supervisor released original child");
     eprintln!("benign process fixture stderr");

@@ -607,13 +607,19 @@ fn reading_supervisor_ready() -> bool {
 }
 
 #[cfg(any(test, all(windows, feature = "native-preview-qualification")))]
-fn verify_reading_supervisor(mut input: impl std::io::Read) -> bool {
+fn verify_reading_supervisor(input: impl std::io::Read) -> bool {
+    use std::io::Read;
     const READY: &[u8] = b"AllAloud-native-reading-supervised-v1\n";
-    let mut observed = [0u8; READY.len()];
-    let mut extra = [0u8; 1];
-    input.read_exact(&mut observed).is_ok()
-        && observed == READY
-        && matches!(input.read(&mut extra), Ok(0))
+    // .NET Framework's redirected StreamWriter can emit its UTF-8
+    // preamble at construction. Accept only that one known framing
+    // variant, then the exact marker and EOF. No locale decoding.
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+    let mut observed = Vec::with_capacity(BOM.len() + READY.len() + 1);
+    input
+        .take((BOM.len() + READY.len() + 1) as u64)
+        .read_to_end(&mut observed)
+        .is_ok()
+        && (observed == READY || observed.strip_prefix(BOM) == Some(READY))
 }
 
 #[cfg(test)]
@@ -626,8 +632,15 @@ mod tests {
         assert!(verify_reading_supervisor(
             b"AllAloud-native-reading-supervised-v1\n".as_slice()
         ));
+        assert!(verify_reading_supervisor(
+            b"\xef\xbb\xbfAllAloud-native-reading-supervised-v1\n".as_slice()
+        ));
         for invalid in [
             b"".as_slice(),
+            b"\xef\xbb\xbf".as_slice(),
+            b"\xef\xbb\xbf\xef\xbb\xbfAllAloud-native-reading-supervised-v1\n".as_slice(),
+            b"AllAloud-native-reading-supervised-v1\r\n".as_slice(),
+            b"\xef\xbb\xbfAllAloud-native-reading-supervised-v1\nextra".as_slice(),
             b"AllAloud-native-reading-supervised-v1".as_slice(),
             b"AllAloud-native-reading-supervised-v0\n".as_slice(),
             b"AllAloud-native-reading-supervised-v1\nextra".as_slice(),

@@ -163,9 +163,9 @@ class SealedReaderTests(unittest.TestCase):
                 directory = Path(root)
                 sealed_fixture(directory)
                 path = directory / (name + ".json")
-                receipt = json.loads(path.read_text())
+                receipt = json.loads(path.read_text(encoding="utf-8"))
                 receipt[key] = value
-                path.write_text(json.dumps(receipt))
+                path.write_text(json.dumps(receipt), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     verify_run(directory, SOURCE, EXE, PROFILE)
 
@@ -178,12 +178,12 @@ class SealedReaderTests(unittest.TestCase):
                 if mode == "residual":
                     (directory / "fixture-temp" / "owned-residual").touch()
                 elif mode == "wrong-text":
-                    path.write_text(path.read_text().replace("GRINNING FACE", "wrong"))
+                    path.write_text(path.read_text(encoding="utf-8").replace("GRINNING FACE", "wrong"), encoding="utf-8")
                 elif mode == "wrong-anchor":
-                    path.write_text(path.read_text().replace("line=2 utf8=65", "line=2 utf8=64"))
+                    path.write_text(path.read_text(encoding="utf-8").replace("line=2 utf8=65", "line=2 utf8=64"), encoding="utf-8")
                 else:
-                    path.write_text("\n".join(line for line in path.read_text().splitlines()
-                                               if not line.startswith("native terminal anchor: line=0")))
+                    path.write_text("\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
+                                               if not line.startswith("native terminal anchor: line=0")), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     verify_run(directory, SOURCE, EXE, PROFILE)
 

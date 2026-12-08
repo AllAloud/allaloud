@@ -123,8 +123,14 @@ try {
   throw 'Independent live-handle identity mismatch; speech never released'
  }
  $result.independent_observer='retained-original-handle'
- $process.StandardInput.Write("AllAloud-native-reading-supervised-v1"+[char]10)
- $process.StandardInput.Close()
+ # Write fixed ASCII bytes directly to the inherited anonymous pipe,
+ # not through PowerShell's overload binder or console text encoding.
+ # Framework may already have emitted a single UTF8 preamble.
+ $gateBytes=[Text.Encoding]::ASCII.GetBytes("AllAloud-native-reading-supervised-v1"+[char]10)
+ $gate=$process.StandardInput
+ $gate.BaseStream.Write($gateBytes,0,$gateBytes.Length)
+ $gate.BaseStream.Flush()
+ $gate.Close()
  $result.supervisor_release_utc=[DateTime]::UtcNow.ToString('o')
  while (!$process.WaitForExit(100)) {
   if ($observer.HasExited -and !$process.HasExited) {
