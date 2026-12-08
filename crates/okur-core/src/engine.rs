@@ -361,6 +361,7 @@ pub struct ScreenReaderEngine {
     pending_selected_profile: Option<selected_profile::PendingProfile>,
     selected_profile_status: Option<String>,
     selected_settings_only: bool,
+    defer_selected_settings_notices: bool,
     selected_settings_shown: bool,
     selected_settings_save_pending: bool,
     /// The settings in their layers; `settings` is what they give where the focus is.
@@ -806,6 +807,7 @@ impl ScreenReaderEngine {
             pending_selected_profile: None,
             selected_profile_status: None,
             selected_settings_only: false,
+            defer_selected_settings_notices: false,
             selected_settings_shown: false,
             selected_settings_save_pending: false,
             settings_layers: crate::settings_layers::SettingsLayers::default(),

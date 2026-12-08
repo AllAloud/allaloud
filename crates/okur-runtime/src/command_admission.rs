@@ -457,6 +457,9 @@ struct Inner {
     // The first host executor is explicitly restricted to isolated fixtures.
     routes: ExecutionRoutes,
     fixture_ready_generation: AtomicU64,
+    // A local settings transition never revives reader input in this
+    // session, even if an old native readiness publisher is still live.
+    preview_settings_cut: AtomicBool,
     fixture_browse_ready: AtomicBool,
     fixture_clock_ready: AtomicBool,
     emergency_exit: std::sync::OnceLock<crate::host::ExitSender>,
@@ -472,6 +475,9 @@ enum ExecutionRoutes {
     TypedFocus,
     /// Explicit host reading qualification only; never selected by legacy run.
     TypedReading,
+    /// Explicit one-way private reader-to-settings preview. No additional
+    /// native edit, focus acquisition, or ordinary gesture authority.
+    TypedPreview,
     #[cfg(test)]
     ContractTest,
 }
@@ -484,10 +490,13 @@ impl ExecutionRoutes {
                 command == &Command::PassKeyThrough
                     || crate::command_profile::fixture_read_command(command)
             }
-            Self::TypedReading if Self::reading_eligible(snapshot) => {
+            Self::TypedPreview if command == &Command::SettingsCenter => {
+                Self::reading_eligible(snapshot) || Self::focus_eligible(snapshot)
+            }
+            Self::TypedReading | Self::TypedPreview if Self::reading_eligible(snapshot) => {
                 matches!(command, Command::SayAll | Command::PassKeyThrough)
             }
-            Self::TypedFocus | Self::TypedReading => {
+            Self::TypedFocus | Self::TypedReading | Self::TypedPreview => {
                 Self::focus_eligible(snapshot)
                     && match command {
                         Command::SayCurrentFocus => snapshot.eligibility.focus_read_supported,
@@ -526,7 +535,7 @@ impl ExecutionRoutes {
     fn ready(self, generation: u64, reducer_generation: u64) -> bool {
         match self {
             Self::Passive => false,
-            Self::DetachedFixture | Self::TypedFocus | Self::TypedReading => {
+            Self::DetachedFixture | Self::TypedFocus | Self::TypedReading | Self::TypedPreview => {
                 generation == reducer_generation
             }
             #[cfg(test)]
@@ -643,17 +652,32 @@ impl CommandAdmission {
         Self::new_with_policy(sink, profile, ExecutionRoutes::TypedReading)
     }
 
+    pub(crate) fn new_typed_preview(
+        sink: EventSink,
+        profile: CommandProfile,
+    ) -> Result<Self, LaneError> {
+        Self::new_with_policy(sink, profile, ExecutionRoutes::TypedPreview)
+    }
+
+    pub(crate) fn typed_preview(&self) -> bool {
+        self.0.routes == ExecutionRoutes::TypedPreview
+    }
+
     pub(crate) fn typed_focus(&self) -> bool {
         matches!(
             self.0.routes,
-            ExecutionRoutes::TypedFocus | ExecutionRoutes::TypedReading
+            ExecutionRoutes::TypedFocus
+                | ExecutionRoutes::TypedReading
+                | ExecutionRoutes::TypedPreview
         )
     }
 
     fn native_route_eligible(&self, snapshot: EligibilitySnapshot) -> bool {
         ExecutionRoutes::focus_eligible(snapshot)
-            || (self.0.routes == ExecutionRoutes::TypedReading
-                && self.0.fixture_browse_ready.load(Ordering::Acquire)
+            || (matches!(
+                self.0.routes,
+                ExecutionRoutes::TypedReading | ExecutionRoutes::TypedPreview
+            ) && self.0.fixture_browse_ready.load(Ordering::Acquire)
                 && ExecutionRoutes::reading_eligible(snapshot))
     }
 
@@ -683,6 +707,7 @@ impl CommandAdmission {
                     ExecutionRoutes::Passive
                         | ExecutionRoutes::TypedFocus
                         | ExecutionRoutes::TypedReading
+                        | ExecutionRoutes::TypedPreview
                 ) {
                     3
                 } else {
@@ -705,6 +730,7 @@ impl CommandAdmission {
             wake: CommandWake::new(),
             routes,
             fixture_ready_generation: AtomicU64::new(0),
+            preview_settings_cut: AtomicBool::new(false),
             fixture_browse_ready: AtomicBool::new(false),
             fixture_clock_ready: AtomicBool::new(false),
             emergency_exit: std::sync::OnceLock::new(),
@@ -722,6 +748,11 @@ impl CommandAdmission {
     }
 
     pub(crate) fn publish_fixture_readiness(&self, generation: u64, browse: bool) {
+        let (generation, browse) = if self.0.preview_settings_cut.load(Ordering::Acquire) {
+            (0, false)
+        } else {
+            (generation, browse)
+        };
         let previous = self.0.fixture_ready_generation.load(Ordering::Acquire);
         let was_browse = self.0.fixture_browse_ready.load(Ordering::Acquire);
         if previous == generation && was_browse == browse {
@@ -739,6 +770,17 @@ impl CommandAdmission {
             .store(generation, Ordering::Release);
     }
 
+    /// One-way input retirement, not emergency stop or native drain.
+    /// Original paired key releases remain owned by the input owner.
+    pub(crate) fn cut_preview_settings_input(&self) -> Result<(), ErrorCode> {
+        if !self.typed_preview() || self.0.preview_settings_cut.swap(true, Ordering::AcqRel) {
+            return Err(ErrorCode::Stale);
+        }
+        self.disarm();
+        self.publish_fixture_readiness(0, false);
+        Ok(())
+    }
+
     /// Immutable fixture setup capability, set by host before hook start.
     pub(crate) fn set_fixture_clock_ready(&self, ready: bool) {
         if self.0.fixture_clock_ready.swap(ready, Ordering::AcqRel) != ready {
@@ -752,8 +794,10 @@ impl CommandAdmission {
                 != okur_core::command::migration::SharedRoute::DetachedStatus
             || self.0.fixture_clock_ready.load(Ordering::Acquire))
             && self.0.routes.permits(command, snapshot)
-            && (self.0.routes != ExecutionRoutes::TypedReading
-                || !ExecutionRoutes::reading_eligible(snapshot)
+            && (!matches!(
+                self.0.routes,
+                ExecutionRoutes::TypedReading | ExecutionRoutes::TypedPreview
+            ) || !ExecutionRoutes::reading_eligible(snapshot)
                 || self.0.fixture_browse_ready.load(Ordering::Acquire))
             && self.ready_for_generation(snapshot.eligibility.lease.generation)
             && (self.0.routes != ExecutionRoutes::DetachedFixture
@@ -765,6 +809,7 @@ impl CommandAdmission {
     /// Informational only; the callback must still commit through offer.
     pub fn ready_for_generation(&self, generation: u64) -> bool {
         generation != 0
+            && !self.0.preview_settings_cut.load(Ordering::Acquire)
             && !self.0.reduction_paused.load(Ordering::Acquire)
             && self.0.resync_word.load(Ordering::Acquire) & 1 == 0
             && self.0.routes.ready(
@@ -868,6 +913,9 @@ impl CommandAdmission {
         }
         if self.0.sleeping.load(Ordering::Acquire) {
             return Err(ActivationError::Sleeping);
+        }
+        if self.0.preview_settings_cut.load(Ordering::Acquire) {
+            return Err(ActivationError::InvalidContext);
         }
         if self.0.resync_word.load(Ordering::Acquire) & 1 != 0 {
             return Err(ActivationError::Busy);
@@ -3715,6 +3763,20 @@ pub(crate) mod tests {
         ),
         String,
     > {
+        typed_reading_fixture_with_policy(false)
+    }
+
+    pub(crate) fn typed_reading_fixture_with_policy(
+        preview: bool,
+    ) -> Result<
+        (
+            Fixture,
+            crate::speech::output_port::FocusOutput,
+            crate::speech::output_port::OutputConnection,
+            crate::native_requests::NativeOwner,
+        ),
+        String,
+    > {
         use crate::host::SharedFocusOutput;
         use crate::speech::output_port::{FocusOutput, HealthEvidence, Route};
         let (reference, source) = native_focus_fixture()?;
@@ -3724,7 +3786,12 @@ pub(crate) mod tests {
             .checked()?;
         sink.register_live_source(generation, source).checked()?;
         let profile = CommandProfile::inherited(1, KeyboardSettings::default()).checked()?;
-        let admission = CommandAdmission::new_typed_reading(sink.clone(), profile).checked()?;
+        let admission = if preview {
+            CommandAdmission::new_typed_preview(sink.clone(), profile)
+        } else {
+            CommandAdmission::new_typed_reading(sink.clone(), profile)
+        }
+        .checked()?;
         let owner = Box::new(admission.claim_input_owner().checked()?);
         let reducer = admission.claim_reducer().checked()?;
         let native = sink
@@ -3785,6 +3852,68 @@ pub(crate) mod tests {
         down.logical.modifiers.insert = true;
         let (id, pair) = committed(f.owner.offer(&down))?;
         let up = input(f, Key::DownArrow, 1, false);
+        assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+        let up = input(f, Key::Insert, 50, false);
+        assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+        Ok(id)
+    }
+
+    #[test]
+    fn selected_profile_preview_settings_is_explicit_and_cut_cannot_rearm() -> Result<(), String> {
+        for preview in [false, true] {
+            let (mut f, _output, _connection, _native) =
+                typed_reading_fixture_with_policy(preview)?;
+            let generation = f.eligibility.lease.generation;
+            f.eligibility.mode = ReaderMode::NativeFocus;
+            f.admission.publish_fixture_readiness(generation, false);
+            rearm(&mut f)?;
+            let modifier = input(&f, Key::Insert, 50, true);
+            assert!(matches!(
+                f.owner.offer(&modifier),
+                InputDecision::ConsumeLocal(_)
+            ));
+            let mut down = input(&f, Key::Digit(6), 7, true);
+            down.logical.modifiers.insert = true;
+            let decision = f.owner.offer(&down);
+            if preview {
+                let (id, pair) = committed(decision)?;
+                let work = f.reducer.take_next().checked()?;
+                assert_eq!(work.id(), id);
+                assert_eq!(work.intent().command, &Command::SettingsCenter);
+                f.admission.cut_preview_settings_input().checked()?;
+                let up = input(&f, Key::Digit(6), 7, false);
+                assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
+                work.finish(TerminalOutcome::CancelledBeforeExecution)
+                    .checked()?;
+                f.admission.publish_fixture_readiness(generation, true);
+                assert!(!f.admission.ready_for_generation(generation));
+                assert!(rearm(&mut f).is_err());
+            } else {
+                assert!(!matches!(decision, InputDecision::ConsumeCommand { .. }));
+                let up = input(&f, Key::Digit(6), 7, false);
+                let _ = f.owner.offer(&up);
+                assert!(f.reducer.take_next().is_none());
+                assert_eq!(
+                    f.admission.cut_preview_settings_input(),
+                    Err(ErrorCode::Stale)
+                );
+            }
+            let up = input(&f, Key::Insert, 50, false);
+            assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn queue_preview_settings(f: &mut Fixture) -> Result<CommandId, String> {
+        let modifier = input(f, Key::Insert, 50, true);
+        assert!(matches!(
+            f.owner.offer(&modifier),
+            InputDecision::ConsumeLocal(_)
+        ));
+        let mut down = input(f, Key::Digit(6), 7, true);
+        down.logical.modifiers.insert = true;
+        let (id, pair) = committed(f.owner.offer(&down))?;
+        let up = input(f, Key::Digit(6), 7, false);
         assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
         let up = input(f, Key::Insert, 50, false);
         assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
@@ -5205,7 +5334,7 @@ pub(crate) mod tests {
         Ok((f, source))
     }
 
-    fn commit_focus(f: &mut Fixture) -> Result<CommandWork, String> {
+    pub(crate) fn commit_focus(f: &mut Fixture) -> Result<CommandWork, String> {
         let modifier = input(f, Key::Insert, 50, true);
         assert!(matches!(
             f.owner.offer(&modifier),

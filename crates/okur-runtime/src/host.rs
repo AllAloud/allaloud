@@ -83,6 +83,20 @@ pub trait SharedReadingOwner {
     ) -> Option<Box<dyn okur_core::settings::selected_profile::SelectedProfileControl>> {
         None
     }
+    /// Explicit native opt-in to the one-way private preview settings
+    /// transition. A legacy or document-only owner cannot opt in merely
+    /// by attaching an output port.
+    fn supports_preview_settings(&self) -> bool {
+        false
+    }
+    /// Called only after the original reading and shared output inventory
+    /// have drained. The original owner independently verifies actual
+    /// native release and that its selected endpoint can remain available
+    /// while the private UI is foreground. No new document acquisition.
+    /// Busy retains the same transition; never repeat an invoked action.
+    fn preview_settings_ready(&mut self) -> Result<bool, ErrorCode> {
+        Err(ErrorCode::Unsupported)
+    }
     /// Supply the actual W3 identity pin for an installed original document.
     /// No guessed revision, generation, or reconstructed native context.
     fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode>;
@@ -242,6 +256,29 @@ impl<O: SharedReadingOwner + ?Sized> ReadingRoute<O> {
                 return false;
             }
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+
+    fn preview_settings_ready(&mut self) -> Result<bool, ErrorCode> {
+        if self.current.is_some() {
+            return Ok(false);
+        }
+        let port = self.connection.port().ok_or(ErrorCode::Stale)?;
+        let counts = port.accounting()?;
+        if counts.entries != 0
+            || counts.rendering != 0
+            || counts.charged_bytes != 0
+            || counts.native_backing_bytes != 0
+        {
+            return Ok(false);
+        }
+        if !self.owner.preview_settings_ready()? {
+            return Ok(false);
+        }
+        match port.health_deadline() {
+            Ok(_) => Ok(true),
+            Err(ErrorCode::Stale | ErrorCode::Busy) => Ok(false),
+            Err(error) => Err(error),
         }
     }
 
@@ -744,6 +781,7 @@ pub(crate) struct FocusRouteDriver<O: SharedReadingOwner + ?Sized = dyn SharedRe
     active: Option<ActiveNativeCommand>,
     output: Box<dyn SharedFocusOutput>,
     reading: Option<ReadingRoute<O>>,
+    settings_transition: Option<CommandWork>,
 }
 
 #[cfg(test)]
@@ -775,11 +813,23 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
             active: None,
             output,
             reading,
+            settings_transition: None,
         }
     }
 
     fn pending(&self) -> bool {
         self.active.is_some() || self.reading.is_some()
+    }
+
+    pub(crate) fn take_settings_transition(&mut self) -> Option<CommandWork> {
+        self.settings_transition.take()
+    }
+
+    pub(crate) fn preview_settings_ready(&mut self) -> Result<bool, ErrorCode> {
+        self.reading
+            .as_mut()
+            .ok_or(ErrorCode::Stale)?
+            .preview_settings_ready()
     }
 
     async fn retire_reading(&mut self, sink: &EventSink) -> bool {
@@ -900,6 +950,15 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
                 Some(outcome)
             } else if reduced_generation != Some(e.lease.generation) {
                 Some(TerminalOutcome::CancelledStale)
+            } else if work.intent().command == &okur_core::command::Command::SettingsCenter {
+                if reducer.admission_handle().typed_preview()
+                    && self.reading.is_some()
+                    && lock_engine(engine).selected_settings_transition_ready()
+                {
+                    None
+                } else {
+                    Some(TerminalOutcome::Unsupported)
+                }
             } else if work.intent().command == &okur_core::command::Command::SayAll {
                 if self.reading.is_some() {
                     None
@@ -918,6 +977,63 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
                     break;
                 }
                 continue;
+            }
+            if work.intent().command == &okur_core::command::Command::SettingsCenter {
+                let admission = reducer.admission_handle();
+                let _pause = admission.pause_reduction();
+                // Commit the one-way local UI transition under the same
+                // original C1 guard. No native invocation in this guard.
+                let entered = guard_reduction(
+                    sink,
+                    Some(e.lease.generation),
+                    Some(e.document_epoch),
+                    "preview settings transition",
+                    || {
+                        if work.stale_outcome().is_some() {
+                            return false;
+                        }
+                        if work
+                            .mark_phase(crate::command_admission::RunningPhase::SemanticExecuting)
+                            .is_err()
+                        {
+                            sink.fault("preview settings original running slot missing");
+                            return false;
+                        }
+                        true
+                    },
+                );
+                if entered != Some(true) {
+                    let _ = work.finish(TerminalOutcome::CancelledStale);
+                    continue;
+                }
+                // Close admission before cutting the original output. No
+                // later readiness publication can occur in the modal lane.
+                if admission.cut_preview_settings_input().is_err() {
+                    let _ = work.finish(TerminalOutcome::OutcomeUnknown);
+                    sink.fault("preview settings input cut failed");
+                    break;
+                }
+                let Some(route) = self.reading.as_mut() else {
+                    let _ = work.finish(TerminalOutcome::OutcomeUnknown);
+                    sink.fault("preview settings reading owner missing");
+                    break;
+                };
+                route.ready = None;
+                if let Some(original) = route.current.as_mut() {
+                    original.retire();
+                }
+                let cut = route
+                    .connection
+                    .port()
+                    .ok_or(ErrorCode::Stale)
+                    .and_then(|port| port.control().interrupt());
+                if cut.is_err() {
+                    let _ = work.finish(TerminalOutcome::OutcomeUnknown);
+                    sink.fault("preview settings original output cut failed");
+                    break;
+                }
+                self.settings_transition = Some(work);
+                break;
             }
             if work.intent().command == &okur_core::command::Command::SayAll {
                 let Some(route) = self.reading.as_mut() else {
@@ -1071,7 +1187,7 @@ pub async fn run(
         exits,
         None,
         None,
-        false,
+        HostLane::Ordinary,
         spawn_worker_event,
     )
     .await
@@ -1093,7 +1209,7 @@ pub async fn run_with_shared_focus_output(
         exits,
         Some(output),
         None,
-        false,
+        HostLane::Ordinary,
         spawn_worker_event,
     )
     .await
@@ -1124,7 +1240,49 @@ pub async fn run_with_shared_reading(
         exits,
         Some(Box::new(focus)),
         Some(reading),
-        false,
+        HostLane::Ordinary,
+        spawn_worker_event,
+    )
+    .await
+}
+
+/// Private, explicitly scoped reader preview with a one-way settings
+/// transition. The native hook/owner must still independently establish
+/// original physical authority; this entry does not grant global hooks.
+pub async fn run_with_shared_preview(
+    platform: Platform,
+    config: Config,
+    exits: Exits,
+    session: SessionId,
+    route: Route,
+    owner: Box<dyn SharedReadingOwner + Send>,
+) -> Result<ExitReason, RuntimeError> {
+    validate_selected_settings_config(&config)?;
+    if !owner.supports_preview_settings()
+        || platform.keyboard_hook.shared_hook_mode() != crate::hook::SharedHookMode::TypedFocus
+        || platform.actions.is_some()
+        || platform.clock.is_some()
+        || platform.sounds.is_some()
+        || platform.start_options.is_some()
+    {
+        return Err(RuntimeError::Hook(
+            "Unsupported private shared preview owner".into(),
+        ));
+    }
+    let (focus, connection) = FocusOutput::new(session, route);
+    let reading = ReadingRoute {
+        owner,
+        connection,
+        ready: None,
+        current: None,
+    };
+    run_inner(
+        platform,
+        config,
+        exits,
+        Some(Box::new(focus)),
+        Some(reading),
+        HostLane::SelectedPreview,
         spawn_worker_event,
     )
     .await
@@ -1189,7 +1347,7 @@ pub async fn run_with_selected_settings(
         exits,
         Some(Box::new(focus)),
         Some(reading),
-        true,
+        HostLane::SelectedSettings,
         spawn_worker_event,
     )
     .await
@@ -1222,13 +1380,29 @@ pub async fn run_with_shared_reading_on_current_thread<'a>(
         exits,
         Some(Box::new(focus)),
         Some(reading),
-        false,
+        HostLane::Ordinary,
         |mut event| {
             event.local_placement = true;
             EventTask::Local(Box::pin(event.run()))
         },
     )
     .await
+}
+
+/// The original private UI request remains charged until the actual
+/// current dialog reports it was shown. The intentional one-way cut
+/// revoked the old command authority; it does not revoke this receipt.
+pub(crate) fn finish_preview_settings_open(
+    work: &mut Option<CommandWork>,
+    engine: &ScreenReaderEngine,
+) -> Result<(), crate::command_lane::LaneError> {
+    if !engine.selected_settings_shown() {
+        return Ok(());
+    }
+    if let Some(work) = work.take() {
+        work.finish(TerminalOutcome::Completed)?;
+    }
+    Ok(())
 }
 
 /// One existing host event future, with either the established worker
@@ -1313,6 +1487,7 @@ struct EventLoop<O: SharedReadingOwner + ?Sized> {
     marks_rx: tokio::sync::mpsc::Receiver<u64>,
     reading_pilot: bool,
     settings_exit: Option<ExitSender>,
+    preview_exit: Option<ExitSender>,
     local_placement: bool,
     drain_confirmed: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -1332,7 +1507,8 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
             mut event_rx,
             mut marks_rx,
             reading_pilot,
-            settings_exit,
+            mut settings_exit,
+            preview_exit,
             local_placement,
             drain_confirmed,
         } = self;
@@ -1377,8 +1553,12 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
         )>(MAX_PAGE_BUILDS);
         // Every engine call is guarded: a panic releases the keyboard and
         // ends this session, rather than continuing with inconsistent state.
-        let settings_start_deadline =
+        let mut settings_start_deadline =
             tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        // The original C1 work stays charged until real DialogShown.
+        // A transition failure is not a successful command terminal.
+        let mut settings_work: Option<CommandWork> = None;
+        let mut settings_opened = settings_exit.is_some();
         while event_health.load(std::sync::atomic::Ordering::Acquire) {
             let _work = engine_watch.as_ref().map(|watch| watch.begin());
             if let Some(exit) = settings_exit.as_ref() {
@@ -1396,6 +1576,47 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
                 if event_fault.is_closed() {
                     break;
                 }
+                if let (Some(admission), Some(reducer)) =
+                    (commands.as_ref(), command_reducer.as_mut())
+                {
+                    // Keep old paired releases on the input owner, but
+                    // consume all stale queued command terminals here.
+                    admission.cancel_queued();
+                    while let Some(terminal) = reducer.take_terminal() {
+                        log_command_terminal(terminal);
+                    }
+                }
+                if !settings_opened {
+                    let readiness = focus_route
+                        .as_mut()
+                        .map(FocusRouteDriver::preview_settings_ready);
+                    match readiness {
+                        Some(Ok(true)) => {
+                            let opened = guard_live(&event_fault, "preview settings open", || {
+                                let mut engine = lock_engine(&engine_events);
+                                if !engine.selected_settings_transition_ready() {
+                                    return Err(ErrorCode::Unsupported);
+                                }
+                                engine.open_selected_settings()
+                            });
+                            if !matches!(opened, Some(Ok(()))) {
+                                event_fault.fault("preview settings opening failed");
+                                break;
+                            }
+                            settings_opened = true;
+                            settings_start_deadline =
+                                tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                        }
+                        Some(Ok(false) | Err(ErrorCode::Busy))
+                            if tokio::time::Instant::now() < settings_start_deadline => {}
+                        _ => {
+                            event_fault.fault(
+                                "preview settings original native drainage or readiness failed",
+                            );
+                            break;
+                        }
+                    }
+                }
                 match tokio::time::timeout(
                     std::time::Duration::from_millis(20),
                     event_rx.recv_scoped(),
@@ -1403,12 +1624,16 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
                 .await
                 {
                     Ok(Some(item)) => match item.event {
-                        AccessibilityEvent::Ui(message) => {
+                        AccessibilityEvent::Ui(message) if settings_opened => {
                             let mut engine = lock_engine(&engine_events);
                             guard_live(&event_fault, "selected settings UI", || {
                                 engine.selected_settings_ui(&message);
                             });
                         }
+                        // The existing native source may still report
+                        // observations while retiring its document. Never
+                        // reduce them or turn them into new output here.
+                        _ if preview_exit.is_some() => {}
                         _ => {
                             event_fault.fault("non-UI ingress in selected settings");
                             break;
@@ -1417,8 +1642,12 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
                     Ok(None) => break,
                     Err(_) => {}
                 }
-                if !event_fault.is_closed() {
+                if settings_opened && !event_fault.is_closed() {
                     let mut engine = lock_engine(&engine_events);
+                    if finish_preview_settings_open(&mut settings_work, &engine).is_err() {
+                        event_fault.fault("preview settings original terminal failed");
+                        break;
+                    }
                     if !engine.selected_settings_shown()
                         && tokio::time::Instant::now() >= settings_start_deadline
                     {
@@ -1489,6 +1718,21 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
             } else {
                 0
             };
+            if let Some(work) = focus_route
+                .as_mut()
+                .and_then(FocusRouteDriver::take_settings_transition)
+            {
+                let Some(exit) = preview_exit.as_ref() else {
+                    event_fault.fault("unexpected preview settings transition");
+                    break;
+                };
+                settings_work = Some(work);
+                settings_exit = Some(exit.clone());
+                settings_opened = false;
+                settings_start_deadline =
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                continue;
+            }
             // The scoped local future shares its supervisor task. Yield
             // after the same bounded service batch even under continuous
             // ready ingress so independent stop/health branches are polled.
@@ -1648,6 +1892,9 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
                 },
             };
             if !source_document.accepts(scope) || event_fault.is_closed() {
+                continue;
+            }
+            if preview_exit.is_some() && matches!(&event, Some(AccessibilityEvent::Ui(_))) {
                 continue;
             }
             if reading_pilot
@@ -1932,6 +2179,14 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
                 }
             }
         }
+        if let Some(work) = settings_work.take() {
+            let _ = work.finish(TerminalOutcome::OutcomeUnknown);
+        }
+        if let Some(reducer) = command_reducer.as_mut().filter(|_| preview_exit.is_some()) {
+            while let Some(terminal) = reducer.take_terminal() {
+                log_command_terminal(terminal);
+            }
+        }
         if reading_pilot {
             if let Some(driver) = focus_route.as_mut() {
                 let drained = driver.retire_reading(&event_fault).await;
@@ -1970,19 +2225,28 @@ async fn stop_startup<O: SharedReadingOwner + ?Sized>(
     complete
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostLane {
+    Ordinary,
+    SelectedSettings,
+    SelectedPreview,
+}
+
 async fn run_inner<O, F>(
     platform: Platform,
     config: Config,
     exits: Exits,
     mut shared_output: Option<Box<dyn SharedFocusOutput>>,
     mut shared_reading: Option<ReadingRoute<O>>,
-    settings_only: bool,
+    lane: HostLane,
     launch: impl FnOnce(EventLoop<O>) -> EventTask<F>,
 ) -> Result<ExitReason, RuntimeError>
 where
     O: SharedReadingOwner + ?Sized,
     F: Future<Output = ()>,
 {
+    let settings_only = lane == HostLane::SelectedSettings;
+    let preview = lane == HostLane::SelectedPreview;
     let Platform {
         keyboard_hook: mut hook,
         event_source: mut event_listener,
@@ -2085,6 +2349,9 @@ where
                 crate::hook::SharedHookMode::DetachedFixture => {
                     CommandAdmission::new_fixture(event_tx.clone(), profile)
                 }
+                crate::hook::SharedHookMode::TypedFocus if preview => {
+                    CommandAdmission::new_typed_preview(event_tx.clone(), profile)
+                }
                 crate::hook::SharedHookMode::TypedFocus if reading_pilot => {
                     CommandAdmission::new_typed_reading(event_tx.clone(), profile)
                 }
@@ -2109,7 +2376,7 @@ where
                 .port()
                 .ok_or_else(|| RuntimeError::Speech("shared reading port not attached".into()))?;
             if let Err(error) = reading.owner.attach(&event_tx, &port) {
-                if settings_only {
+                if settings_only || preview {
                     stop_startup(
                         Some(admission),
                         &mut shared_reading,
@@ -2163,7 +2430,7 @@ where
     }
     // Okur's own windows (the Virtual Viewer on screen), drawn by okur-ui.
     let mut ui_closer = None;
-    let ui = if settings_only {
+    let ui = if settings_only || preview {
         ProcessUiHost::start_selected_settings(event_tx.clone(), ui_spawner)
     } else {
         ProcessUiHost::start(event_tx.clone(), ui_spawner)
@@ -2209,7 +2476,7 @@ where
     let profile_control = shared_reading
         .as_mut()
         .and_then(|reading| reading.owner.selected_profile_control());
-    if settings_only && profile_control.is_none() {
+    if (settings_only || preview) && profile_control.is_none() {
         stop_startup(
             shared_admission.as_ref(),
             &mut shared_reading,
@@ -2236,6 +2503,9 @@ where
                 "Selected profile settings workflow unavailable".into(),
             ));
         }
+    }
+    if preview {
+        engine.defer_selected_settings_notices();
     }
     // Say System Time (Insert+F12) in the user's locale formats; a notification rule's sound.
     if let Some(clock) = clock {
@@ -2313,6 +2583,25 @@ where
         } else {
             reason
         });
+    }
+
+    if preview
+        && !shared_reading
+            .as_ref()
+            .and_then(|reading| reading.connection.port())
+            .is_some_and(|port| port.health_deadline().is_ok())
+    {
+        stop_startup(
+            shared_admission.as_ref(),
+            &mut shared_reading,
+            &event_tx,
+            None,
+            event_listener.as_mut(),
+        )
+        .await;
+        return Err(RuntimeError::Speech(
+            "Private preview initial selected output unavailable".into(),
+        ));
     }
 
     if settings_only {
@@ -2451,6 +2740,7 @@ where
         marks_rx,
         reading_pilot,
         settings_exit: settings_only.then(|| exit_tx.clone()),
+        preview_exit: preview.then(|| exit_tx.clone()),
         local_placement: false,
         drain_confirmed: drain_confirmed.clone(),
     });
@@ -2575,7 +2865,9 @@ where
             eng.shutdown_actions();
             // The settings applied last are kept before Okur goes.
             eng.flush_settings();
-            if settings_only || matches!(reason, ExitReason::EndSession | ExitReason::EmergencyStop)
+            if settings_only
+                || preview
+                || matches!(reason, ExitReason::EndSession | ExitReason::EmergencyStop)
             {
                 eng.speech.stop();
                 false

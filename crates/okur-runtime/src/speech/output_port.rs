@@ -9050,6 +9050,229 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn selected_profile_preview_command_drains_old_output_before_ui_and_persists_verified_voice(
+    ) -> Result<(), String> {
+        use crate::command_admission::tests::{
+            commit_focus, queue_preview_settings, rearm, typed_reading_fixture_with_policy,
+        };
+        use crate::command_admission::TerminalOutcome;
+        use crate::command_profile::ReaderMode;
+        use crate::events::document_publication::DocumentReadingBinding;
+        use crate::host::committed_reading::HostReading;
+        use crate::host::{finish_preview_settings_open, FocusRouteDriver, SharedReadingOwner};
+        use crate::settings_file::SettingsFolder;
+        use crate::speech::selected_profile::ProfileOwner;
+        use okur_core::settings::selected_profile::SelectedProfile;
+        use okur_core::settings::{Settings, SettingsStore, Synthesizer};
+        use okur_core::settings_layers::SettingsLayers;
+        use okur_core::ui::{FromUi, ToUi, Value};
+        use okur_core::{AomNode, Role, ScreenReaderEngine, VirtualBuffer};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct ControlledOwner(Arc<AtomicBool>);
+        impl SharedReadingOwner for ControlledOwner {
+            fn attach(
+                &mut self,
+                _: &crate::events::EventSink,
+                _: &OutputPort,
+            ) -> Result<(), crate::RuntimeError> {
+                Ok(())
+            }
+            fn supports_preview_settings(&self) -> bool {
+                true
+            }
+            fn preview_settings_ready(&mut self) -> Result<bool, ErrorCode> {
+                Ok(self.0.load(Ordering::Acquire))
+            }
+            fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode> {
+                Ok(None)
+            }
+            fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode> {
+                if reading.is_some() {
+                    return Err(ErrorCode::Fault);
+                }
+                Ok(())
+            }
+            fn native_drained(&mut self, _: Option<&HostReading>) -> Result<bool, ErrorCode> {
+                Ok(self.0.load(Ordering::Acquire))
+            }
+        }
+        let map = |e: ErrorCode| e.to_string();
+        let (mut f, focus, connection, _native_owner) = typed_reading_fixture_with_policy(true)?;
+        let port = connection.port().ok_or("original port")?;
+        let admission = f.sink.command_admission().ok_or("original command lane")?;
+        let generation = f.eligibility.lease.generation;
+        f.eligibility.mode = ReaderMode::NativeFocus;
+        admission.publish_fixture_readiness(generation, false);
+        rearm(&mut f)?;
+        let mut initial = Settings::default();
+        initial.voice.synthesizer = Synthesizer::Sapi5;
+        let profile = ProfileOwner::new(
+            port.clone(),
+            SelectedProfile::from_voice(&initial.voice).map_err(map)?,
+            profile_fixture_catalog(),
+        )
+        .map_err(map)?;
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let files = SettingsFolder::at(root.path());
+        files.save(&SettingsLayers::with_global(&initial));
+        // No stale startup write receipt can satisfy the new revision.
+        let _ = files.take_save_report();
+        let mut engine = ScreenReaderEngine::new(
+            okur_core::VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(
+                0,
+                Role::Document,
+            ))),
+            Box::new(okur_core::speech::MockSpeechOutput::new()),
+        );
+        engine.set_settings(initial.clone());
+        engine.app_mode = okur_core::engine::AppMode::NativeControl;
+        let ui = okur_core::ui::RecordingUiHost::default();
+        engine.set_ui(Box::new(ui.clone()));
+        engine.set_settings_store(Box::new(files.clone()));
+        engine
+            .set_selected_profile_control(Box::new(profile.control()))
+            .map_err(map)?;
+        engine.defer_selected_settings_notices();
+        let engine = std::sync::Mutex::new(engine);
+        let old_work = commit_focus(&mut f)?;
+        let origin = port
+            .command_origin(&old_work.output_origin())
+            .map_err(map)?;
+        let tag = port
+            .submit(&origin, Priority::Interactive, "controlled original focus")
+            .map_err(map)?;
+        old_work
+            .finish(TerminalOutcome::Completed)
+            .map_err(|e| format!("{e:?}"))?;
+        let prepared = port
+            .take_dispatch()
+            .map_err(map)?
+            .ok_or("original prepared dispatch")?;
+        let native = port.begin_native_call(&prepared).map_err(map)?;
+        let native_ready = Arc::new(AtomicBool::new(false));
+        let mut driver = FocusRouteDriver::new_reading_fixture(
+            Box::new(focus),
+            connection,
+            Box::new(ControlledOwner(native_ready.clone())),
+        );
+        let id = queue_preview_settings(&mut f)?;
+        let mut records = Vec::new();
+        driver.service(&mut f.reducer, &f.sink, &engine, Some(generation), |r| {
+            records.push(r)
+        });
+        let mut work = driver.take_settings_transition();
+        assert_eq!(work.as_ref().map(|work| work.id()), Some(id));
+        assert_eq!(admission.accounting().running, 1);
+        assert!(!admission.ready_for_generation(generation));
+        admission.publish_fixture_readiness(generation, true);
+        assert!(!admission.ready_for_generation(generation));
+        assert!(rearm(&mut f).is_err());
+        assert!(port.control().cancellation_requested(tag));
+        assert_eq!(driver.preview_settings_ready(), Ok(false));
+        assert!(ui.take().is_empty());
+        assert_eq!(files.load().resolve(None, None).voice, initial.voice);
+        drop(native);
+        assert_eq!(
+            port.callback(tag, NativeEvent::Cancelled),
+            Ok(CallbackDisposition::StaleRetired)
+        );
+        assert_eq!(driver.preview_settings_ready(), Ok(false));
+        native_ready.store(true, Ordering::Release);
+        assert_eq!(driver.preview_settings_ready(), Ok(false));
+        let probe = port.health_ticket().map_err(map)?;
+        port.report_health(
+            probe,
+            HealthEvidence::SelectedUsable {
+                observed_at: Instant::now(),
+            },
+        )
+        .map_err(map)?;
+        assert_eq!(driver.preview_settings_ready(), Ok(true));
+        let mut engine = engine.lock().map_err(|_| "engine lock")?;
+        engine.open_selected_settings().map_err(map)?;
+        finish_preview_settings_open(&mut work, &engine).map_err(|e| format!("{e:?}"))?;
+        assert!(work.is_some());
+        let dialog = ui
+            .take()
+            .into_iter()
+            .find_map(|message| match message {
+                ToUi::DialogShow { dialog } => Some(dialog.id),
+                _ => None,
+            })
+            .ok_or("actual settings dialog")?;
+        assert!(engine.selected_settings_ui(&FromUi::DialogShown { id: dialog }));
+        finish_preview_settings_open(&mut work, &engine).map_err(|e| format!("{e:?}"))?;
+        assert!(work.is_none());
+        assert_eq!(admission.accounting().running, 0);
+        assert_eq!(
+            f.reducer
+                .take_terminal()
+                .map(|terminal| (terminal.id, terminal.outcome)),
+            Some((id, TerminalOutcome::Completed))
+        );
+        assert!(engine.selected_settings_ui(&FromUi::DialogChanged {
+            id: dialog,
+            control: "pane:voice.rate".into(),
+            value: Value::Number(4)
+        }));
+        assert!(engine.selected_settings_ui(&FromUi::DialogPressed {
+            id: dialog,
+            control: "ok".into()
+        }));
+        assert_eq!(files.load().resolve(None, None).voice, initial.voice);
+        assert!(!engine.selected_settings_tick());
+        let mut change = profile
+            .claim()
+            .map_err(map)?
+            .ok_or("exact native profile request")?;
+        let requested = change.requested().clone();
+        assert_eq!(requested.rate, 4);
+        change.begin(tag.route()).map_err(map)?;
+        assert_eq!(change.ready(), Ok(true));
+        let manager = profile_fixture_manager();
+        change.bind_verified(&requested, &manager).map_err(map)?;
+        let probe = port.health_ticket().map_err(map)?;
+        port.report_health(
+            probe,
+            HealthEvidence::SelectedUsable {
+                observed_at: Instant::now(),
+            },
+        )
+        .map_err(map)?;
+        change.applied().map_err(map)?;
+        assert!(!engine.selected_settings_tick());
+        assert_eq!(
+            SettingsFolder::at(root.path())
+                .load()
+                .resolve(None, None)
+                .voice
+                .rate,
+            4
+        );
+        // Pending, applied and persisted receipts are actual existing
+        // accessible dialogs; consume each exact current one before exit.
+        let mut closed = false;
+        for _ in 0..8 {
+            for message in ui.take() {
+                if let ToUi::DialogShow { dialog } = message {
+                    engine.selected_settings_ui(&FromUi::DialogPressed {
+                        id: dialog.id,
+                        control: "ok".into(),
+                    });
+                }
+            }
+            if engine.selected_settings_tick() {
+                closed = true;
+                break;
+            }
+        }
+        assert!(closed);
+        assert!(!admission.ready_for_generation(generation));
+        assert_eq!(port.accounting().map_err(map)?.charged_bytes, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn selected_profile_settings_ui_persists_only_verified_replacement() -> Result<(), String>
     {
         use crate::settings_file::SettingsFolder;

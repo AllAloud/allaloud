@@ -1128,7 +1128,8 @@ impl ScreenReaderEngine {
     /// The existing idle path announces only actual persistence receipts;
     /// do not interrupt active reading or claim native voice application.
     pub(super) fn settings_notice(&mut self) -> Option<String> {
-        if self.speech.is_speaking()
+        if self.defer_selected_settings_notices
+            || self.speech.is_speaking()
             || (self.selected_profile_enabled() && self.message_box.is_some())
         {
             return None;

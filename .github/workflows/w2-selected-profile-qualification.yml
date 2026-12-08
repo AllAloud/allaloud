@@ -3,7 +3,11 @@
 name: W2 selected-profile targeted qualification
 on:
   push:
-    branches: ["review/w2-selected-profile-13"]
+    branches: ["review/w2-selected-profile-13", "review/windows-integrated-selected-settings-14"]
+    paths:
+      - "crates/okur-core/**"
+      - "crates/okur-runtime/**"
+      - ".github/workflows/w2-selected-profile-qualification.yml"
   workflow_dispatch:
 permissions:
   contents: read

@@ -275,3 +275,72 @@ No duplicate W5 focused workflow, ordinary activation, old seal
 repin, founder access or public release. Preexisting 15041 corpus
 deletions unchanged in worktree, no corpus history delta. Root
 20GiB, /tmp3.3GiB before work; heavy qualification hosted.
+
+## Eighth milestone: one-way private reader/settings vertical
+
+D0 issue6 comment7527307121. Exact b7eb4725 source correction
+accepted, full48132296149 attempt1 seven enabled jobs pass,
+macOS portable cancelled before runner allocation (no steps);
+only that exact job rerun as attempt2. Approved build-only
+packaging5b397c94 direct child b7eb4725, run48134612296; audit
+passed, actual both packages pending. The immutable source
+and packaging pins remain unchanged by this successor.
+
+New explicit run_with_shared_preview entry reuses original
+host, native owner, C1 reducer and W2 port. Private global Full
+SAPI profile and real local settings folder, actual verified
+profile control, typed scoped input owner and fresh selected
+output required before startup. SharedReadingOwner explicitly
+opts in via supports_preview_settings and independently verifies
+original native release and selected endpoint retention via
+preview_settings_ready. Defaults refuse. No production caller.
+Ordinary admitted commands unchanged: native scalar focus
+read, original verified Activate, browse SayAll and local bypass
+only. New SettingsCenter command (existing Insert+6 binding)
+is admitted solely under the explicit preview policy, original
+native focus or browse authority and existing reducer readiness.
+No new ordinary navigation/edit/native gesture claims.
+
+Original settings command enters the existing C1 guarded
+semantic phase, one-way input cut (sticky for this session,
+positive later readiness cannot rearm, original physical
+pairs retain releases), retires original reading and cuts
+output epoch. No repeated native invocation. Same existing
+event task services original acquisition/output cancellation
+and retained terminal/backing; zero shared inventory is
+necessary but insufficient. Require independent native owner
+ready and actual fresh selected output health before opening
+existing Settings Center. Bounded transition/readiness
+deadlines 10s each, no extension of original command/health/
+provider lease or shutdown limits. Original settings command
+remains charged until actual current DialogShown; failures
+never publish completed. Modal filters current UI only,
+does not reduce ordinary source observations, no new page/
+focus/output acquisition or settings fallback. Existing
+native apply/verified receipt and persistence/recovery
+workflow, statuses acknowledged, then exit and explicit
+restart to ordinary reader; no automatic rearm. Independent
+stop, actual original drain, source shutdown and UI fault
+semantics preserved. Other host lanes and existing seals
+unchanged. Startup recovery status deferred to modal rather
+than an unsolicited dialog in the reader phase. No claimed
+actual physical input, native navigation/edit or acoustic
+acceptance. W1 must implement original native owner transition
+and scoped physical route before linked private preview.
+
+Two new controlled end-to-end regressions: actual C1 inherited
+SettingsCenter pair on old vs new route, original releases
+after sticky cut, later readiness cannot rearm; actual C1
+command -> existing FocusRouteDriver -> original charged
+W2 dispatch/cancel -> independent controlled native readiness
+and fresh health -> existing Settings Center shown receipt ->
+exact ProfileOwner replacement and actual TOML save/restart,
+status acknowledgement and no rearm. Controlled no-playback
+manager, not OS SAPI proof. Existing targeted workflow expanded
+only for shared changes on authoritative integration branch;
+full combined normal CI after native adapter reconciliation.
+No dependency/lock changes, no global hook enablement,
+no duplicate package or activation. Stock equal-text
+notification limitation remains explicit pending real causal
+provenance; no dedup bypass. Corpus15041 preexisting unstaged
+deletions retained untouched.

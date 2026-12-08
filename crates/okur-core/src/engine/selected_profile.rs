@@ -179,6 +179,27 @@ impl ScreenReaderEngine {
         }
     }
 
+    /// During the private reader phase the host does not accept unrelated
+    /// UI actions. Keep startup recovery receipts for the explicit modal.
+    pub fn defer_selected_settings_notices(&mut self) {
+        self.defer_selected_settings_notices = true;
+    }
+
+    /// A private preview may enter the existing settings workflow only
+    /// from a clean original engine state. The host separately retires
+    /// all original reading and native output before opening.
+    pub fn selected_settings_transition_ready(&self) -> bool {
+        self.selected_profile_enabled()
+            && !self.selected_settings_only
+            && self.settings.speech_mode == SpeechMode::Full
+            && self.settings_tree.is_none()
+            && self.settings_dialog.is_none()
+            && self.voice_adjustment.is_none()
+            && self.message_box.is_none()
+            && self.pending_selected_profile.is_none()
+            && self.selected_profile_status.is_none()
+    }
+
     /// Private settings-only entry: no reader command or modeled key.
     /// The host calls this after actual native readiness, not at attach.
     pub fn open_selected_settings(&mut self) -> Result<(), ErrorCode> {
@@ -190,6 +211,7 @@ impl ScreenReaderEngine {
             return Err(ErrorCode::Unsupported);
         }
         self.selected_settings_only = true;
+        self.defer_selected_settings_notices = false;
         self.app_mode = super::AppMode::NativeControl;
         self.open_settings(crate::ui::settings_tree::Flavor::Center);
         if self.settings_tree.is_none() {
@@ -246,7 +268,10 @@ impl ScreenReaderEngine {
     }
 
     pub(super) fn selected_profile_notice(&mut self) -> Option<String> {
-        if self.message_box.is_some() || self.speech.is_speaking() {
+        if self.defer_selected_settings_notices
+            || self.message_box.is_some()
+            || self.speech.is_speaking()
+        {
             return None;
         }
         let words = self.selected_profile_status.take()?;
