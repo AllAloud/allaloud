@@ -488,6 +488,18 @@ pub enum PageAcceptance {
 }
 
 impl DocumentTransaction {
+    /// Isolated cross-crate native refetch qualification only. Uses the
+    /// same W1-HOST bounded writer fixture; no duplicate lock implementation,
+    /// lock handle, provider call, speech or production authority.
+    #[cfg(feature = "native-refetch-qualification")]
+    #[doc(hidden)]
+    pub fn qualify_refetch_writer(&self, assertion: impl FnOnce()) -> Result<(), &'static str> {
+        self.state
+            .validate(&self.sink)
+            .map_err(|_| "original transaction not current")?;
+        super::qualification::with_live_writer(&self.sink, assertion)
+    }
+
     pub fn cancellation(&self) -> DocumentCancellation {
         DocumentCancellation {
             state: self.state.clone(),

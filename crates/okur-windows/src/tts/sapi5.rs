@@ -102,9 +102,12 @@ impl Sapi5Engine {
 
     /// Creates and initializes a new Windows SAPI 5 voice instance.
     pub fn new() -> Result<Self, TtsError> {
-        unsafe {
-            crate::com::init_mta();
+        crate::com::init_mta();
+        Self::new_on_initialized_mta()
+    }
 
+    fn new_on_initialized_mta() -> Result<Self, TtsError> {
+        unsafe {
             let voice: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).map_err(|e| {
                 TtsError::InitFailed(format!("Failed to create SAPI 5 SpVoice COM object: {}", e))
             })?;
@@ -575,3 +578,6 @@ mod catalog_tests {
         assert_eq!(catalog_name("David".into(), None), "David");
     }
 }
+
+#[cfg(feature = "native-preview-qualification")]
+pub(crate) mod tagged;
