@@ -1,0 +1,87 @@
+# Isolated test harness only. No product executable, input hook, or
+# automatic execution of a render endpoint test. The original failed
+# reading qualification is not superseded by this artifact.
+name: Windows private SAPI diagnostic harness
+on:
+  push:
+    branches: ['review/w5-sapi-native-diagnostic-11']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  native-harness:
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 35
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact source, lock and ARM64 toolchain
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git rev-parse HEAD~1).Trim() -cne 'ee4e8d1f6ee1365ad966e877389ebee377526e0d') { throw 'Unexpected diagnostic source' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash -ne 'cba6a445eacd366e3a7139f7c1479c89168398c51a985ab66f7b205e11ae5dc0') { throw 'Lock mismatch' }
+          $version=(Select-String -Path rust-toolchain.toml -Pattern '^channel\\s*=\\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain="$version-aarch64-pc-windows-msvc"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch 'host: aarch64-pc-windows-msvc') { throw 'Unexpected Rust host' }
+          & ./.agents/scripts/check-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and qualify controlled SAPI tests only
+        shell: pwsh
+        run: |
+          $bundle=Join-Path $env:RUNNER_TEMP 'private-sapi-diagnostic'
+          [void](New-Item -ItemType Directory -Path $bundle)
+          $messages=@(cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification --lib --no-run --message-format=json)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bins=@($messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -ceq 'compiler-artifact' -and $_.target.name -ceq 'okur_windows' -and $_.profile.test -and $_.executable } | ForEach-Object { $_.executable })
+          if ($bins.Count -ne 1) { throw 'Original test executable ambiguous or absent' }
+          $exe=Join-Path $bundle 'sapi-diagnostic-tests.exe'
+          Copy-Item -LiteralPath $bins[0] -Destination $exe
+          & $exe sapi_fresh_queue_ --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath (Join-Path $bundle 'controlled-tests.txt')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log=Get-Content -Raw -LiteralPath (Join-Path $bundle 'controlled-tests.txt')
+          if ($log -notmatch 'test result: ok. 2 passed; 0 failed; 2 ignored' -or $log -notmatch 'sapi_fresh_queue_refuses_unproven_previous_terminal.*ok' -or $log -notmatch 'sapi_fresh_queue_preserves_native_text_boundary.*ok' -or $log -notmatch 'sapi_fresh_queue_actual_original_render_serial_streams.*ignored' -or $log -notmatch 'sapi_fresh_queue_actual_original_voice_serial_streams.*ignored') { throw 'Controlled-only diagnostic gate failed' }
+          $f=[IO.File]::OpenRead($exe)
+          $r=[IO.BinaryReader]::new($f)
+          try {
+            if ($r.ReadUInt16() -ne 0x5a4d) { throw 'MZ absent' }
+            $f.Position=0x3c
+            $offset=$r.ReadUInt32()
+            if ($offset -gt $f.Length-6) { throw 'Invalid PE offset' }
+            $f.Position=$offset
+            if ($r.ReadUInt32() -ne 0x4550 -or $r.ReadUInt16() -ne 0xaa64) { throw 'ARM64 PE required' }
+          } finally { $r.Dispose() }
+          $hashes=[ordered]@{}
+          foreach($p in @('crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')) { $hashes[$p]=(Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash }
+          [ordered]@{
+            source=$env:GITHUB_SHA
+            parent='ee4e8d1f6ee1365ad966e877389ebee377526e0d'
+            architecture='arm64'
+            pe_machine=43620
+            scope='isolated SAPI diagnostic tests only; no reader'
+            cargo_lock_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash
+            executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+            controlled_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle 'controlled-tests.txt')).Hash
+            source_sha256=$hashes
+            controlled_tests='passed'
+            hosted_pcm_gate='failed in parent run 48034623959; not waived'
+            native_pcm='not-run'
+            native_render='not-run'
+            acoustic='not-tested'
+            permitted_pcm_test='tts::sapi5::tagged::fresh_queue_tests::sapi_fresh_queue_actual_original_voice_serial_streams'
+            permitted_render_test='tts::sapi5::tagged::fresh_queue_tests::sapi_fresh_queue_actual_original_render_serial_streams'
+            github_run_id=$env:GITHUB_RUN_ID
+          } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $bundle 'diagnostic-manifest.json')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-private-sapi-diagnostic-arm64
+          path: ${{ runner.temp }}/private-sapi-diagnostic
+          if-no-files-found: error
+          retention-days: 7

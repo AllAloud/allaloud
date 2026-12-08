@@ -699,10 +699,24 @@ mod fresh_queue_tests {
     #[test]
     #[ignore = "explicit installed SAPI private PCM qualification"]
     fn sapi_fresh_queue_actual_original_voice_serial_streams() -> Result<(), String> {
+        serial_streams(false)
+    }
+
+    // Never run automatically on the hosted runner or an unattended user
+    // desktop. Requires a separate explicit operator listening slot.
+    #[test]
+    #[ignore = "explicit supervised selected render endpoint diagnostic"]
+    fn sapi_fresh_queue_actual_original_render_serial_streams() -> Result<(), String> {
+        serial_streams(true)
+    }
+
+    fn serial_streams(render_endpoint: bool) -> Result<(), String> {
         let error = |e: TtsError| e.to_string();
         let _apartment = crate::com::Mta::enter().map_err(|e| e.to_string())?;
-        let (factory, controlled) = TaggedSapiFactory::selected(false).map_err(error)?;
-        let controlled = controlled.ok_or("private PCM route absent")?;
+        let (factory, controlled) = TaggedSapiFactory::selected(render_endpoint).map_err(error)?;
+        if render_endpoint == controlled.is_some() {
+            return Err("unexpected original selected route".into());
+        }
         let mut numbers = [0u32; 3];
         {
             let mut slot = factory.voice().map_err(error)?;
@@ -718,7 +732,7 @@ mod fresh_queue_tests {
                     .map_err(error)?;
                 ControlledStream::observe_probe(
                     &selected.engine,
-                    Some(&controlled),
+                    controlled.as_ref(),
                     stream,
                     before,
                 )
@@ -729,8 +743,12 @@ mod fresh_queue_tests {
         }
         factory.finish().map_err(error)?;
         drop(factory);
-        controlled.finish().map_err(error)?;
-        eprintln!("original SAPI serial-stream qualification: numbers={numbers:?} exact_start_end_and_pcm=3");
+        if let Some(controlled) = controlled {
+            controlled.finish().map_err(error)?;
+            eprintln!("original SAPI serial-stream qualification: numbers={numbers:?} exact_start_end_and_pcm=3");
+        } else {
+            eprintln!("original SAPI render serial-stream diagnostic: numbers={numbers:?} exact_start_end_and_completion=3; acoustic witness separate");
+        }
         Ok(())
     }
 }

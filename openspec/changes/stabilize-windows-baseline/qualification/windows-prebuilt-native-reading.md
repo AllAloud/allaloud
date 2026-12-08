@@ -147,3 +147,34 @@ and native submission twice after the initial probe; it independently
 checks exact START/END and PCM growth for all three serial streams and
 final private file drain. It does not exercise a full W2 tag or document
 reading and does not claim acoustic output. All prior gates remain.
+
+
+### Isolated guest SAPI diagnostic, not a reader seal
+
+Run 48034623959 on ee4e8d1f compiled the ARM64 and x64 reader and
+passed the source, shared compatibility (3), original startup (5),
+foreground (4), and new controlled SAPI (2) regressions; RustSec passed.
+Both native private PCM tests failed on the unchanged initial route
+probe: generated 136536 bytes, completion event signaled, native
+result success, but no START/END, notification signals or queued events.
+This is a failed native event gate, not a successful serial-stream
+experiment, and it never reached the two new submissions. No executable
+reader seal was emitted. Do not waive this gate, infer callbacks from
+PCM, or claim the cause of the actual guest failure is established.
+
+The dedicated ARM64 diagnostic harness builds the actual okur-windows
+test executable, with no changes to the non-test SAPI implementation.
+Only two controlled tests execute on the hosted diagnostic builder;
+both native experiments remain explicitly ignored. Seal the exact
+test executable, source and lock hashes, controlled receipt and exact
+permitted test names. This artifact is not a reader executable or
+authorization to execute any other test. The private PCM experiment
+uses only a new synthetic WAV on the actual guest; the render experiment
+requires an explicit separate listening slot. Both use the same
+selected voice and exact queue/native observation helpers. Neither
+creates a W2 reading command, installs a hook, reads user applications,
+or qualifies document reading. Use exact test name with --exact
+--ignored --nocapture --test-threads=1; retain bounded original process
+observation, isolated TEMP, exit code and full logs. Native render
+requires independent acoustic witness. No product activation or
+interruption until the full reader gates pass independently.
