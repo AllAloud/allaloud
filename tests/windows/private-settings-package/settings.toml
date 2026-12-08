@@ -1,0 +1,6 @@
+# Disposable synthetic global-only profile.
+speech_mode = "full"
+[voice]
+synthesizer = "sapi5"
+rate = 0
+volume = 100

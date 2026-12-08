@@ -1,0 +1,214 @@
+# Private hosted build and artifact only. Never execute reader here.
+name: Windows private settings-only build and seal
+on:
+  push:
+    branches: ['review/windows-private-settings-seal-13']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+jobs:
+  advisory:
+    name: RustSec advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact approved input
+        shell: pwsh
+        run: ./tests/windows/private-settings-package/check-input.ps1
+      - name: Verify and run pinned cargo-audit binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          archive="$d/cargo-audit.tgz"
+          curl --fail --location --silent --show-error --retry 3 \
+            'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz' \
+            -o "$archive"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$d"
+          binary="$(find "$d" -type f -name cargo-audit -print -quit)"
+          test -x "$binary"
+          "$binary" audit --version
+          "$binary" audit --file Cargo.lock --db "$d/advisory-db" --deny unsound
+          git -C "$d/advisory-db" rev-parse HEAD
+  package:
+    needs: advisory
+    name: Private build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact input and native compiler
+        shell: pwsh
+        run: |
+          $p = & ./tests/windows/private-settings-package/check-input.ps1
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw 'Unexpected Rust host' }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+      - name: Existing source gates
+        shell: pwsh
+        run: |
+          & ./.agents/scripts/check-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-crate-layers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-structure.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build both exact native binaries without launching
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked -p okur --bin okur --features native-preview-qualification
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked -p okur-ui --bin okur-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exact controlled non-playback tests
+        shell: pwsh
+        run: |
+          $p = & ./tests/windows/private-settings-package/check-input.ps1
+          function Check-Tests($Arguments, $Log, $Count, $Names=@(), $Ignored=0, $ExtraArgs=@()) {
+            # Check each gate separately, then preserve its output in
+            # one of the six sealed log members.
+            $caseLog = Join-Path $env:RUNNER_TEMP ("settings-case-" + [Guid]::NewGuid().ToString('N') + ".txt")
+            & cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked @Arguments -- --show-output --test-threads=1 @ExtraArgs 2>&1 | Tee-Object -FilePath $caseLog | Out-Host
+            $exitCode = $LASTEXITCODE
+            $text = Get-Content -Raw -LiteralPath $caseLog
+            Add-Content -Encoding utf8 -LiteralPath "$env:RUNNER_TEMP/$Log" -Value ("=== " + ($Arguments -join ' ') + " / " + ($ExtraArgs -join ' ') + " ===")
+            Add-Content -Encoding utf8 -LiteralPath "$env:RUNNER_TEMP/$Log" -Value $text
+            Remove-Item -LiteralPath $caseLog
+            if ($exitCode -ne 0) { throw "Test failed: $Log" }
+            if ($text -notmatch "test result: ok\. $Count passed; 0 failed; $Ignored ignored;") { throw "Wrong result count: $Log" }
+            foreach ($name in $Names) {
+              if ($text -notmatch ("(?m)^test [^\r\n]*" + [regex]::Escape($name) + "\s+\.\.\.\s+ok\s*$")) { throw "Missing named result: $name" }
+            }
+            return $text
+          }
+          $null = Check-Tests @('-p','okur-core','--test','catalog') 'shared-core.txt' $p.catalog_test_count @('no_words_outside_the_catalog','every_message_is_used','the_scanner_sees_words_and_leaves_out_what_is_never_said','no_message_names_jaws','no_literal_names_jaws','the_trademark_checks_see_jaws_in_texts_only','the_pseudo_locale_wraps_every_word_okur_says')
+          $null = Check-Tests @('-p','okur-core','--lib','selected_profile_') 'shared-core.txt' $p.core_test_count @('selected_profile_busy_is_not_an_accepted_pending_revision','selected_profile_settings_only_ui_requires_shown_and_refuses_less_speech','selected_profile_refuses_unverified_initial_options','selected_profile_catalog_labels_map_to_exact_ids')
+          $null = Check-Tests @('-p','okur-runtime','--lib','selected_profile_') 'shared-runtime.txt' $p.runtime_test_count @('selected_profile_settings_host_refuses_non_full_and_detached_layers','selected_profile_settings_host_partial_attach_drains_without_input_hook','selected_profile_settings_ui_persists_only_verified_replacement','selected_profile_revoked_route_receipt_cannot_be_saved','selected_profile_renewed_health_cannot_revive_original_receipt','selected_profile_refusal_and_lost_manager_never_claim_applied')
+          $null = Check-Tests @('-p','okur-runtime','--lib','shared_compatibility_') 'shared-runtime.txt' $p.reconciled_compatibility_test_count @('shared_compatibility_keeps_silent_worker_separate_from_selected_voice','shared_compatibility_does_not_relax_ordinary_provider_failure','shared_compatibility_actual_host_with_sapi_profile_drains')
+          $native = @('-p','okur-windows','--lib','--features','native-preview-qualification')
+          $null = Check-Tests ($native + 'native_exact_profile_') 'native-metadata.txt' 3 @('native_exact_profile_default_and_explicit_token','native_exact_profile_rejects_missing_alias_and_invalid_bounds','native_exact_profile_rate_volume_changes_are_verified')
+          $null = Check-Tests ($native + 'native_profile_owner_') 'native-owner.txt' $p.native_owner_test_count @('native_profile_owner_idle_controls_and_retirement','native_profile_owner_uncertain_write_is_sticky','native_profile_owner_retired_probe_never_speaks','native_profile_owner_fresh_queue_requires_proven_valid_route')
+          $null = Check-Tests ($native + 'startup_finalization_tests') 'startup.txt' 5 @('original_preflight_stop_closes_start_channel_and_joins','original_preflight_drop_joins_unstarted_worker','original_preflight_worker_failure_stays_failure_after_join','original_preflight_timeout_retains_handle_and_sticky_failure','original_preflight_revoked_before_launch_does_not_exercise')
+          $null = Check-Tests ($native + 'fixture_foreground_tests') 'startup.txt' $p.reconciled_foreground_test_count @('fixture_foreground_already_current_and_consumed_never_request','fixture_foreground_stale_identity_never_requests','fixture_foreground_request_requires_independent_exact_observation','fixture_foreground_identity_lost_during_request_never_grants_authority')
+          $queue = Check-Tests ($native + 'sapi_fresh_queue_') 'native-owner.txt' $p.reconciled_queue_test_count @('sapi_fresh_queue_refuses_unproven_previous_terminal','sapi_fresh_queue_preserves_native_text_boundary') $p.reconciled_queue_ignored_count
+          if ($queue -notmatch 'sapi_fresh_queue_actual_original_render_serial_streams.*ignored') { throw 'Actual endpoint test must remain ignored' }
+          $pcm = Check-Tests ($native + 'tts::sapi5::tagged::fresh_queue_tests::sapi_fresh_queue_actual_original_voice_serial_streams') 'native-owner.txt' $p.reconciled_pcm_test_count @('sapi_fresh_queue_actual_original_voice_serial_streams') 0 @('--exact','--ignored')
+          if ($pcm -notmatch 'original SAPI serial PCM synthesis: numbers=.*completed_segments=3' -or ([regex]::Matches($pcm,'private PCM synthesis segment: index=')).Count -ne 3 -or $pcm -notmatch 'SAPI controlled native PCM drained: bytes=') { throw 'Missing private PCM synthesis evidence' }
+          $null = Check-Tests ($native + $p.settings_host_test_filter) 'settings-host.txt' $p.settings_host_test_names.Count $p.settings_host_test_names
+      - name: Seal build-only bundle
+        shell: pwsh
+        run: |
+          $p = & ./tests/windows/private-settings-package/check-input.ps1
+          $q = 'tests/windows/private-settings-package'
+          $bundle = Join-Path $env:RUNNER_TEMP 'allaloud-private-settings-build'
+          [void](New-Item -ItemType Directory -Path $bundle)
+          Copy-Item -LiteralPath 'target/debug/okur.exe','target/debug/okur-ui.exe' -Destination $bundle
+          Copy-Item -LiteralPath "$q/verify-bundle.ps1","$q/settings.toml","$q/RUNBOOK.md","$q/approved-input.json" -Destination $bundle
+          foreach ($name in @('shared-core','shared-runtime','native-metadata','native-owner','startup','settings-host')) {
+            Copy-Item -LiteralPath "$env:RUNNER_TEMP/$name.txt" -Destination $bundle
+          }
+          $members = [ordered]@{}
+          foreach ($file in (Get-ChildItem -File -LiteralPath $bundle | Sort-Object Name)) {
+            $members[$file.Name] = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+          }
+          $vswhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -property installationPath
+          if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'VS import inspection unavailable' }
+          $dumpbin = Get-ChildItem -Path "$vs\VC\Tools\MSVC\*\bin\Host*\*\dumpbin.exe" | Where-Object { $_.FullName -match '\\Host(x64|arm64)\\(x64|arm64)\\dumpbin.exe$' } | Select-Object -First 1
+          if (!$dumpbin) { throw 'dumpbin unavailable' }
+          $imports = [ordered]@{}
+          foreach ($name in @('okur.exe','okur-ui.exe')) {
+            $raw = & $dumpbin.FullName /dependents (Join-Path $bundle $name)
+            if ($LASTEXITCODE -ne 0) { throw "Import inspection failed: $name" }
+            $dlls = @($raw | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
+            if (!$dlls.Count) { throw "No imports identified: $name" }
+            $imports[$name] = $dlls
+          }
+          $m = [ordered]@{
+            scope='private-settings-only-build'
+            source=$env:GITHUB_SHA
+            implementation=$p.implementation_sha
+            common=$p.common_sha
+            cargo_lock_sha256=$p.cargo_lock_sha256
+            architecture='${{ matrix.arch }}'
+            target='${{ matrix.target }}'
+            rustc=((rustc "+$env:ALLALOUD_TOOLCHAIN" -vV) -join [Environment]::NewLine)
+            members=$members
+            executable_sha256=$members['okur.exe']
+            ui_executable_sha256=$members['okur-ui.exe']
+            runner_sha256=$members['verify-bundle.ps1']
+            imported_dlls=$imports
+            build='passed'
+            source_gates='passed'
+            lock_audit='required-job-passed'
+            controlled_tests='passed'
+            native_pcm='private-file-synthesis-only'
+            actual_render_events='not-tested'
+            cli_contract=$p.reviewed_cli_contract
+            application_execution='not-run'
+            native_endpoint='not-tested'
+            acoustic='not-tested'
+            physical_input='not-tested'
+            github_run_id=$env:GITHUB_RUN_ID
+            github_run_attempt=$env:GITHUB_RUN_ATTEMPT
+          }
+          $manifest = Join-Path $bundle 'build-manifest.json'
+          $m | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 -LiteralPath $manifest
+          $m | ConvertTo-Json -Depth 6
+          "SETTINGS_MANIFEST_SHA=$((Get-FileHash -Algorithm SHA256 -LiteralPath $manifest).Hash)" >> $env:GITHUB_ENV
+      - name: Native Windows PowerShell 5.1 positive and negative verification
+        shell: powershell
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'allaloud-private-settings-build'
+          $runner = Join-Path $bundle 'verify-bundle.ps1'
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($runner,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw 'Invalid verifier syntax' }
+          $p = Get-Content -Raw -LiteralPath 'tests/windows/private-settings-package/approved-input.json' | ConvertFrom-Json
+          & $runner -Bundle $bundle -ExpectedSource $env:GITHUB_SHA -ExpectedImplementation $p.implementation_sha -ExpectedCommon $p.common_sha -ExpectedLockSha256 $p.cargo_lock_sha256 -ExpectedManifestSha256 $env:SETTINGS_MANIFEST_SHA -Architecture '${{ matrix.arch }}'
+          & ./tests/windows/private-settings-package/test-verifier.ps1 -Bundle $bundle -ExpectedManifestSha256 $env:SETTINGS_MANIFEST_SHA -Architecture '${{ matrix.arch }}' -Receipt "$env:RUNNER_TEMP/settings-verifier-receipt.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settings-build-evidence-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/shared-core.txt
+            ${{ runner.temp }}/shared-runtime.txt
+            ${{ runner.temp }}/native-metadata.txt
+            ${{ runner.temp }}/native-owner.txt
+            ${{ runner.temp }}/startup.txt
+            ${{ runner.temp }}/settings-host.txt
+            ${{ runner.temp }}/settings-verifier-receipt.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-settings-build-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/allaloud-private-settings-build
+          if-no-files-found: error
+          retention-days: 7

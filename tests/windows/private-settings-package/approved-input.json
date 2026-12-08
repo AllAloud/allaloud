@@ -1,0 +1,29 @@
+{
+  "state": "approved-exact-integrated-source",
+  "implementation_sha": "b7eb4725bb932ee5437d4610ab852eb4ef4b25d7",
+  "common_sha": "f75296a8a659353b1a9ee44b47e40bbc5853d405",
+  "cargo_lock_sha256": "ca9033786299b4d31c710c396d5dea32a77c1552c962d9751eab87c110e4e97e",
+  "settings_host_test_filter": "native_settings_host_",
+  "settings_host_test_names": [
+    "native_settings_host_original_unstarted_source_is_joined",
+    "native_settings_host_original_failed_worker_stays_failed",
+    "native_settings_host_no_hook_has_no_input_authority",
+    "native_settings_host_requires_exact_private_marker"
+  ],
+  "core_test_count": 4,
+  "runtime_test_count": 6,
+  "reviewed_cli_contract": "qualify-native-settings --render-endpoint --private-settings <absolute existing private fixture directory>",
+  "private_marker_name": "allaloud-private-selected-settings.marker",
+  "private_marker_ascii": "allaloud-private-selected-settings-v1\n",
+  "catalog_test_count": 7,
+  "native_owner_test_count": 4,
+  "reconciled_compatibility_test_count": 3,
+  "reconciled_foreground_test_count": 4,
+  "reconciled_queue_test_count": 2,
+  "reconciled_queue_ignored_count": 2,
+  "reconciled_pcm_test_count": 1,
+  "reference_focused_run": 48107803584,
+  "reference_focused_source": "35c3f8c58524c7bab605477e67554acb6e36932e",
+  "approval_scope": "hosted-build-only",
+  "approval_reference": "D0 issue6 comment7527307121"
+}
