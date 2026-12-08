@@ -1454,11 +1454,9 @@ mod fixture_foreground_tests {
             requests.set(requests.get() + 1);
             false
         };
+        assert!(establish_fixture_foreground(&used, &|| true, &|| true, request, || false).is_ok());
         assert!(
-            establish_fixture_foreground(&used, &|| true, &|| true, request, &|| false).is_ok()
-        );
-        assert!(
-            establish_fixture_foreground(&used, &|| true, &|| false, request, &|| false).is_err()
+            establish_fixture_foreground(&used, &|| true, &|| false, request, || false).is_err()
         );
         assert_eq!(requests.get(), 0);
     }

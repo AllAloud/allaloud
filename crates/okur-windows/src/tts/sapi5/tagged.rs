@@ -861,10 +861,15 @@ mod fresh_queue_tests {
         let wide = native_text(expected).map_err(|e| e.to_string())?;
         let units = expected.encode_utf16().count();
         assert_eq!(
-            String::from_utf16(&wide[..units]).map_err(|e| e.to_string())?,
+            String::from_utf16(wide.get(..units).ok_or("native UTF-16 extent missing")?)
+                .map_err(|e| e.to_string())?,
             expected
         );
-        assert!(wide[units..].iter().all(|unit| *unit == 0));
+        assert!(wide
+            .get(units..)
+            .ok_or("native UTF-16 padding missing")?
+            .iter()
+            .all(|unit| *unit == 0));
         assert!(native_text("").is_err());
         assert!(native_text("a\0b").is_err());
         assert!(native_text("a\u{001d}b").is_err());
@@ -933,7 +938,9 @@ mod fresh_queue_tests {
             if after <= before {
                 return Err("original PCM extent did not increase".into());
             }
-            numbers[index] = stream;
+            *numbers
+                .get_mut(index)
+                .ok_or("original PCM segment receipt slot missing")? = stream;
             eprintln!(
                 "private PCM synthesis segment: index={index} stream={stream} bytes_delta={}",
                 after - before
@@ -971,7 +978,9 @@ mod fresh_queue_tests {
                     .map_err(error)?;
                 ControlledStream::observe_probe(&selected.engine, None, stream, before)
                     .map_err(error)?;
-                numbers[index + 1] = stream;
+                *numbers
+                    .get_mut(index + 1)
+                    .ok_or("original render segment receipt slot missing")? = stream;
             }
             selected.fresh_queue_position().map_err(error)?;
         }

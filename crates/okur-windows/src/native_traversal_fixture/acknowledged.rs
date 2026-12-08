@@ -869,9 +869,8 @@ fn acknowledged_walk(
                     case.cancel,
                     rich.then_some((case.expected_title, rich_count)),
                 )
-                .map_err(|error| {
-                    report("native-acquire", &error);
-                    error
+                .inspect_err(|error| {
+                    report("native-acquire", error);
                 })?
         };
         acquired.set_reply_len(projection.bytes).map_err(|error| {

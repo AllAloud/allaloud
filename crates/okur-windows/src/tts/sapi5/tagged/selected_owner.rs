@@ -242,9 +242,9 @@ impl WindowsProfileOwner {
                 // a native call, and retain any surviving original owner.
                 self.failed = true;
                 pending.phase = Phase::Fail;
-                match pending.request.fail() {
-                    Err(ErrorCode::Busy) => self.pending = Some(pending),
-                    _ => {} // abandoned token also disarms on Drop
+                // An abandoned token also disarms on Drop.
+                if let Err(ErrorCode::Busy) = pending.request.fail() {
+                    self.pending = Some(pending);
                 }
                 Err(error)
             }
