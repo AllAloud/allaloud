@@ -146,3 +146,17 @@ unchanged. No new package/lock, native execution or release.
 Initial manual dispatch returned GitHub404 for new branch-only
 workflow (not registered on default). Use the repository existing
 exact review-branch push-trigger pattern; no default branch edits.
+
+Receipt-fence review found an additional concrete gap: the original
+applied receipt checked current route and manager, but a revoked
+output epoch could gain fresh health on the same route and thereby
+validate the old receipt. Applied completion now retains its exact
+first verified health epoch (also across Busy publishing retries).
+Consumption requires that epoch, live unchanged manager generation
+and live owner; a new healthy epoch is insufficient. Controlled
+regression revokes original epoch, renews actual shared health on
+the same route, and proves rejection/sticky disarm. Independent
+emergency-stop regression also retained. No external native API
+signature change. Targeted workflow now covers four runtime
+selected_profile_ regressions, not two. Native effect remains
+outside controlled proof.
