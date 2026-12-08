@@ -113,3 +113,32 @@ OpenSpec29/29 checked. Exact hosted result required, no product
 acceptance until W1 integrates accepted native delta and W5
 independently observes actual native selection, UI, active old
 owner drain, fresh endpoint, restart and failure behavior.
+
+## D0 third review corrections
+
+D0 issue6 comment7500520515 withheld df435ef3: CI47949130982
+five enabled jobs green; main Linux/Mac/Windows suites stopped
+after core834 pass/3 ignored at catalog5 pass/2 fail. Registered
+only the exact internal voice section key in existing literals
+allowlist (no blanket relaxation); selected-profile-busy now used
+only when no new revision accepted. New regression distinguishes
+Busy/no pending/no save from exact retained pending request.
+Initial native scope refuses unsupported nondefault pitch,
+per-context settings, punctuation/text/caps configuration and
+provider; existing label is metadata. Explicit selected lane
+also refuses startup wizard preview. Existing Settings Center and
+basic voice controls now hold InstalledVoice ID/name pairs; reuse
+Voice Adjustment friendly labels, disambiguate duplicate names,
+all choices store exact ID. Legacy name-only input remains
+supported. New catalog-label and unsupported-initial regression.
+Added controlled independent emergency stop after published apply
+before receipt consumption, requires uncertainty and no rearm.
+Actual native caller must preserve replacement manager/route until
+exact receipt consumption; original independent stop remains.
+Local targeted catalog attempt stopped before compilation due
+missing offline aho-corasick1.1.5. Manual targeted workflow runs
+catalog, selected-profile core and all three actual runtime
+transaction selectors before broader CI; no ordinary workflow
+change. W1 native reconciliation9db9f3e3 accepted as base delta,
+W1 native adapter proceeds independently; shared interface
+unchanged. No new package/lock, native execution or release.

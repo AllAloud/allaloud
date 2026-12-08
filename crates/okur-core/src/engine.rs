@@ -2892,23 +2892,23 @@ impl ScreenReaderEngine {
                 }
                 self.dialog_count += 1;
                 let (places, place) = self.settings_places();
-                crate::ui::settings_tree::SettingsTree::new(
+                let tree = crate::ui::settings_tree::SettingsTree::new(
                     self.dialog_count,
                     flavor,
                     places,
                     place,
-                    self.selected_profile_control.as_ref().map_or_else(
-                        || self.speech.voices(),
-                        |control| {
-                            control
-                                .catalog()
-                                .into_iter()
-                                .map(|voice| voice.id)
-                                .collect()
-                        },
-                    ),
+                    if self.selected_profile_enabled() {
+                        Vec::new()
+                    } else {
+                        self.speech.voices()
+                    },
                     self.settings_history.clone(),
-                )
+                );
+                if let Some(control) = self.selected_profile_control.as_ref() {
+                    tree.with_voice_catalog(control.catalog())
+                } else {
+                    tree
+                }
             }
         };
         if let Some(ui) = &self.ui {
@@ -2931,21 +2931,21 @@ impl ScreenReaderEngine {
             None => {
                 self.dialog_count += 1;
                 let (places, place) = self.settings_places();
-                crate::ui::settings::SettingsDialog::new(
+                let dialog = crate::ui::settings::SettingsDialog::new(
                     self.dialog_count,
                     places,
                     place,
-                    self.selected_profile_control.as_ref().map_or_else(
-                        || self.speech.voices(),
-                        |control| {
-                            control
-                                .catalog()
-                                .into_iter()
-                                .map(|voice| voice.id)
-                                .collect()
-                        },
-                    ),
-                )
+                    if self.selected_profile_enabled() {
+                        Vec::new()
+                    } else {
+                        self.speech.voices()
+                    },
+                );
+                if let Some(control) = self.selected_profile_control.as_ref() {
+                    dialog.with_voice_catalog(control.catalog())
+                } else {
+                    dialog
+                }
             }
         };
         if let Some(ui) = &self.ui {

@@ -122,8 +122,9 @@ impl ScreenReaderEngine {
                 });
                 self.profile_status(msg::selected_profile_pending().to_string());
             }
-            Err(ErrorCode::Busy) => {
-                self.profile_status(msg::selected_profile_pending().to_string())
+            Err(ErrorCode::Busy) => self.profile_status(msg::selected_profile_busy().to_string()),
+            Err(ErrorCode::Stale | ErrorCode::OutcomeUnknown | ErrorCode::Fault) => {
+                self.profile_status(msg::selected_profile_uncertain().to_string());
             }
             Err(_) => self.profile_status(msg::selected_profile_rejected().to_string()),
         }
@@ -181,5 +182,128 @@ impl ScreenReaderEngine {
             self.speech.speak_message(&words, false);
         }
         Some(words)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        settings::{RecordingSettingsStore, Synthesizer},
+        speech::{InstalledVoice, MockSpeechOutput},
+        ui::RecordingUiHost,
+        AomNode, Role, VirtualBuffer, VirtualCursor,
+    };
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    };
+
+    struct Control {
+        initial: SelectedProfile,
+        busy: Arc<AtomicBool>,
+        requests: Arc<AtomicUsize>,
+    }
+    impl SelectedProfileControl for Control {
+        fn catalog(&self) -> Vec<InstalledVoice> {
+            vec![InstalledVoice {
+                id: "exact-id".into(),
+                name: "Friendly voice".into(),
+            }]
+        }
+        fn current(&self) -> Result<SelectedProfile, ErrorCode> {
+            Ok(self.initial.clone())
+        }
+        fn request(&self, _: SelectedProfile, _: SelectedProfile) -> Result<u64, ErrorCode> {
+            self.requests.fetch_add(1, Ordering::Relaxed);
+            if self.busy.load(Ordering::Acquire) {
+                Err(ErrorCode::Busy)
+            } else {
+                Ok(7)
+            }
+        }
+        fn result(&self, _: u64, _: bool) -> Result<Option<ApplyResult>, ErrorCode> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn selected_profile_busy_is_not_an_accepted_pending_revision() -> Result<(), ErrorCode> {
+        let mut engine = ScreenReaderEngine::new(
+            VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(0, Role::Document))),
+            Box::new(MockSpeechOutput::new()),
+        );
+        let mut before = Settings::default();
+        before.voice.synthesizer = Synthesizer::Sapi5;
+        engine.set_settings(before.clone());
+        engine.set_ui(Box::new(RecordingUiHost::default()));
+        let store = RecordingSettingsStore::default();
+        engine.set_settings_store(Box::new(store.clone()));
+        let busy = Arc::new(AtomicBool::new(true));
+        let requests = Arc::new(AtomicUsize::new(0));
+        engine.set_selected_profile_control(Box::new(Control {
+            initial: SelectedProfile::from_voice(&before.voice)?,
+            busy: busy.clone(),
+            requests: requests.clone(),
+        }))?;
+        let mut after = before.clone();
+        after.voice.rate = 4;
+        assert!(engine.defer_selected_profile(&Scope::Global, &before, &after, &[]));
+        assert!(engine.pending_selected_profile.is_none());
+        assert_eq!(
+            engine.selected_profile_status.as_deref(),
+            Some(msg::selected_profile_busy().as_str())
+        );
+        assert!(store.take().is_empty());
+        busy.store(false, Ordering::Release);
+        assert!(engine.defer_selected_profile(&Scope::Global, &before, &after, &[]));
+        assert_eq!(
+            engine.pending_selected_profile.as_ref().map(|p| p.revision),
+            Some(7)
+        );
+        assert_eq!(
+            engine.selected_profile_status.as_deref(),
+            Some(msg::selected_profile_pending().as_str())
+        );
+        assert!(engine.defer_selected_profile(&Scope::Global, &before, &after, &[]));
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            engine.pending_selected_profile.as_ref().map(|p| p.revision),
+            Some(7)
+        );
+        assert!(store.take().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn selected_profile_refuses_unverified_initial_options() {
+        let mut voice = VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            ..VoiceSettings::default()
+        };
+        assert!(SelectedProfile::from_voice(&voice).is_ok());
+        voice.pitch = 2;
+        assert!(matches!(
+            SelectedProfile::from_voice(&voice),
+            Err(ErrorCode::Unsupported)
+        ));
+        voice.pitch = 0;
+        voice.contexts.keyboard.rate = Some(2);
+        assert!(matches!(
+            SelectedProfile::from_voice(&voice),
+            Err(ErrorCode::Unsupported)
+        ));
+        voice.contexts.keyboard.rate = None;
+        voice.say_all_caps = true;
+        assert!(matches!(
+            SelectedProfile::from_voice(&voice),
+            Err(ErrorCode::Unsupported)
+        ));
+        voice.say_all_caps = false;
+        voice.synthesizer = Synthesizer::Auto;
+        assert!(matches!(
+            SelectedProfile::from_voice(&voice),
+            Err(ErrorCode::Unsupported)
+        ));
     }
 }

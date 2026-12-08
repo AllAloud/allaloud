@@ -454,7 +454,7 @@ pub struct SettingsTree {
     places: Vec<Place>,
     place: usize,
     draft: Settings,
-    voices: Vec<String>,
+    voices: Vec<crate::speech::InstalledVoice>,
     /// The words searched for; empty, no search.
     search: String,
     /// The settings the search found, in the tree's order, while the search box has words.
@@ -509,7 +509,7 @@ impl SettingsTree {
             places,
             place,
             draft,
-            voices,
+            voices: super::settings::legacy_voice_choices(voices),
             search: String::new(),
             results: Vec::new(),
             result: 0,
@@ -1000,6 +1000,11 @@ impl SettingsTree {
         names.join(",")
     }
 
+    pub fn with_voice_catalog(mut self, voices: Vec<crate::speech::InstalledVoice>) -> Self {
+        self.voices = voices;
+        self
+    }
+
     /// A setting's value as the tree names it: a choice's label, a number, a voice's name.
     fn value_text(&self, spec: &SettingSpec) -> Option<String> {
         let value = registry::get(&self.draft, spec.id).unwrap_or(Json::Null);
@@ -1009,11 +1014,20 @@ impl SettingsTree {
                 .find(|c| c.value == value)
                 .map(|c| c.label.to_string()),
             Kind::Range { .. } => value.as_i64().map(|n| n.to_string()),
-            Kind::Voice => Some(
-                value
-                    .as_str()
-                    .map_or_else(|| msg::settings_voice_default().to_string(), str::to_owned),
-            ),
+            Kind::Voice => Some(value.as_str().map_or_else(
+                || msg::settings_voice_default().to_string(),
+                |id| {
+                    self.voices
+                        .iter()
+                        .position(|voice| voice.id == id)
+                        .and_then(|index| {
+                            super::settings::voice_choice_labels(&self.voices)
+                                .into_iter()
+                                .nth(index)
+                        })
+                        .unwrap_or_else(|| id.to_owned())
+                },
+            )),
             Kind::Check { .. } | Kind::Structured => None,
         }
     }
@@ -1291,7 +1305,7 @@ impl SettingsTree {
             Kind::Check { on, off } => step(vec![off.value(), on.value()]),
             Kind::Voice => step(
                 std::iter::once(Json::Null)
-                    .chain(self.voices.iter().map(|v| Json::String(v.clone())))
+                    .chain(self.voices.iter().map(|v| Json::String(v.id.clone())))
                     .collect(),
             ),
             Kind::Range { min, max } => {
@@ -1384,7 +1398,7 @@ impl SettingsTree {
             Kind::Choice(choices) => place(choices().into_iter().map(|c| c.value).collect()),
             Kind::Voice => place(
                 std::iter::once(Json::Null)
-                    .chain(self.voices.iter().map(|v| Json::String(v.clone())))
+                    .chain(self.voices.iter().map(|v| Json::String(v.id.clone())))
                     .collect(),
             ),
             Kind::Check { on, .. } => {
@@ -1688,10 +1702,10 @@ impl SettingsTree {
                 ControlKind::Choice {
                     selected: value
                         .as_str()
-                        .and_then(|name| self.voices.iter().position(|v| v == name))
+                        .and_then(|name| self.voices.iter().position(|v| v.id == name))
                         .map_or(0, |i| i + 1),
                     options: std::iter::once(msg::settings_voice_default().to_string())
-                        .chain(self.voices.iter().cloned())
+                        .chain(super::settings::voice_choice_labels(&self.voices))
                         .collect(),
                 },
             ),
@@ -1749,7 +1763,7 @@ impl SettingsTree {
             (Kind::Voice, Value::Selected(i)) => self
                 .voices
                 .get(i - 1)
-                .map(|name| Json::String(name.clone())),
+                .map(|voice| Json::String(voice.id.clone())),
             _ => None,
         };
         let Some(new) = new else {
@@ -2055,6 +2069,54 @@ mod tests {
         assert!(items
             .iter()
             .any(|i| i.text == "Enable Mouse Echo" && i.checked == Some(false)));
+    }
+
+    #[test]
+    fn selected_profile_catalog_labels_map_to_exact_ids() -> Result<(), String> {
+        let mut dialog = tree(Flavor::Center).with_voice_catalog(vec![
+            crate::speech::InstalledVoice {
+                id: "opaque-one".into(),
+                name: "Friendly voice".into(),
+            },
+            crate::speech::InstalledVoice {
+                id: "opaque-two".into(),
+                name: "Duplicate".into(),
+            },
+            crate::speech::InstalledVoice {
+                id: "opaque-three".into(),
+                name: "Duplicate".into(),
+            },
+        ]);
+        let spec = SETTINGS
+            .iter()
+            .find(|spec| spec.id == "voice.voice")
+            .ok_or("voice spec")?;
+        let control = dialog.pane_control(spec).ok_or("voice control")?;
+        let ControlKind::Choice { options, .. } = control.kind else {
+            return Err("voice choice".into());
+        };
+        assert_eq!(
+            options
+                .iter()
+                .skip(1)
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "Friendly voice",
+                "Duplicate (opaque-two)",
+                "Duplicate (opaque-three)"
+            ]
+        );
+        assert!(matches!(
+            dialog.pane_changed("voice.voice", &Value::Selected(3)),
+            Outcome::Send(_)
+        ));
+        assert_eq!(dialog.draft.voice.voice.as_deref(), Some("opaque-three"));
+        assert_eq!(
+            dialog.value_text(spec).as_deref(),
+            Some("Duplicate (opaque-three)")
+        );
+        Ok(())
     }
 
     #[test]

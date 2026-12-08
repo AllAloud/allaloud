@@ -9206,6 +9206,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn selected_profile_revoked_route_receipt_cannot_be_saved() -> Result<(), String> {
+        use crate::speech::selected_profile::ProfileOwner;
+        use okur_core::settings::selected_profile::{
+            ApplyResult, SelectedProfile, SelectedProfileControl,
+        };
+        let map = |e: ErrorCode| e.to_string();
+        let f = Fixture::new()?;
+        let previous = SelectedProfile {
+            voice_id: None,
+            rate: 0,
+            volume: 100,
+        };
+        let requested = SelectedProfile {
+            rate: 4,
+            ..previous.clone()
+        };
+        let owner = ProfileOwner::new(f.port.clone(), previous.clone(), profile_fixture_catalog())
+            .map_err(map)?;
+        let control = owner.control();
+        let revision = control
+            .request(previous.clone(), requested.clone())
+            .map_err(map)?;
+        let mut change = owner.claim().map_err(map)?.ok_or("original request")?;
+        change
+            .begin(Route {
+                backend_revision: 1,
+                settings_revision: 1,
+            })
+            .map_err(map)?;
+        assert_eq!(change.ready(), Ok(true));
+        let manager = profile_fixture_manager();
+        change.bind_verified(&requested, &manager).map_err(map)?;
+        f.ready()?;
+        change.applied().map_err(map)?;
+        // Independent stop after the native result was published but before
+        // the core consumed it must prevent a stale successful commit.
+        f.admission.emergency_stop();
+        assert_eq!(
+            control.result(revision, true),
+            Ok(Some(ApplyResult::Uncertain))
+        );
+        assert!(matches!(f.port.health_ticket(), Err(ErrorCode::Stale)));
+        assert!(matches!(
+            control.request(previous, requested),
+            Err(ErrorCode::Stale)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn selected_profile_refusal_and_lost_manager_never_claim_applied() -> Result<(), String> {
         use crate::speech::selected_profile::ProfileOwner;
         use okur_core::settings::selected_profile::{

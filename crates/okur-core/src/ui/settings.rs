@@ -108,7 +108,7 @@ pub struct SettingsDialog {
     places: Vec<Place>,
     place: usize,
     draft: Settings,
-    voices: Vec<String>,
+    voices: Vec<crate::speech::InstalledVoice>,
     /// The verbosity level customized, Beginner's 0.
     customized: usize,
 }
@@ -130,6 +130,38 @@ fn shown_settings() -> impl Iterator<Item = (&'static SettingSpec, StaticMessage
         .filter_map(|spec| spec.label.map(|label| (spec, label())))
 }
 
+/// The legacy callers supply names; selected native callers supply a
+/// verified installed catalog with exact opaque IDs.
+pub(super) fn legacy_voice_choices(voices: Vec<String>) -> Vec<crate::speech::InstalledVoice> {
+    voices
+        .into_iter()
+        .map(|name| crate::speech::InstalledVoice {
+            id: name.clone(),
+            name,
+        })
+        .collect()
+}
+
+/// Friendly names with exact identities to distinguish duplicate names.
+pub(super) fn voice_choice_labels(voices: &[crate::speech::InstalledVoice]) -> Vec<String> {
+    let mut counts = std::collections::BTreeMap::new();
+    for voice in voices {
+        *counts.entry(voice.name.as_str()).or_insert(0usize) += 1;
+    }
+    voices
+        .iter()
+        .map(|voice| {
+            if voice.name.is_empty() {
+                voice.id.clone()
+            } else if counts.get(voice.name.as_str()).copied().unwrap_or(0) > 1 {
+                format!("{} ({})", voice.name, voice.id)
+            } else {
+                voice.name.clone()
+            }
+        })
+        .collect()
+}
+
 impl SettingsDialog {
     /// The dialog over `places`, showing the settings of `place` among them, offering `voices`
     /// (the synthesizer's, by name).
@@ -145,9 +177,14 @@ impl SettingsDialog {
             places,
             place,
             draft,
-            voices,
+            voices: legacy_voice_choices(voices),
             customized,
         }
+    }
+
+    pub fn with_voice_catalog(mut self, voices: Vec<crate::speech::InstalledVoice>) -> Self {
+        self.voices = voices;
+        self
     }
 
     /// The settings shown when the dialog's place was chosen.
@@ -206,7 +243,7 @@ impl SettingsDialog {
 
     fn voice_options(&self) -> Vec<String> {
         std::iter::once(msg::settings_voice_default().to_string())
-            .chain(self.voices.iter().cloned())
+            .chain(voice_choice_labels(&self.voices))
             .collect()
     }
 
@@ -241,7 +278,7 @@ impl SettingsDialog {
                 options: self.voice_options(),
                 selected: value
                     .as_str()
-                    .and_then(|name| self.voices.iter().position(|v| v == name))
+                    .and_then(|name| self.voices.iter().position(|v| v.id == name))
                     .map_or(0, |i| i + 1),
             },
             Kind::Structured => return None,
@@ -494,7 +531,7 @@ impl SettingsDialog {
             (Kind::Voice, Value::Selected(i)) if i <= self.voices.len() => Some(
                 i.checked_sub(1)
                     .and_then(|v| self.voices.get(v))
-                    .map_or(Json::Null, |name| Json::String(name.clone())),
+                    .map_or(Json::Null, |voice| Json::String(voice.id.clone())),
             ),
             _ => None,
         }
