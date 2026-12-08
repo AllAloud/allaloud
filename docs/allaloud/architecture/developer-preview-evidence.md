@@ -139,3 +139,17 @@ acceptance assigned. Existing ARM seal remains separate; genuine
 dedicated console stop and observer needed. Mac owner-reported
 advisory scan passed, Mac/Linux native approval blockers persist.
 [Review](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7499615398).
+
+### Consolidated third milestone (2026-12-08)
+
+Shared df435ef3 selected-profile transaction implemented but
+CI47949130982 failed three platform catalog gates after 834 core
+unit tests passed per platform; later runtime transaction tests
+not reached. OpenSpec passed. Accepted a4290402 unchanged.
+Windows9db9f3e3 reconciliation only, lock preserved, no combined
+qualification. W1 native implementation proceeds concurrently
+with W2 catalog/receipt fixes; one exact integrated product
+candidate and W5 independent workflow evidence required.
+Existing ARM private completion seal and console-stop requirement
+unchanged; macOS/Linux external approval blockers persist.
+[Review](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7500520515).

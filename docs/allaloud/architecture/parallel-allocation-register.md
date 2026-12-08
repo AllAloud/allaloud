@@ -1325,3 +1325,59 @@ approval unavailable; no build/native fixture. Ask precise normal
 operator step or pause blocked work, no reassignment bypass or
 founder build. Disk7.5GiB, hard5GiB floor. No main merge,
 activation or release. Product HOLD.
+
+## Consolidated third milestone review — 2026-12-08
+
+Binding directions: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7500520515
+
+Shared df435ef3b713c52c3cca0a275da0123131652fdd source review:
+typed selected-profile request/result and original route retirement,
+guarded manager binding, fresh health, conditional persistence,
+accessible status implemented. CI47949130982 FAIL, five of eight
+enabled jobs passed (format, RustSec, stress, two experimental
+workspaces); soak skipped. Exact Windows147082269882,
+Linux147082269416, macOS147082269945 each core834 pass/3 ignored,
+catalog5 pass/2 fail. Independently inspected logs: four internal
+"voice" literals at engine/selected_profile.rs22,23,27,31 and
+unused selected-profile-busy catalog entry. Main suites did not
+reach later new runtime transaction tests. OpenSpec47949135357 PASS,
+lock unchanged. No adoption; accepted shared a4290402 remains.
+W2 correct catalog without gate relaxation, distinguish Busy/no
+submitted revision from actual pending, targeted catalog and both
+new runtime tests then full hosted CI. Check initial unsupported
+voice fields, exact receipt/current manager/route, accessible
+failure status and friendly names tied to exact IDs.
+
+Windows9db9f3e32cd9a9465516ab9ec720ac3432cc7b74 reconciled
+direct child a4290402, lock identical, ordinary workflows unchanged,
+historical isolated workflow receipts retained on original refs.
+Reconciliation only, no combined CI or product qualification.
+Dry merge-tree df435ef3+9db9f3e3 conflict-free71b01910, not merged.
+W1-WINDOWS implement actual native adapter in exclusive files
+concurrently with W2 correction; then one exact integrated
+candidate, fresh CI/audit, native qualification and W5 actual
+keyboard settings/apply/persist/restart/negative and active old
+owner drain. No further isolated metadata substitutes. No new
+runtime pin until qualified exact candidate.
+
+W5 published33d5a9af unchanged, no new independent report found.
+Assigned independent controlled UI and real file receipt checks
+as soon as corrected shared candidate available, actual app
+fixtures and integrated native settings/restart/rollback/BlindBase.
+Existing ARM41e4e6bb completion-only experiment unaffected.
+Real dedicated console operator, independent live handle, selected
+route and acoustic witness still required; prior remote Ctrl+C
+failed. W1/W5 coordinate user-assisted slot; no new build needed.
+No founder access this round.
+
+Mac/Linux platform requirements7499739417 reviewed, design only:
+AVSpeech original utterance property/identity readback not cached
+settings; SSIP exact same-session supported profile or refusal,
+currently default-only. Original local Mac44ed4ac6 normal
+publication/Apple SDK build/fixture approval unavailable. Linux
+a93f446a OPERATOR-QUALIFICATION.md exact f7584419 overlay/lock/audit/
+compile/six private selectors approval unavailable. D0 re-read
+original request; no authorized action established. Pause genuinely
+blocked work, no denial bypass, founder compile or speculative
+repin. Disk7.9GiB, hard5GiB floor. Product HOLD; no main merge,
+activation or release.
