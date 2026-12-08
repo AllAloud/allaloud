@@ -1381,3 +1381,53 @@ original request; no authorized action established. Pause genuinely
 blocked work, no denial bypass, founder compile or speculative
 repin. Disk7.9GiB, hard5GiB floor. Product HOLD; no main merge,
 activation or release.
+
+## Consolidated fourth milestone review — 2026-12-08
+
+Binding directions: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7509110770
+
+W2 f75296a8a659353b1a9ee44b47e40bbc5853d405 scoped targeted
+acceptance. D0 retrieved exact job147100262915 log (43372 bytes),
+47954322510 PASS: catalog7/7, core3/3, runtime4/4 including actual
+controlled UI/real TOML, lost manager, revoked route receipt and
+renewed health cannot revive original receipt. Friendly names/exact
+IDs, Busy vs pending and initial unsupported options corrected.
+No native proof. D0 actually dispatched full CI48007541980
+(command stress enabled) and OpenSpec48007711075 at exact f75296a8.
+No duplicate run; accepted common a4290402 remains until full pass.
+
+Windows b2a13c154f2d805e8fd9fcd69a22f254efb96125 draft native
+owner/worker delta from cbde78c6 (021e4129+b2a13c15):
+five files951 insertions/27 deletions. D0 reviewed actual source:
+original MTA, retire/finish, sole construction, actual profile
+readback, bind, fresh health and bounded join; not compiled.
+Dry merge-tree f75296a8+b2a13c15 clean6380dee8, not merged.
+Settings-only startup is missing shared contract; fixed foreground
+document cannot legitimately open settings. Draft UiInput token
+holder is not native TypedFocus evidence.
+
+Workload rebalanced, five roles retained. W2 owns explicit bounded
+settings-only no-global-hook startup through existing shared host
+and real Settings Center, no reader/document commands or pretend
+typed-focus, Full speech guard before any audible probe and
+throughout scope, exact cut route retention, accessible independent
+status and close/stop. Preserve ordinary input gates. W1-WINDOWS
+owns native worker/adapter, actual compile and exact retirement,
+startup failure/drain, no duplicate shared API/build orchestration.
+One integrated candidate after shared qualification. Settings-only
+scope not full reader or active speech qualification.
+
+W1-MAC temporarily assigned authorized hosted build/reproducible
+packaging for exact integrated Windows private settings executable,
+separate workflow/packaging files and branch, plus focused native
+startup/retirement review. Coordinate final SHA; no duplicate full
+CI, no native/shared source edits, no historical workflow changes,
+no Mac/Linux denied-action bypass. Resume native platform work
+when normal approval exists. W5 owns independent actual keyboard/
+settings/persistence/restart/rollback/app qualification, not build
+packaging. Published W5 33d5a9af unchanged; no new independent
+report located. Existing ARM41e4e6bb experiment separate, actual
+console operator and independent stop/route/acoustic witness still
+required; no unqualified execution. No device access this round.
+Root6.3GiB, 5GiB hard floor, hosted heavy builds only.
+Product HOLD, no main merge, activation or release.

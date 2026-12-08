@@ -153,3 +153,15 @@ candidate and W5 independent workflow evidence required.
 Existing ARM private completion seal and console-stop requirement
 unchanged; macOS/Linux external approval blockers persist.
 [Review](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7500520515).
+
+### Consolidated fourth milestone (2026-12-08)
+
+D0 independently verified exact f75296a8 targeted47954322510:
+catalog7/core3/runtime4 all PASS; full CI48007541980 and
+OpenSpec48007711075 initiated, not complete. Previous common
+a4290402 unchanged. Windows b2a13c15 native draft source reviewed,
+not compiled; shared settings-only entry is critical dependency.
+W2 owns that entry, W1-WINDOWS native integration, W1-MAC temporarily
+owns reproducible hosted build/package workflow, W5 independent
+workflow acceptance. No competing native code or prior denial bypass.
+[Review](https://github.com/AllAloud/allaloud/issues/6#issuecomment-7509110770).
