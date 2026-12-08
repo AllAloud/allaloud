@@ -1,0 +1,141 @@
+# Hosted native PS5.1 supervisor tests. Actual reader is only invoked with a refused gate.
+param([ValidateSet('arm64','x64')][string]$Architecture,[string]$Bundle,[string]$Receipt)
+$ErrorActionPreference='Stop'
+if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Actual Windows PowerShell 5.1 required' }
+# Exercise the same module-loaded environment as a real interactive console.
+# An installed newer PSReadLine need not reproduce the old type collision.
+Import-Module PSReadLine -ErrorAction Stop
+$readline=Get-Module PSReadLine
+if (!$readline) { throw 'PSReadLine regression environment unavailable' }
+$unqualifiedAssembly=[Runtime.InteropServices.RuntimeInformation].Assembly.GetName().Name
+$qualifiedAssembly=[System.Runtime.InteropServices.RuntimeInformation, mscorlib].Assembly.GetName().Name
+if ($qualifiedAssembly -cne 'mscorlib') { throw 'Genuine framework architecture type unavailable' }
+if ([System.Runtime.InteropServices.RuntimeInformation, mscorlib]::OSArchitecture.ToString().ToLowerInvariant() -ne $Architecture -or [System.Runtime.InteropServices.RuntimeInformation, mscorlib]::ProcessArchitecture.ToString().ToLowerInvariant() -ne $Architecture) { throw 'Native PS5.1 architecture required' }
+if (![Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Hosted interactive session unavailable; do not infer compatibility' }
+$source=(git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $source -cne $env:GITHUB_SHA) { throw 'Unexpected exact hosted source' }
+$runner=Join-Path $PSScriptRoot 'run-prebuilt-native-reading.ps1'
+$observer=Join-Path $PSScriptRoot 'observe-native-reading.ps1'
+$observerHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $observer).Hash
+$runnerHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $runner).Hash
+$manifest=Get-Content -Raw -LiteralPath (Join-Path $Bundle 'build-manifest.json') | ConvertFrom-Json
+$exeHash=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Bundle 'okur.exe')).Hash
+if ($manifest.source -cne $source -or $manifest.executable_sha256 -ne $exeHash -or $manifest.runner_sha256 -ne $runnerHash -or $manifest.observer_sha256 -ne $observerHash -or $manifest.architecture -cne $Architecture -or $manifest.browser -cne 'edge' -or $manifest.browser_native_tests -cne 'passed' -or $manifest.native_execution -cne 'not-run') { throw 'Exact Edge build artifact identity mismatch' }
+$tokens=$null
+$errors=$null
+[void][System.Management.Automation.Language.Parser]::ParseFile($runner,[ref]$tokens,[ref]$errors)
+if ($errors.Count -ne 0) { throw "PS5.1 syntax error: $errors" }
+# The actual sealed binary must refuse an invalid readiness pipe
+# BEFORE initializing browser, speech or system facilities.
+$gateInfo=[Diagnostics.ProcessStartInfo]::new()
+$gateInfo.FileName=Join-Path $Bundle 'okur.exe'
+$gateInfo.Arguments='qualify-native-reading --render-endpoint --edge --await-supervisor'
+$gateInfo.UseShellExecute=$false
+$gateInfo.CreateNoWindow=$true
+$gateInfo.RedirectStandardInput=$true
+$gateInfo.RedirectStandardOutput=$true
+$gateInfo.RedirectStandardError=$true
+$gate=[Diagnostics.Process]::Start($gateInfo)
+try {
+ $gateOut=$gate.StandardOutput.ReadToEndAsync()
+ $gateErr=$gate.StandardError.ReadToEndAsync()
+ $gate.StandardInput.Write("refused"+[char]10)
+ $gate.StandardInput.Close()
+ if (!$gate.WaitForExit(5000)) {
+  $gate.Kill()
+  if (!$gate.WaitForExit(2000)) { throw 'Invalid-gate child termination unestablished' }
+  throw 'Actual executable did not refuse invalid readiness'
+ }
+ if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($gateOut,$gateErr),2000) -or $gate.ExitCode -ne 1 -or $gateErr.Result -notmatch 'Private reading supervisor readiness refused') { throw 'Actual executable gate refusal missing' }
+} finally { $gate.Dispose() }
+$root=Join-Path $env:RUNNER_TEMP ('ps51-runner-only-'+$Architecture)
+[void](New-Item -ItemType Directory -Path $root)
+$dummy=Join-Path $root 'dummy'
+[void](New-Item -ItemType Directory -Path $dummy)
+Copy-Item -LiteralPath $runner,$observer -Destination $dummy
+$target=if ($Architecture -eq 'arm64') {'aarch64-pc-windows-msvc'} else {'x86_64-pc-windows-msvc'}
+$toolchain="1.99.0-$target"
+$helper=Join-Path $dummy 'okur.exe'
+& rustc "+$toolchain" --edition 2021 --target $target -o $helper (Join-Path $PSScriptRoot 'ps51-supervised-process-fixture.rs')
+if ($LASTEXITCODE -ne 0) { throw 'Synthetic process fixture compilation failed' }
+$dummyHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $helper).Hash
+if ($dummyHash -eq $exeHash) { throw 'Fixture must not be actual reader' }
+$manifest.executable_sha256=$dummyHash
+$manifest.runner_sha256=$runnerHash
+$manifest.observer_sha256=$observerHash
+$manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dummy 'build-manifest.json')
+$mockRunner=Join-Path $dummy 'run-prebuilt-native-reading.ps1'
+$results=@()
+$originalTemp=$env:TEMP
+$originalTmp=$env:TMP
+function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected,[string]$Hash=$dummyHash,[bool]$Authorized=$true,[string]$RequestedArchitecture=$Architecture,[string]$ObserverDigest=$observerHash) {
+ $dir=Join-Path $root $Name
+ $env:ALLALOUD_PS51_FIXTURE_MODE=$Mode
+ $caught=$null
+ $parameters=@{ExpectedSource=$source;ExpectedExeSha256=$Hash;ExpectedRunnerSha256=$runnerHash;ExpectedObserverSha256=$ObserverDigest;Architecture=$RequestedArchitecture;Case=$Case;Browser='edge';EvidenceDirectory=$dir;AuthorizedTestSlot=$Authorized}
+ if ($Mode -ceq 'selected') { $parameters.NaturalVoiceId='HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2' }
+ try { & $mockRunner @parameters } catch { $caught=$_.Exception.Message }
+ if ($env:TEMP -ne $originalTemp -or $env:TMP -ne $originalTmp) { throw "$Name did not restore process environment" }
+ if ($Expected -eq 'prelaunch-refused') {
+  if (!$caught -or (Test-Path -LiteralPath $dir)) { throw "$Name was not refused before launch" }
+  if ($Name -eq 'wrong-architecture' -and $caught -cne 'Native Windows and PowerShell architecture required') { throw "Wrong-architecture refusal occurred at the wrong boundary: $caught" }
+ } else {
+  $r=Get-Content -Raw -LiteralPath (Join-Path $dir 'run-manifest.json') | ConvertFrom-Json
+  if ($r.native_protocol -cne $Expected -or $r.case -cne $Case -or $r.browser -cne 'edge' -or $r.executable_sha256 -ne $dummyHash) {
+   Write-Host "Exact caught error: $caught"
+   Write-Host ($r | ConvertTo-Json -Depth 6)
+   foreach ($log in @('stdout.txt','stderr.txt')) {
+    $path=Join-Path $dir $log
+    if (Test-Path -LiteralPath $path) { Write-Host "$log"; Get-Content -LiteralPath $path | Write-Host }
+   }
+   throw "$Name unexpected evidence: $($r.native_protocol)"
+  }
+  if (($Expected -eq 'passed-process-pending-independent-review') -eq [bool]$caught) { throw "$Name unexpected exit classification" }
+  if (!(Test-Path -LiteralPath (Join-Path $dir 'stdout.txt')) -or !(Test-Path -LiteralPath (Join-Path $dir 'stderr.txt'))) { throw "$Name redirected logs absent" }
+  if ($Mode -eq 'failure' -and $r.exit_code -ne 23) { throw 'Nonzero exit was not retained' }
+  if ($Expected -ne 'observer-readiness-unestablished' -and $Mode -ne 'deadline' -and $Mode -ne 'failure' -and ($null -eq $r.exit_code -or $r.exit_code -ne 0)) { throw 'Successful child exit was not retained' }
+  $launch=Get-Content -Raw -LiteralPath (Join-Path $dir 'launch-receipt.json') | ConvertFrom-Json
+  if ($launch.pid -le 0 -or $launch.exe_sha256 -ne $dummyHash -or !$launch.creation_utc -or $launch.launcher_session -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'Original process launch receipt missing' }
+  if ($r.log_drain -ne 'passed') { throw 'Original child logs did not drain' }
+  $out=Get-Content -Raw -LiteralPath (Join-Path $dir 'stdout.txt')
+  if ($Expected -ceq 'observer-readiness-unestablished') {
+   if ($r.supervisor_release_utc -or $out -match 'benign supervisor released original child') { throw 'Original child was released without an observer' }
+  } elseif ($Mode -ne 'deadline') {
+   if ($r.independent_observer -cne 'original-exit-observed' -or !$r.supervisor_release_utc -or $out -notmatch 'benign supervisor released original child') { throw 'Independent original process evidence missing' }
+   if ($Mode -ceq 'selected' -and $r.selected_natural_voice -cne 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2') { throw 'Exact selected-profile argument missing' }
+  }
+
+  if ($Mode -eq 'deadline' -and (Get-Process -Id $launch.pid -ErrorAction SilentlyContinue)) { throw 'Original benign deadline process remains (or PID reused; not a pass)' }
+ }
+ return [pscustomobject]@{case=$Name;result='PASS';expected=$Expected}
+}
+$results+=Invoke-Case 'completion' 'completion' 'completion' 'passed-process-pending-independent-review'
+$results+=Invoke-Case 'selected-natural' 'completion' 'selected' 'passed-process-pending-independent-review'
+$results+=Invoke-Case 'interruption' 'interruption' 'interruption' 'passed-process-pending-independent-review'
+$results+=Invoke-Case 'nonzero' 'completion' 'failure' 'failed-or-blocked'
+$results+=Invoke-Case 'residual' 'completion' 'residual' 'fixture-cleanup-unestablished'
+$results+=Invoke-Case 'wrong-digest' 'completion' 'completion' 'prelaunch-refused' ('0'*64)
+$wrongArchitecture=if ($Architecture -eq 'arm64') {'x64'} else {'arm64'}
+$results+=Invoke-Case 'wrong-architecture' 'completion' 'completion' 'prelaunch-refused' $dummyHash $true $wrongArchitecture
+$results+=Invoke-Case 'unauthorized' 'completion' 'completion' 'prelaunch-refused' $dummyHash $false
+# Bounded benign process exercises the original 90s guard and actual owned-process kill.
+$results+=Invoke-Case 'deadline' 'completion' 'deadline' 'deadline-unestablished-drain'
+$results+=Invoke-Case 'wrong-observer-digest' 'completion' 'completion' 'prelaunch-refused' $dummyHash $true $Architecture ('0'*64)
+# Separate benign negative control: a sealed observer stub refuses before
+# readiness. The original child must never receive the release marker.
+$dummyObserver=Join-Path $dummy 'observe-native-reading.ps1'
+try {
+ Set-Content -LiteralPath $dummyObserver -Encoding UTF8 -Value 'exit 17'
+ $refusalHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $dummyObserver).Hash
+ $manifest.observer_sha256=$refusalHash
+ $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dummy 'build-manifest.json')
+ $results+=Invoke-Case 'observer-refusal' 'completion' 'completion' 'observer-readiness-unestablished' $dummyHash $true $Architecture $refusalHash
+} finally {
+ Copy-Item -LiteralPath $observer -Destination $dummyObserver -Force
+ $manifest.observer_sha256=$observerHash
+ $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dummy 'build-manifest.json')
+}
+
+$env:ALLALOUD_PS51_FIXTURE_MODE=$null
+[ordered]@{classification='PS5.1 supervised benign child; actual reader gate refused before native work';actual_executable_gate_refusal='passed';observer_sha256=$observerHash;source=$source;sealed_exe_sha256=$exeHash;runner_sha256=$runnerHash;browser='edge';fixture_sha256=$dummyHash;architecture=$Architecture;ps_version=$PSVersionTable.PSVersion.ToString();interactive=$true;psreadline_version=$readline.Version.ToString();unqualified_runtime_assembly=$unqualifiedAssembly;qualified_runtime_assembly=$qualifiedAssembly;cases=$results} | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath $Receipt
+Get-Content -LiteralPath $Receipt

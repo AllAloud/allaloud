@@ -1101,9 +1101,21 @@ pub async fn qualify_native_reading(
                             volume: profile.volume,
                         };
                         let selected =
-                            crate::tts::sapi5::tagged::selected_owner::NativeSelectedRoute::open(
-                                &requested, ROUTE,
+                            crate::tts::sapi5::tagged::selected_owner::NativeSelectedRoute::open_while(
+                                &requested,
+                                ROUTE,
+                                &|| !s.stop.load(Ordering::Acquire) && (case.current)(),
                             )?;
+                        // Exact observed token/rate/volume, not a requested
+                        // profile or a claim inferred from generated text.
+                        eprintln!(
+                            "synthetic_selected_profile_json {}",
+                            serde_json::json!({
+                                "voice_id": selected.observed().voice_id,
+                                "rate": selected.observed().rate,
+                                "volume": selected.observed().volume,
+                            })
+                        );
                         let (factory, manager) = selected.into_original_parts();
                         (factory, manager, None)
                     }

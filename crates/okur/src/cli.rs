@@ -117,6 +117,10 @@ enum Commands {
         profile_rate: Option<i32>,
         #[arg(long, requires = "selected_profile")]
         profile_volume: Option<u16>,
+        /// Sealed synthetic runner: wait on the inherited private stdin
+        /// until its independent live process observer is ready.
+        #[arg(long, requires = "render_endpoint")]
+        await_supervisor: bool,
     },
     #[cfg(all(windows, feature = "native-preview-qualification"))]
     /// Qualify private native selected settings, with no reader input hook.
@@ -181,6 +185,18 @@ fn init_logging(cli: &Cli) {
 /// Runs the console program's command; the exit code.
 pub async fn main() -> i32 {
     let cli = Cli::parse();
+    #[cfg(all(windows, feature = "native-preview-qualification"))]
+    if matches!(
+        &cli.command,
+        Some(Commands::QualifyNativeReading {
+            await_supervisor: true,
+            ..
+        })
+    ) && !reading_supervisor_ready()
+    {
+        eprintln!("Private reading supervisor readiness refused");
+        return 1;
+    }
     init_logging(&cli);
     crate::system::init();
 
@@ -211,6 +227,7 @@ pub async fn main() -> i32 {
             profile_voice,
             profile_rate,
             profile_volume,
+            await_supervisor: _,
         }) => {
             let profile = selected_profile.then(|| okur_windows::NativeReadingProfile {
                 voice_id: profile_voice,
@@ -578,10 +595,46 @@ fn probe_natural_voice() -> Result<Option<okur_runtime::VoiceInfo>, String> {
     result
 }
 
+// This is a fixture orchestration barrier, not a new authorization for
+// native acquisition or input. The sealed parent and independent observer
+// enforce the external process deadline. No browser, speech or system
+// initialization occurs while the original private stdin is closed or held.
+#[cfg(all(windows, feature = "native-preview-qualification"))]
+fn reading_supervisor_ready() -> bool {
+    use std::io::IsTerminal;
+    let stdin = std::io::stdin();
+    !stdin.is_terminal() && verify_reading_supervisor(stdin.lock())
+}
+
+#[cfg(any(test, all(windows, feature = "native-preview-qualification")))]
+fn verify_reading_supervisor(mut input: impl std::io::Read) -> bool {
+    const READY: &[u8] = b"AllAloud-native-reading-supervised-v1\n";
+    let mut observed = [0u8; READY.len()];
+    let mut extra = [0u8; 1];
+    input.read_exact(&mut observed).is_ok()
+        && observed == READY
+        && matches!(input.read(&mut extra), Ok(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn native_reading_supervisor_requires_complete_exact_closed_pipe() {
+        assert!(verify_reading_supervisor(
+            b"AllAloud-native-reading-supervised-v1\n".as_slice()
+        ));
+        for invalid in [
+            b"".as_slice(),
+            b"AllAloud-native-reading-supervised-v1".as_slice(),
+            b"AllAloud-native-reading-supervised-v0\n".as_slice(),
+            b"AllAloud-native-reading-supervised-v1\nextra".as_slice(),
+        ] {
+            assert!(!verify_reading_supervisor(invalid));
+        }
+    }
 
     /// `okur run` names Okur's modifier in Okur's name (AGENTS.md §1.5): `--okur-key`, the
     /// "Okur key" in its help, never "JAWS key".

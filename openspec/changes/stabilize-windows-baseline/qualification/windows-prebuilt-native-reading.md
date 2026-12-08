@@ -6,7 +6,7 @@ Prerequisites: native Windows PowerShell 5.1 or PowerShell 7 (use only the exact
 
 Download exact private Actions artifact via approved authenticated channel. D0 verifies artifact archive digest and hosted manifest (source/common SHA, target, PE machine, lock and fixture source hashes, exe and runner SHA256, actual imports). Extract in new private workspace. Independently verify hashes BEFORE executing the runner. Run one case per authorized slot in a dedicated native interactive Windows PowerShell 5.1 console:
 
-    & .\run-prebuilt-native-reading.ps1 -ExpectedSource '<approved source SHA>' -ExpectedExeSha256 '<verified exe SHA256>' -ExpectedRunnerSha256 '<verified runner SHA256>' -Architecture arm64 -Case completion -Browser edge -EvidenceDirectory '<new private temporary directory>' -AuthorizedTestSlot
+    & .\run-prebuilt-native-reading.ps1 -ExpectedSource '<approved source SHA>' -ExpectedExeSha256 '<verified exe SHA256>' -ExpectedRunnerSha256 '<verified runner SHA256>' -ExpectedObserverSha256 '<verified observer SHA256>' -Architecture arm64 -Case completion -Browser edge -EvidenceDirectory '<new private temporary directory>' -AuthorizedTestSlot
 
 After D0 reviews completion, use -Case interruption with a separate directory. Ctrl+C is cooperative console stop after host attachment. D0 must be ready to terminate ONLY original owned test process if cooperative stop fails; forced termination is explicit failure/unestablished drain. Outer 90s guard does not relax 10s startup, 2s stop or shared host drain deadline. Do not retry to get a pass. On crash or residual profile, inspect only owned fixture resources and coordinate cleanup; do not terminate unrelated Chromium or delete user data.
 
@@ -22,3 +22,25 @@ The dedicated console must be interactive; a remote stdout pipe is not proof Ctr
 ## Explicit Edge fixture
 
 The bundle requires explicit -Browser edge; it invokes the opt-in --edge flag. The prior Chrome CLI route remains unchanged. No fallback to default browser, Chrome install, browser path supplied by the operator, existing profile, or settings modification. A separate private profile is created under the unique test scratch directory. The original owned process is checked against the installed image identity, native architecture and session before provider acquisition, and retained through native document/refetch/cleanup. If the installed Edge is incompatible, exits or delegates to an unverified process, the test fails closed. D0 first completion-only slot remains required.
+
+
+## Readiness-bound successor (2026-12-09)
+
+The new sealed build requires the separately hashed observer script and
+an exact live-handle acknowledgement before releasing the child's inherited
+stdin. The gate precedes native initialization. The observer verifies the
+actual child and launch parent, exact creation time, image, session, SHA256
+and retained process handle; the launcher independently matches its receipt
+and checks liveness. Readiness expires 15 seconds after original launch;
+the original 90-second outer deadline and two-second emergency wait are
+unchanged. If acknowledgement is missing/mismatched, the child is never
+released. If the observer exits early, retire only the retained original
+child. Forced termination cannot establish native drain. Ordinary Ctrl+C,
+foreground and existing host authority/retirement gates remain mandatory.
+Both child scratch directories remain private, parent TEMP/TMP unchanged.
+New wrapper and observer require separate native PS5.1 benign tests before
+any actual interactive reader execution; the earlier seal is immutable.
+For the founder's explicit standard natural voice test, append
+`-NaturalVoiceId 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\TokenEnums\\NaturalVoiceEnumerator\\MicrosoftWindows.Voice.en-US.Aria.2'`
+to the new verified command. This selects the exact profile, not the system
+default. No change to system audio settings, user profile or installation.

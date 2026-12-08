@@ -88,9 +88,13 @@ provider is the current compatibility path, not a packaged neural backend.
 ## Experimental default (owner-approved 2026-12-03)
 The portable beta launcher prefers an installed provider-reported local Narrator
 voice only after a separate native process renders a non-silent synthetic
-sample. Prefer Jenny, Aria, Guy, then another local Narrator token; exclude
-cloud and unknown tokens. The probe is killed at 35 seconds; fallback uses
-OneCore first. The launcher clears inherited voice identities for this run
+sample. The 2026-12-09 founder ARM64 comparison supersedes the earlier
+HD-first experiment: prefer Aria, Jenny, Guy, then another standard local
+Narrator token. Exclude provider-reported cloud/unknown and known HD tokens
+from automatic selection; explicit installed HD voice selection remains
+available. The PCM probe verifies actual selected token readback before
+rendering. This is a private-preview preference, not full native qualification.
+The probe is killed at 35 seconds; fallback uses OneCore first. The launcher clears inherited voice identities for this run
 only, retaining other settings. START-SAFE.cmd skips the probe with a separate
 settings folder. SETUP-NATURAL-VOICES.cmd opens the OS settings and pinned
 official adapter release; it never installs or redistributes native binaries

@@ -4,10 +4,12 @@ param(
  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedSource,
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedExeSha256,
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedRunnerSha256,
+ [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedObserverSha256,
  [Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture,
  [Parameter(Mandatory)][ValidateSet('completion','interruption')][string]$Case,
  [Parameter(Mandatory)][ValidateSet('edge')][string]$Browser,
  [Parameter(Mandatory)][string]$EvidenceDirectory,
+ [ValidatePattern('^HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\TokenEnums\\NaturalVoiceEnumerator\\MicrosoftWindows\.Voice\.[A-Za-z0-9.-]+$')][string]$NaturalVoiceId,
  [Parameter(Mandatory)][switch]$AuthorizedTestSlot
 )
 $ErrorActionPreference='Stop'
@@ -21,9 +23,11 @@ if ([System.Runtime.InteropServices.RuntimeInformation, mscorlib]::OSArchitectur
 $m=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'build-manifest.json') | ConvertFrom-Json
 $target=if ($Architecture -eq 'arm64') {'aarch64-pc-windows-msvc'} else {'x86_64-pc-windows-msvc'}
 $exe=Join-Path $PSScriptRoot 'okur.exe'
+$observerScript=Join-Path $PSScriptRoot 'observe-native-reading.ps1'
+$observerHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $observerScript).Hash
 $exeHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
 $runnerHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $PSCommandPath).Hash
-if ($m.source -cne $ExpectedSource -or $m.target -cne $target -or $m.architecture -cne $Architecture -or $m.build -cne 'passed' -or $m.source_gates -cne 'passed' -or $m.native_execution -cne 'not-run' -or $m.browser -cne $Browser -or $m.browser_native_tests -cne 'passed' -or $exeHash -ne $ExpectedExeSha256 -or $exeHash -ne $m.executable_sha256 -or $runnerHash -ne $ExpectedRunnerSha256 -or $runnerHash -ne $m.runner_sha256) { throw 'Artifact identity mismatch' }
+if ($m.source -cne $ExpectedSource -or $m.target -cne $target -or $m.architecture -cne $Architecture -or $m.build -cne 'passed' -or $m.source_gates -cne 'passed' -or $m.native_execution -cne 'not-run' -or $m.browser -cne $Browser -or $m.browser_native_tests -cne 'passed' -or $exeHash -ne $ExpectedExeSha256 -or $exeHash -ne $m.executable_sha256 -or $runnerHash -ne $ExpectedRunnerSha256 -or $runnerHash -ne $m.runner_sha256 -or $observerHash -ne $ExpectedObserverSha256 -or $observerHash -ne $m.observer_sha256) { throw 'Artifact identity mismatch' }
 $stream=[IO.File]::OpenRead($exe)
 $reader=[IO.BinaryReader]::new($stream)
 try {
@@ -37,26 +41,27 @@ try {
  $expected=if ($Architecture -eq 'arm64') {0xaa64} else {0x8664}
  if ($machine -ne $expected -or $machine -ne $m.pe_machine) { throw 'PE architecture mismatch' }
 } finally { $reader.Dispose() }
-$evidence=[IO.Path]::GetFullPath($EvidenceDirectory)
+$evidence=[IO.Path]::GetFullPath($EvidenceDirectory).TrimEnd([char]92)
 if (Test-Path -LiteralPath $evidence) { throw 'New private evidence directory required' }
 [void](New-Item -ItemType Directory -Path $evidence)
 $fixtureRoot=Join-Path $evidence 'fixture-temp'
 [void](New-Item -ItemType Directory -Path $fixtureRoot)
-$oldTemp=$env:TEMP
-$oldTmp=$env:TMP
-$result=[ordered]@{source=$ExpectedSource;target=$target;case=$Case;browser=$Browser;executable_sha256=$exeHash;runner_sha256=$runnerHash;start_utc=[DateTime]::UtcNow.ToString('o');native_protocol='failed-or-blocked';acoustic='requires-independent-witness';physical_input='not-tested';coexistence='not-tested';rollback='not-tested'}
+$observerTemp=Join-Path $evidence 'observer-temp'
+[void](New-Item -ItemType Directory -Path $observerTemp)
+$result=[ordered]@{source=$ExpectedSource;target=$target;case=$Case;browser=$Browser;executable_sha256=$exeHash;runner_sha256=$runnerHash;observer_sha256=$observerHash;selected_natural_voice=$NaturalVoiceId;start_utc=[DateTime]::UtcNow.ToString('o');native_protocol='failed-or-blocked';acoustic='requires-independent-witness';physical_input='not-tested';coexistence='not-tested';rollback='not-tested'}
 $process=$null
+$observer=$null
+$observerStarted=$false
 $started=$false
 $stdoutFile=$null
 $stderrFile=$null
 $stdoutCopy=$null
 $stderrCopy=$null
 try {
- $env:TEMP=$fixtureRoot
- $env:TMP=$fixtureRoot
- $arguments=@('qualify-native-reading','--render-endpoint','--edge')
+ $arguments=@('qualify-native-reading','--render-endpoint','--edge','--await-supervisor')
+ if ($NaturalVoiceId) { $arguments+=@('--selected-profile','--profile-voice',$NaturalVoiceId) }
  if ($Case -eq 'interruption') {$arguments+='--interrupt-after-start'}
- Write-Host 'Private synthetic test. Ctrl+C in this console requests cooperative stop after host attachment. D0 must have independent emergency stop ready.'
+ Write-Host 'Private synthetic test. Ctrl+C in this console requests cooperative stop after host attachment. Speech is held until the independent observer retains the live original process.'
  # Own the native process handle from creation. Windows PowerShell
  # 5.1 Start-Process -PassThru can return a null ExitCode even after
  # WaitForExit; opening a handle later races a fast child exit.
@@ -71,24 +76,76 @@ try {
  $info.CreateNoWindow=$false
  $info.RedirectStandardOutput=$true
  $info.RedirectStandardError=$true
+ $info.RedirectStandardInput=$true
+ $info.EnvironmentVariables['TEMP']=$fixtureRoot
+ $info.EnvironmentVariables['TMP']=$fixtureRoot
  $process=[Diagnostics.Process]::new()
  $process.StartInfo=$info
+ $clock=[Diagnostics.Stopwatch]::StartNew()
  if (!$process.Start()) { throw 'Original child launch did not create a process' }
  $started=$true
  # Drain both pipes concurrently; never block on a full stderr pipe.
  $stdoutCopy=$process.StandardOutput.BaseStream.CopyToAsync($stdoutFile)
  $stderrCopy=$process.StandardError.BaseStream.CopyToAsync($stderrFile)
- # Private live identity for the independent D0 emergency-stop observer.
- # The observer must verify the actual live image/session and retain its
- # own original handle; this receipt alone is not a stop or drain proof.
- [ordered]@{pid=$process.Id;creation_utc=$process.StartTime.ToUniversalTime().ToString('o');launcher_session=[Diagnostics.Process]::GetCurrentProcess().SessionId;image_path=$exe;exe_sha256=$exeHash} |
-  ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'launch-receipt.json')
- if (!$process.WaitForExit(90000)) {
-  $result.native_protocol='deadline-unestablished-drain'
-  $process.Kill()
-  if (!$process.WaitForExit(2000)) { throw 'Emergency termination unestablished; stop test slot' }
-  throw 'Outer deadline; forced termination is not native drain evidence'
+ # Preserve exact original process identity. The child cannot perform
+ # native work until the independently retained handle is acknowledged.
+ $launcher=[Diagnostics.Process]::GetCurrentProcess()
+ try {
+  [ordered]@{pid=$process.Id;creation_utc=$process.StartTime.ToUniversalTime().ToString('o');launcher_pid=$launcher.Id;launcher_creation_utc=$launcher.StartTime.ToUniversalTime().ToString('o');launcher_session=$launcher.SessionId;image_path=$exe;exe_sha256=$exeHash} |
+   ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'launch-receipt.json')
+ } finally { $launcher.Dispose() }
+ $launch=Get-Content -Raw -LiteralPath (Join-Path $evidence 'launch-receipt.json') | ConvertFrom-Json
+ $observerInfo=[Diagnostics.ProcessStartInfo]::new()
+ $observerInfo.FileName=Join-Path $PSHOME 'powershell.exe'
+ # Both paths name files/directories in the newly created private slot.
+ # Windows filenames cannot contain quotes; neither path ends in a slash.
+ $observerInfo.Arguments='-NoProfile -NonInteractive -File "'+$observerScript+'" -ExpectedSource '+$ExpectedSource+' -ExpectedExeSha256 '+$exeHash+' -ExpectedObserverSha256 '+$observerHash+' -Architecture '+$Architecture+' -EvidenceDirectory "'+$evidence+'"'
+ $observerInfo.UseShellExecute=$false
+ $observerInfo.CreateNoWindow=$true
+ $observerInfo.WorkingDirectory=$evidence
+ $observerInfo.EnvironmentVariables['TEMP']=$observerTemp
+ $observerInfo.EnvironmentVariables['TMP']=$observerTemp
+ $observer=[Diagnostics.Process]::new()
+ $observer.StartInfo=$observerInfo
+ if (!$observer.Start()) { throw 'Independent observer launch failed' }
+ $observerStarted=$true
+ $readyPath=Join-Path $evidence 'observer-ready.json'
+ while (!(Test-Path -LiteralPath $readyPath)) {
+  if ($clock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited -or $process.HasExited) {
+   $result.native_protocol='observer-readiness-unestablished'
+   throw 'Independent original live-handle readiness unestablished; speech never released'
+  }
+  Start-Sleep -Milliseconds 50
  }
+ $ready=Get-Content -Raw -LiteralPath $readyPath | ConvertFrom-Json
+ if ($clock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited -or $process.HasExited -or !$ready.retained_original_handle -or $ready.pid -ne $launch.pid -or $ready.creation_utc -cne $launch.creation_utc -or $ready.launcher_pid -ne $launch.launcher_pid -or $ready.launcher_creation_utc -cne $launch.launcher_creation_utc -or $ready.launcher_session -ne $launch.launcher_session -or $ready.image_path -cne $exe -or $ready.exe_sha256 -ne $exeHash -or $ready.observer_pid -ne $observer.Id -or $ready.observer_creation_utc -cne $observer.StartTime.ToUniversalTime().ToString('o')) {
+  $result.native_protocol='observer-readiness-unestablished'
+  throw 'Independent live-handle identity mismatch; speech never released'
+ }
+ $result.independent_observer='retained-original-handle'
+ $process.StandardInput.Write("AllAloud-native-reading-supervised-v1"+[char]10)
+ $process.StandardInput.Close()
+ $result.supervisor_release_utc=[DateTime]::UtcNow.ToString('o')
+ while (!$process.WaitForExit(100)) {
+  if ($observer.HasExited -and !$process.HasExited) {
+   $result.native_protocol='observer-lost-unestablished-drain'
+   throw 'Independent observer exited before original child; retire exact child'
+  }
+  if ($clock.ElapsedMilliseconds -ge 90000) {
+   $result.native_protocol='deadline-unestablished-drain'
+   $process.Kill()
+   if (!$process.WaitForExit(2000)) { throw 'Emergency termination unestablished; stop test slot' }
+   throw 'Outer deadline; forced termination is not native drain evidence'
+  }
+ }
+ if (!$observer.WaitForExit(2000)) { throw 'Independent observer finalization unestablished' }
+ $observed=Get-Content -Raw -LiteralPath (Join-Path $evidence 'observer-finish.json') | ConvertFrom-Json
+ if ($observed.forced) {
+  $result.native_protocol='deadline-unestablished-drain'
+  throw 'Independent observer forced termination; no native drain proof'
+ }
+ if ($observer.ExitCode -ne 0 -or $observed.status -cne 'observed-original-exit' -or $observed.pid -ne $launch.pid -or $observed.creation_utc -cne $launch.creation_utc -or $observed.image_path -cne $exe -or $observed.exe_sha256 -ne $exeHash -or $observed.observer_pid -ne $observer.Id -or $observed.exit_code -ne $process.ExitCode) { throw 'Independent original exit observation mismatch' }
+ $result.independent_observer='original-exit-observed'
  $exitCode=$process.ExitCode
  if ($null -eq $exitCode) { throw 'Original native process exit code unavailable' }
  $result.exit_code=$exitCode
@@ -98,7 +155,7 @@ try {
  }
  $result.log_drain='passed'
  if ($exitCode -ne 0) { throw "Native qualification failed: $exitCode" }
- if (@(Get-ChildItem -LiteralPath $fixtureRoot -Force).Count -ne 0) {
+ if (@(Get-ChildItem -LiteralPath $fixtureRoot -Force).Count -ne 0 -or @(Get-ChildItem -LiteralPath $observerTemp -Force).Count -ne 0) {
   $result.native_protocol='fixture-cleanup-unestablished'
   throw 'Private fixture resources remain; review before another test'
  }
@@ -107,7 +164,7 @@ try {
  try {
   if ($null -ne $process) {
    if ($started -and !$process.HasExited) {
-    $result.native_protocol='emergency-termination-unestablished-drain'
+    if ($result.native_protocol -eq 'failed-or-blocked') { $result.native_protocol='emergency-termination-unestablished-drain' }
     $process.Kill()
     if (!$process.WaitForExit(2000)) { throw 'Emergency termination unestablished; stop test slot' }
    }
@@ -121,10 +178,17 @@ try {
    $process.Dispose()
   }
  } finally {
+  if ($null -ne $observer) {
+   try {
+    if ($observerStarted -and !$observer.WaitForExit(2000)) {
+     $observer.Kill()
+     if (!$observer.WaitForExit(2000)) { $result.observer_finalization='unestablished' }
+     else { $result.observer_finalization='forced' }
+    }
+   } finally { $observer.Dispose() }
+  }
   if ($null -ne $stdoutFile) { $stdoutFile.Dispose() }
   if ($null -ne $stderrFile) { $stderrFile.Dispose() }
-  $env:TEMP=$oldTemp
-  $env:TMP=$oldTmp
   $result.end_utc=[DateTime]::UtcNow.ToString('o')
   $result | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'run-manifest.json')
  }

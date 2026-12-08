@@ -2,7 +2,7 @@
 import copy
 import json
 import unittest
-from verify_native_speech_transcript import PREFIX, STAGES, verify
+from verify_native_speech_transcript import PREFIX, PROFILE_PREFIX, STAGES, verify
 
 TEXTS = ["Alpha e\u0301 document", "Beta native 😀 text", "Gamma final paragraph"]
 
@@ -58,6 +58,21 @@ class NativeSpeechTranscriptTests(unittest.TestCase):
         for events in (fixture(), fixture("interruption")[:-2]):
             with self.assertRaises(ValueError):
                 verify(log(events), TEXTS, "interruption")
+
+    def test_exact_observed_profile_is_verified_independently(self):
+        expected = {"voice_id": "exact-synthetic-token", "rate": 0, "volume": 100}
+        observed = PROFILE_PREFIX + json.dumps(expected) + "\n"
+        result = verify(observed + log(fixture()), TEXTS, expected_profile=expected)
+        self.assertEqual(result["selected_profile"], "passed")
+
+    def test_profile_refuses_missing_duplicate_and_mismatched_identity(self):
+        expected = {"voice_id": "exact-synthetic-token", "rate": 0, "volume": 100}
+        matching = PROFILE_PREFIX + json.dumps(expected) + "\n"
+        wrong = PROFILE_PREFIX + json.dumps({**expected, "voice_id": "other"}) + "\n"
+        boolean_rate = PROFILE_PREFIX + json.dumps({**expected, "rate": False}) + "\n"
+        for prefix in ("", matching + matching, wrong, boolean_rate):
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                verify(prefix + log(fixture()), TEXTS, expected_profile=expected)
 
     def test_requires_nonempty_expected_and_receipts(self):
         with self.assertRaises(ValueError):

@@ -27,22 +27,6 @@ pub(crate) struct NativeSelectedRoute {
 }
 
 impl NativeSelectedRoute {
-    pub(crate) fn open(requested: &SelectedProfile, route: Route) -> Result<Self, String> {
-        requested.validate().map_err(|e| format!("{e:?}"))?;
-        // Explicit real endpoint only. No controlled-file/silent fallback.
-        let (factory, stream) = TaggedSapiFactory::selected_profile(
-            true,
-            requested.voice_id.as_deref(),
-            requested.rate,
-            requested.volume,
-        )
-        .map_err(|e| e.to_string())?;
-        if stream.is_some() {
-            return Err("unexpected controlled output in selected endpoint route".into());
-        }
-        Self::from_proven_factory(factory, requested, route)
-    }
-
     pub(crate) fn open_while(
         requested: &SelectedProfile,
         route: Route,

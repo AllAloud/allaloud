@@ -364,24 +364,10 @@ impl TaggedSapiFactory {
         Self::bind_selected(engine, render_endpoint)
     }
 
-    /// Native profile selection for a future shared product route. The
-    /// caller owns the initialized MTA and must retire/drain its previous
-    /// route before constructing this one. No fallback or settings write.
-    /// The existing fixed synthetic qualification path above is retained.
-    pub(crate) fn selected_profile(
-        render_endpoint: bool,
-        voice_id: Option<&str>,
-        rate: i32,
-        volume: u16,
-    ) -> Result<(Self, Option<ControlledStream>), TtsError> {
-        let engine = profile::select_exact(voice_id, rate, volume)?;
-        diagnose_endpoint(&engine);
-        Self::bind_selected(engine, render_endpoint)
-    }
-
-    /// The settings-only session owns an independent cooperative stop
-    /// predicate. Keep the original reading fixture's probe unchanged.
-    /// A negative probe never produces route readiness or a drain receipt.
+    /// Both explicit selected-profile qualification paths retain their
+    /// original cooperative stop predicate. A negative probe never
+    /// produces route readiness or a drain receipt. The fixed original
+    /// controlled qualification path above remains separate.
     pub(super) fn selected_profile_while(
         voice_id: Option<&str>,
         rate: i32,

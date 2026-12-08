@@ -52,6 +52,15 @@ impl Sapi5Engine {
         let _apartment = crate::com::Mta::enter().map_err(error)?;
         let mut engine = Self::new()?;
         engine.set_voice(voice_id)?;
+        let observed = unsafe { engine.voice.GetVoice() }
+            .and_then(|token| unsafe { token.GetId() })
+            .map(owned)
+            .map_err(error)?;
+        if observed != voice_id {
+            return Err(TtsError::SynthesisFailed(
+                "sample exact selected voice identity mismatch".into(),
+            ));
+        }
         let filename: Vec<u16> = path
             .as_os_str()
             .encode_wide()
@@ -396,7 +405,7 @@ pub fn preferred_natural_voice() -> Option<VoiceInfo> {
             return None;
         }
         let kind = natural_voice_type(&token)?;
-        let rank = natural_voice_rank(&name, &kind)?;
+        let rank = natural_voice_rank(&id, &name, &kind)?;
         Some((
             rank,
             name.to_lowercase(),
@@ -413,7 +422,7 @@ pub fn preferred_natural_voice() -> Option<VoiceInfo> {
         .map(|(_, _, _, voice)| voice)
 }
 
-fn natural_voice_rank(name: &str, kind: &str) -> Option<u8> {
+fn natural_voice_rank(id: &str, name: &str, kind: &str) -> Option<u8> {
     let has = |word: &str| {
         kind.split(';')
             .any(|part| part.trim().eq_ignore_ascii_case(word))
@@ -422,18 +431,28 @@ fn natural_voice_rank(name: &str, kind: &str) -> Option<u8> {
         return None;
     }
     let name = name.to_ascii_lowercase();
-    // Prefer installed Ava HD for the current English-language beta,
-    // then familiar Narrator voices. All candidates still require a PCM probe.
-    Some(if name.contains("ava") && name.contains("hd") {
+    // HD remains explicitly selectable in the ordinary voice catalog.
+    // Do not auto-select it after the founder's ARM64 listening comparison.
+    let hd_name = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word == "hd");
+    let hd_token = id.rsplit('\\').next().is_some_and(|token| {
+        token
+            .split('.')
+            .any(|part| part.to_ascii_lowercase().ends_with("hd"))
+    });
+    if hd_name || hd_token {
+        return None;
+    }
+    // Every automatic selection still requires the isolated PCM probe.
+    Some(if name.contains("aria") {
         0
     } else if name.contains("jenny") {
         1
-    } else if name.contains("aria") {
-        2
     } else if name.contains("guy") {
-        3
+        2
     } else {
-        4
+        3
     })
 }
 
@@ -549,16 +568,61 @@ mod catalog_tests {
     fn natural_default_rejects_cloud_and_unknown_tokens() {
         use super::natural_voice_rank;
         assert_eq!(
-            natural_voice_rank("Microsoft Ava Natural HD", "Narrator;Local"),
+            natural_voice_rank("Aria.2", "Aria", "Narrator;Local"),
             Some(0)
         );
-        assert_eq!(natural_voice_rank("Jenny", "Narrator;Local"), Some(1));
-        assert_eq!(natural_voice_rank("Guy", "Narrator;Local"), Some(3));
-        assert_eq!(natural_voice_rank("Other", "Narrator;Local"), Some(4));
-        assert_eq!(natural_voice_rank("Jenny", "Narrator;Local;Cloud"), None);
-        assert_eq!(natural_voice_rank("Jenny", "Edge;Cloud"), None);
-        assert_eq!(natural_voice_rank("Jenny", "Local"), None);
-        assert_eq!(natural_voice_rank("Jenny", ""), None);
+        assert_eq!(
+            natural_voice_rank("Jenny.1", "Jenny", "Narrator;Local"),
+            Some(1)
+        );
+        assert_eq!(
+            natural_voice_rank("Guy.1", "Guy", "Narrator;Local"),
+            Some(2)
+        );
+        assert_eq!(
+            natural_voice_rank("Other.1", "Other", "Narrator;Local"),
+            Some(3)
+        );
+        assert_eq!(
+            natural_voice_rank("Jenny.1", "Jenny", "Narrator;Local;Cloud"),
+            None
+        );
+        assert_eq!(natural_voice_rank("Jenny.1", "Jenny", "Edge;Cloud"), None);
+        assert_eq!(natural_voice_rank("Jenny.1", "Jenny", "Local"), None);
+        assert_eq!(natural_voice_rank("Jenny.1", "Jenny", ""), None);
+    }
+
+    #[test]
+    fn natural_default_excludes_hd_even_when_description_omits_hd() {
+        use super::natural_voice_rank;
+        assert_eq!(
+            natural_voice_rank(
+                "MicrosoftWindows.Voice.en-US.AvaHD.1",
+                "Microsoft Ava (Natural HD) - English (United States)",
+                "Narrator;Local"
+            ),
+            None
+        );
+        assert_eq!(
+            natural_voice_rank(
+                "MicrosoftWindows.Voice.en-US.AvaHD.1",
+                "Ava",
+                "Narrator;Local"
+            ),
+            None
+        );
+        assert_eq!(
+            natural_voice_rank("unknown", "Jenny (Natural HD)", "Narrator;Local"),
+            None
+        );
+        assert_eq!(
+            natural_voice_rank(
+                "MicrosoftWindows.Voice.en-US.Aria.2",
+                "Microsoft Aria (Natural)",
+                "Narrator;Local"
+            ),
+            Some(0)
+        );
     }
 
     #[test]
