@@ -340,7 +340,13 @@ impl Session {
                 .invoke_fenced_speech(&self.port, ROUTE, dispatch)
             {
                 Ok(()) | Err(ErrorCode::CancelledBeforeDispatch) => return Ok(()),
-                Err(e) => return Err(e),
+                Err(e) => {
+                    eprintln!(
+                        "original W2 tagged invocation failed: {e:?}; native_attempt_committed={}",
+                        dispatch.manager_invocation_committed()
+                    );
+                    return Err(e);
+                }
             }
         }
         if cancelled && !self.cancel_sent && self.observed.is_none() {
@@ -758,7 +764,10 @@ fn native_loop(
             *state.slot.lock().map_err(failure)? = Some(s);
             match result {
                 Ok(()) | Err(ErrorCode::Busy) => {}
-                Err(e) => return Err(failure(e)),
+                Err(e) => {
+                    eprintln!("original native session operation failed: {e:?}; original owner retirement follows");
+                    return Err(failure(e));
+                }
             }
             if !exiting && state.ended.load(Ordering::Acquire) && drained {
                 let a = port.accounting().map_err(failure)?;

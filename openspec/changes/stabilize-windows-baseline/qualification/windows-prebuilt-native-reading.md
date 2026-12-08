@@ -106,3 +106,44 @@ The new exact seal must pass all prior gates plus these tests before
 another original-owner-observed completion run. If Windows denies the
 single request, require a genuine user foreground action; never bypass
 Windows foreground policy or accept an unrelated window.
+
+
+## Original SAPI queue and first native submission
+
+The 924c8cad ARM64 guest completion attempt started at 09:32:59 UTC.
+Actual foreground activation returned true and was independently verified.
+The founder heard only the synthetic route probe. Native document
+projection succeeded, then the original session ended with OutcomeUnknown,
+provider retirement and an unestablished native drain. Original process
+exit 1 was independently observed, with no forced termination. This is
+not a full reading or native drain pass.
+
+Provider retirement is the consequence of the original native owner
+leaving on an error; do not weaken its revocation. The earlier backend
+replaced TTS errors with OutcomeUnknown, leaving the underlying native
+cause unobserved. The native tagged adapter and its host boundary now
+retain content-free diagnostics on failure, not document text.
+
+Independent inspection identified a contract defect: ISpVoice::Speak
+stream numbers are queue-local (Microsoft SAPI 5.3 ISpVoice::Speak:
+https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ms719820(v=vs.85)).
+They are not a monotonic cross-operation identity. An independent SAPI
+automation experiment on the guest, using a private WAV stream and
+three serial asynchronous Speak calls with WaitUntilDone, returned
+1, 2, 3 and 293908 WAV bytes. It did not reproduce number reuse or prove
+the original failure was caused by the monotonic assumption.
+
+For fresh serial submission only, replace the incorrect increasing-number
+condition with independent prior queue drainage: no retained operation,
+original previous nonzero stream, zero queued events, actual completion
+event, done status and last queued stream match, successful native result,
+and original route identity. The returned number must be nonzero.
+The original W2 identity, one retained operation, exact START/END and
+completion/PCM or endpoint evidence remain required. Do not weaken
+active purge stream separation, permit replacement or replay, or infer
+native drain from method return. New refusal and UTF-16 tests are
+controlled. The real original-voice test runs the same fresh queue check
+and native submission twice after the initial probe; it independently
+checks exact START/END and PCM growth for all three serial streams and
+final private file drain. It does not exercise a full W2 tag or document
+reading and does not claim acoustic output. All prior gates remain.

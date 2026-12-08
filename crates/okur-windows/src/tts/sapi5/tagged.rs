@@ -89,6 +89,95 @@ struct SelectedVoice {
     claimed: bool,
 }
 
+impl SelectedVoice {
+    /// SAPI stream numbers identify queued input, not a globally increasing
+    /// operation. A new number (including a reused number) is usable only
+    /// after the preceding original stream has independently drained.
+    fn fresh_queue_position(&self) -> Result<Option<u64>, TtsError> {
+        if self.operation.is_some() {
+            return Err(failure(
+                "original SAPI operation still owned before submission",
+            ));
+        }
+        let voice = &self.engine.voice;
+        let info = event_source_info(&self.engine)?;
+        let done = unsafe { WaitForSingleObject(voice.SpeakCompleteEvent(), 0) };
+        let mut status = SPVOICESTATUS::default();
+        unsafe { voice.GetStatus(&mut status, std::ptr::null_mut()) }
+            .map_err(|e| stage("ISpVoice::GetStatus(fresh queue)", e))?;
+        status
+            .hrLastResult
+            .ok()
+            .map_err(|e| stage("previous SAPI native result", e))?;
+        verify_fresh_queue(
+            self.last_stream,
+            info.ulCount,
+            done == WAIT_OBJECT_0,
+            status.dwRunningState == SPRS_DONE.0 as u32,
+            status.ulLastStreamQueued,
+        )?;
+        self.route.position(&self.engine)
+    }
+
+    /// The caller has retained the original operation and independently
+    /// verified the idle queue. No replay, fallback, or foreign stream.
+    fn submit_fresh_stream(&mut self, wide: &[u16; UTF16_CAPACITY]) -> Result<u32, TtsError> {
+        let mut stream = 0u32;
+        // SAFETY: fixed-capacity, null-terminated original input. SAPI
+        // copies it before returning. W2 reserved the actual backing.
+        unsafe {
+            self.engine.voice.Speak(
+                PCWSTR(wide.as_ptr()),
+                (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32,
+                Some(&mut stream),
+            )
+        }
+        .map_err(|e| stage("ISpVoice::Speak(original tagged)", e))?;
+        if stream == 0 {
+            return Err(failure("SAPI returned no original stream number"));
+        }
+        eprintln!(
+            "SAPI original fresh queue submission: prior={} stream={stream}",
+            self.last_stream
+        );
+        self.last_stream = stream;
+        Ok(stream)
+    }
+}
+
+/// Documented stream numbering is local to the native queue; the preceding
+/// exact terminal and empty queue are the boundary, not numeric ordering.
+fn verify_fresh_queue(
+    previous: u32,
+    queued: u32,
+    completion: bool,
+    idle: bool,
+    last_queued: u32,
+) -> Result<(), TtsError> {
+    if previous == 0 || queued != 0 || !completion || !idle || last_queued != previous {
+        return Err(failure(format!(
+            "original SAPI fresh queue unestablished: previous={previous} queued={queued} completion={completion} idle={idle} last_queued={last_queued}"
+        )));
+    }
+    Ok(())
+}
+
+fn native_text(text: &str) -> Result<[u16; UTF16_CAPACITY], TtsError> {
+    if text.is_empty()
+        || text.contains(['\0', '\u{001d}', '\u{001e}'])
+        || text.encode_utf16().count() >= UTF16_CAPACITY
+    {
+        return Err(failure(
+            "original tagged SAPI text outside bounded native contract",
+        ));
+    }
+    let mut wide = [0u16; UTF16_CAPACITY];
+    for (target, unit) in wide.iter_mut().zip(text.encode_utf16()) {
+        *target = unit;
+    }
+    Ok(wide)
+}
+
 enum SelectedRoute {
     ControlledFile(usize),
     RenderEndpoint(EndpointIdentity),
@@ -434,53 +523,35 @@ impl TtsEngine for TaggedEngine {
         mark: Option<u64>,
         pitch: i32,
     ) -> Result<(), TtsError> {
-        if pitch != 0
-            || mark.is_some_and(|mark| mark != identity.tag().id())
-            || text.is_empty()
-            || text.contains(['\0', '\u{001d}', '\u{001e}'])
-            || text.encode_utf16().count() >= UTF16_CAPACITY
-        {
-            return Err(unsupported());
+        let result = (|| {
+            if pitch != 0 || mark.is_some_and(|mark| mark != identity.tag().id()) {
+                return Err(failure("original tagged SAPI pitch or marker unsupported"));
+            }
+            let wide = native_text(text)?;
+            self.with_voice(|selected| {
+                let pcm_before = selected.fresh_queue_position()?;
+                selected.operation = Some(Operation {
+                    identity,
+                    stream: None,
+                    purge: None,
+                    started: false,
+                    ended: false,
+                    pcm_before,
+                    purge_started: false,
+                    purge_ended: false,
+                    active_stop_observed: false,
+                });
+                let stream = selected.submit_fresh_stream(&wide)?;
+                selected.operation.as_mut().ok_or_else(unsupported)?.stream = Some(stream);
+                Ok(())
+            })
+        })();
+        if let Err(error) = &result {
+            // Explicit qualification-only provider, content-free boundary.
+            // Never print the text, output token or native document contents.
+            eprintln!("original tagged SAPI submission failed: {error}");
         }
-        self.with_voice(|selected| {
-            if selected.operation.is_some() {
-                return Err(unsupported());
-            }
-            let mut wide = [0u16; UTF16_CAPACITY];
-            for (target, unit) in wide.iter_mut().zip(text.encode_utf16()) {
-                *target = unit;
-            }
-            let pcm_before = selected.route.position(&selected.engine)?;
-            let mut stream = 0u32;
-            selected.operation = Some(Operation {
-                identity,
-                stream: None,
-                purge: None,
-                started: false,
-                ended: false,
-                pcm_before,
-                purge_started: false,
-                purge_ended: false,
-                active_stop_observed: false,
-            });
-            // SAFETY: original fixed-capacity, null-terminated input. The
-            // W2 caller reserved backing before this call. SAPI copies it
-            // before returning; opaque native allocations are not measured.
-            unsafe {
-                selected.engine.voice.Speak(
-                    PCWSTR(wide.as_ptr()),
-                    (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32,
-                    Some(&mut stream),
-                )
-            }
-            .map_err(|e| stage("ISpVoice::Speak(original tagged)", e))?;
-            if stream <= selected.last_stream {
-                return Err(failure("SAPI stream number not fresh"));
-            }
-            selected.last_stream = stream;
-            selected.operation.as_mut().ok_or_else(unsupported)?.stream = Some(stream);
-            Ok(())
-        })
+        result
     }
 
     fn control_tagged(
@@ -581,5 +652,85 @@ impl TtsEngine for TaggedEngine {
     }
     fn wait_until_done(&mut self, _: u32) -> Result<(), TtsError> {
         Err(unsupported())
+    }
+}
+
+#[cfg(test)]
+mod fresh_queue_tests {
+    use super::*;
+
+    #[test]
+    fn sapi_fresh_queue_refuses_unproven_previous_terminal() {
+        assert!(verify_fresh_queue(1, 0, true, true, 1).is_ok());
+        for invalid in [
+            (0, 0, true, true, 0),
+            (1, 1, true, true, 1),
+            (1, 0, false, true, 1),
+            (1, 0, true, false, 1),
+            (1, 0, true, true, 2),
+        ] {
+            assert!(
+                verify_fresh_queue(invalid.0, invalid.1, invalid.2, invalid.3, invalid.4).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn sapi_fresh_queue_preserves_native_text_boundary() -> Result<(), String> {
+        let expected = "Alpha e\u{301} document 😀";
+        let wide = native_text(expected).map_err(|e| e.to_string())?;
+        let units = expected.encode_utf16().count();
+        assert_eq!(
+            String::from_utf16(&wide[..units]).map_err(|e| e.to_string())?,
+            expected
+        );
+        assert!(wide[units..].iter().all(|unit| *unit == 0));
+        assert!(native_text("").is_err());
+        assert!(native_text("a\0b").is_err());
+        assert!(native_text("a\u{001d}b").is_err());
+        assert!(native_text("a\u{001e}b").is_err());
+        assert!(native_text(&"a".repeat(UTF16_CAPACITY)).is_err());
+        Ok(())
+    }
+
+    /// A real native, file-output experiment on one original selected
+    /// SAPI voice, without browser, hook, user audio, or W2 tag fabrication.
+    /// Uses the actual fresh-queue check and actual submission method.
+    #[test]
+    #[ignore = "explicit installed SAPI private PCM qualification"]
+    fn sapi_fresh_queue_actual_original_voice_serial_streams() -> Result<(), String> {
+        let error = |e: TtsError| e.to_string();
+        let _apartment = crate::com::Mta::enter().map_err(|e| e.to_string())?;
+        let (factory, controlled) = TaggedSapiFactory::selected(false).map_err(error)?;
+        let controlled = controlled.ok_or("private PCM route absent")?;
+        let mut numbers = [0u32; 3];
+        {
+            let mut slot = factory.voice().map_err(error)?;
+            let selected = slot.as_mut().ok_or("original selected voice absent")?;
+            numbers[0] = selected.last_stream;
+            for (index, text) in ["Alpha e\u{301} document", "Beta native 😀 text"]
+                .into_iter()
+                .enumerate()
+            {
+                let before = selected.fresh_queue_position().map_err(error)?;
+                let stream = selected
+                    .submit_fresh_stream(&native_text(text).map_err(error)?)
+                    .map_err(error)?;
+                ControlledStream::observe_probe(
+                    &selected.engine,
+                    Some(&controlled),
+                    stream,
+                    before,
+                )
+                .map_err(error)?;
+                numbers[index + 1] = stream;
+            }
+            selected.fresh_queue_position().map_err(error)?;
+        }
+        factory.finish().map_err(error)?;
+        drop(factory);
+        controlled.finish().map_err(error)?;
+        eprintln!("original SAPI serial-stream qualification: numbers={numbers:?} exact_start_end_and_pcm=3");
+        Ok(())
     }
 }
