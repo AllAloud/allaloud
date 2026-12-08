@@ -772,12 +772,30 @@ impl CommandAdmission {
 
     /// One-way input retirement, not emergency stop or native drain.
     /// Original paired key releases remain owned by the input owner.
-    pub(crate) fn cut_preview_settings_input(&self) -> Result<(), ErrorCode> {
-        if !self.typed_preview() || self.0.preview_settings_cut.swap(true, Ordering::AcqRel) {
+    fn cut_preview_settings_input(&self, snapshot: EligibilitySnapshot) -> Result<(), ErrorCode> {
+        // Serialize the exact old activation cut with preparation, publish
+        // and invisible key reservations. Independent disarm/stop still
+        // wins through the original activation CAS, without this mutex.
+        let _state = self.lock_state();
+        let expected = snapshot.armed_token();
+        if !self.typed_preview()
+            || self.0.preview_settings_cut.load(Ordering::Acquire)
+            || !self.authority(snapshot, expected)
+        {
             return Err(ErrorCode::Stale);
         }
-        self.disarm();
+        self.0
+            .activation
+            .compare_exchange(
+                expected,
+                expected | INVALID,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_err(|_| ErrorCode::Stale)?;
+        self.0.preview_settings_cut.store(true, Ordering::Release);
         self.publish_fixture_readiness(0, false);
+        self.0.wake.signal();
         Ok(())
     }
 
@@ -1815,6 +1833,16 @@ impl CommandWork {
 
     pub fn stale_outcome(&self) -> Option<TerminalOutcome> {
         self.admission.stale_outcome(self.intent.snapshot)
+    }
+
+    /// Only the exact running preview settings command can commit the
+    /// one-way cut. No later activation or unrelated command may do so.
+    pub(crate) fn cut_preview_settings_input(&self) -> Result<(), ErrorCode> {
+        if self.intent.command != &Command::SettingsCenter {
+            return Err(ErrorCode::Unsupported);
+        }
+        self.admission
+            .cut_preview_settings_input(self.intent.snapshot)
     }
 
     /// Submit one structural request through the existing C1 ledger. The
@@ -3880,7 +3908,7 @@ pub(crate) mod tests {
                 let work = f.reducer.take_next().checked()?;
                 assert_eq!(work.id(), id);
                 assert_eq!(work.intent().command, &Command::SettingsCenter);
-                f.admission.cut_preview_settings_input().checked()?;
+                work.cut_preview_settings_input().checked()?;
                 let up = input(&f, Key::Digit(6), 7, false);
                 assert_eq!(f.owner.offer(&up), InputDecision::ConsumeLocal(pair));
                 work.finish(TerminalOutcome::CancelledBeforeExecution)
@@ -3893,14 +3921,38 @@ pub(crate) mod tests {
                 let up = input(&f, Key::Digit(6), 7, false);
                 let _ = f.owner.offer(&up);
                 assert!(f.reducer.take_next().is_none());
-                assert_eq!(
-                    f.admission.cut_preview_settings_input(),
-                    Err(ErrorCode::Stale)
-                );
+                assert!(!f.admission.0.preview_settings_cut.load(Ordering::Acquire));
             }
             let up = input(&f, Key::Insert, 50, false);
             assert!(matches!(f.owner.offer(&up), InputDecision::ConsumeLocal(_)));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn selected_profile_preview_stale_command_cannot_cut_replacement() -> Result<(), String> {
+        let (mut f, _output, _connection, _native) = typed_reading_fixture_with_policy(true)?;
+        let generation = f.eligibility.lease.generation;
+        f.eligibility.mode = ReaderMode::NativeFocus;
+        f.admission.publish_fixture_readiness(generation, false);
+        rearm(&mut f)?;
+        let id = queue_preview_settings(&mut f)?;
+        let original = f.reducer.take_next().checked()?;
+        assert_eq!(original.id(), id);
+        f.admission.disarm();
+        rearm(&mut f)?;
+        assert_eq!(original.cut_preview_settings_input(), Err(ErrorCode::Stale));
+        assert!(!f.admission.0.preview_settings_cut.load(Ordering::Acquire));
+        assert_eq!(f.admission.activation_state(), ActivationState::Armed);
+        original.finish(TerminalOutcome::CancelledStale).checked()?;
+        let replacement_id = queue_preview_settings(&mut f)?;
+        let replacement = f.reducer.take_next().checked()?;
+        assert_eq!(replacement.id(), replacement_id);
+        replacement.cut_preview_settings_input().checked()?;
+        assert!(!f.admission.ready_for_generation(generation));
+        replacement
+            .finish(TerminalOutcome::CancelledBeforeExecution)
+            .checked()?;
         Ok(())
     }
 

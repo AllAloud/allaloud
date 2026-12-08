@@ -344,3 +344,34 @@ no duplicate package or activation. Stock equal-text
 notification limitation remains explicit pending real causal
 provenance; no dedup bypass. Corpus15041 preexisting unstaged
 deletions retained untouched.
+
+### Eighth milestone exact original activation cut
+
+Hosted83eb9405/48137293531 passed catalog7, core4 and runtime8
+(19 total), including both new controlled preview regressions.
+Exact previous b7eb full48132296149 attempt2 all8 enabled PASS.
+Windows build-only5b397c94 actual48134612296 all3 PASS and both
+bundles independently verified; separate supervised execution
+requires D0/W5. No repin. Founder present and benign Ctrl+C
+preflight established by W1; exclusive W1/W5 reading slot,
+W2 no guest access.
+
+Independent review found the settings input cut followed the
+C1 guard rather than being inside it. A replacement activation
+could win between original guard exit and unqualified cut.
+Corrected: only running SettingsCenter work can cut; serializes
+with native preparation/publication and invisible key commits,
+validates exact original authority, CAS original armed token
+to invalid, then sticky latch and zero readiness under existing
+state lock. Independent disarm/stop can defeat CAS. No native
+call under lock. Cut inside original C1 reduction guard;
+stale without fault records cancelled, conflict/fault records
+unknown and stops, never opens modal. Existing original pairs,
+drain, health, UI shown and persistence gates unchanged.
+New regression commits actual original SettingsCenter, replaces
+activation, proves old work cannot cut/revoke replacement or
+set latch, then actual replacement command alone can cut.
+Prior old/new policy and original pair tests retained.
+New targeted hosted run needed; no actual physical/GUI claim.
+No change to approved package, lock, corpus, native adapters
+or ordinary activation. Full combined CI after native successor.

@@ -981,37 +981,34 @@ impl<O: SharedReadingOwner + ?Sized> FocusRouteDriver<O> {
             if work.intent().command == &okur_core::command::Command::SettingsCenter {
                 let admission = reducer.admission_handle();
                 let _pause = admission.pause_reduction();
-                // Commit the one-way local UI transition under the same
-                // original C1 guard. No native invocation in this guard.
+                // Commit the one-way input cut inside the original C1
+                // transaction, not after dropping its authority guard.
+                // The CAS is against this exact original command token.
                 let entered = guard_reduction(
                     sink,
                     Some(e.lease.generation),
                     Some(e.document_epoch),
                     "preview settings transition",
                     || {
-                        if work.stale_outcome().is_some() {
-                            return false;
-                        }
-                        if work
-                            .mark_phase(crate::command_admission::RunningPhase::SemanticExecuting)
-                            .is_err()
-                        {
-                            sink.fault("preview settings original running slot missing");
-                            return false;
-                        }
-                        true
+                        work.mark_phase(crate::command_admission::RunningPhase::SemanticExecuting)
+                            .map_err(|_| ErrorCode::Fault)?;
+                        work.cut_preview_settings_input()
                     },
                 );
-                if entered != Some(true) {
-                    let _ = work.finish(TerminalOutcome::CancelledStale);
-                    continue;
-                }
-                // Close admission before cutting the original output. No
-                // later readiness publication can occur in the modal lane.
-                if admission.cut_preview_settings_input().is_err() {
-                    let _ = work.finish(TerminalOutcome::OutcomeUnknown);
-                    sink.fault("preview settings input cut failed");
-                    break;
+                match entered {
+                    Some(Ok(())) => {}
+                    Some(Err(ErrorCode::Stale)) | None if !sink.is_closed() => {
+                        if work.finish(TerminalOutcome::CancelledStale).is_err() {
+                            sink.fault("preview settings stale terminal publication failed");
+                            break;
+                        }
+                        continue;
+                    }
+                    _ => {
+                        let _ = work.finish(TerminalOutcome::OutcomeUnknown);
+                        sink.fault("preview settings original input cut unestablished");
+                        break;
+                    }
                 }
                 let Some(route) = self.reading.as_mut() else {
                     let _ = work.finish(TerminalOutcome::OutcomeUnknown);
