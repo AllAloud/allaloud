@@ -210,3 +210,30 @@ inspect the resulting private settings file and the next original selected
 route readback separately. Do not copy that file to the real user's profile.
 Ordinary physical keyboard use, acoustic quality and coexistence are separate
 human gates. No personal desktop or incumbent screen reader is modified.
+
+### Native foreground isolation (2026-12-09)
+
+The c89aa811 full CI passed and x64 complete native matrix passed.
+ARM64 passed all 14 PS5.1 cases and the native foreground observation
+unit test. The actual helper created a window but did not obtain
+foreground within the existing two-second bound, then exited normally
+on EOF. The evidence does not establish whether the hosted desktop or
+native activation is responsible. Run the actual fixed synthetic helper
+test before the Edge fixture; its failure is still a mandatory final
+qualification failure, never a success or a reader launch permission.
+
+When the other native controls and wrapper tests have passed, retain a
+separate helper-only diagnostic archive containing only the original
+okur-ui.exe, exact fixed test script, hosted dialog/foreground receipts
+and diagnostic manifest. It contains no reader, observer, user profile
+or production settings. On the authorized interactive ARM64 guest,
+verify the archive, native PE, exact source and script/exe hashes before
+executing that fixed diagnostic with native PS5.1, explicit expected
+digests and AuthorizedDiagnostic. Test sends only a fixed synthetic
+choice/slider/button request, verifies original live helper identity
+and actual DialogShown, and closes only that original owned helper.
+No installer, driver, input injection, further foreground request or
+ordinary reader launch. No missing hosted gate is reclassified as pass.
+If the helper does not obtain foreground in the guest, record the
+failure and require direct user observation of the native dialog before
+further actual reader testing.

@@ -167,6 +167,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/sapi-fresh-queue-native.txt"
           if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored' -or $log -notmatch 'original SAPI serial PCM synthesis: numbers=.*completed_segments=3' -or ([regex]::Matches($log,'private PCM synthesis segment: index=')).Count -ne 3 -or $log -notmatch 'SAPI controlled native PCM drained: bytes=') { throw 'Exact native serial-stream evidence missing' }
+      - name: Actual native synthetic dialog in an isolated pre-browser slot
+        id: native-dialog
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $q='openspec/changes/stabilize-windows-baseline/qualification/test-native-ui-dialog.ps1'
+          $ui=(Get-FileHash -Algorithm SHA256 -LiteralPath 'target/debug/okur-ui.exe').Hash
+          $test=(Get-FileHash -Algorithm SHA256 -LiteralPath $q).Hash
+          & $q -Executable 'target/debug/okur-ui.exe' -ReceiptPath "$env:RUNNER_TEMP/native-ui-dialog.json" -ExpectedSource $env:GITHUB_SHA -ExpectedUiSha256 $ui -ExpectedTestSha256 $test -Architecture '${{ matrix.arch }}' -AuthorizedDiagnostic
       - name: Actual native Edge private document and retained refetch
         shell: pwsh
         run: |
@@ -319,15 +328,53 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/native-dialog-foreground.txt"
           if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored') { throw 'Bounded foreground observation test did not execute' }
-      - name: Actual native synthetic dialog shown and original helper closure
+      - name: Retain exact helper-only diagnostic for native foreground investigation
         shell: pwsh
         run: |
-          & ./openspec/changes/stabilize-windows-baseline/qualification/test-native-ui-dialog.ps1 -Executable 'target/debug/okur-ui.exe' -ReceiptPath "$env:RUNNER_TEMP/native-ui-dialog.json"
+          $bundle=Join-Path $env:RUNNER_TEMP 'allaloud-native-test-only'
+          $m=Get-Content -Raw -LiteralPath (Join-Path $bundle 'build-manifest.json') | ConvertFrom-Json
+          $dir=Join-Path $env:RUNNER_TEMP 'allaloud-ui-diagnostic-only'
+          [void](New-Item -ItemType Directory -Path $dir)
+          $test='openspec/changes/stabilize-windows-baseline/qualification/test-native-ui-dialog.ps1'
+          Copy-Item -LiteralPath (Join-Path $bundle 'okur-ui.exe'),$test -Destination $dir
+          $dialogReceipt=Join-Path $env:RUNNER_TEMP 'native-ui-dialog.json'
+          $foregroundReceipt=Join-Path $env:RUNNER_TEMP 'native-dialog-foreground.txt'
+          if (!(Test-Path -LiteralPath $dialogReceipt)) { throw 'Original hosted dialog diagnostic absent' }
+          Copy-Item -LiteralPath $dialogReceipt,$foregroundReceipt -Destination $dir
+          $diag=[ordered]@{
+            classification='helper-only-diagnostic-not-reader-qualification'
+            source=$m.source
+            architecture=$m.architecture
+            target=$m.target
+            pe_machine=$m.pe_machine
+            github_run_id=$env:GITHUB_RUN_ID
+            github_run_attempt=$env:GITHUB_RUN_ATTEMPT
+            ui_executable_sha256=$m.ui_executable_sha256
+            test_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $test).Hash
+            hosted_dialog_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $dialogReceipt).Hash
+            foreground_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $foregroundReceipt).Hash
+            wrapper_receipt_sha256=$m.wrapper_receipt_sha256
+            source_gates=$m.source_gates
+            browser_native_tests=$m.browser_native_tests
+            native_reader='not-run'
+          }
+          $diag | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $dir 'diagnostic-manifest.json') -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-ui-diagnostic-only-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/allaloud-ui-diagnostic-only
+          if-no-files-found: error
+          retention-days: 7
+      - name: Actual native synthetic dialog qualification (mandatory final gate)
+        shell: pwsh
+        run: |
+          if ('${{ steps.native-dialog.outcome }}' -cne 'success') { throw 'Hosted native foreground gate failed; only the separate helper diagnostic is authorized for investigation' }
           $r=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json" | ConvertFrom-Json
           if (!$r.shown -or !$r.clean_exit -or !$r.stdout_eof -or !$r.stderr_eof -or $r.forced -or $r.exit_code -ne 0) { throw 'Actual original native helper dialog receipt incomplete' }
           Copy-Item -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json","$env:RUNNER_TEMP/native-dialog-foreground.txt" -Destination "$env:RUNNER_TEMP/allaloud-native-test-only"
           $manifest=Join-Path $env:RUNNER_TEMP 'allaloud-native-test-only/build-manifest.json'
           $m=Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+          if ($r.source -cne $m.source -or $r.architecture -cne $m.architecture -or $r.ui_executable_sha256 -ne $m.ui_executable_sha256) { throw 'Native dialog source or helper identity mismatch' }
           $m | Add-Member -NotePropertyName native_dialog_foreground_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/native-dialog-foreground.txt").Hash
           $m | Add-Member -NotePropertyName native_ui_dialog_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json").Hash
           $m | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding utf8

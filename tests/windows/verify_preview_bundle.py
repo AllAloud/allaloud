@@ -213,6 +213,79 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
         }
 
 
+def verify_helper_diagnostic(path, expected_source, expected_arch, expected_run,
+                             expected_digest, repository=None):
+    """Inspect only a diagnostic helper package; never authorize a reader."""
+    require(re.fullmatch(r"[a-f0-9]{40}", expected_source or "") is not None
+            and expected_arch in ARCH
+            and re.fullmatch(r"[1-9][0-9]*", expected_run or "") is not None,
+            "independently approved diagnostic identity required")
+    require(path.is_file() and 0 < path.stat().st_size <= MAX_ARCHIVE, "invalid diagnostic archive")
+    data = path.read_bytes()
+    match_hash(data, expected_digest, "diagnostic archive")
+    members = {
+        "ui_executable_sha256": "okur-ui.exe",
+        "test_sha256": "test-native-ui-dialog.ps1",
+        "hosted_dialog_receipt_sha256": "native-ui-dialog.json",
+        "foreground_receipt_sha256": "native-dialog-foreground.txt",
+    }
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        infos = archive.infolist()
+        names = [i.filename for i in infos]
+        require(len(names) == 5 and set(names) == set(members.values()) | {"diagnostic-manifest.json"}
+                and all(not i.is_dir() and not stat.S_ISLNK(i.external_attr >> 16)
+                        and 0 < i.file_size <= MAX_MEMBER for i in infos),
+                "helper-only archive inventory mismatch")
+        manifest = decode_json(archive.read("diagnostic-manifest.json").decode("utf-8-sig"))
+        target, machine = ARCH[expected_arch]
+        require(isinstance(manifest, dict) and manifest.get("source") == expected_source
+                and manifest.get("architecture") == expected_arch and manifest.get("target") == target
+                and manifest.get("pe_machine") == machine
+                and str(manifest.get("github_run_id")) == expected_run
+                and manifest.get("classification") == "helper-only-diagnostic-not-reader-qualification"
+                and manifest.get("source_gates") == "passed"
+                and manifest.get("browser_native_tests") == "passed"
+                and manifest.get("native_reader") == "not-run"
+                and valid_hash(manifest.get("wrapper_receipt_sha256")),
+                "diagnostic manifest identity mismatch")
+        for key, name in members.items():
+            match_hash(archive.read(name), manifest.get(key), name)
+        pe_machine(archive.read("okur-ui.exe"), "okur-ui.exe", machine)
+        require(b"test result: ok. 1 passed; 0 failed; 0 ignored" in archive.read("native-dialog-foreground.txt"),
+                "foreground observation regression absent")
+        hosted = decode_json(archive.read("native-ui-dialog.json").decode("utf-8-sig"))
+        require(isinstance(hosted, dict) and hosted.get("source") == expected_source
+                and hosted.get("architecture") == expected_arch
+                and all(valid_hash(hosted.get(k)) and hosted[k].lower() == manifest[k].lower()
+                        for k in ("ui_executable_sha256", "test_sha256"))
+                and hosted.get("forced") is False
+                and type(hosted.get("pid")) is int and hosted["pid"] > 0
+                and type(hosted.get("session")) is int and hosted["session"] > 0
+                and bool(hosted.get("creation_utc")),
+                "hosted diagnostic process identity or clean retirement absent")
+        successful = all(hosted.get(k) is True for k in ("shown", "clean_exit", "stdout_eof", "stderr_eof")) and hosted.get("exit_code") == 0
+        if not successful:
+            require(hosted.get("observed_exit_code") == 0,
+                    "original failed helper's clean retirement not established")
+        if repository is not None:
+            result = subprocess.run(
+                ["git", "-C", str(repository), "show", expected_source
+                 + ":openspec/changes/stabilize-windows-baseline/qualification/test-native-ui-dialog.ps1"],
+                check=True, capture_output=True, timeout=10,
+            )
+            require(result.stdout == archive.read("test-native-ui-dialog.ps1"),
+                    "diagnostic script/source mismatch")
+        return {
+            "source": expected_source, "architecture": expected_arch, "github_run_id": expected_run,
+            "archive_sha256": digest(data), "archive_members": len(names),
+            "classification": "helper-only-diagnostic-not-reader-qualification",
+            "hosted_foreground": "passed" if successful else "unestablished",
+            "source_tree": "verified" if repository is not None else "not-checked",
+            "native_reader": "not-authorized-by-diagnostic",
+            "approved_digests": {name: manifest[key].lower() for key, name in members.items()},
+        }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -221,9 +294,11 @@ def main():
     parser.add_argument("--expected-run", required=True)
     parser.add_argument("--expected-archive-sha256", required=True)
     parser.add_argument("--source-repository", type=Path, help="locally available exact Git source")
+    parser.add_argument("--helper-only", action="store_true", help="review diagnostic archive; no reader authorization")
     args = parser.parse_args()
     try:
-        print(json.dumps(verify_archive(args.archive, args.expected_source,
+        verify = verify_helper_diagnostic if args.helper_only else verify_archive
+        print(json.dumps(verify(args.archive, args.expected_source,
                                         args.expected_architecture, args.expected_run,
                                         args.expected_archive_sha256, args.source_repository), sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, subprocess.SubprocessError) as error:

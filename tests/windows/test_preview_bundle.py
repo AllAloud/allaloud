@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from verify_preview_bundle import ARCH, BOUND, CASES, CONTROLS, digest, verify_archive
+from verify_preview_bundle import ARCH, BOUND, CASES, CONTROLS, digest, verify_archive, verify_helper_diagnostic
 
 SOURCE = "a" * 40
 RUN = "12345"
@@ -128,6 +128,63 @@ class BundleTests(unittest.TestCase):
                 sha = archive(path, files, manifest)
                 with self.assertRaises(ValueError):
                     verify_archive(path, SOURCE, "arm64", RUN, sha)
+
+
+    def test_helper_diagnostic_is_never_reader_qualification(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "helper.zip"
+            files, original = fixture()
+            script = b"fixed synthetic diagnostic script"
+            helper = files["okur-ui.exe"]
+            diagnostic = {
+                "source": SOURCE, "architecture": "arm64", "target": ARCH["arm64"][0],
+                "pe_machine": ARCH["arm64"][1], "github_run_id": RUN,
+                "classification": "helper-only-diagnostic-not-reader-qualification",
+                "source_gates": "passed", "browser_native_tests": "passed",
+                "native_reader": "not-run", "wrapper_receipt_sha256": "d" * 64,
+                "ui_executable_sha256": digest(helper), "test_sha256": digest(script),
+            }
+            hosted = {
+                "source": SOURCE, "architecture": "arm64", "pid": 10, "session": 1,
+                "creation_utc": "creation", "forced": False, "shown": False,
+                "clean_exit": False, "observed_exit_code": 0,
+                "ui_executable_sha256": digest(helper), "test_sha256": digest(script),
+            }
+            foreground = files["native-dialog-foreground.txt"]
+            def make(extra=False):
+                receipt = json.dumps(hosted).encode()
+                diagnostic.update(hosted_dialog_receipt_sha256=digest(receipt),
+                                  foreground_receipt_sha256=digest(foreground))
+                with zipfile.ZipFile(path, "w") as z:
+                    for name, content in (("okur-ui.exe", helper),
+                                          ("test-native-ui-dialog.ps1", script),
+                                          ("native-ui-dialog.json", receipt),
+                                          ("native-dialog-foreground.txt", foreground),
+                                          ("diagnostic-manifest.json", json.dumps(diagnostic))):
+                        z.writestr(name, content)
+                    if extra:
+                        z.writestr("okur.exe", files["okur.exe"])
+                return digest(path.read_bytes())
+            sha = make()
+            reviewed = verify_helper_diagnostic(path, SOURCE, "arm64", RUN, sha)
+            self.assertEqual(reviewed["hosted_foreground"], "unestablished")
+            self.assertEqual(reviewed["native_reader"], "not-authorized-by-diagnostic")
+            with self.assertRaises(ValueError):
+                verify_archive(path, SOURCE, "arm64", RUN, sha)
+            for change in ("extra-reader", "forced", "unobserved-exit", "wrong-source"):
+                with self.subTest(change=change):
+                    old = hosted.copy()
+                    if change == "forced":
+                        hosted["forced"] = True
+                    elif change == "unobserved-exit":
+                        hosted["observed_exit_code"] = 1
+                    elif change == "wrong-source":
+                        hosted["source"] = "f" * 40
+                    sha = make(extra=change == "extra-reader")
+                    with self.assertRaises(ValueError):
+                        verify_helper_diagnostic(path, SOURCE, "arm64", RUN, sha)
+                    hosted.clear()
+                    hosted.update(old)
 
 
 if __name__ == "__main__":
