@@ -333,3 +333,19 @@ require refusal without explicit authorization or with an incorrect
 diagnostic hash, before creating a reader. No foreground witness is
 synthesized, no native test is declared passed from staging, no ordinary
 input or production activation is authorized.
+
+### Private reader stack exhaustion (2026-12-09)
+
+The exact 3b8cceaf guest completion slot reached native Edge acquisition,
+selected Aria SAPI route probe and foreground readiness, then the main thread
+reported stack overflow (0xC00000FD). The independent observer saw the original
+exit without forced termination. Redirected logs and private fixture cleanup
+were unestablished; no document completion. Preserve that evidence and do not
+retry the same seal. The private feature-enabled console binary now requests
+an explicit 8 MiB PE stack reserve instead of the previous 1 MiB. Ordinary
+feature-disabled and installed binaries are unchanged. Hosted packaging and
+independent verification check the actual PE32+ reserve against the source-bound
+build script and manifest. This is a bounded mitigation, not a measured call-frame
+root cause or proof of a fixed runtime. Requalify both architectures and perform
+a new authorized guest completion slot only after original residual ownership
+and cleanup are established. No timeout, observer or drain gate is relaxed.

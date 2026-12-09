@@ -131,6 +131,30 @@ class BundleTests(unittest.TestCase):
                     verify_archive(path, SOURCE, "arm64", RUN, sha)
 
 
+    def test_private_reader_stack_reserve_matches_pe_and_source_inventory(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "bundle.zip"
+            files, manifest = fixture()
+            manifest["fixture_source_sha256"]["crates/okur/build.rs"] = "c" * 64
+            manifest["reader_stack_reserve_bytes"] = 8388608
+            for reserve in (8388608, 1048576):
+                pe = bytearray(files["okur.exe"][:70])
+                pe.extend(bytes(168 - len(pe)))
+                struct.pack_into("<H", pe, 88, 0x20b)
+                struct.pack_into("<Q", pe, 160, reserve)
+                files["okur.exe"] = bytes(pe)
+                manifest["executable_sha256"] = digest(pe)
+                wrapper = json.loads(files["ps51-receipt.json"])
+                wrapper["sealed_exe_sha256"] = digest(pe)
+                files["ps51-receipt.json"] = json.dumps(wrapper).encode()
+                manifest["wrapper_receipt_sha256"] = digest(files["ps51-receipt.json"])
+                sha = archive(path, files, manifest)
+                if reserve == 8388608:
+                    verify_archive(path, SOURCE, "arm64", RUN, sha)
+                else:
+                    with self.assertRaisesRegex(ValueError, "stack reserve mismatch"):
+                        verify_archive(path, SOURCE, "arm64", RUN, sha)
+
     def test_new_restart_seal_requires_all_twenty_cases(self):
         with TemporaryDirectory() as root:
             path = Path(root) / "bundle.zip"

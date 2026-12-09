@@ -32,6 +32,13 @@ fn main() {
     if !(windows && msvc) {
         return;
     }
+    // The private dev-profile executable combines large async host states on
+    // its original main thread. The founder ARM64 run exhausted the default
+    // 1 MiB PE reserve (STATUS_STACK_OVERFLOW). Bound the qualification-only
+    // reserve explicitly; do not change installed or ordinary builds.
+    if std::env::var_os("CARGO_FEATURE_NATIVE_PREVIEW_QUALIFICATION").is_some() {
+        println!("cargo:rustc-link-arg-bin=okur=/STACK:8388608");
+    }
     for (program, file) in MANIFESTS {
         let path = manifests.join(file);
         println!("cargo:rustc-link-arg-bin={program}=/MANIFEST:EMBED");

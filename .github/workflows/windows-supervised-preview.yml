@@ -231,6 +231,11 @@ jobs:
             $machine=$reader.ReadUInt16()
             $expected=if ($arch -eq 'arm64') {0xaa64} else {0x8664}
             if ($machine -ne $expected) { throw 'Incorrect native PE machine' }
+            $stream.Position=$offset+24
+            if ($reader.ReadUInt16() -ne 0x20b) { throw 'Expected PE32+ reader' }
+            $stream.Position=$offset+24+72
+            $stackReserve=$reader.ReadUInt64()
+            if ($stackReserve -ne 8388608) { throw 'Private reader main stack reserve mismatch' }
           } finally { $reader.Dispose() }
           $uiExe=Join-Path $bundle 'okur-ui.exe'
           $uiStream=[IO.File]::OpenRead($uiExe)
@@ -256,7 +261,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UI PE import inspection failed' }
           $uiDlls=@($uiImports | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
           if (!$uiDlls.Count) { throw 'No UI imports identified' }
-          $fixtureFiles=@('crates/okur-ui/src/dialog.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/private_ui.rs','crates/okur-runtime/src/ui_host.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
+          $fixtureFiles=@('crates/okur/build.rs','crates/okur-ui/src/dialog.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/private_ui.rs','crates/okur-runtime/src/ui_host.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
           $fixtureHashes=[ordered]@{}
           foreach ($file in $fixtureFiles) { $fixtureHashes[$file]=(Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash }
           $newReceipts=[ordered]@{}
@@ -271,6 +276,7 @@ jobs:
             architecture=$arch
             target=$target
             pe_machine=$machine
+            reader_stack_reserve_bytes=$stackReserve
             rustc=((& rustc "+$env:ALLALOUD_TOOLCHAIN" -vV) -join [Environment]::NewLine)
             cargo_lock_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash
             ui_executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash

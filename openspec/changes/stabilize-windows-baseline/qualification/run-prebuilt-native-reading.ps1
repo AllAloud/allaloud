@@ -266,7 +266,7 @@ try {
  $result.exit_code=$exitCode
  if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutCopy,$stderrCopy),2000)) {
   $result.native_protocol='log-drain-unestablished'
-  throw 'Original redirected logs did not close; no successful qualification'
+  throw "Original redirected logs did not close; native exit code: $exitCode; no successful qualification"
  }
  $result.log_drain='passed'
  if ($exitCode -ne 0) { throw "Native qualification failed: $exitCode" }

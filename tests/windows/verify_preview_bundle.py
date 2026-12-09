@@ -193,6 +193,15 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
                     "exact test control count missing: " + selector)
         for name in ("okur.exe", "okur-ui.exe"):
             pe_machine(archive.read(name), name, machine)
+        stack_bound = "crates/okur/build.rs" in fixture
+        if stack_bound or "reader_stack_reserve_bytes" in manifest:
+            reader = archive.read("okur.exe")
+            offset = struct.unpack_from("<I", reader, 60)[0] + 24
+            require(stack_bound and len(reader) >= offset + 80
+                    and struct.unpack_from("<H", reader, offset)[0] == 0x20b
+                    and manifest.get("reader_stack_reserve_bytes") == 8388608
+                    and struct.unpack_from("<Q", reader, offset + 72)[0] == 8388608,
+                    "private reader main stack reserve mismatch")
         wrapper = decode_json(archive.read("ps51-receipt.json").decode("utf-8-sig"))
         require(wrapper.get("source") == expected_source and wrapper.get("architecture") == expected_arch
                 and wrapper.get("browser") == "edge" and wrapper.get("actual_executable_gate_refusal") == "passed"
