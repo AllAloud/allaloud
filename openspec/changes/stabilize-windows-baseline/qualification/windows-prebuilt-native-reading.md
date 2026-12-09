@@ -155,3 +155,19 @@ over its original pipe, and observing clean exit without forced stop.
 This is a UI renderer/protocol test, not a selected voice or full-reader
 qualification. No physical keys, external apps or production settings are
 involved.
+
+### Cold native observer preparation
+
+577f29fb passed full CI and the entire x64 preview matrix, including
+all 14 PS5.1 cases and the actual synthetic native dialog. ARM64 passed
+the builds and preceding native tests but the first benign observer
+preflight expired before a child was created. Its exact cold-stage cause
+is not established because no observer receipt had been published.
+Allow cold observer preparation up to 30 seconds *within* the original
+90-second total slot (previously 15 seconds of that slot); retain the
+15-second live-child readiness limit and 2-second emergency deadlines.
+Record fixed phase diagnostics before child creation so a future
+preflight refusal distinguishes script startup, artifact verification,
+launcher handle and parent verification. No process is released on
+elapsed time alone. The independent receipt verifier distinguishes the
+two preparation limits, with positive boundary and negative controls.

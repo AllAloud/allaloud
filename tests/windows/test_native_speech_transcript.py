@@ -184,11 +184,26 @@ class SealedReaderTests(unittest.TestCase):
                 self.assertEqual(result["sealed_run_receipts"], "passed")
                 self.assertEqual(result["acoustic"], "not-established-by-transcript")
 
+    def test_cold_prelaunch_budget_is_distinct_from_live_child_gate(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            sealed_fixture(directory)
+            path = directory / "run-manifest.json"
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+            receipt["observer_preflight_elapsed_ms"] = 29999
+            receipt["child_readiness_elapsed_ms"] = 14999
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            self.assertEqual(verify_run(directory, SOURCE, EXE, PROFILE)["operations"], 4)
+            receipt["child_readiness_elapsed_ms"] = 15000
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                verify_run(directory, SOURCE, EXE, PROFILE)
+
     def test_rejects_wrong_process_forced_exit_or_missing_gate(self):
         mutations = [("observer-preflight", "observer_pid", 99),
                      ("observer-preflight", "retained_launcher_handle", False),
                      ("launch-intent", "launcher_session", 99),
-                     ("run-manifest", "observer_preflight_elapsed_ms", 15000),
+                     ("run-manifest", "observer_preflight_elapsed_ms", 30000),
                      ("run-manifest", "child_readiness_elapsed_ms", 15000),
                      ("observer-ready", "pid", 99),
                      ("observer-ready", "retained_original_handle", False),

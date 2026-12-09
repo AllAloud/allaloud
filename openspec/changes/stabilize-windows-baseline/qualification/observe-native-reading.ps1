@@ -15,10 +15,20 @@ if ([System.Runtime.InteropServices.RuntimeInformation, mscorlib]::OSArchitectur
 $evidence=[IO.Path]::GetFullPath($EvidenceDirectory)
 $directory=Get-Item -LiteralPath $evidence
 if (!$directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Private evidence directory unavailable' }
+# Fixed, non-content phase diagnostics are retained even if the original
+# preflight expires before a final observer receipt can be published.
+$phaseClock=[Diagnostics.Stopwatch]::StartNew()
+$phasePath=Join-Path $evidence 'observer-phases.txt'
+function Record-ObserverPhase([string]$Phase) {
+ $line=('{0} {1} {2}' -f [DateTimeOffset]::UtcNow.ToString('o'),$phaseClock.ElapsedMilliseconds,$Phase)+[Environment]::NewLine
+ [IO.File]::AppendAllText($phasePath,$line,[Text.UTF8Encoding]::new($false))
+}
+Record-ObserverPhase 'script-enter-architecture-and-directory-verified'
 $exe=Join-Path $PSScriptRoot 'okur.exe'
 $runner=Join-Path $PSScriptRoot 'run-prebuilt-native-reading.ps1'
 $m=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'build-manifest.json') | ConvertFrom-Json
 if ($m.source -cne $ExpectedSource -or $m.architecture -cne $Architecture -or $m.executable_sha256 -ne $ExpectedExeSha256 -or $m.observer_sha256 -ne $ExpectedObserverSha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne $ExpectedExeSha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $PSCommandPath).Hash -ne $ExpectedObserverSha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $runner).Hash -ne $m.runner_sha256) { throw 'Observer artifact identity mismatch' }
+Record-ObserverPhase 'artifact-digests-verified'
 function Publish-PrivateReceipt($Value,[string]$Name) {
  $path=Join-Path $evidence $Name
  $partial=$path+'.partial'
@@ -45,14 +55,17 @@ try {
  $launcher=Get-Process -Id ([int]$intent.launcher_pid) -ErrorAction Stop
  $launcherHandle=$launcher.Handle
  if ($launcherHandle -eq [IntPtr]::Zero -or $launcher.HasExited -or $self.SessionId -eq 0 -or $launcher.SessionId -ne $self.SessionId -or $intent.launcher_session -ne $self.SessionId -or $launcher.StartTime.ToUniversalTime().ToString('o') -cne $intent.launcher_creation_utc) { throw 'Original launcher preflight identity unavailable' }
+ Record-ObserverPhase 'original-launcher-handle-verified'
  $ownParent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
  if ($ownParent.ParentProcessId -ne $launcher.Id -or $launcher.HasExited) { throw 'Original observer parent relationship unestablished' }
+ Record-ObserverPhase 'observer-parent-verified'
  if ($intent.case -notin @('completion','interruption','preview')) { throw 'Unexpected private test case' }
  $preview=$intent.case -ceq 'preview'
  $uiExe=Join-Path $PSScriptRoot 'okur-ui.exe'
  if ($preview -and (!$intent.ui_executable_sha256 -or $intent.ui_executable_sha256 -ne $m.ui_executable_sha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash -ne $intent.ui_executable_sha256)) { throw 'Observer UI helper digest mismatch' }
  $result.phase='launcher-preflight'
  Publish-PrivateReceipt ([ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$intent.launcher_creation_utc;launcher_session=$self.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$ExpectedExeSha256;observer_sha256=$ExpectedObserverSha256;observer_pid=$PID;observer_creation_utc=$self.StartTime.ToUniversalTime().ToString('o');retained_launcher_handle=$true}) 'observer-preflight.json'
+ Record-ObserverPhase 'preflight-published'
  $preflightClock=[Diagnostics.Stopwatch]::StartNew()
  $receiptPath=Join-Path $evidence 'launch-receipt.json'
  while (!(Test-Path -LiteralPath $receiptPath)) {
@@ -64,6 +77,7 @@ try {
  $launch=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
  if ($launch.pid -le 0 -or $launch.pid -eq $launcher.Id -or $launch.pid -eq $PID -or $launch.launcher_pid -ne $intent.launcher_pid -or $launch.launcher_creation_utc -cne $intent.launcher_creation_utc -or $launch.launcher_session -ne $intent.launcher_session -or $launch.exe_sha256 -ne $ExpectedExeSha256 -or $launch.image_path -cne $exe) { throw 'Unexpected original launch identity' }
  $result.phase='child-readiness'
+ Record-ObserverPhase 'child-receipt-read'
  $child=Get-Process -Id ([int]$launch.pid) -ErrorAction Stop
  $childHandle=$child.Handle
  if ($childHandle -eq [IntPtr]::Zero -or $launcher.HasExited -or $child.HasExited) { throw 'Live original handles unavailable' }
@@ -78,6 +92,7 @@ try {
  $result.image_path=$exe
  $result.exe_sha256=$ExpectedExeSha256
  Publish-PrivateReceipt ([ordered]@{pid=$child.Id;creation_utc=$launch.creation_utc;launcher_pid=$launcher.Id;launcher_creation_utc=$launch.launcher_creation_utc;launcher_session=$self.SessionId;image_path=$exe;exe_sha256=$ExpectedExeSha256;observer_pid=$PID;observer_creation_utc=$self.StartTime.ToUniversalTime().ToString('o');retained_original_handle=$true}) 'observer-ready.json'
+ Record-ObserverPhase 'original-child-handle-ready'
  $slotStart=[DateTimeOffset]::Parse($intent.slot_start_utc,[Globalization.CultureInfo]::InvariantCulture)
  $slotElapsed=([DateTimeOffset]::UtcNow-$slotStart).TotalMilliseconds
  if ($slotElapsed -lt 0) { throw 'Original supervisor slot clock invalid' }

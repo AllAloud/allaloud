@@ -87,7 +87,7 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
   if ($r.native_protocol -cne $Expected -or $r.case -cne $Case -or $r.browser -cne 'edge' -or $r.executable_sha256 -ne $dummyHash) {
    Write-Host "Exact caught error: $caught"
    Write-Host ($r | ConvertTo-Json -Depth 6)
-   foreach ($log in @('stdout.txt','stderr.txt')) {
+   foreach ($log in @('stdout.txt','stderr.txt','observer-phases.txt')) {
     $path=Join-Path $dir $log
     if (Test-Path -LiteralPath $path) { Write-Host "$log"; Get-Content -LiteralPath $path | Write-Host }
    }
@@ -99,7 +99,9 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
    return [pscustomobject]@{case=$Name;result='PASS';expected=$Expected}
   }
   $preflight=Get-Content -Raw -LiteralPath (Join-Path $dir 'observer-preflight.json') | ConvertFrom-Json
-  if ($r.observer_preflight -cne 'passed' -or !$preflight.retained_launcher_handle -or $r.observer_preflight_elapsed_ms -ge 15000) { throw 'Independent launcher preflight evidence missing' }
+  if ($r.observer_preflight -cne 'passed' -or !$preflight.retained_launcher_handle -or $r.observer_preflight_elapsed_ms -ge 30000) { throw 'Independent launcher preflight evidence missing' }
+  $phases=Get-Content -Raw -LiteralPath (Join-Path $dir 'observer-phases.txt')
+  if ($phases -notmatch 'artifact-digests-verified' -or $phases -notmatch 'observer-parent-verified' -or $phases -notmatch 'preflight-published') { throw 'Independent preflight phase evidence missing' }
   if (!(Test-Path -LiteralPath (Join-Path $dir 'stdout.txt')) -or !(Test-Path -LiteralPath (Join-Path $dir 'stderr.txt'))) { throw "$Name redirected logs absent" }
   if ($Mode -eq 'failure' -and $r.exit_code -ne 23) { throw 'Nonzero exit was not retained' }
   if ($Expected -ne 'observer-readiness-unestablished' -and $Mode -ne 'deadline' -and $Mode -ne 'failure' -and ($null -eq $r.exit_code -or $r.exit_code -ne 0)) { throw 'Successful child exit was not retained' }

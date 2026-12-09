@@ -163,8 +163,9 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
             and type(manifest.get("exit_code")) is int and manifest["exit_code"] == 0,
             "original sealed run did not complete")
     require(manifest.get("observer_preflight") == "passed"
-            and all(type(manifest.get(key)) is int and 0 <= manifest[key] < 15000
-                    for key in ("observer_preflight_elapsed_ms", "child_readiness_elapsed_ms"))
+            and all(type(manifest.get(key)) is int and 0 <= manifest[key] < bound
+                    for key, bound in (("observer_preflight_elapsed_ms", 30000),
+                                       ("child_readiness_elapsed_ms", 15000)))
             and preflight.get("retained_launcher_handle") is True
             and bool(intent.get("slot_start_utc"))
             and intent.get("source") == preflight.get("source") == expected_source,

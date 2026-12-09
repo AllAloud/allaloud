@@ -339,6 +339,7 @@ jobs:
             ${{ runner.temp }}/ps51-receipt.json
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/run-manifest.json
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/observer-*.json
+            ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/observer-phases.txt
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/launch-*.json
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/ui-*.json
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/stdout.txt

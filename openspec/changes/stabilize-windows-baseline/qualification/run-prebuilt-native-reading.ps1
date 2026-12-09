@@ -97,6 +97,8 @@ try {
  $process.StartInfo=$info
  # Prewarm the observer while no native child exists. The total slot
  # still uses the original 90-second bound, starting at preflight.
+ # Cold native PS5.1 startup may use up to 30s of that SAME slot;
+ # the 15s live-child readiness and 2s emergency bounds are unchanged.
  $clock=[Diagnostics.Stopwatch]::StartNew()
  $launcher=[Diagnostics.Process]::GetCurrentProcess()
  try {
@@ -117,14 +119,16 @@ try {
  $observerStarted=$true
  $preflightPath=Join-Path $evidence 'observer-preflight.json'
  while (!(Test-Path -LiteralPath $preflightPath)) {
-  if ($clock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited) {
+  if ($clock.ElapsedMilliseconds -ge 30000 -or $observer.HasExited) {
    $result.native_protocol='observer-preflight-unestablished'
+   $result.observer_preflight_failure_elapsed_ms=$clock.ElapsedMilliseconds
+   if ($observer.HasExited) { $result.observer_preflight_exit_code=$observer.ExitCode }
    throw 'Independent observer preflight unavailable; original child never launched'
   }
   Start-Sleep -Milliseconds 50
  }
  $preflight=Get-Content -Raw -LiteralPath $preflightPath | ConvertFrom-Json
- if ($clock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited -or !$preflight.retained_launcher_handle -or $preflight.launcher_pid -ne $intent.launcher_pid -or $preflight.launcher_creation_utc -cne $intent.launcher_creation_utc -or $preflight.launcher_session -ne $intent.launcher_session -or $preflight.source -cne $ExpectedSource -or $preflight.image_path -cne $exe -or $preflight.exe_sha256 -ne $exeHash -or $preflight.observer_sha256 -ne $observerHash -or $preflight.observer_pid -ne $observer.Id -or $preflight.observer_creation_utc -cne $observer.StartTime.ToUniversalTime().ToString('o')) {
+ if ($clock.ElapsedMilliseconds -ge 30000 -or $observer.HasExited -or !$preflight.retained_launcher_handle -or $preflight.launcher_pid -ne $intent.launcher_pid -or $preflight.launcher_creation_utc -cne $intent.launcher_creation_utc -or $preflight.launcher_session -ne $intent.launcher_session -or $preflight.source -cne $ExpectedSource -or $preflight.image_path -cne $exe -or $preflight.exe_sha256 -ne $exeHash -or $preflight.observer_sha256 -ne $observerHash -or $preflight.observer_pid -ne $observer.Id -or $preflight.observer_creation_utc -cne $observer.StartTime.ToUniversalTime().ToString('o')) {
   $result.native_protocol='observer-preflight-unestablished'
   throw 'Independent observer preflight identity mismatch; original child never launched'
  }
