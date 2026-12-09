@@ -139,7 +139,7 @@ def read_bounded(path):
     return path.read_text(encoding="utf-8-sig")
 
 
-def verify_run(directory, expected_source, expected_exe, expected_profile=None):
+def verify_run(directory, expected_source, expected_exe, expected_profile=None, expected_ui=None):
     """Verify captured receipts; not a substitute for native stop or hearing."""
     require(re.fullmatch(r"[a-f0-9]{40}", expected_source or "") is not None
             and re.fullmatch(r"[a-fA-F0-9]{64}", expected_exe or "") is not None,
@@ -208,6 +208,8 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None):
     read_bounded(directory / "stdout.txt")
     expected, offsets = fixture_expectation(log, launch.get("pid"))
     case = manifest.get("case")
+    require(case in ("completion", "interruption", "preview")
+            and intent.get("case") == case, "sealed case mismatch")
     if expected_profile is not None:
         require(manifest.get("selected_natural_voice") == expected_profile.get("voice_id"),
                 "requested sealed voice mismatch")
@@ -215,14 +217,59 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None):
         require(not manifest.get("selected_natural_voice")
                 and not any(line.startswith(PROFILE_PREFIX) for line in log.split("\n")),
                 "selected-profile run requires independent expected voice")
-    result = verify(log, expected, case, expected_profile)
+    result = verify(log, expected, "completion" if case == "preview" else case, expected_profile)
+    result["case"] = case
+    if case == "preview":
+        require(expected_profile is not None
+                and re.fullmatch(r"[a-fA-F0-9]{64}", expected_ui or "") is not None,
+                "independently approved UI and selected voice required")
+        require(manifest.get("ui_cleanup") == "original-clean-exit-observed"
+                and all(isinstance(value, str) and value.lower() == expected_ui.lower()
+                        for value in (manifest.get("ui_executable_sha256"),
+                                      intent.get("ui_executable_sha256"),
+                                      finish.get("ui_executable_sha256"))),
+                "original UI artifact or cleanup mismatch")
+        ui = decode_json(read_bounded(directory / "ui-launch.json"))
+        ui_ready = decode_json(read_bounded(directory / "ui-ready.json"))
+        require(isinstance(ui, dict) and isinstance(ui_ready, dict)
+                and set(ui) == {"pid", "reader_pid", "creation_filetime"}
+                and set(ui_ready) == set(ui) | {"retained_original_handle"}
+                and all(ui[key] == ui_ready[key] for key in ui)
+                and type(ui["pid"]) is int and ui["pid"] > 0
+                and ui["pid"] not in (launch["pid"], launch["launcher_pid"], ready["observer_pid"])
+                and ui["reader_pid"] == launch["pid"]
+                and isinstance(ui["creation_filetime"], str)
+                and re.fullmatch(r"[1-9][0-9]{0,19}", ui["creation_filetime"]) is not None
+                and ui_ready["retained_original_handle"] is True
+                and finish.get("ui_pid") == ui["pid"]
+                and finish.get("ui_creation_filetime") == ui["creation_filetime"]
+                and finish.get("ui_forced") is False
+                and type(finish.get("ui_exit_code")) is int and finish["ui_exit_code"] == 0,
+                "independent original helper receipt mismatch")
+        markers = (
+            "private preview original reading owner released; original selected manager retained",
+            "private preview original document/browser released and selected endpoint ready",
+            "private preview actual Settings Center DialogShown terminal",
+            "private preview original selected modal owner drained; no ordinary input rearm",
+        )
+        lines = log.split("\n")
+        require(all(lines.count(marker) == 1 for marker in markers)
+                and [lines.index(marker) for marker in markers]
+                    == sorted(lines.index(marker) for marker in markers),
+                "original modal transition receipt absent or out of order")
+        result["private_modal_transition"] = "passed"
+        result["ui_cleanup"] = "passed"
+        result["settings_apply_and_restart"] = "not-established-by-transition"
+    else:
+        require(expected_ui is None and not manifest.get("ui_cleanup"),
+                "unexpected modal evidence in reader-only test")
     anchors = []
     for line in log.split("\n"):
         if line.startswith(ANCHOR_PREFIX):
             anchor = re.fullmatch(r"native terminal anchor: line=([0-9]+) utf8=([0-9]+)", line)
             require(anchor is not None, "malformed terminal anchor")
             anchors.append(tuple(map(int, anchor.groups())))
-    required_anchors = list(enumerate(offsets)) if case == "completion" else []
+    required_anchors = list(enumerate(offsets)) if case != "interruption" else []
     require(anchors == required_anchors, "missing, extra or incorrect terminal anchors")
     return {**result, "fixture_origin": "passed", "terminal_anchors": len(anchors),
             "sealed_run_receipts": "passed", "native_cleanup_receipts": "passed",
@@ -235,6 +282,7 @@ def main():
     parser.add_argument("--run-directory", type=Path, help="sealed reader evidence directory")
     parser.add_argument("--expected-source")
     parser.add_argument("--expected-exe")
+    parser.add_argument("--expected-ui", help="independently approved UI helper SHA256 for preview")
     parser.add_argument("--expected", type=Path,
                         help="independent JSON array of exact expected native input strings")
     parser.add_argument("--case", choices=("completion", "interruption"), default="completion")
@@ -248,7 +296,7 @@ def main():
         if args.run_directory:
             require(args.log is None and args.expected is None,
                     "sealed run and raw transcript modes are mutually exclusive")
-            result = verify_run(args.run_directory, args.expected_source, args.expected_exe, profile)
+            result = verify_run(args.run_directory, args.expected_source, args.expected_exe, profile, args.expected_ui)
         else:
             require(args.log is not None and args.expected is not None,
                     "raw mode needs both log and independent expected array")

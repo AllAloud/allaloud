@@ -563,7 +563,7 @@ pub async fn run(private_settings: PathBuf) -> Result<(), String> {
         keyboard_hook: Box::new(NoSettingsHook),
         event_source: Box::new(source),
         synthesizers: Arc::new(SilentSynthesizers),
-        ui_spawner: Box::new(crate::ui_spawner::WindowsUiSpawner::for_this_process()),
+        ui_spawner: Box::new(okur_runtime::ui_host::PlainSpawner),
         actions: None,
         clock: None,
         sounds: None,

@@ -27,6 +27,19 @@ use crate::EventSink;
 pub trait UiChild: Send {
     fn has_exited(&mut self) -> bool;
     fn id(&self) -> u32;
+
+    /// Positive native exit status from the original retained handle.
+    /// Unsupported observers must not turn process disappearance into a
+    /// clean private settings shutdown receipt.
+    fn exited_cleanly(&mut self) -> bool {
+        false
+    }
+
+    /// Emergency retirement only for a child whose original handle is
+    /// retained. This is not a clean exit receipt.
+    fn terminate_original(&mut self) -> bool {
+        false
+    }
 }
 
 impl UiChild for Child {
@@ -36,6 +49,14 @@ impl UiChild for Child {
 
     fn id(&self) -> u32 {
         Child::id(self)
+    }
+
+    fn exited_cleanly(&mut self) -> bool {
+        matches!(self.try_wait(), Ok(Some(status)) if status.success())
+    }
+
+    fn terminate_original(&mut self) -> bool {
+        self.kill().is_ok()
     }
 }
 
@@ -92,7 +113,7 @@ pub fn spawn_plain(program: &Path) -> Option<UiProcess> {
 enum Message {
     Send(ToUi),
     /// End `okur-ui` (its input closes, and it exits), then say so.
-    Close(mpsc::Sender<()>),
+    Close(mpsc::Sender<bool>),
 }
 
 pub struct ProcessUiHost {
@@ -159,16 +180,16 @@ pub struct UiCloser {
 
 impl UiCloser {
     /// Closes `okur-ui`'s input, so that it exits, and waits up to `wait` for it to go.
-    pub fn close(&self, wait: Duration) {
+    pub fn close(&self, wait: Duration) -> bool {
         let (done_tx, done_rx) = mpsc::channel();
         let until = std::time::Instant::now() + wait;
         let mut request = Message::Close(done_tx);
         loop {
             match self.messages.try_send(request) {
                 Ok(()) => {
-                    let _ = done_rx
-                        .recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
-                    return;
+                    return done_rx
+                        .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                        .unwrap_or(false);
                 }
                 Err(mpsc::TrySendError::Full(message)) if std::time::Instant::now() < until => {
                     request = message;
@@ -176,7 +197,7 @@ impl UiCloser {
                 }
                 Err(_) => {
                     tracing::warn!("helper UI close could not be queued before exit");
-                    return;
+                    return false;
                 }
             }
         }
@@ -223,10 +244,17 @@ impl ProcessUiHost {
                     let message = match message {
                         Message::Send(message) => message,
                         Message::Close(done) => {
-                            if let Some(running) = running.take() {
-                                running.close(Duration::from_millis(500));
+                            let closed = running.take().is_some_and(|running| {
+                                running.close(
+                                    Duration::from_millis(if strict { 400 } else { 500 }),
+                                    strict,
+                                )
+                            });
+                            if strict && !closed {
+                                events
+                                    .fault("original selected UI helper clean exit unestablished");
                             }
-                            let _ = done.send(());
+                            let _ = done.send(closed);
                             break;
                         }
                     };
@@ -270,7 +298,9 @@ impl ProcessUiHost {
                     }
                 }
                 if let Some(running) = running.take().filter(|_| strict) {
-                    running.close(Duration::from_millis(500));
+                    if !running.close(Duration::from_millis(400), true) {
+                        events.fault("original selected UI helper finalization unestablished");
+                    }
                 }
             })
             .ok()?;
@@ -305,6 +335,8 @@ fn program_path() -> Option<PathBuf> {
 struct Running {
     process: Box<dyn UiChild>,
     input: Box<dyn Write + Send>,
+    reader: Option<std::thread::JoinHandle<()>>,
+    errors: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Running {
@@ -322,17 +354,18 @@ impl Running {
             error,
         } = spawner.spawn(program)?;
         // What okur-ui writes to its standard error (a panic's message) goes into Okur's log.
-        let _ = std::thread::Builder::new()
+        let errors = std::thread::Builder::new()
             .name("okur-ui errors".to_owned())
             .spawn(move || {
                 for line in BufReader::new(error).lines() {
                     let Ok(line) = line else { break };
                     tracing::warn!(bytes = line.len(), "okur-ui error output (content omitted)");
                 }
-            });
+            })
+            .ok();
         let events = events.clone();
         let open = Arc::clone(open);
-        let _ = std::thread::Builder::new()
+        let reader = std::thread::Builder::new()
             .name("okur-ui reader".to_owned())
             .spawn(move || {
                 for line in BufReader::new(output).lines() {
@@ -367,9 +400,20 @@ impl Running {
                 for message in gone {
                     events.send(AccessibilityEvent::Ui(message));
                 }
-            });
+            })
+            .ok();
         tracing::debug!(pid = process.id(), "okur-ui started");
-        Some(Self { process, input })
+        let running = Self {
+            process,
+            input,
+            reader,
+            errors,
+        };
+        if strict && (running.reader.is_none() || running.errors.is_none()) {
+            let _ = running.close(Duration::from_millis(400), true);
+            return None;
+        }
+        Some(running)
     }
 
     /// Writes one message; false when the process is gone. A dialog to show is first
@@ -385,14 +429,39 @@ impl Running {
     }
 
     /// Closes the input, so that `okur-ui` exits, and waits up to `wait` for it.
-    fn close(mut self, wait: Duration) {
+    fn close(mut self, wait: Duration, strict: bool) -> bool {
         drop(std::mem::replace(
             &mut self.input,
             Box::new(std::io::sink()),
         ));
         let until = std::time::Instant::now() + wait;
-        while !self.process.has_exited() && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
+        loop {
+            if self.process.has_exited() {
+                if !strict {
+                    return true;
+                }
+                if !self.process.exited_cleanly() {
+                    return false;
+                }
+                // Successful OS exit and closed original pipes are
+                // independent of any DialogClosed or shared UI message.
+                if self.reader.as_ref().is_some_and(|t| t.is_finished())
+                    && self.errors.as_ref().is_some_and(|t| t.is_finished())
+                {
+                    let reader = self.reader.take().is_some_and(|t| t.join().is_ok());
+                    let errors = self.errors.take().is_some_and(|t| t.join().is_ok());
+                    return reader && errors;
+                }
+            }
+            if std::time::Instant::now() >= until {
+                if strict && !self.process.has_exited() {
+                    // Only the original retained child handle. No PID
+                    // lookup, restart, or success after forced retirement.
+                    let _ = self.process.terminate_original();
+                }
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }
@@ -431,6 +500,41 @@ mod tests {
         assert!(waiting.try_recv().is_ok());
         assert!(waiting.try_recv().is_err());
         host.closer().close(Duration::from_millis(1));
+    }
+
+    #[test]
+    fn selected_ui_close_requires_original_clean_exit_and_both_pipes() {
+        struct ChildWitness {
+            exited: bool,
+            clean: bool,
+        }
+        impl UiChild for ChildWitness {
+            fn has_exited(&mut self) -> bool {
+                self.exited
+            }
+            fn id(&self) -> u32 {
+                1
+            }
+            fn exited_cleanly(&mut self) -> bool {
+                self.clean
+            }
+        }
+        for (exited, clean, pipes, expected) in [
+            (true, true, true, true),
+            (true, false, true, false),
+            (true, true, false, false),
+            (false, false, true, false),
+        ] {
+            // Missing receipt is represented by an absent reader, not
+            // a claimed clean pipe or a detached indefinite test thread.
+            let running = Running {
+                process: Box::new(ChildWitness { exited, clean }),
+                input: Box::new(std::io::sink()),
+                reader: Some(std::thread::spawn(|| {})),
+                errors: pipes.then(|| std::thread::spawn(|| {})),
+            };
+            assert_eq!(running.close(Duration::from_millis(100), true), expected);
+        }
     }
 
     /// The windows okur-ui leaves as it exits are reported closed, the newest first; those

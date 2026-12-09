@@ -94,9 +94,16 @@ modal owner drain and no input rearm are required for successful exit.
 
 The new hosted bundle contains native okur-ui.exe, its hash, PE and import
 checks, and separate controlled native PCM manager custody evidence.
-The current supervised wrapper remains limited to completion/interruption.
-Do not start the interactive modal variant until independent helper
-process custody and bounded cleanup are qualified. The real UI, audio,
+The supervised wrapper now has an explicit preview case, guarded by the
+independently approved UI SHA256 and exact natural voice token. It creates
+a fresh marked private settings directory inside the original evidence slot.
+The original helper receives no UI commands until the existing independent
+observer retains its native handle and verifies its creation time, parent,
+session and image. Clean helper exit and original output pipe closure are
+mandatory; a forced termination cannot qualify. The hosted benign-parent
+case exercises the real idle UI helper without opening a dialog or running
+the reader. Do not launch the interactive variant before both native
+architectures' new wrapper and custody tests qualify. The real UI, audio,
 physical gestures, setting apply/persistence/restart and coexistence
 remain manual acceptance gates; no production activation is authorized.
 
@@ -108,3 +115,13 @@ the separate child live-handle check retains its original 15-second
 limit. The outer 90-second slot includes observer preflight, rather than
 extending the native deadline. Both prelaunch and postlaunch observer
 refusal are benign controls. No child readiness follows preflight alone.
+
+For a qualified preview bundle, use the same sealed native PS5.1 runner
+with Case preview, the independently approved ExpectedUiSha256, and the
+exact NaturalVoiceId. The original evidence directory must not exist.
+No production profile is copied or modified. The original total 90s slot
+is unchanged; choose short manual checks and close the private dialog
+before that bound. Verify the resulting evidence with the exact approved
+reader and UI hashes and independent selected voice. The modal receipt
+checks actual DialogShown and clean drain; settings persistence, restart,
+physical input and acoustic acceptance remain separately witnessed.

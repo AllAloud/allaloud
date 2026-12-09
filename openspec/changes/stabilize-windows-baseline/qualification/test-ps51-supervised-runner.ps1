@@ -52,7 +52,9 @@ $root=Join-Path $env:RUNNER_TEMP ('ps51-runner-only-'+$Architecture)
 [void](New-Item -ItemType Directory -Path $root)
 $dummy=Join-Path $root 'dummy'
 [void](New-Item -ItemType Directory -Path $dummy)
-Copy-Item -LiteralPath $runner,$observer -Destination $dummy
+Copy-Item -LiteralPath $runner,$observer,(Join-Path $Bundle 'okur-ui.exe') -Destination $dummy
+$uiHash=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dummy 'okur-ui.exe')).Hash
+if ($uiHash -ne $manifest.ui_executable_sha256) { throw 'Exact UI helper seal mismatch' }
 $target=if ($Architecture -eq 'arm64') {'aarch64-pc-windows-msvc'} else {'x86_64-pc-windows-msvc'}
 $toolchain="1.99.0-$target"
 $helper=Join-Path $dummy 'okur.exe'
@@ -68,12 +70,13 @@ $mockRunner=Join-Path $dummy 'run-prebuilt-native-reading.ps1'
 $results=@()
 $originalTemp=$env:TEMP
 $originalTmp=$env:TMP
-function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected,[string]$Hash=$dummyHash,[bool]$Authorized=$true,[string]$RequestedArchitecture=$Architecture,[string]$ObserverDigest=$observerHash) {
+function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected,[string]$Hash=$dummyHash,[bool]$Authorized=$true,[string]$RequestedArchitecture=$Architecture,[string]$ObserverDigest=$observerHash,[string]$UiDigest=$uiHash) {
  $dir=Join-Path $root $Name
  $env:ALLALOUD_PS51_FIXTURE_MODE=$Mode
  $caught=$null
  $parameters=@{ExpectedSource=$source;ExpectedExeSha256=$Hash;ExpectedRunnerSha256=$runnerHash;ExpectedObserverSha256=$ObserverDigest;Architecture=$RequestedArchitecture;Case=$Case;Browser='edge';EvidenceDirectory=$dir;AuthorizedTestSlot=$Authorized}
- if ($Mode -ceq 'selected') { $parameters.NaturalVoiceId='HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2' }
+ if ($Mode -in @('selected','preview')) { $parameters.NaturalVoiceId='HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2' }
+ if ($Case -ceq 'preview') { $parameters.ExpectedUiSha256=$UiDigest }
  try { & $mockRunner @parameters } catch { $caught=$_.Exception.Message }
  if ($env:TEMP -ne $originalTemp -or $env:TMP -ne $originalTmp) { throw "$Name did not restore process environment" }
  if ($Expected -eq 'prelaunch-refused') {
@@ -111,12 +114,15 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
    if ($Mode -ceq 'selected' -and $r.selected_natural_voice -cne 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2') { throw 'Exact selected-profile argument missing' }
   }
 
+  if ($Case -ceq 'preview' -and ($r.ui_cleanup -cne 'original-clean-exit-observed' -or $out -notmatch 'benign original UI helper observed and cleanly exited')) { throw 'Benign exact UI custody/exit evidence missing' }
   if ($Mode -eq 'deadline' -and (Get-Process -Id $launch.pid -ErrorAction SilentlyContinue)) { throw 'Original benign deadline process remains (or PID reused; not a pass)' }
  }
  return [pscustomobject]@{case=$Name;result='PASS';expected=$Expected}
 }
 $results+=Invoke-Case 'completion' 'completion' 'completion' 'passed-process-pending-independent-review'
 $results+=Invoke-Case 'selected-natural' 'completion' 'selected' 'passed-process-pending-independent-review'
+$results+=Invoke-Case 'preview-helper' 'preview' 'preview' 'passed-process-pending-independent-review'
+$results+=Invoke-Case 'wrong-ui-digest' 'preview' 'preview' 'prelaunch-refused' $dummyHash $true $Architecture $observerHash ('0'*64)
 $results+=Invoke-Case 'interruption' 'interruption' 'interruption' 'passed-process-pending-independent-review'
 $results+=Invoke-Case 'nonzero' 'completion' 'failure' 'failed-or-blocked'
 $results+=Invoke-Case 'residual' 'completion' 'residual' 'fixture-cleanup-unestablished'
@@ -154,5 +160,5 @@ try {
 }
 
 $env:ALLALOUD_PS51_FIXTURE_MODE=$null
-[ordered]@{classification='PS5.1 supervised benign child; actual reader gate refused before native work';actual_executable_gate_refusal='passed';observer_sha256=$observerHash;source=$source;sealed_exe_sha256=$exeHash;runner_sha256=$runnerHash;browser='edge';fixture_sha256=$dummyHash;architecture=$Architecture;ps_version=$PSVersionTable.PSVersion.ToString();interactive=$true;psreadline_version=$readline.Version.ToString();unqualified_runtime_assembly=$unqualifiedAssembly;qualified_runtime_assembly=$qualifiedAssembly;cases=$results} | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath $Receipt
+[ordered]@{classification='PS5.1 supervised benign child and actual idle UI helper; actual reader gate refused before native work';actual_executable_gate_refusal='passed';observer_sha256=$observerHash;source=$source;sealed_exe_sha256=$exeHash;runner_sha256=$runnerHash;browser='edge';fixture_sha256=$dummyHash;architecture=$Architecture;ps_version=$PSVersionTable.PSVersion.ToString();interactive=$true;psreadline_version=$readline.Version.ToString();unqualified_runtime_assembly=$unqualifiedAssembly;qualified_runtime_assembly=$qualifiedAssembly;cases=$results} | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath $Receipt
 Get-Content -LiteralPath $Receipt

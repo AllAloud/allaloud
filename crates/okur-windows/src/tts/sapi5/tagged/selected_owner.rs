@@ -37,14 +37,34 @@ pub(crate) struct ReadingRouteOrigin {
     _thread: PhantomData<Rc<()>>,
 }
 
+/// The one original manager, with non-cloneable custody. The reader
+/// borrows it for its existing output operation, then returns it.
+pub(crate) struct OriginalReadingManager {
+    custody: Arc<()>,
+    manager: TtsManager,
+}
+
+impl OriginalReadingManager {
+    pub(crate) fn manager(&self) -> &TtsManager {
+        &self.manager
+    }
+
+    pub(crate) fn manager_mut(&mut self) -> &mut TtsManager {
+        &mut self.manager
+    }
+}
+
 impl ReadingRouteOrigin {
     pub(crate) fn restore_original(
         self,
-        manager: TtsManager,
+        manager: OriginalReadingManager,
     ) -> Result<NativeSelectedRoute, String> {
+        if !Arc::ptr_eq(&self.custody, &manager.custody) {
+            return Err("foreign original reading manager custody".into());
+        }
         let restored = NativeSelectedRoute {
             factory: self.factory,
-            manager,
+            manager: manager.manager,
             route: self.route,
             observed: self.observed,
             _thread: PhantomData,
@@ -442,6 +462,9 @@ mod reading_custody_tests {
             .retire_synthetic_transcript()
             .map_err(|e| e.to_string())?;
         assert!(factory.retire_synthetic_transcript().is_err());
+        assert!(Arc::ptr_eq(&origin.custody, &manager.custody));
+        let foreign = Arc::new(());
+        assert!(!Arc::ptr_eq(&origin.custody, &foreign));
         let restored = origin.restore_original(manager)?;
         assert!(Arc::ptr_eq(&factory, &restored.factory));
         assert!(restored.observed() == &requested);

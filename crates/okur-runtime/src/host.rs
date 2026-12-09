@@ -2888,7 +2888,11 @@ where
         let _ = speech_idle.wait(std::time::Duration::from_millis(1500));
     }
     if let Some(ui) = ui_closer {
-        ui.close(std::time::Duration::from_millis(500));
+        let clean = ui.close(std::time::Duration::from_millis(500));
+        if (settings_only || preview) && !clean {
+            tracing::error!("original selected UI helper exit/pipe drain unestablished");
+            reason = ExitReason::RuntimeFault;
+        }
     }
     Ok(reason)
 }

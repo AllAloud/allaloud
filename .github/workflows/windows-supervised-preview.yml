@@ -85,6 +85,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked -p okur-ui --bin okur-ui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Real native helper EOF and strict original shutdown controls
+        shell: pwsh
+        run: |
+          $exe=(Resolve-Path 'target/debug/okur-ui.exe').Path
+          $info=[Diagnostics.ProcessStartInfo]::new()
+          $info.FileName=$exe
+          $info.UseShellExecute=$false
+          $info.RedirectStandardInput=$true
+          $info.RedirectStandardOutput=$true
+          $info.RedirectStandardError=$true
+          $helper=[Diagnostics.Process]::Start($info)
+          try {
+            $out=$helper.StandardOutput.ReadToEndAsync()
+            $err=$helper.StandardError.ReadToEndAsync()
+            $helper.StandardInput.Close()
+            if (!$helper.WaitForExit(10000)) { $helper.Kill(); [void]$helper.WaitForExit(2000); throw 'Original native UI EOF deadline' }
+            if ($helper.ExitCode -ne 0 -or ![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out,$err),2000)) { throw 'Original native UI exit/pipe drain unestablished' }
+          } finally { $helper.Dispose() }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-runtime --lib selected_ui_close_requires_original_clean_exit_and_both_pipes -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exact source and architecture gates
         shell: pwsh
         run: |
@@ -213,7 +233,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UI PE import inspection failed' }
           $uiDlls=@($uiImports | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
           if (!$uiDlls.Count) { throw 'No UI imports identified' }
-          $fixtureFiles=@('crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
+          $fixtureFiles=@('crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/private_ui.rs','crates/okur-runtime/src/ui_host.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
           $fixtureHashes=[ordered]@{}
           foreach ($file in $fixtureFiles) { $fixtureHashes[$file]=(Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash }
           $newReceipts=[ordered]@{}
@@ -233,7 +253,7 @@ jobs:
             ui_executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash
             ui_imported_dlls=$uiDlls
             native_preview_custody_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/native-preview-custody.txt").Hash
-            private_preview_settings='build-and-controlled-custody-only; interactive helper observation not qualified'
+            private_preview_settings='build-and-controlled-custody-only; actual reader and UI transition not executed'
             executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
             runner_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle 'run-prebuilt-native-reading.ps1')).Hash
             new_control_receipt_sha256=$newReceipts
@@ -281,8 +301,8 @@ jobs:
           $receiptPath=Join-Path $env:RUNNER_TEMP 'ps51-receipt.json'
           $r=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
           $m=Get-Content -Raw -LiteralPath (Join-Path $bundle 'build-manifest.json') | ConvertFrom-Json
-          if ($r.source -cne $m.source -or $r.sealed_exe_sha256 -ne $m.executable_sha256 -or $r.runner_sha256 -ne $m.runner_sha256 -or $r.browser -cne 'edge' -or $r.cases.Count -ne 12 -or $r.observer_sha256 -ne $m.observer_sha256 -or $r.actual_executable_gate_refusal -cne 'passed' -or $r.qualified_runtime_assembly -cne 'mscorlib' -or !$r.psreadline_version -or @($r.cases | Where-Object {$_.case -ceq 'wrong-architecture' -and $_.expected -ceq 'prelaunch-refused'}).Count -ne 1 -or @($r.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Wrapper receipt mismatch' }
-          $m | Add-Member -NotePropertyName wrapper_qualification -NotePropertyValue 'native PS5.1 supervised benign child; actual gate refusal only'
+          if ($r.source -cne $m.source -or $r.sealed_exe_sha256 -ne $m.executable_sha256 -or $r.runner_sha256 -ne $m.runner_sha256 -or $r.browser -cne 'edge' -or $r.cases.Count -ne 14 -or $r.observer_sha256 -ne $m.observer_sha256 -or $r.actual_executable_gate_refusal -cne 'passed' -or $r.qualified_runtime_assembly -cne 'mscorlib' -or !$r.psreadline_version -or @($r.cases | Where-Object {$_.case -ceq 'wrong-architecture' -and $_.expected -ceq 'prelaunch-refused'}).Count -ne 1 -or @($r.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Wrapper receipt mismatch' }
+          $m | Add-Member -NotePropertyName wrapper_qualification -NotePropertyValue 'native PS5.1 supervised benign child and native idle UI helper; actual reader gate refusal only'
           $m | Add-Member -NotePropertyName wrapper_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath $receiptPath).Hash
           Copy-Item -LiteralPath $receiptPath -Destination $bundle
           $m | ConvertTo-Json -Depth 7 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $bundle 'build-manifest.json')
@@ -302,6 +322,7 @@ jobs:
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/run-manifest.json
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/observer-*.json
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/launch-*.json
+            ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/ui-*.json
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/stdout.txt
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/stderr.txt
           if-no-files-found: warn

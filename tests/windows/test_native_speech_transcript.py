@@ -118,7 +118,7 @@ def sealed_fixture(directory, case="completion"):
                 "exit_code": 0, "selected_natural_voice": PROFILE["voice_id"]}
     intent = {key: launch[key] for key in ("launcher_pid", "launcher_creation_utc",
                                          "launcher_session", "image_path", "exe_sha256")}
-    intent.update(source=SOURCE, observer_sha256="C" * 64, slot_start_utc="slot-start")
+    intent.update(source=SOURCE, observer_sha256="C" * 64, slot_start_utc="slot-start", case=case)
     preflight = {**intent, "observer_pid": ready["observer_pid"],
                  "observer_creation_utc": ready["observer_creation_utc"],
                  "retained_launcher_handle": True}
@@ -131,11 +131,35 @@ def sealed_fixture(directory, case="completion"):
     for name in ("fixture-temp", "observer-temp"):
         (directory / name).mkdir()
     anchors = ["native terminal anchor: line=%s utf8=%s" % anchor
-               for anchor in ANCHORS] if case == "completion" else []
+               for anchor in ANCHORS] if case != "interruption" else []
     (directory / "stderr.txt").write_text(
         "\n".join([ORIGIN, PROFILE_PREFIX + json.dumps(PROFILE),
-                   log(fixture(case, EXPECTED)), *anchors]), encoding="utf-8")
+                   log(fixture("completion" if case == "preview" else case, EXPECTED)), *anchors]), encoding="utf-8")
     (directory / "stdout.txt").write_text("", encoding="utf-8")
+
+
+UI_SHA = "E" * 64
+
+
+def preview_fixture(directory):
+    sealed_fixture(directory, "preview")
+    ui = {"pid": 100, "reader_pid": PID, "creation_filetime": "123456789"}
+    for name, receipt in (("ui-launch", ui),
+                          ("ui-ready", {**ui, "retained_original_handle": True})):
+        (directory / (name + ".json")).write_text(json.dumps(receipt), encoding="utf-8")
+    for name, fields in (
+        ("run-manifest", {"ui_cleanup": "original-clean-exit-observed", "ui_executable_sha256": UI_SHA}),
+        ("launch-intent", {"ui_executable_sha256": UI_SHA}),
+        ("observer-finish", {"ui_pid": 100, "ui_creation_filetime": ui["creation_filetime"],
+                             "ui_forced": False, "ui_exit_code": 0, "ui_executable_sha256": UI_SHA}),
+    ):
+        path = directory / (name + ".json")
+        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **fields}), encoding="utf-8")
+    with (directory / "stderr.txt").open("a", encoding="utf-8") as stream:
+        stream.write("\nprivate preview original reading owner released; original selected manager retained"
+                     "\nprivate preview original document/browser released and selected endpoint ready"
+                     "\nprivate preview actual Settings Center DialogShown terminal"
+                     "\nprivate preview original selected modal owner drained; no ordinary input rearm\n")
 
 
 class SealedReaderTests(unittest.TestCase):
@@ -200,6 +224,34 @@ class SealedReaderTests(unittest.TestCase):
                                                if not line.startswith("native terminal anchor: line=0")), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     verify_run(directory, SOURCE, EXE, PROFILE)
+
+    def test_private_preview_requires_independent_helper_and_real_modal_terminal(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            preview_fixture(directory)
+            result = verify_run(directory, SOURCE, EXE, PROFILE, UI_SHA)
+            self.assertEqual(result["operations"], 4)
+            self.assertEqual(result["private_modal_transition"], "passed")
+            self.assertEqual(result["settings_apply_and_restart"], "not-established-by-transition")
+            for digest in (None, "D" * 64):
+                with self.assertRaises(ValueError):
+                    verify_run(directory, SOURCE, EXE, PROFILE, digest)
+            path = directory / "stderr.txt"
+            path.write_text(path.read_text(encoding="utf-8").replace("private preview actual Settings Center DialogShown terminal", "missing terminal"), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                verify_run(directory, SOURCE, EXE, PROFILE, UI_SHA)
+
+    def test_preview_refuses_foreign_or_forced_helper(self):
+        for field, value in (("ui_pid", 999), ("ui_forced", True), ("ui_exit_code", 1)):
+            with self.subTest(field=field), TemporaryDirectory() as root:
+                directory = Path(root)
+                preview_fixture(directory)
+                path = directory / "observer-finish.json"
+                receipt = json.loads(path.read_text(encoding="utf-8"))
+                receipt[field] = value
+                path.write_text(json.dumps(receipt), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    verify_run(directory, SOURCE, EXE, PROFILE, UI_SHA)
 
     def test_refuses_unapproved_source_and_missing_independent_voice(self):
         with TemporaryDirectory() as root:

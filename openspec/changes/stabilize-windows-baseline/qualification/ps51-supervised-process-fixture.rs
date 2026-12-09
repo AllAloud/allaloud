@@ -3,13 +3,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Read;
     let mode = std::env::var("ALLALOUD_PS51_FIXTURE_MODE")?;
     let mut expected = vec!["qualify-native-reading", "--render-endpoint", "--edge", "--await-supervisor"];
-    if mode == "selected" {
+    if mode == "selected" || mode == "preview" {
         expected.extend(["--selected-profile", "--profile-voice", r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2"]);
     }
     if mode == "interruption" {
         expected.push("--interrupt-after-start");
     }
-    if !std::env::args().skip(1).eq(expected.into_iter().map(str::to_owned)) {
+    let mut expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+    if mode == "preview" {
+        expected.push("--private-preview-settings".into());
+        expected.push(std::env::current_dir()?.join("preview-settings").to_string_lossy().into_owned());
+    }
+    if !std::env::args().skip(1).eq(expected) {
         return Err("unexpected benign child arguments".into());
     }
     if std::env::temp_dir() != std::env::current_dir()?.join("fixture-temp") {
@@ -29,10 +34,74 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("benign process fixture stderr");
     match mode.as_str() {
         "completion" | "interruption" | "selected" => {}
+        "preview" => benign_preview_helper()?,
         "failure" => std::process::exit(23),
         "residual" => std::fs::write(std::env::temp_dir().join("owned-marker"), b"fixture")?,
         "deadline" => std::thread::sleep(std::time::Duration::from_secs(120)),
         _ => std::process::exit(24),
     }
     Ok(())
+}
+
+// Standalone rustc fixture (no crate dependencies). The actual UI helper
+// receives only EOF after the observer independently retains its handle.
+#[cfg(windows)]
+fn benign_preview_helper() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, os::windows::io::AsRawHandle, process::{Command, Stdio}, thread, time::{Duration, Instant}};
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime { low: u32, high: u32 }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetProcessTimes(process: *mut std::ffi::c_void, creation: *mut FileTime, exit: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    }
+    let dir = std::env::current_dir()?;
+    let exe = std::env::current_exe()?.with_file_name("okur-ui.exe");
+    let mut helper = Command::new(exe).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let (mut c, mut e, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        // SAFETY: original owned child handle and four initialized outputs.
+        if unsafe { GetProcessTimes(helper.as_raw_handle(), &mut c, &mut e, &mut k, &mut u) } == 0 {
+            return Err("benign UI original creation unavailable".into());
+        }
+        let creation = (u64::from(c.high) << 32) | u64::from(c.low);
+        let receipt = format!(r#"{{"pid":{},"reader_pid":{},"creation_filetime":"{}"}}"#, helper.id(), std::process::id(), creation);
+        fs::write(dir.join("ui-launch.json.partial"), &receipt)?;
+        fs::rename(dir.join("ui-launch.json.partial"), dir.join("ui-launch.json"))?;
+        let ready = format!(r#"{{"pid":{},"reader_pid":{},"creation_filetime":"{}","retained_original_handle":true}}"#, helper.id(), std::process::id(), creation);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if helper.try_wait()?.is_some() || Instant::now() >= deadline {
+                return Err("benign UI readiness unavailable".into());
+            }
+            if dir.join("ui-ready.json").is_file() {
+                if fs::read_to_string(dir.join("ui-ready.json"))? != ready {
+                    return Err("benign UI receipt mismatch".into());
+                }
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(helper.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(status) = helper.try_wait()? {
+                if !status.success() { return Err("benign native UI failed".into()); }
+                println!("benign original UI helper observed and cleanly exited");
+                return Ok(());
+            }
+            if Instant::now() >= deadline { return Err("benign UI EOF deadline".into()); }
+            thread::sleep(Duration::from_millis(20));
+        }
+    })();
+    if result.is_err() && helper.try_wait()?.is_none() {
+        let _ = helper.kill();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while helper.try_wait()?.is_none() && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
+    }
+    result
+}
+#[cfg(not(windows))]
+fn benign_preview_helper() -> Result<(), Box<dyn std::error::Error>> {
+    Err("native Windows UI required".into())
 }

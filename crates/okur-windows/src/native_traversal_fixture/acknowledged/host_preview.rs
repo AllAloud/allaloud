@@ -5,6 +5,7 @@ use super::*;
 
 // Explicit settings-only host wiring, not an activated product route.
 mod preview_handoff;
+mod private_ui;
 pub(crate) mod settings_host;
 use crate::tts::sapi5::tagged::selected_owner::{
     NativeSelectedRoute, OriginalReadingManager, WindowsProfileOwner,
@@ -111,6 +112,15 @@ impl std::ops::Deref for ReadingManager {
         match self {
             Self::Fixture(manager) => manager,
             Self::Selected(manager) => manager.manager(),
+        }
+    }
+}
+
+impl std::ops::DerefMut for ReadingManager {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Fixture(manager) => manager,
+            Self::Selected(manager) => manager.manager_mut(),
         }
     }
 }
@@ -543,8 +553,14 @@ fn native_loop(
                     }
                     Command::SettingsCenter => {
                         diagnostics.preview.as_ref().is_some_and(|preview| {
-                            preview.requested()
-                                && !preview.command_completed.swap(true, Ordering::AcqRel)
+                            let completed = preview.requested()
+                                && !preview.command_completed.swap(true, Ordering::AcqRel);
+                            if completed {
+                                eprintln!(
+                                    "private preview actual Settings Center DialogShown terminal"
+                                );
+                            }
+                            completed
                         })
                     }
                     _ => false,
@@ -1259,6 +1275,10 @@ pub async fn qualify_native_reading(
         return Err("active interruption requires explicit real render endpoint".into());
     }
     let preview_mode = private_preview_settings.is_some();
+    let private_ui = private_preview_settings
+        .as_deref()
+        .map(private_ui::PrivateUiSpawner::new)
+        .transpose()?;
     let config = if let Some(folder) = private_preview_settings {
         use okur_core::settings::selected_profile::SelectedProfile;
         if !render_endpoint || !edge || interrupt_after_start {
@@ -1585,8 +1605,8 @@ pub async fn qualify_native_reading(
         }),
         event_source: Box::new(source),
         synthesizers: Arc::new(SilentSynthesizers),
-        ui_spawner: if preview_mode {
-            Box::new(crate::ui_spawner::WindowsUiSpawner::for_this_process())
+        ui_spawner: if let Some(spawner) = private_ui {
+            Box::new(spawner)
         } else {
             Box::new(NoUi)
         },

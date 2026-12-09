@@ -32,6 +32,7 @@ function Publish-PrivateReceipt($Value,[string]$Name) {
 $child=$null
 $launcher=$null
 $self=$null
+$ui=$null
 $result=[ordered]@{status='refused';forced=$false;observer_pid=$PID}
 try {
  # Cold PowerShell/CIM initialization before the native child exists.
@@ -46,6 +47,10 @@ try {
  if ($launcherHandle -eq [IntPtr]::Zero -or $launcher.HasExited -or $self.SessionId -eq 0 -or $launcher.SessionId -ne $self.SessionId -or $intent.launcher_session -ne $self.SessionId -or $launcher.StartTime.ToUniversalTime().ToString('o') -cne $intent.launcher_creation_utc) { throw 'Original launcher preflight identity unavailable' }
  $ownParent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
  if ($ownParent.ParentProcessId -ne $launcher.Id -or $launcher.HasExited) { throw 'Original observer parent relationship unestablished' }
+ if ($intent.case -notin @('completion','interruption','preview')) { throw 'Unexpected private test case' }
+ $preview=$intent.case -ceq 'preview'
+ $uiExe=Join-Path $PSScriptRoot 'okur-ui.exe'
+ if ($preview -and (!$intent.ui_executable_sha256 -or $intent.ui_executable_sha256 -ne $m.ui_executable_sha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash -ne $intent.ui_executable_sha256)) { throw 'Observer UI helper digest mismatch' }
  $result.phase='launcher-preflight'
  Publish-PrivateReceipt ([ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$intent.launcher_creation_utc;launcher_session=$self.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$ExpectedExeSha256;observer_sha256=$ExpectedObserverSha256;observer_pid=$PID;observer_creation_utc=$self.StartTime.ToUniversalTime().ToString('o');retained_launcher_handle=$true}) 'observer-preflight.json'
  $preflightClock=[Diagnostics.Stopwatch]::StartNew()
@@ -77,12 +82,45 @@ try {
  $slotElapsed=([DateTimeOffset]::UtcNow-$slotStart).TotalMilliseconds
  if ($slotElapsed -lt 0) { throw 'Original supervisor slot clock invalid' }
  $remaining=[Math]::Max(0,[int][Math]::Min(90000-$elapsed-$clock.ElapsedMilliseconds,90000-$slotElapsed))
- if (!$child.WaitForExit($remaining)) {
-  $result.status='deadline-unestablished-drain'
-  $result.forced=$true
-  $child.Kill()
-  if (!$child.WaitForExit(2000)) { throw 'Independent original-child termination unestablished' }
-  throw 'Independent observer deadline; no native drain proof'
+ # For a preview, independently retain the original UI helper before
+ # it can receive its first dialog request. Check only the exact receipt
+ # from the original reader and its verified executable/parent.
+ $uiReceiptPath=Join-Path $evidence 'ui-launch.json'
+ $wait=[Diagnostics.Stopwatch]::StartNew()
+ while (!$child.WaitForExit(50)) {
+  if ($preview -and $null -eq $ui -and (Test-Path -LiteralPath $uiReceiptPath)) {
+   $file=Get-Item -LiteralPath $uiReceiptPath
+   if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 4096) { throw 'Invalid original UI launch receipt' }
+   $uiLaunch=Get-Content -Raw -LiteralPath $uiReceiptPath | ConvertFrom-Json
+   if ($uiLaunch.reader_pid -ne $child.Id -or $uiLaunch.pid -le 0 -or $uiLaunch.pid -in @($PID,$child.Id,$launcher.Id)) { throw 'Invalid original UI child identity' }
+   $candidate=Get-Process -Id ([int]$uiLaunch.pid) -ErrorAction Stop
+   try {
+    $uiHandle=$candidate.Handle
+    if ($uiHandle -eq [IntPtr]::Zero -or $candidate.HasExited -or $child.HasExited -or $candidate.SessionId -ne $self.SessionId -or $candidate.MainModule.FileName -ine $uiExe -or $candidate.StartTime.ToFileTimeUtc().ToString() -cne $uiLaunch.creation_filetime) { throw 'Original UI creation/session/image mismatch' }
+    $parent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$candidate.Id)
+    if ($parent.ParentProcessId -ne $child.Id -or $candidate.HasExited -or $child.HasExited) { throw 'Original UI parent relationship unavailable' }
+    # No termination authority until all original identity checks pass.
+    $ui=$candidate
+    $candidate=$null
+    $result.ui_pid=$ui.Id
+    $result.ui_creation_filetime=$uiLaunch.creation_filetime
+    $result.ui_executable_sha256=$intent.ui_executable_sha256
+    $result.ui_forced=$false
+    Publish-PrivateReceipt ([ordered]@{pid=$ui.Id;reader_pid=$child.Id;creation_filetime=$uiLaunch.creation_filetime;retained_original_handle=$true}) 'ui-ready.json'
+   } finally { if ($null -ne $candidate) { $candidate.Dispose() } }
+  }
+  if ($wait.ElapsedMilliseconds -ge $remaining) {
+   $result.status='deadline-unestablished-drain'
+   $result.forced=$true
+   $child.Kill()
+   if (!$child.WaitForExit(2000)) { throw 'Independent original-child termination unestablished' }
+   throw 'Independent observer deadline; no native drain proof'
+  }
+ }
+ if ($preview) {
+  if ($null -eq $ui) { throw 'Original UI helper was never independently retained' }
+  if (!$ui.WaitForExit(0) -or $ui.ExitCode -ne 0) { throw 'Original UI helper clean exit unestablished' }
+  $result.ui_exit_code=$ui.ExitCode
  }
  $result.status='observed-original-exit'
  $result.exit_code=$child.ExitCode
@@ -90,6 +128,15 @@ try {
  $result.error=$_.Exception.Message
  throw
 } finally {
+ if ($null -ne $ui) {
+  try {
+   if (!$ui.HasExited) {
+    $result.ui_forced=$true
+    $ui.Kill()
+    if (!$ui.WaitForExit(2000)) { $result.ui_finalization='unestablished' }
+   }
+  } finally { $ui.Dispose() }
+ }
  if ($null -ne $child) { $child.Dispose() }
  if ($null -ne $launcher) { $launcher.Dispose() }
  if ($null -ne $self) { $self.Dispose() }
