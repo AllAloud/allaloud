@@ -135,13 +135,13 @@ jobs:
           }
           python -m unittest discover -s tests/windows -p test_native_speech_transcript.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Exact selected native custody with private PCM only
+      - name: Native custody refusal controls (unprobed private route)
         shell: pwsh
         run: |
-          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --lib --features native-preview-qualification native_preview_original_manager_custody_pcm -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/native-preview-custody.txt"
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --lib --features native-preview-qualification native_preview_original_manager_custody_controls -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/native-preview-custody.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/native-preview-custody.txt"
-          if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored' -or $log -notmatch 'same_factory=true exact_profile=true no_extra_speech=true') { throw 'Original selected manager custody evidence missing' }
+          if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored' -or $log -notmatch 'foreign_refused=true unprobed_matching_refused=true exact_profile=true no_speech=true') { throw 'Original selected manager refusal control evidence missing' }
       - name: Original worker startup finalization and cancellation
         shell: pwsh
         run: |
@@ -195,6 +195,11 @@ jobs:
           $parseErrors=$null
           [void][System.Management.Automation.Language.Parser]::ParseFile($runner,[ref]$tokens,[ref]$parseErrors)
           if ($parseErrors.Count -ne 0) { throw "Standalone runner syntax invalid: $parseErrors" }
+          $observer=Join-Path $bundle 'observe-native-reading.ps1'
+          $tokens=$null
+          $parseErrors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($observer,[ref]$tokens,[ref]$parseErrors)
+          if ($parseErrors.Count -ne 0) { throw "Standalone observer syntax invalid: $parseErrors" }
           $exe=Join-Path $bundle 'okur.exe'
           $stream=[IO.File]::OpenRead($exe)
           $reader=[IO.BinaryReader]::new($stream)
@@ -253,7 +258,7 @@ jobs:
             ui_executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash
             ui_imported_dlls=$uiDlls
             native_preview_custody_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/native-preview-custody.txt").Hash
-            private_preview_settings='build-and-controlled-custody-only; actual reader and UI transition not executed'
+            private_preview_settings='build, unprobed custody refusal and idle UI helper only; actual selected render custody and modal transition pending'
             executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
             runner_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle 'run-prebuilt-native-reading.ps1')).Hash
             new_control_receipt_sha256=$newReceipts
@@ -307,11 +312,24 @@ jobs:
           Copy-Item -LiteralPath $receiptPath -Destination $bundle
           $m | ConvertTo-Json -Depth 7 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $bundle 'build-manifest.json')
           $m | ConvertTo-Json -Depth 7
+      - name: Actual native synthetic dialog shown and original helper closure
+        shell: pwsh
+        run: |
+          & ./openspec/changes/stabilize-windows-baseline/qualification/test-native-ui-dialog.ps1 -Executable 'target/debug/okur-ui.exe' -ReceiptPath "$env:RUNNER_TEMP/native-ui-dialog.json"
+          $r=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json" | ConvertFrom-Json
+          if (!$r.shown -or !$r.clean_exit -or !$r.stdout_eof -or !$r.stderr_eof -or $r.forced -or $r.exit_code -ne 0) { throw 'Actual original native helper dialog receipt incomplete' }
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json" -Destination "$env:RUNNER_TEMP/allaloud-native-test-only"
+          $manifest=Join-Path $env:RUNNER_TEMP 'allaloud-native-test-only/build-manifest.json'
+          $m=Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+          $m | Add-Member -NotePropertyName native_ui_dialog_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json").Hash
+          $m | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding utf8
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: edge-native-and-wrapper-evidence-${{ matrix.arch }}
           path: |
+            ${{ runner.temp }}/native-preview-custody.txt
+            ${{ runner.temp }}/native-ui-dialog.json
             ${{ runner.temp }}/native-startup-finalization.txt
             ${{ runner.temp }}/shared-compatibility.txt
             ${{ runner.temp }}/foreground-preflight.txt

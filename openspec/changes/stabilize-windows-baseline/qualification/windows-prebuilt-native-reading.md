@@ -125,3 +125,33 @@ before that bound. Verify the resulting evidence with the exact approved
 reader and UI hashes and independent selected voice. The modal receipt
 checks actual DialogShown and clean drain; settings persistence, restart,
 physical input and acoustic acceptance remain separately witnessed.
+
+### Hosted playback-event limitation (2026-12-09)
+
+The 50e9c84a x64 and ARM64 preview jobs compiled both executables and
+passed the idle UI EOF test, source gates, golden pronunciation and
+14 transcript controls. Both stopped at the new selected custody PCM
+test: the original file position grew to 136536 bytes, but no START/END
+events or notification signals arrived, and active running status was
+unavailable. This is the known SAPI file-destination limitation, not an
+actual render-route failure or a positive native drain receipt.
+
+Separate the native unprobed custody refusal controls from the retained
+explicit real-render custody diagnostic. The former exercises actual
+private native token/rate/volume, foreign custody refusal, matching
+custody without route authority, unchanged PCM position and disposal.
+The latter requires actual native START/END and fresh queue proof and
+remains an explicit supervised test, never an automatic hosted success.
+The existing three-segment PCM synthesis diagnostic is still required.
+No production route gate is altered.
+
+The strict shared UI host now distinguishes a joined reader thread that
+encountered an I/O or decoding failure from a genuine clean EOF on each
+original redirected pipe. Joined threads alone are not proof. The hosted
+bundle also requires a separate real native helper dialog test, sending
+only a fixed synthetic choice/slider/button specification, observing the
+actual foreground-dependent DialogShown for the exact dialog, closing it
+over its original pipe, and observing clean exit without forced stop.
+This is a UI renderer/protocol test, not a selected voice or full-reader
+qualification. No physical keys, external apps or production settings are
+involved.

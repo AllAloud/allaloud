@@ -335,8 +335,8 @@ fn program_path() -> Option<PathBuf> {
 struct Running {
     process: Box<dyn UiChild>,
     input: Box<dyn Write + Send>,
-    reader: Option<std::thread::JoinHandle<()>>,
-    errors: Option<std::thread::JoinHandle<()>>,
+    reader: Option<std::thread::JoinHandle<bool>>,
+    errors: Option<std::thread::JoinHandle<bool>>,
 }
 
 impl Running {
@@ -358,9 +358,10 @@ impl Running {
             .name("okur-ui errors".to_owned())
             .spawn(move || {
                 for line in BufReader::new(error).lines() {
-                    let Ok(line) = line else { break };
+                    let Ok(line) = line else { return false };
                     tracing::warn!(bytes = line.len(), "okur-ui error output (content omitted)");
                 }
+                true
             })
             .ok();
         let events = events.clone();
@@ -368,8 +369,12 @@ impl Running {
         let reader = std::thread::Builder::new()
             .name("okur-ui reader".to_owned())
             .spawn(move || {
+                let mut clean_eof = true;
                 for line in BufReader::new(output).lines() {
-                    let Ok(line) = line else { break };
+                    let Ok(line) = line else {
+                        clean_eof = false;
+                        break;
+                    };
                     match okur_ui_model::decode::<FromUi>(&line) {
                         Ok(message) => {
                             if let Ok(mut open) = open.lock() {
@@ -380,6 +385,7 @@ impl Running {
                         Err(_) => {
                             if strict {
                                 events.fault("selected settings UI decoding failed");
+                                clean_eof = false;
                                 break;
                             }
                             tracing::warn!("unreadable okur-ui message (content omitted)")
@@ -390,7 +396,7 @@ impl Running {
                     if !events.is_closed() {
                         events.fault("selected settings UI disconnected");
                     }
-                    return;
+                    return clean_eof;
                 }
                 // okur-ui is gone, and every window it showed with it.
                 let gone = open.lock().map(|mut open| open.gone()).unwrap_or_default();
@@ -400,6 +406,7 @@ impl Running {
                 for message in gone {
                     events.send(AccessibilityEvent::Ui(message));
                 }
+                clean_eof
             })
             .ok();
         tracing::debug!(pid = process.id(), "okur-ui started");
@@ -448,8 +455,14 @@ impl Running {
                 if self.reader.as_ref().is_some_and(|t| t.is_finished())
                     && self.errors.as_ref().is_some_and(|t| t.is_finished())
                 {
-                    let reader = self.reader.take().is_some_and(|t| t.join().is_ok());
-                    let errors = self.errors.take().is_some_and(|t| t.join().is_ok());
+                    let reader = self
+                        .reader
+                        .take()
+                        .is_some_and(|t| matches!(t.join(), Ok(true)));
+                    let errors = self
+                        .errors
+                        .take()
+                        .is_some_and(|t| matches!(t.join(), Ok(true)));
                     return reader && errors;
                 }
             }
@@ -530,10 +543,22 @@ mod tests {
             let running = Running {
                 process: Box::new(ChildWitness { exited, clean }),
                 input: Box::new(std::io::sink()),
-                reader: Some(std::thread::spawn(|| {})),
-                errors: pipes.then(|| std::thread::spawn(|| {})),
+                reader: Some(std::thread::spawn(|| true)),
+                errors: pipes.then(|| std::thread::spawn(|| true)),
             };
             assert_eq!(running.close(Duration::from_millis(100), true), expected);
+        }
+        for (reader_clean, errors_clean) in [(false, true), (true, false)] {
+            let running = Running {
+                process: Box::new(ChildWitness {
+                    exited: true,
+                    clean: true,
+                }),
+                input: Box::new(std::io::sink()),
+                reader: Some(std::thread::spawn(move || reader_clean)),
+                errors: Some(std::thread::spawn(move || errors_clean)),
+            };
+            assert!(!running.close(Duration::from_millis(100), true));
         }
     }
 

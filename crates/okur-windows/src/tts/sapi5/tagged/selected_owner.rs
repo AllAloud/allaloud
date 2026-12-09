@@ -434,9 +434,12 @@ impl WindowsProfileOwner {
 mod reading_custody_tests {
     use super::*;
 
+    /// Hosted Windows can bind and inspect a real private file route,
+    /// but that destination need not deliver START/END playback events.
+    /// Test custody identity and refusal with the real unprobed factory;
+    /// do not turn PCM growth into playback or selected-route authority.
     #[test]
-    #[ignore = "explicit native private PCM qualification; no render endpoint"]
-    fn native_preview_original_manager_custody_pcm() -> Result<(), String> {
+    fn native_preview_original_manager_custody_controls() -> Result<(), String> {
         let _audio = crate::TEST_AUDIO_LOCK.lock().map_err(|_| "audio lock")?;
         let _mta = crate::com::Mta::enter().map_err(|_| "native MTA")?;
         let requested = SelectedProfile {
@@ -446,14 +449,72 @@ mod reading_custody_tests {
         };
         let engine = profile::select_exact(None, 0, 100).map_err(|e| e.to_string())?;
         let (factory, stream) =
-            TaggedSapiFactory::bind_selected(engine, false).map_err(|e| e.to_string())?;
-        let stream = stream.ok_or("original controlled PCM destination absent")?;
+            TaggedSapiFactory::prepare_selected(engine, false).map_err(|e| e.to_string())?;
+        let stream = stream.ok_or("original private destination absent")?;
+        let before = stream.position().map_err(|e| e.to_string())?;
+        let factory = Arc::new(factory);
         let route = Route {
             backend_revision: 1,
             settings_revision: 1,
         };
-        let original = NativeSelectedRoute::from_proven_factory(factory, &requested, route)?;
-        let before = stream.position().map_err(|e| e.to_string())?;
+        {
+            let slot = factory.voice().map_err(|e| e.to_string())?;
+            let voice = slot.as_ref().ok_or("original prepared voice absent")?;
+            assert!(!voice.route_proven && !voice.claimed && voice.operation.is_none());
+            assert_eq!(
+                profile::observed(&voice.engine, &requested).map_err(|e| e.to_string())?,
+                requested
+            );
+        }
+        let custody = Arc::new(());
+        let origin = || ReadingRouteOrigin {
+            custody: custody.clone(),
+            factory: factory.clone(),
+            route,
+            observed: requested.clone(),
+            _thread: PhantomData,
+        };
+        let foreign = OriginalReadingManager {
+            custody: Arc::new(()),
+            manager: TtsManager::silent(),
+        };
+        assert!(
+            matches!(origin().restore_original(foreign), Err(error) if error == "foreign original reading manager custody")
+        );
+        // Identity alone must still fail actual selected-route health.
+        let matching = OriginalReadingManager {
+            custody: custody.clone(),
+            manager: TtsManager::silent(),
+        };
+        assert!(origin().restore_original(matching).is_err());
+        assert!(factory.health().is_err());
+        assert!(factory.enable_synthetic_transcript().is_err());
+        assert!(factory.retire_synthetic_transcript().is_err());
+        assert_eq!(stream.position().map_err(|e| e.to_string())?, before);
+        factory.finish().map_err(|e| e.to_string())?;
+        drop(factory);
+        drop(stream);
+        eprintln!("native preview original custody controls: foreign_refused=true unprobed_matching_refused=true exact_profile=true no_speech=true");
+        Ok(())
+    }
+
+    // Real playback START/END and idle queue proof are indispensable.
+    // Run only in a separately authorized actual render endpoint slot.
+    #[test]
+    #[ignore = "explicit supervised selected render endpoint custody"]
+    fn native_preview_original_manager_custody_render() -> Result<(), String> {
+        let _audio = crate::TEST_AUDIO_LOCK.lock().map_err(|_| "audio lock")?;
+        let _mta = crate::com::Mta::enter().map_err(|_| "native MTA")?;
+        let requested = SelectedProfile {
+            voice_id: None,
+            rate: 0,
+            volume: 100,
+        };
+        let route = Route {
+            backend_revision: 1,
+            settings_revision: 1,
+        };
+        let original = NativeSelectedRoute::open_while(&requested, route, &|| true)?;
         let (factory, manager, origin) = original.into_reading_parts();
         factory
             .enable_synthetic_transcript()
@@ -462,19 +523,12 @@ mod reading_custody_tests {
             .retire_synthetic_transcript()
             .map_err(|e| e.to_string())?;
         assert!(factory.retire_synthetic_transcript().is_err());
-        assert!(Arc::ptr_eq(&origin.custody, &manager.custody));
-        let foreign = Arc::new(());
-        assert!(!Arc::ptr_eq(&origin.custody, &foreign));
         let restored = origin.restore_original(manager)?;
         assert!(Arc::ptr_eq(&factory, &restored.factory));
-        assert!(restored.observed() == &requested);
+        assert_eq!(restored.observed(), &requested);
         assert_eq!(restored.route(), route);
-        assert_eq!(stream.position().map_err(|e| e.to_string())?, before);
         restored.finish().map_err(|e| format!("{e:?}"))?;
-        drop(restored);
-        drop(factory);
-        stream.finish().map_err(|e| e.to_string())?;
-        eprintln!("native preview original selected PCM custody: same_factory=true exact_profile=true no_extra_speech=true");
+        eprintln!("native preview original selected render custody: same_factory=true exact_profile=true no_extra_speech=true");
         Ok(())
     }
 }
