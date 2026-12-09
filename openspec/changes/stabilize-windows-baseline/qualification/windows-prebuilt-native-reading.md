@@ -402,3 +402,23 @@ cleanup, no unknown file removal, no user TEMP changes. Require empty final
 private inventory and an explicit cleanup receipt. Add positive shape-only
 and invalid-header negative supervisor cases; existing unknown residual
 negative remains mandatory. Native PS5.1 qualification now requires 25 cases.
+
+### Separate original post-drain cleanup budget
+
+The f706e7d7 founder ARM64 completion again produced all 16 exact native
+speech receipts and zero output charges. The founder heard the entire fixture.
+Original process exit 1, empty job and closed logs were independently observed;
+the owner stop deadline failed and browser scratch remained. The SQLite
+retirement stage was not entered. The precise blocked native call is not yet
+established. The browser cleanup itself has a two-second retry budget that
+previously competed with the entire two-second source join. Successor: the
+ordinary two-second stop remains unchanged; only exact original document and
+speech release, completed voice finalization and a nonfaulted stop permit a
+single additional three-second post-drain allowance, within five seconds total.
+No rearm, no deadline renewal, no delayed entry after expiration, and successful
+original worker join is still mandatory. Browser filesystem close retains its
+original result, including failure, so Drop cannot run a second two-second
+cleanup or delete a replacement directory. Explicit content-free phase diagnostics
+distinguish voice finalization, browser finalization and worker join. The
+original evidence remains classified as failed; no human retry before successor
+hosted qualification and exact fresh guest package review.

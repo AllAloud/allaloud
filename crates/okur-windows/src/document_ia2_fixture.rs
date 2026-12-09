@@ -108,9 +108,15 @@ fn exact_render(pid: u32, title: &[u16]) -> Option<HWND> {
 struct Browser {
     process: Option<Child>,
     directory: PathBuf,
+    // Filesystem retirement has one bounded attempt. Drop cannot restart
+    // the cleanup clock after a failed explicit close.
+    cleanup_result: Option<Result<(), String>>,
 }
 impl Browser {
     fn close(&mut self) -> Result<(), String> {
+        if let Some(result) = &self.cleanup_result {
+            return result.clone();
+        }
         if let Some(child) = self.process.as_mut() {
             if child
                 .try_wait()
@@ -129,16 +135,18 @@ impl Browser {
         // Only the newly created private profile. Chromium descendants may
         // still hold files briefly; do not kill any unrelated process.
         let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
+        let result = loop {
             match std::fs::remove_dir_all(&self.directory) {
-                Ok(()) => return Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Ok(()) => break Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break Ok(()),
                 Err(error) if Instant::now() >= deadline => {
-                    return Err(format!("fixture cleanup: {error}"))
+                    break Err(format!("fixture cleanup: {error}"));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(25)),
             }
-        }
+        };
+        self.cleanup_result = Some(result.clone());
+        result
     }
 }
 impl Drop for Browser {
@@ -262,6 +270,7 @@ fn launch_selected_browser_with(
     let mut browser = Browser {
         process: None,
         directory,
+        cleanup_result: None,
     };
     let page = browser.directory.join("fixture.html");
     // Stream the synthetic DOM to disk. A large fixture must not retain
@@ -642,6 +651,7 @@ fn native_firefox_bounded_document_range() -> Result<(), String> {
     let mut browser = Browser {
         process: None,
         directory,
+        cleanup_result: None,
     };
     let profile = browser.directory.join("profile");
     std::fs::create_dir(&profile).map_err(|e| format!("fixture profile: {e}"))?;
@@ -1415,8 +1425,13 @@ fn with_selected_document_writer_while(
         expected_title: &expected_title,
         open: &open,
     });
+    eprintln!("original native browser finalization begin");
     drop(apartment);
     let cleanup = browser.close();
+    eprintln!(
+        "original native browser finalization completed: success={}",
+        cleanup.is_ok()
+    );
     result.and(cleanup)
 }
 
@@ -1553,6 +1568,7 @@ fn fixture_browser_auxiliary_temp_is_private_and_removed() -> Result<(), String>
     let mut browser = Browser {
         process: None,
         directory,
+        cleanup_result: None,
     };
     let original_temp = std::env::var_os("TEMP");
     let original_tmp = std::env::var_os("TMP");
@@ -1576,6 +1592,22 @@ fn fixture_browser_auxiliary_temp_is_private_and_removed() -> Result<(), String>
     assert_eq!(std::env::var_os("TMP"), original_tmp);
     browser.close()?;
     assert!(!browser.directory.exists());
+    // A successful or failed explicit close is sticky: the original
+    // directory must not be removed again if a new object takes its name.
+    std::fs::create_dir(&browser.directory).map_err(|e| e.to_string())?;
+    std::fs::write(browser.directory.join("new-marker"), b"new").map_err(|e| e.to_string())?;
+    browser.close()?;
+    assert!(browser.directory.join("new-marker").is_file());
+    browser.cleanup_result = Some(Err("controlled original cleanup failure".into()));
+    assert_eq!(
+        browser.close(),
+        Err("controlled original cleanup failure".into())
+    );
+    assert!(browser.directory.join("new-marker").is_file());
+    let recreated = browser.directory.clone();
+    drop(browser);
+    assert!(recreated.join("new-marker").is_file());
+    std::fs::remove_dir_all(recreated).map_err(|e| e.to_string())?;
     Ok(())
 }
 

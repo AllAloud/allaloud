@@ -94,6 +94,9 @@ struct State {
     anchors_completed: AtomicUsize,
     command_completed: AtomicUsize,
     cleaned: AtomicBool,
+    // Published once, only after original native document and output
+    // ownership have been released. Not an actual worker/cleanup receipt.
+    post_drain_cleanup: AtomicBool,
 }
 impl State {
     fn fail(&self) {
@@ -1028,14 +1031,50 @@ struct Source {
     // successful stop merely because the handle was already reaped.
     stop_result: Option<bool>,
 }
+// The ordinary stop budget includes original native operation retirement.
+// Only a positively established post-drain phase may admit an additional
+// bounded allowance for the private browser's own two-second cleanup and
+// COM teardown. It cannot be entered after expiry or renewed.
+struct OwnerStopBudget {
+    deadline: Instant,
+    cleanup_admitted: bool,
+}
+impl OwnerStopBudget {
+    fn new(now: Instant) -> Self {
+        Self {
+            deadline: now + Duration::from_secs(2),
+            cleanup_admitted: false,
+        }
+    }
+    fn permits_poll(&mut self, now: Instant, post_drain: bool) -> bool {
+        if now >= self.deadline {
+            return false;
+        }
+        if post_drain && !self.cleanup_admitted {
+            self.deadline += Duration::from_secs(3);
+            self.cleanup_admitted = true;
+            eprintln!("original native owner post-drain cleanup allowance admitted");
+        }
+        true
+    }
+}
 fn join(worker: &mut Option<JoinHandle<Result<(), String>>>) -> Result<(), RuntimeError> {
+    join_with_cleanup(worker, || false)
+}
+fn join_with_cleanup(
+    worker: &mut Option<JoinHandle<Result<(), String>>>,
+    post_drain: impl Fn() -> bool,
+) -> Result<(), RuntimeError> {
     if let Some(w) = worker.as_ref() {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut budget = OwnerStopBudget::new(Instant::now());
         while !w.is_finished() {
-            if Instant::now() >= deadline {
-                return Err(RuntimeError::EventSource(
-                    "native owner stop deadline".into(),
-                ));
+            if !budget.permits_poll(Instant::now(), post_drain()) {
+                let message = if budget.cleanup_admitted {
+                    "native owner post-drain cleanup deadline"
+                } else {
+                    "native owner stop deadline"
+                };
+                return Err(RuntimeError::EventSource(message.into()));
             }
             thread::sleep(PAUSE);
         }
@@ -1083,7 +1122,10 @@ impl EventSource for Source {
                 ))
             };
         }
-        let result = join(&mut self.worker);
+        let result = join_with_cleanup(&mut self.worker, || {
+            self.state.post_drain_cleanup.load(Ordering::Acquire)
+                && !self.state.failed.load(Ordering::Acquire)
+        });
         self.stop_result = Some(result.is_ok());
         if result.is_err() {
             self.state.fail();
@@ -1245,6 +1287,7 @@ fn new_state(exits: &Exits, interrupt_after_start: bool, preview: bool) -> Arc<S
         anchors_completed: AtomicUsize::new(0),
         command_completed: AtomicUsize::new(0),
         cleaned: AtomicBool::new(false),
+        post_drain_cleanup: AtomicBool::new(false),
     })
 }
 
@@ -1514,10 +1557,25 @@ pub async fn qualify_native_reading(
                         drop(stream);
                         return result;
                     }
+                    eprintln!("original native voice finalization begin");
                     factory.finish().map_err(failure)?;
                     drop(factory);
                     if let Some(stream) = stream {
                         stream.finish().map_err(failure)?;
+                    }
+                    eprintln!("original native voice finalization completed");
+                    if result.is_ok()
+                        && !preflight_only
+                        && s.preview.is_none()
+                        && s.stop.load(Ordering::Acquire)
+                        && !s.failed.load(Ordering::Acquire)
+                    {
+                        // native_loop has checked exact drain, released its
+                        // session and native owner, and returned all charges.
+                        // This voice has now independently finished too.
+                        // Browser/COM cleanup is still required; this is
+                        // only an eligibility flag for the separate budget.
+                        s.post_drain_cleanup.store(true, Ordering::Release);
                     }
                     result
                 },
@@ -1823,6 +1881,23 @@ mod startup_finalization_tests {
         assert!(source.stop().is_err());
         assert!(!state.cleaned.load(Ordering::Acquire));
         Ok(())
+    }
+
+    #[test]
+    fn original_post_drain_cleanup_budget_is_single_bounded_and_not_retroactive() {
+        let start = Instant::now();
+        let mut ordinary = OwnerStopBudget::new(start);
+        assert!(ordinary.permits_poll(start + Duration::from_millis(1999), false));
+        assert!(!ordinary.permits_poll(start + Duration::from_secs(2), true));
+        assert!(!ordinary.cleanup_admitted);
+
+        let mut drained = OwnerStopBudget::new(start);
+        assert!(drained.permits_poll(start + Duration::from_millis(1999), true));
+        assert!(drained.cleanup_admitted);
+        assert_eq!(drained.deadline, start + Duration::from_secs(5));
+        assert!(drained.permits_poll(start + Duration::from_millis(4999), true));
+        assert!(!drained.permits_poll(start + Duration::from_secs(5), true));
+        assert_eq!(drained.deadline, start + Duration::from_secs(5));
     }
 
     #[test]
