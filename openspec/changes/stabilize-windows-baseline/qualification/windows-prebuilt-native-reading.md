@@ -369,3 +369,17 @@ close both original pipes. This changes the seal to 23 supervisor cases.
 Nested job compatibility on both Windows architectures is an actual gate;
 assignment failure must refuse release. No native reader or acoustic pass
 is inferred from this synthetic control.
+
+### Exact original lifecycle renewal contention
+
+The e7993d17 guest run submitted and started the original title, then failed
+on live lifecycle write contention during periodic renewal. Original observer
+exit 1, empty private job, and closed logs were observed; semantic drain and
+private scratch cleanup were not established. The feature-only renewal path
+checks the exact already-published group, generation, original document epoch
+and unexpired lease under the lifecycle write fence. Busy changes nothing,
+does not fault the legacy host, and retries only after independent original
+foreground/identity observation; it does not arm new input or extend the old
+deadline on Busy. Normal publication and negative invalidation retain their
+fail-closed policy. No lease or shutdown deadline is increased. Native
+completion and acoustic proof remain pending.

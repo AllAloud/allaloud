@@ -87,6 +87,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/shared-compatibility.txt"
           if ($log -notmatch 'test result: ok. 3 passed; 0 failed; 0 ignored' -or $log -notmatch 'shared_compatibility_keeps_silent_worker_separate_from_selected_voice.*ok' -or $log -notmatch 'shared_compatibility_does_not_relax_ordinary_provider_failure.*ok' -or $log -notmatch 'shared_compatibility_actual_host_with_sapi_profile_drains.*ok') { throw 'Exact shared compatibility startup regression evidence missing' }
+      - name: Original live context renewal contention and expiry controls
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-runtime --lib --features native-refetch-qualification original_context_renewal_ -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/original_context_renewal_.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/original_context_renewal_.txt"
+          if ($log -notmatch 'test result: ok. 3 passed; 0 failed; 0 ignored' -or $log -notmatch 'original_context_renewal_contention_preserves_lease_and_session.*ok' -or $log -notmatch 'original_context_renewal_refuses_expired_or_changed_authority.*ok' -or $log -notmatch 'original_context_renewal_does_not_relax_publication_fault.*ok') { throw 'Exact lifecycle renewal regression evidence missing' }
       - name: Build explicit reader and native UI helper (build only)
         shell: pwsh
         run: |
@@ -261,11 +268,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UI PE import inspection failed' }
           $uiDlls=@($uiImports | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
           if (!$uiDlls.Count) { throw 'No UI imports identified' }
-          $fixtureFiles=@('crates/okur/build.rs','crates/okur-ui/src/dialog.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/private_ui.rs','crates/okur-runtime/src/ui_host.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
+          $fixtureFiles=@('crates/okur-runtime/src/events.rs','crates/okur-runtime/src/live_state.rs','crates/okur/build.rs','crates/okur-ui/src/dialog.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/private_ui.rs','crates/okur-runtime/src/ui_host.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
           $fixtureHashes=[ordered]@{}
           foreach ($file in $fixtureFiles) { $fixtureHashes[$file]=(Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash }
           $newReceipts=[ordered]@{}
-          foreach ($selector in @('native_reading_supervisor_requires_complete_exact_closed_pipe','natural_default_','native_profile_owner_','fixture_browser_auxiliary_temp_is_private_and_removed','sapi_synthetic_transcript_disabled_by_default_and_exact_unicode','synthetic_fixture_golden_pronunciation_is_exact','native_preview_modal_handoff_does_not_claim_readiness_from_request')) {
+          foreach ($selector in @('original_context_renewal_','native_reading_supervisor_requires_complete_exact_closed_pipe','natural_default_','native_profile_owner_','fixture_browser_auxiliary_temp_is_private_and_removed','sapi_synthetic_transcript_disabled_by_default_and_exact_unicode','synthetic_fixture_golden_pronunciation_is_exact','native_preview_modal_handoff_does_not_claim_readiness_from_request')) {
             $receipt=Join-Path $env:RUNNER_TEMP ($selector+'.txt')
             $newReceipts[$selector]=(Get-FileHash -Algorithm SHA256 -LiteralPath $receipt).Hash
             Copy-Item -LiteralPath $receipt -Destination $bundle

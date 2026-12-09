@@ -279,6 +279,26 @@ impl LiveState {
         self.expires_at = Some(deadline);
         Ok(changed)
     }
+    /// Renew only the exact already-published group, never replace authority.
+    #[cfg(any(test, feature = "native-refetch-qualification"))]
+    pub(crate) fn renew_original(
+        &mut self,
+        expected: u64,
+        contexts: &[LiveContext],
+        now: Instant,
+    ) -> Result<Instant, ErrorCode> {
+        if self.generation != expected || contexts.is_empty() || self.active.as_slice() != contexts
+        {
+            return Err(ErrorCode::Stale);
+        }
+        if !self.fresh(now) {
+            return Err(ErrorCode::ProviderLost);
+        }
+        let deadline = now.checked_add(HEALTH_LEASE).ok_or(ErrorCode::Fault)?;
+        self.expires_at = Some(deadline);
+        Ok(deadline)
+    }
+
     /// Owner-observed same-object revision transition after an action.
     /// Never infer that another active provider's snapshot is still current.
     /// Multi-provider changes require a separately resolved whole group.

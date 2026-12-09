@@ -585,13 +585,9 @@ fn native_loop(
     if !(case.foreground)() {
         return Err("original native foreground lost before binding".into());
     }
-    if sink
-        .publish_live_contexts(generation, &[context])
-        .map_err(failure)?
-        != generation
-    {
-        return Err("original publication changed before binding".into());
-    }
+    let mut renewal_deadline = sink
+        .renew_original_live_contexts(generation, epoch, &[context])
+        .map_err(failure)?;
     let broker = sink.native_broker();
     let owner = broker
         .register_owner(ProviderInstanceId::FIRST)
@@ -670,7 +666,7 @@ fn native_loop(
         ready.send(Ok(())).map_err(failure)?;
     }
     let deadline = Instant::now() + Duration::from_secs(25);
-    let mut renewed = None;
+    let mut renewed = Instant::now();
     let mut health_renewed: Option<Instant> = None;
     // One original route observation, not another queue. Retain its
     // exact W2 ticket and timestamp across output-ledger contention.
@@ -738,6 +734,7 @@ fn native_loop(
             return Ok(Some(manager));
         }
         if !sink.is_closed() && !exiting {
+            let mut renewal_busy = false;
             if !current() {
                 shutdown_failure = Some(("context", "original native context lost".into()));
             } else if state
@@ -750,11 +747,18 @@ fn native_loop(
                 // Wait for the shared host's exact one-way cut and request.
                 thread::park_timeout(PAUSE);
                 continue;
-            } else if renewed.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(70)) {
-                match sink.publish_live_contexts(generation, &[context]) {
-                    Ok(actual) if actual == generation => renewed = Some(Instant::now()),
-                    Ok(_) => {
-                        shutdown_failure = Some(("context", "original generation changed".into()));
+            } else if Instant::now() >= renewal_deadline {
+                shutdown_failure = Some(("context", "original lifecycle lease expired".into()));
+            } else if renewed.elapsed() >= Duration::from_millis(70) {
+                match sink.renew_original_live_contexts(generation, epoch, &[context]) {
+                    Ok(deadline) => {
+                        renewal_deadline = deadline;
+                        renewed = Instant::now();
+                    }
+                    Err(ErrorCode::Busy) => {
+                        // Preserve the deadline and service original receipts.
+                        // Retry only after fresh original native observation.
+                        renewal_busy = true;
                     }
                     Err(error) => shutdown_failure = Some(("context", failure(error))),
                 }
@@ -762,6 +766,7 @@ fn native_loop(
             // Do not acquire or report a new health witness after a
             // negative observation of the original document context.
             if shutdown_failure.is_none()
+                && !renewal_busy
                 && pending_health.is_none()
                 && health_renewed.is_none_or(|t| t.elapsed() >= Duration::from_millis(70))
             {
@@ -819,7 +824,8 @@ fn native_loop(
                 state.fail();
                 exiting = true;
                 pending_health = None;
-            } else if health_renewed.is_some()
+            } else if !renewal_busy
+                && health_renewed.is_some()
                 && (!state.armed.load(Ordering::Acquire)
                     || state.preview.as_ref().is_some_and(|preview| {
                         preview.reading_done.load(Ordering::Acquire)
@@ -860,7 +866,7 @@ fn native_loop(
                     preview.command_armed.store(true, Ordering::Release);
                 }
             }
-            if health_renewed.is_some() && !startup_ready && !exiting {
+            if !renewal_busy && health_renewed.is_some() && !startup_ready && !exiting {
                 ready.send(Ok(())).map_err(failure)?;
                 startup_ready = true;
             }

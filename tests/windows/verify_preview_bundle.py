@@ -41,6 +41,7 @@ BOUND = {
     "sapi_fresh_queue_native_receipt_sha256": "sapi-fresh-queue-native.txt",
 }
 CONTROLS = {
+    "original_context_renewal_": 3,
     "native_reading_supervisor_requires_complete_exact_closed_pipe": 1,
     "natural_default_": 2,
     "native_profile_owner_": 4,

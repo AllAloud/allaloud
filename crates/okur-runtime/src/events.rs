@@ -1100,6 +1100,34 @@ impl EventSink {
         self.publish_live_contexts_inner(expected, contexts, false)
     }
 
+    /// Private native fixture heartbeat. Independently reobserve the
+    /// original identity and foreground before every attempt. Busy does
+    /// not modify the old lease, and this cannot install new authority.
+    /// Retire on a non-Busy failure or expiration of the original lease.
+    #[cfg(any(test, feature = "native-refetch-qualification"))]
+    pub fn renew_original_live_contexts(
+        &self,
+        expected: u64,
+        epoch: u64,
+        contexts: &[LiveContext],
+    ) -> Result<std::time::Instant, ErrorCode> {
+        if self.is_closed() || matches!(&self.sender, EventSender::Unbounded(_)) {
+            return Err(ErrorCode::ProviderLost);
+        }
+        let mut state = self.live.try_write().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => ErrorCode::Busy,
+            std::sync::TryLockError::Poisoned(_) => ErrorCode::Fault,
+        })?;
+        if self.is_closed() || !self.document.accepts(Some(epoch)) {
+            return Err(ErrorCode::Stale);
+        }
+        let deadline = state.renew_original(expected, contexts, std::time::Instant::now())?;
+        if self.is_closed() || !self.document.accepts(Some(epoch)) {
+            return Err(ErrorCode::Stale);
+        }
+        Ok(deadline)
+    }
+
     /// W1's serialized, disarmed foreground-resync path. Under the C1
     /// lifecycle write fence, refuse to change authority while an old
     /// reducer transaction is active. No state is published on Busy.
@@ -1964,6 +1992,132 @@ impl EventSource for MockEventSource {
 mod tests {
     use super::*;
     use okur_core::event::{FocusEvent, Role};
+
+    fn original_renewal_context() -> LiveContext {
+        use okur_core::semantic_contract::*;
+        LiveContext {
+            resolved: ScopeState {
+                scope: Scope {
+                    provider: Some(ProviderInstanceId::FIRST),
+                    process: Some(ProcessIncarnation::FIRST),
+                    window: Some(WindowIncarnation::FIRST),
+                    focus: Some(FocusGeneration::FIRST),
+                    ..Scope::session(SessionId::FIRST)
+                },
+                object: None,
+                revision: None,
+                text_revision: None,
+            },
+            permission: Permission::Granted,
+            sensitivity: Sensitivity::Ordinary,
+            editable: Fact::Known(false),
+            health: ProviderHealth::Healthy,
+        }
+    }
+
+    #[test]
+    fn original_context_renewal_contention_preserves_lease_and_session() -> Result<(), ErrorCode> {
+        let (sink, _rx) = EventSink::bounded(4, || {});
+        let context = original_renewal_context();
+        let generation = sink.publish_live_contexts(0, &[context])?;
+        let epoch = sink.document_epoch().current();
+        let original = sink
+            .live_lease(ProviderInstanceId::FIRST)
+            .ok_or(ErrorCode::Fault)?;
+        {
+            let held = sink.live.read().map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(
+                sink.renew_original_live_contexts(generation, epoch, &[context]),
+                Err(ErrorCode::Busy)
+            );
+            assert_eq!(
+                held.lease(ProviderInstanceId::FIRST, std::time::Instant::now())
+                    .ok_or(ErrorCode::Fault)?
+                    .expires_at,
+                original.expires_at
+            );
+        }
+        assert!(!sink.is_closed());
+        let deadline = sink.renew_original_live_contexts(generation, epoch, &[context])?;
+        let renewed = sink
+            .live_lease(ProviderInstanceId::FIRST)
+            .ok_or(ErrorCode::Fault)?;
+        assert_eq!(renewed.expires_at, deadline);
+        assert!(deadline >= original.expires_at);
+        assert_eq!(renewed.generation, generation);
+        assert_eq!(sink.document_epoch().current(), epoch);
+        Ok(())
+    }
+
+    #[test]
+    fn original_context_renewal_refuses_expired_or_changed_authority() -> Result<(), ErrorCode> {
+        let (sink, _rx) = EventSink::bounded(4, || {});
+        let context = original_renewal_context();
+        let generation = sink.publish_live_contexts(0, &[context])?;
+        let epoch = sink.document_epoch().current();
+        let original = sink
+            .live_lease(ProviderInstanceId::FIRST)
+            .ok_or(ErrorCode::Fault)?;
+        let changed = LiveContext {
+            health: ProviderHealth::Unknown,
+            ..context
+        };
+        assert_eq!(
+            sink.renew_original_live_contexts(generation, epoch, &[changed]),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            sink.renew_original_live_contexts(generation + 1, epoch, &[context]),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            sink.renew_original_live_contexts(generation, epoch + 1, &[context]),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(
+            sink.live_lease(ProviderInstanceId::FIRST)
+                .ok_or(ErrorCode::Fault)?
+                .expires_at,
+            original.expires_at
+        );
+        // Deterministic expired lease, without scheduler-dependent sleeps.
+        let (expired, _rx) = EventSink::bounded(4, || {});
+        {
+            let mut state = expired.live.write().map_err(|_| ErrorCode::Fault)?;
+            state.publish(0, &[context], std::time::Instant::now() - HEALTH_LEASE)?;
+        }
+        let epoch = expired.document_epoch().current();
+        assert_eq!(
+            expired.renew_original_live_contexts(1, epoch, &[context]),
+            Err(ErrorCode::ProviderLost)
+        );
+        assert!(expired.live_lease(ProviderInstanceId::FIRST).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn original_context_renewal_does_not_relax_publication_fault() -> Result<(), ErrorCode> {
+        let (sink, _rx) = EventSink::bounded(4, || {});
+        let context = original_renewal_context();
+        let generation = sink.publish_live_contexts(0, &[context])?;
+        {
+            let _held = sink.live.read().map_err(|_| ErrorCode::Fault)?;
+            assert_eq!(
+                sink.publish_live_contexts(generation, &[context]),
+                Err(ErrorCode::Busy)
+            );
+        }
+        assert!(sink.is_closed());
+        assert_eq!(
+            sink.renew_original_live_contexts(
+                generation,
+                sink.document_epoch().current(),
+                &[context]
+            ),
+            Err(ErrorCode::ProviderLost)
+        );
+        Ok(())
+    }
 
     #[test]
     fn typed_admission_distinguishes_dispositions() {
