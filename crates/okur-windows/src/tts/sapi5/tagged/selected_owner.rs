@@ -461,9 +461,10 @@ mod reading_custody_tests {
             let slot = factory.voice().map_err(|e| e.to_string())?;
             let voice = slot.as_ref().ok_or("original prepared voice absent")?;
             assert!(!voice.route_proven && !voice.claimed && voice.operation.is_none());
-            assert_eq!(
-                profile::observed(&voice.engine, &requested).map_err(|e| e.to_string())?,
-                requested
+            assert!(
+                profile::observed(&voice.engine, &requested).map_err(|e| e.to_string())?
+                    == requested,
+                "original native prepared profile differs"
             );
         }
         let custody = Arc::new(());
@@ -525,7 +526,10 @@ mod reading_custody_tests {
         assert!(factory.retire_synthetic_transcript().is_err());
         let restored = origin.restore_original(manager)?;
         assert!(Arc::ptr_eq(&factory, &restored.factory));
-        assert_eq!(restored.observed(), &requested);
+        assert!(
+            restored.observed() == &requested,
+            "original selected profile differs"
+        );
         assert_eq!(restored.route(), route);
         restored.finish().map_err(|e| format!("{e:?}"))?;
         eprintln!("native preview original selected render custody: same_factory=true exact_profile=true no_extra_speech=true");
