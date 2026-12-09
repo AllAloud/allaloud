@@ -71,3 +71,31 @@ only that exact marker with EOF, optionally preceded by a single UTF-8 preamble
 emitted by the framework StreamWriter. No other encoding, suffix or partial
 marker releases native initialization. The transcript mutation tests explicitly
 use UTF-8 on every platform.
+
+## Explicit reader-to-settings native composition (build/controlled tests only)
+
+The feature-gated --private-preview-settings CLI path requires the original
+supervisor barrier, explicit render endpoint, selected exact profile, native
+Edge, completion rather than interruption, and an existing explicitly
+marked private global-only settings folder matching the requested profile.
+The ordinary reader and ordinary settings paths remain unchanged.
+
+The same original worker and selected SAPI manager first complete all four
+synthetic document operations. The same modeled input owner requests
+Settings Center once using the existing C1 command. After its shared
+one-way input/output cut, the host waits for original reading drain.
+The native owner checks empty charged output, exact SAPI queue completion,
+retires the synthetic transcript recorder, releases the original document
+transaction and cache/ingress resources, closes/reaps the original browser
+and retains the exact selected manager by non-cloneable custody.
+Only then can the same MTA service the existing profile transaction and
+the existing real Settings Center. Actual DialogShown, paired releases,
+modal owner drain and no input rearm are required for successful exit.
+
+The new hosted bundle contains native okur-ui.exe, its hash, PE and import
+checks, and separate controlled native PCM manager custody evidence.
+The current supervised wrapper remains limited to completion/interruption.
+Do not start the interactive modal variant until independent helper
+process custody and bounded cleanup are qualified. The real UI, audio,
+physical gestures, setting apply/persistence/restart and coexistence
+remain manual acceptance gates; no production activation is authorized.

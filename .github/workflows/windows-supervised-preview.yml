@@ -78,10 +78,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/shared-compatibility.txt"
           if ($log -notmatch 'test result: ok. 3 passed; 0 failed; 0 ignored' -or $log -notmatch 'shared_compatibility_keeps_silent_worker_separate_from_selected_voice.*ok' -or $log -notmatch 'shared_compatibility_does_not_relax_ordinary_provider_failure.*ok' -or $log -notmatch 'shared_compatibility_actual_host_with_sapi_profile_drains.*ok') { throw 'Exact shared compatibility startup regression evidence missing' }
-      - name: Build explicit executable
+      - name: Build explicit reader and native UI helper (build only)
         shell: pwsh
         run: |
           cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked -p okur --bin okur --features native-preview-qualification
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked -p okur-ui --bin okur-ui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exact source and architecture gates
         shell: pwsh
@@ -101,7 +103,8 @@ jobs:
             @{crate='okur-windows';selector='native_profile_owner_';count=4},
             @{crate='okur-windows';selector='fixture_browser_auxiliary_temp_is_private_and_removed';count=1},
             @{crate='okur-windows';selector='sapi_synthetic_transcript_disabled_by_default_and_exact_unicode';count=1},
-            @{crate='okur-windows';selector='synthetic_fixture_golden_pronunciation_is_exact';count=1}
+            @{crate='okur-windows';selector='synthetic_fixture_golden_pronunciation_is_exact';count=1},
+            @{crate='okur-windows';selector='native_preview_modal_handoff_does_not_claim_readiness_from_request';count=1}
           )
           foreach ($test in $tests) {
             $receipt=Join-Path $env:RUNNER_TEMP ($test.selector+'.txt')
@@ -112,6 +115,13 @@ jobs:
           }
           python -m unittest discover -s tests/windows -p test_native_speech_transcript.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exact selected native custody with private PCM only
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --lib --features native-preview-qualification native_preview_original_manager_custody_pcm -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/native-preview-custody.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/native-preview-custody.txt"
+          if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored' -or $log -notmatch 'same_factory=true exact_profile=true no_extra_speech=true') { throw 'Original selected manager custody evidence missing' }
       - name: Original worker startup finalization and cancellation
         shell: pwsh
         run: |
@@ -156,7 +166,7 @@ jobs:
           $arch='${{ matrix.arch }}'
           $bundle=Join-Path $env:RUNNER_TEMP 'allaloud-native-test-only'
           [void](New-Item -ItemType Directory -Path $bundle)
-          Copy-Item -LiteralPath 'target/debug/okur.exe' -Destination $bundle
+          Copy-Item -LiteralPath 'target/debug/okur.exe','target/debug/okur-ui.exe' -Destination $bundle
           $qualification='openspec/changes/stabilize-windows-baseline/qualification'
           Copy-Item -LiteralPath "$qualification/run-prebuilt-native-reading.ps1","$qualification/observe-native-reading.ps1","$qualification/windows-prebuilt-native-reading.md" -Destination $bundle
           Copy-Item -LiteralPath 'tests/windows/verify_native_speech_transcript.py' -Destination $bundle
@@ -179,6 +189,17 @@ jobs:
             $expected=if ($arch -eq 'arm64') {0xaa64} else {0x8664}
             if ($machine -ne $expected) { throw 'Incorrect native PE machine' }
           } finally { $reader.Dispose() }
+          $uiExe=Join-Path $bundle 'okur-ui.exe'
+          $uiStream=[IO.File]::OpenRead($uiExe)
+          $uiReader=[IO.BinaryReader]::new($uiStream)
+          try {
+            if ($uiReader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid UI MZ' }
+            $uiStream.Position=0x3c
+            $uiOffset=$uiReader.ReadUInt32()
+            if ($uiOffset -gt $uiStream.Length-6) { throw 'Invalid UI PE offset' }
+            $uiStream.Position=$uiOffset
+            if ($uiReader.ReadUInt32() -ne 0x4550 -or $uiReader.ReadUInt16() -ne $expected) { throw 'Incorrect native UI PE machine' }
+          } finally { $uiReader.Dispose() }
           $vswhere=Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vs=& $vswhere -latest -products '*' -property installationPath
           if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'VS import inspection unavailable' }
@@ -188,11 +209,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'PE import inspection failed' }
           $dlls=@($imports | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
           if (!$dlls.Count) { throw 'No imports identified' }
-          $fixtureFiles=@('crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
+          $uiImports=& $dumpbin.FullName /dependents $uiExe
+          if ($LASTEXITCODE -ne 0) { throw 'UI PE import inspection failed' }
+          $uiDlls=@($uiImports | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
+          if (!$uiDlls.Count) { throw 'No UI imports identified' }
+          $fixtureFiles=@('crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
           $fixtureHashes=[ordered]@{}
           foreach ($file in $fixtureFiles) { $fixtureHashes[$file]=(Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash }
           $newReceipts=[ordered]@{}
-          foreach ($selector in @('native_reading_supervisor_requires_complete_exact_closed_pipe','natural_default_','native_profile_owner_','fixture_browser_auxiliary_temp_is_private_and_removed','sapi_synthetic_transcript_disabled_by_default_and_exact_unicode','synthetic_fixture_golden_pronunciation_is_exact')) {
+          foreach ($selector in @('native_reading_supervisor_requires_complete_exact_closed_pipe','natural_default_','native_profile_owner_','fixture_browser_auxiliary_temp_is_private_and_removed','sapi_synthetic_transcript_disabled_by_default_and_exact_unicode','synthetic_fixture_golden_pronunciation_is_exact','native_preview_modal_handoff_does_not_claim_readiness_from_request')) {
             $receipt=Join-Path $env:RUNNER_TEMP ($selector+'.txt')
             $newReceipts[$selector]=(Get-FileHash -Algorithm SHA256 -LiteralPath $receipt).Hash
             Copy-Item -LiteralPath $receipt -Destination $bundle
@@ -205,6 +230,10 @@ jobs:
             pe_machine=$machine
             rustc=((& rustc "+$env:ALLALOUD_TOOLCHAIN" -vV) -join [Environment]::NewLine)
             cargo_lock_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath 'Cargo.lock').Hash
+            ui_executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash
+            ui_imported_dlls=$uiDlls
+            native_preview_custody_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/native-preview-custody.txt").Hash
+            private_preview_settings='build-and-controlled-custody-only; interactive helper observation not qualified'
             executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
             runner_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle 'run-prebuilt-native-reading.ps1')).Hash
             new_control_receipt_sha256=$newReceipts
@@ -236,7 +265,7 @@ jobs:
             github_run_id=$env:GITHUB_RUN_ID
             github_run_attempt=$env:GITHUB_RUN_ATTEMPT
           }
-          Copy-Item -LiteralPath "$env:RUNNER_TEMP/edge-native-document.txt","$env:RUNNER_TEMP/native-startup-finalization.txt","$env:RUNNER_TEMP/shared-compatibility.txt","$env:RUNNER_TEMP/foreground-preflight.txt","$env:RUNNER_TEMP/sapi-fresh-queue.txt","$env:RUNNER_TEMP/sapi-fresh-queue-native.txt" -Destination $bundle
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/native-preview-custody.txt","$env:RUNNER_TEMP/edge-native-document.txt","$env:RUNNER_TEMP/native-startup-finalization.txt","$env:RUNNER_TEMP/shared-compatibility.txt","$env:RUNNER_TEMP/foreground-preflight.txt","$env:RUNNER_TEMP/sapi-fresh-queue.txt","$env:RUNNER_TEMP/sapi-fresh-queue-native.txt" -Destination $bundle
           $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $bundle 'build-manifest.json')
           $manifest | ConvertTo-Json -Depth 6
           Write-Host 'BUILD ONLY. No native or acoustic acceptance.'

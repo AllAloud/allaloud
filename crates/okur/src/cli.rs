@@ -121,6 +121,10 @@ enum Commands {
         /// until its independent live process observer is ready.
         #[arg(long, requires = "render_endpoint")]
         await_supervisor: bool,
+        /// Explicit marked private settings folder for a one-way document
+        /// to Settings Center qualification, never ordinary activation.
+        #[arg(long, requires_all = ["selected_profile", "await_supervisor", "edge"], conflicts_with = "interrupt_after_start")]
+        private_preview_settings: Option<std::path::PathBuf>,
     },
     #[cfg(all(windows, feature = "native-preview-qualification"))]
     /// Qualify private native selected settings, with no reader input hook.
@@ -228,6 +232,7 @@ pub async fn main() -> i32 {
             profile_rate,
             profile_volume,
             await_supervisor: _,
+            private_preview_settings,
         }) => {
             let profile = selected_profile.then(|| okur_windows::NativeReadingProfile {
                 voice_id: profile_voice,
@@ -239,6 +244,7 @@ pub async fn main() -> i32 {
                 interrupt_after_start,
                 edge,
                 profile,
+                private_preview_settings,
             )
             .await
             {

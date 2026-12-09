@@ -4,7 +4,11 @@
 use super::*;
 
 // Explicit settings-only host wiring, not an activated product route.
+mod preview_handoff;
 pub(crate) mod settings_host;
+use crate::tts::sapi5::tagged::selected_owner::{
+    NativeSelectedRoute, OriginalReadingManager, WindowsProfileOwner,
+};
 use crate::tts::sapi5::tagged::{StreamObservation, TaggedSapiFactory, BACKING_BYTES};
 use okur_core::semantic_contract::*;
 use okur_core::{
@@ -26,6 +30,7 @@ use okur_runtime::host::{
     ExitReason, ExitSender, SharedReadingOwner,
 };
 use okur_runtime::speech::{output_port::*, TtsManager};
+use preview_handoff::ModalHandoff;
 use std::{
     sync::{
         atomic::AtomicUsize,
@@ -70,6 +75,7 @@ impl Wake for OwnerWake {
 }
 
 struct State {
+    preview: Option<ModalHandoff>,
     slot: Mutex<Option<Session>>,
     attached: Mutex<Option<(EventSink, OutputPort)>>,
     exit: ExitSender,
@@ -94,10 +100,25 @@ impl State {
         self.exit.send(ExitReason::RuntimeFault);
     }
 }
+enum ReadingManager {
+    Fixture(TtsManager),
+    Selected(OriginalReadingManager),
+}
+impl std::ops::Deref for ReadingManager {
+    type Target = TtsManager;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Fixture(manager) => manager,
+            Self::Selected(manager) => manager.manager(),
+        }
+    }
+}
+
 struct Session {
     publication: HostPublication,
     binding: Arc<DocumentReadingBinding>,
-    manager: TtsManager,
+    manager: ReadingManager,
     port: OutputPort,
     demand: Option<ClosedRefetchRequest>,
     fetching: bool,
@@ -426,10 +447,34 @@ impl SharedReadingOwner for SharedOwner {
         if attached.is_some() {
             return Err(RuntimeError::EventSource("duplicate attachment".into()));
         }
+        if let Some(preview) = self.0.preview.as_ref() {
+            preview.attach(port)?;
+        }
         *attached = Some((sink.clone(), port.clone()));
         Ok(())
     }
+    fn supports_preview_settings(&self) -> bool {
+        self.0.preview.is_some()
+    }
+    fn selected_profile_control(
+        &mut self,
+    ) -> Option<Box<dyn okur_core::settings::selected_profile::SelectedProfileControl>> {
+        self.0.preview.as_ref()?.control()
+    }
+    fn preview_settings_ready(&mut self) -> Result<bool, ErrorCode> {
+        if self.0.failed.load(Ordering::Acquire) || self.0.stop.load(Ordering::Acquire) {
+            return Err(ErrorCode::Stale);
+        }
+        self.0
+            .preview
+            .as_ref()
+            .ok_or(ErrorCode::Unsupported)?
+            .request()
+    }
     fn ready_binding(&mut self) -> Result<Option<Arc<DocumentReadingBinding>>, ErrorCode> {
+        if self.0.preview.as_ref().is_some_and(ModalHandoff::requested) {
+            return Ok(None);
+        }
         let slot = self.0.slot.try_lock().map_err(|_| ErrorCode::Busy)?;
         let session = slot.as_ref().ok_or(ErrorCode::Busy)?;
         if session.publication.transaction.terminal().is_some() {
@@ -438,12 +483,26 @@ impl SharedReadingOwner for SharedOwner {
         Ok(Some(session.binding.clone()))
     }
     fn poll(&mut self, reading: Option<&mut HostReading>) -> Result<(), ErrorCode> {
+        if self.0.preview.as_ref().is_some_and(ModalHandoff::requested) {
+            return if reading.is_none() && !self.0.failed.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err(ErrorCode::Fault)
+            };
+        }
         let mut slot = self.0.slot.try_lock().map_err(|_| ErrorCode::Busy)?;
         slot.as_mut()
             .ok_or(ErrorCode::Busy)?
             .host_step(reading, &self.0)
     }
-    fn native_drained(&mut self, _reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
+    fn native_drained(&mut self, reading: Option<&HostReading>) -> Result<bool, ErrorCode> {
+        if let Some(preview) = self.0.preview.as_ref().filter(|p| p.requested()) {
+            return if reading.is_none() {
+                Ok(preview.drained.load(Ordering::Acquire))
+            } else {
+                Err(ErrorCode::Fault)
+            };
+        }
         let slot = self.0.slot.try_lock().map_err(|_| ErrorCode::Busy)?;
         let s = slot.as_ref().ok_or(ErrorCode::Busy)?;
         if s.fetching || s.demand.is_some() || s.anchor_pending.is_some() {
@@ -458,7 +517,7 @@ impl SharedReadingOwner for SharedOwner {
 
 struct SelectedSpeech {
     factory: Arc<TaggedSapiFactory>,
-    manager: TtsManager,
+    manager: ReadingManager,
 }
 
 fn native_loop(
@@ -469,16 +528,28 @@ fn native_loop(
     state: &Arc<State>,
     ready: &SyncSender<Result<(), String>>,
     speech: SelectedSpeech,
-) -> Result<(), String> {
+) -> Result<Option<OriginalReadingManager>, String> {
     let admission = sink.command_admission().ok_or("missing registered C1")?;
     let SelectedSpeech { factory, manager } = speech;
     let diagnostics = state.clone();
     admission
         .register_terminal_observer(Arc::new(move |record| {
-            if record.intent.command != &okur_core::command::Command::SayAll
-                || record.outcome != okur_runtime::command_admission::TerminalOutcome::Completed
-                || diagnostics.command_completed.fetch_add(1, Ordering::AcqRel) != 0
-            {
+            use okur_core::command::Command;
+            use okur_runtime::command_admission::TerminalOutcome;
+            let valid = record.outcome == TerminalOutcome::Completed
+                && match &record.intent.command {
+                    Command::SayAll => {
+                        diagnostics.command_completed.fetch_add(1, Ordering::AcqRel) == 0
+                    }
+                    Command::SettingsCenter => {
+                        diagnostics.preview.as_ref().is_some_and(|preview| {
+                            preview.requested()
+                                && !preview.command_completed.swap(true, Ordering::AcqRel)
+                        })
+                    }
+                    _ => false,
+                };
+            if !valid {
                 diagnostics.fail();
             }
         }))
@@ -578,7 +649,10 @@ fn native_loop(
         last_anchor: None,
         cancel_sent: false,
     });
-    ready.send(Ok(())).map_err(failure)?;
+    let mut startup_ready = state.preview.is_none();
+    if startup_ready {
+        ready.send(Ok(())).map_err(failure)?;
+    }
     let deadline = Instant::now() + Duration::from_secs(25);
     let mut renewed = None;
     let mut health_renewed: Option<Instant> = None;
@@ -599,9 +673,67 @@ fn native_loop(
         {
             exiting = true;
         }
+        if !exiting
+            && !sink.is_closed()
+            && state.preview.as_ref().is_some_and(ModalHandoff::requested)
+        {
+            // A shared host request is not a native release receipt.
+            let empty = match settings_host::empty_inventory(&port) {
+                Ok(empty) => empty,
+                Err(ErrorCode::Busy) => {
+                    thread::park_timeout(PAUSE);
+                    continue;
+                }
+                Err(error) => return Err(failure(error)),
+            };
+            if !current() || !empty {
+                return Err(
+                    "original document/selected output no longer eligible for modal handoff".into(),
+                );
+            }
+            let session = state
+                .slot
+                .lock()
+                .map_err(failure)?
+                .take()
+                .ok_or("original modal session absent")?;
+            if !session.drained() || session.fetching || session.demand.is_some() {
+                return Err("original native document inventory remains at modal handoff".into());
+            }
+            factory.retire_synthetic_transcript().map_err(failure)?;
+            let Session {
+                manager,
+                publication,
+                binding,
+                ..
+            } = session;
+            drop(publication);
+            drop(binding);
+            drop(owner);
+            if sink.document_cache_usage().map(|x| x.0) != Some(baseline_cache)
+                || sink.ingress_bytes().map(|x| x.0) != Some(baseline_ingress)
+            {
+                return Err("original document charge remains at modal handoff".into());
+            }
+            let ReadingManager::Selected(manager) = manager else {
+                return Err("private preview attempted to transfer a non-selected manager".into());
+            };
+            eprintln!("private preview original reading owner released; original selected manager retained");
+            return Ok(Some(manager));
+        }
         if !sink.is_closed() && !exiting {
             if !current() {
                 shutdown_failure = Some(("context", "original native context lost".into()));
+            } else if state
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.command_armed.load(Ordering::Acquire))
+            {
+                // The original reading is fully drained. After the sole
+                // settings preparation, do not renew old positive leases.
+                // Wait for the shared host's exact one-way cut and request.
+                thread::park_timeout(PAUSE);
+                continue;
             } else if renewed.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(70)) {
                 match sink.publish_live_contexts(generation, &[context]) {
                     Ok(actual) if actual == generation => renewed = Some(Instant::now()),
@@ -672,7 +804,12 @@ fn native_loop(
                 exiting = true;
                 pending_health = None;
             } else if health_renewed.is_some()
-                && !state.armed.load(Ordering::Acquire)
+                && (!state.armed.load(Ordering::Acquire)
+                    || state.preview.as_ref().is_some_and(|preview| {
+                        preview.reading_done.load(Ordering::Acquire)
+                            && state.paired.load(Ordering::Acquire)
+                            && !preview.command_armed.load(Ordering::Acquire)
+                    }))
                 && admission.ready_for_generation(generation)
             {
                 let preparation = admission.begin_prepare().map_err(failure)?;
@@ -699,7 +836,17 @@ fn native_loop(
                         },
                     )
                     .map_err(failure)?;
-                state.armed.store(true, Ordering::Release);
+                if state.armed.swap(true, Ordering::AcqRel) {
+                    let preview = state
+                        .preview
+                        .as_ref()
+                        .ok_or("unexpected second original input preparation")?;
+                    preview.command_armed.store(true, Ordering::Release);
+                }
+            }
+            if health_renewed.is_some() && !startup_ready && !exiting {
+                ready.send(Ok(())).map_err(failure)?;
+                startup_ready = true;
             }
         }
         // Move the one original ownership slot out before any native call.
@@ -775,19 +922,26 @@ fn native_loop(
             if !exiting && state.ended.load(Ordering::Acquire) && drained {
                 let a = port.accounting().map_err(failure)?;
                 if a.entries == 0 && a.charged_bytes == 0 && a.native_backing_bytes == 0 {
-                    if a.completed == 0
+                    if a.completed != (RICH_PARAGRAPHS.len() + 1) as u64
                         || a.completed != state.native_completed.load(Ordering::Acquire) as u64
                         || state.acquisitions.load(Ordering::Acquire) != 1
-                        || state.anchors_completed.load(Ordering::Acquire) == 0
+                        || state.anchors_completed.load(Ordering::Acquire)
+                            != RICH_PARAGRAPHS.len() + 1
                         || a.failed != 0
                         || a.unknown != 0
                         || state.command_completed.load(Ordering::Acquire) != 1
                     {
                         return Err(format!("native completion mismatch: {a:?}"));
                     }
-                    eprintln!("native host completed: {a:?}, original acquisitions=1");
-                    exiting = true;
-                    state.exit.send(ExitReason::Interrupted);
+                    if let Some(preview) = state.preview.as_ref() {
+                        if !preview.reading_done.swap(true, Ordering::AcqRel) {
+                            eprintln!("native host completed: {a:?}, original acquisitions=1");
+                        }
+                    } else {
+                        eprintln!("native host completed: {a:?}, original acquisitions=1");
+                        exiting = true;
+                        state.exit.send(ExitReason::Interrupted);
+                    }
                 }
             }
         }
@@ -840,7 +994,7 @@ fn native_loop(
     {
         return Err("original document or ingress charge remains".into());
     }
-    Ok(())
+    Ok(None)
 }
 
 struct Source {
@@ -996,6 +1150,38 @@ impl KeyboardHook for Hook {
                     return Err("modeled pair failed".into());
                 }
                 state.paired.store(true, Ordering::Release);
+                if let Some(preview) = state.preview.as_ref() {
+                    let deadline = Instant::now() + Duration::from_secs(25);
+                    while !preview.command_armed.load(Ordering::Acquire) {
+                        if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+                            return Err(
+                                "private preview settings command readiness deadline".into()
+                            );
+                        }
+                        thread::sleep(PAUSE);
+                    }
+                    if !matches!(
+                        owner.offer(&input(Key::Insert, 50, true)),
+                        InputDecision::ConsumeLocal(_)
+                    ) {
+                        return Err("modeled settings modifier refused".into());
+                    }
+                    let mut down = input(Key::Digit(6), 7, true);
+                    down.logical.modifiers.insert = true;
+                    let InputDecision::ConsumeCommand { pair, .. } = owner.offer(&down) else {
+                        return Err("modeled SettingsCenter not committed".into());
+                    };
+                    if owner.offer(&input(Key::Digit(6), 7, false))
+                        != InputDecision::ConsumeLocal(pair)
+                        || !matches!(
+                            owner.offer(&input(Key::Insert, 50, false)),
+                            InputDecision::ConsumeLocal(_)
+                        )
+                    {
+                        return Err("modeled settings release pair failed".into());
+                    }
+                    preview.command_paired.store(true, Ordering::Release);
+                }
                 while !stop.load(Ordering::Acquire) {
                     thread::sleep(PAUSE);
                 }
@@ -1017,8 +1203,9 @@ impl KeyboardHook for Hook {
     }
 }
 
-fn new_state(exits: &Exits, interrupt_after_start: bool) -> Arc<State> {
+fn new_state(exits: &Exits, interrupt_after_start: bool, preview: bool) -> Arc<State> {
     Arc::new(State {
+        preview: preview.then(ModalHandoff::default),
         slot: Mutex::new(None),
         attached: Mutex::new(None),
         exit: exits.sender(),
@@ -1050,6 +1237,7 @@ pub async fn qualify_native_reading(
     interrupt_after_start: bool,
     edge: bool,
     profile: Option<NativeReadingProfile>,
+    private_preview_settings: Option<std::path::PathBuf>,
 ) -> Result<(), String> {
     if let Some(profile) = profile.as_ref() {
         if !render_endpoint {
@@ -1070,170 +1258,273 @@ pub async fn qualify_native_reading(
     if interrupt_after_start && !render_endpoint {
         return Err("active interruption requires explicit real render endpoint".into());
     }
+    let preview_mode = private_preview_settings.is_some();
+    let config = if let Some(folder) = private_preview_settings {
+        use okur_core::settings::selected_profile::SelectedProfile;
+        if !render_endpoint || !edge || interrupt_after_start {
+            return Err("private preview requires explicit selected Edge completion".into());
+        }
+        let requested = profile
+            .as_ref()
+            .ok_or("private preview requires exact selected profile")?;
+        let config = settings_host::private_config(folder)?;
+        let saved = SelectedProfile::from_voice(&config.settings.voice).map_err(failure)?;
+        if saved.voice_id != requested.voice_id
+            || saved.rate != requested.rate
+            || saved.volume != requested.volume
+        {
+            return Err("private preview settings and requested selected profile differ".into());
+        }
+        config
+    } else {
+        let mut settings = Settings::default();
+        settings.voice.synthesizer = Synthesizer::Sapi5;
+        Config {
+            layers: SettingsLayers::with_global(&settings),
+            settings,
+            settings_folder: None,
+            first_start: false,
+            speech_log: None,
+            buffer: VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)),
+            is_fixture: false,
+            console: false,
+        }
+    };
     // Establish the original console stop receiver before any native
     // preflight, including provider startup and the audible route probe.
     let mut console_stop = tokio::signal::windows::ctrl_c().map_err(failure)?;
     let exits = Exits::new();
     let early_exit = exits.sender();
-    let state = new_state(&exits, interrupt_after_start);
+    let state = new_state(&exits, interrupt_after_start, preview_mode);
     let (pre_tx, pre_rx) = sync_channel::<Result<(), String>>(1);
     let (start_tx, start_rx) = sync_channel::<EventSink>(1);
     let (ready_tx, ready_rx) = sync_channel(1);
     let s = state.clone();
     let worker = thread::spawn(move || {
-        let selection = if edge {
-            FixtureBrowser::Edge
-        } else {
-            FixtureBrowser::Chrome
-        };
-        let result = crate::document_ia2_fixture::with_selected_document_origin_while(
-            selection,
-            RICH_PARAGRAPHS.len(),
-            BODY,
-            &|| !s.stop.load(Ordering::Acquire),
-            |case| {
-                if s.stop.load(Ordering::Acquire) {
-                    return Err("original native preflight retired before selected output".into());
-                }
-                // This is the immutable generated fixture title, not
-                // observed speech. The separate verifier binds its PID to
-                // the launch receipt and independently derives expected text.
-                eprintln!(
-                    "synthetic_fixture_origin_json {}",
-                    serde_json::json!({"title": case.expected_title, "pid": std::process::id()})
-                );
-                // Explicit fixture-only choice, no fallback after a failed
-                // endpoint attempt. No human-audible or acoustic claim.
-                let (factory, manager, stream) = match profile.as_ref() {
-                    Some(profile) => {
-                        let requested = okur_core::settings::selected_profile::SelectedProfile {
-                            voice_id: profile.voice_id.clone(),
-                            rate: profile.rate,
-                            volume: profile.volume,
-                        };
-                        let selected =
-                            crate::tts::sapi5::tagged::selected_owner::NativeSelectedRoute::open_while(
-                                &requested,
-                                ROUTE,
-                                &|| !s.stop.load(Ordering::Acquire) && (case.current)(),
-                            )?;
-                        // Exact observed token/rate/volume, not a requested
-                        // profile or a claim inferred from generated text.
-                        eprintln!(
-                            "synthetic_selected_profile_json {}",
-                            serde_json::json!({
-                                "voice_id": selected.observed().voice_id,
-                                "rate": selected.observed().rate,
-                                "volume": selected.observed().volume,
-                            })
-                        );
-                        let (factory, manager) = selected.into_original_parts();
-                        (factory, manager, None)
-                    }
-                    None => {
-                        let (factory, stream) =
-                            TaggedSapiFactory::selected(render_endpoint).map_err(failure)?;
-                        let factory = Arc::new(factory);
-                        let manager = TtsManager::new(factory.clone(), Synthesizer::Sapi5)
-                            .map_err(failure)?;
-                        factory.health().map_err(failure)?;
-                        (factory, manager, stream)
-                    }
-                };
-                if s.stop.load(Ordering::Acquire) {
-                    drop(manager);
-                    factory.finish().map_err(failure)?;
-                    drop(factory);
-                    if let Some(stream) = stream {
-                        stream.finish().map_err(failure)?;
-                    }
-                    return Err("original native preflight retired before host start".into());
-                }
-                // Sole pre-admission foreground attempt. Never reacquire
-                // foreground as a recovery after publication or binding.
-                // Enable the transcript only for this immutable synthetic
-                // document, after the actual selected route is proven.
-                if let Err(error) = (case.prepare_foreground)()
-                    .and_then(|()| factory.enable_synthetic_transcript().map_err(failure))
-                {
-                    drop(manager);
-                    factory.finish().map_err(failure)?;
-                    drop(factory);
-                    if let Some(stream) = stream {
-                        stream.finish().map_err(failure)?;
-                    }
-                    return Err(error);
-                }
-                let mut speech = Some(SelectedSpeech {
-                    factory: factory.clone(),
-                    manager,
-                });
-                let result = (|| {
-                    pre_tx.send(Ok(())).map_err(failure)?;
-                    let sink = start_rx
-                        .recv_timeout(Duration::from_secs(10))
-                        .map_err(failure)?;
+        let result = (|| -> Result<(), String> {
+            let _apartment = crate::com::Mta::enter().map_err(failure)?;
+            let mut modal_transfer = None;
+            let selection = if edge {
+                FixtureBrowser::Edge
+            } else {
+                FixtureBrowser::Chrome
+            };
+            let result = crate::document_ia2_fixture::with_selected_document_origin_while(
+                selection,
+                RICH_PARAGRAPHS.len(),
+                BODY,
+                &|| !s.stop.load(Ordering::Acquire),
+                |case| {
                     if s.stop.load(Ordering::Acquire) {
-                        return Err("original native host start retired before acquisition".into());
+                        return Err(
+                            "original native preflight retired before selected output".into()
+                        );
                     }
-                    let (_, port) = s
-                        .attached
-                        .lock()
-                        .map_err(failure)?
-                        .take()
-                        .ok_or("missing W2 attachment")?;
-                    if !(case.foreground)() {
-                        return Err("original native foreground lost before publication".into());
-                    }
-                    if sink.is_closed() {
-                        return Err("original native sink closed before publication".into());
-                    }
-                    acknowledged_walk(
-                        &sink,
-                        case,
-                        false,
-                        RICH_PARAGRAPHS.len(),
-                        Some(&mut |case, publication| {
-                            let selected = speech.take().ok_or("duplicate speech owner")?;
-                            let result = native_loop(
-                                case,
-                                publication,
-                                &sink,
-                                port.clone(),
-                                &s,
-                                &ready_tx,
-                                selected,
+                    // This is the immutable generated fixture title, not
+                    // observed speech. The separate verifier binds its PID to
+                    // the launch receipt and independently derives expected text.
+                    eprintln!(
+                        "synthetic_fixture_origin_json {}",
+                        serde_json::json!({"title": case.expected_title, "pid": std::process::id()})
+                    );
+                    // Explicit fixture-only choice, no fallback after a failed
+                    // endpoint attempt. No human-audible or acoustic claim.
+                    let (factory, manager, stream, origin) = match profile.as_ref() {
+                        Some(profile) => {
+                            let requested =
+                                okur_core::settings::selected_profile::SelectedProfile {
+                                    voice_id: profile.voice_id.clone(),
+                                    rate: profile.rate,
+                                    volume: profile.volume,
+                                };
+                            let selected =
+                                NativeSelectedRoute::open_while(&requested, ROUTE, &|| {
+                                    !s.stop.load(Ordering::Acquire) && (case.current)()
+                                })?;
+                            // Exact observed token/rate/volume, not a requested
+                            // profile or a claim inferred from generated text.
+                            eprintln!(
+                                "synthetic_selected_profile_json {}",
+                                serde_json::json!({
+                                    "voice_id": selected.observed().voice_id,
+                                    "rate": selected.observed().rate,
+                                    "volume": selected.observed().volume,
+                                })
                             );
-                            // Unresolved native inventory is a fault, not a release receipt.
-                            // COM-backed manager disposal stays on this original apartment.
-                            if result.is_err() {
-                                if let Ok(mut slot) = s.slot.lock() {
-                                    drop(slot.take());
+                            if let Some(preview) = s.preview.as_ref() {
+                                let catalog =
+                                    match crate::tts::sapi5::tagged::selected_owner::catalog() {
+                                        Ok(catalog) => catalog,
+                                        Err(error) => {
+                                            selected.finish().map_err(failure)?;
+                                            return Err(failure(error));
+                                        }
+                                    };
+                                if let Err(error) =
+                                    preview.stage_initial(selected.observed().clone(), catalog)
+                                {
+                                    selected.finish().map_err(failure)?;
+                                    return Err(error);
                                 }
                             }
-                            result
-                        }),
-                    )
-                })();
-                // No host acquisition entered: the original preflight
-                // owner is still idle and must establish its own finish.
-                let preflight_only = speech.is_some();
-                // The voice and stream are destroyed on the original MTA.
-                // No successful cleanup report for an uncertain operation.
-                drop(speech);
-                if result.is_err() && !preflight_only {
+                            let (factory, manager, origin) = selected.into_reading_parts();
+                            (
+                                factory,
+                                ReadingManager::Selected(manager),
+                                None,
+                                Some(origin),
+                            )
+                        }
+                        None => {
+                            let (factory, stream) =
+                                TaggedSapiFactory::selected(render_endpoint).map_err(failure)?;
+                            let factory = Arc::new(factory);
+                            let manager = TtsManager::new(factory.clone(), Synthesizer::Sapi5)
+                                .map_err(failure)?;
+                            factory.health().map_err(failure)?;
+                            (factory, ReadingManager::Fixture(manager), stream, None)
+                        }
+                    };
+                    if s.stop.load(Ordering::Acquire) {
+                        drop(manager);
+                        factory.finish().map_err(failure)?;
+                        drop(factory);
+                        if let Some(stream) = stream {
+                            stream.finish().map_err(failure)?;
+                        }
+                        return Err("original native preflight retired before host start".into());
+                    }
+                    // Sole pre-admission foreground attempt. Never reacquire
+                    // foreground as a recovery after publication or binding.
+                    // Enable the transcript only for this immutable synthetic
+                    // document, after the actual selected route is proven.
+                    if let Err(error) = (case.prepare_foreground)()
+                        .and_then(|()| factory.enable_synthetic_transcript().map_err(failure))
+                    {
+                        drop(manager);
+                        factory.finish().map_err(failure)?;
+                        drop(factory);
+                        if let Some(stream) = stream {
+                            stream.finish().map_err(failure)?;
+                        }
+                        return Err(error);
+                    }
+                    let mut speech = Some(SelectedSpeech {
+                        factory: factory.clone(),
+                        manager,
+                    });
+                    let mut transfer = None;
+                    let result = (|| {
+                        pre_tx.send(Ok(())).map_err(failure)?;
+                        let sink = start_rx
+                            .recv_timeout(Duration::from_secs(10))
+                            .map_err(failure)?;
+                        if s.stop.load(Ordering::Acquire) {
+                            return Err(
+                                "original native host start retired before acquisition".into()
+                            );
+                        }
+                        let (_, port) = s
+                            .attached
+                            .lock()
+                            .map_err(failure)?
+                            .take()
+                            .ok_or("missing W2 attachment")?;
+                        if !(case.foreground)() {
+                            return Err("original native foreground lost before publication".into());
+                        }
+                        if sink.is_closed() {
+                            return Err("original native sink closed before publication".into());
+                        }
+                        acknowledged_walk(
+                            &sink,
+                            case,
+                            false,
+                            RICH_PARAGRAPHS.len(),
+                            Some(&mut |case, publication| {
+                                let selected = speech.take().ok_or("duplicate speech owner")?;
+                                let result = native_loop(
+                                    case,
+                                    publication,
+                                    &sink,
+                                    port.clone(),
+                                    &s,
+                                    &ready_tx,
+                                    selected,
+                                );
+                                // Unresolved native inventory is a fault, not a release receipt.
+                                // COM-backed manager disposal stays on this original apartment.
+                                if result.is_err() {
+                                    if let Ok(mut slot) = s.slot.lock() {
+                                        drop(slot.take());
+                                    }
+                                }
+                                result.map(|manager| {
+                                    if let Some(manager) = manager {
+                                        transfer = Some((manager, sink.clone(), port.clone()));
+                                    }
+                                })
+                            }),
+                        )
+                    })();
+                    if let Some((manager, sink, port)) = transfer {
+                        result?;
+                        let restored = origin
+                            .ok_or("original native route custody absent")?
+                            .restore_original(manager)?;
+                        modal_transfer = Some((restored, sink, port));
+                        // The original browser's close and exact temp cleanup
+                        // happen outside this callback, before modal readiness.
+                        return Ok(());
+                    }
+                    // No host acquisition entered: the original preflight
+                    // owner is still idle and must establish its own finish.
+                    let preflight_only = speech.is_some();
+                    // The voice and stream are destroyed on the original MTA.
+                    // No successful cleanup report for an uncertain operation.
+                    drop(speech);
+                    if result.is_err() && !preflight_only {
+                        drop(factory);
+                        drop(stream);
+                        return result;
+                    }
+                    factory.finish().map_err(failure)?;
                     drop(factory);
-                    drop(stream);
-                    return result;
+                    if let Some(stream) = stream {
+                        stream.finish().map_err(failure)?;
+                    }
+                    result
+                },
+            );
+            if let Some((original, sink, port)) = modal_transfer {
+                if let Err(error) = result {
+                    original.finish().map_err(failure)?;
+                    return Err(error);
                 }
-                factory.finish().map_err(failure)?;
-                drop(factory);
-                if let Some(stream) = stream {
-                    stream.finish().map_err(failure)?;
-                }
-                result
-            },
-        );
+                let preview = s.preview.as_ref().ok_or("private preview handoff absent")?;
+                let owner = match preview.take_owner() {
+                    Ok(owner) => owner,
+                    Err(error) => {
+                        original.finish().map_err(failure)?;
+                        return Err(error);
+                    }
+                };
+                let owner = WindowsProfileOwner::attached(port.clone(), original, owner);
+                return settings_host::drive_attached_modal(
+                    owner,
+                    &port,
+                    &|| !s.stop.load(Ordering::Acquire) && !sink.is_closed(),
+                    Instant::now() + Duration::from_secs(10),
+                    || {
+                        eprintln!("private preview original document/browser released and selected endpoint ready");
+                        preview.ready.store(true, Ordering::Release);
+                        Ok(())
+                    },
+                    &preview.drained,
+                );
+            }
+            result
+        })();
         if let Err(e) = &result {
             eprintln!("native reading owner: {e}");
             let _ = pre_tx.try_send(Err(e.clone()));
@@ -1286,8 +1577,6 @@ pub async fn qualify_native_reading(
         }
         return Err(error);
     }
-    let mut settings = Settings::default();
-    settings.voice.synthesizer = Synthesizer::Sapi5;
     let platform = Platform {
         keyboard_hook: Box::new(Hook {
             state: state.clone(),
@@ -1296,30 +1585,40 @@ pub async fn qualify_native_reading(
         }),
         event_source: Box::new(source),
         synthesizers: Arc::new(SilentSynthesizers),
-        ui_spawner: Box::new(NoUi),
+        ui_spawner: if preview_mode {
+            Box::new(crate::ui_spawner::WindowsUiSpawner::for_this_process())
+        } else {
+            Box::new(NoUi)
+        },
         actions: None,
         clock: None,
         sounds: None,
         start_options: None,
     };
-    let config = Config {
-        layers: SettingsLayers::with_global(&settings),
-        settings,
-        settings_folder: None,
-        first_start: false,
-        speech_log: None,
-        buffer: VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)),
-        is_fixture: false,
-        console: false,
+    let owner = Box::new(SharedOwner(state.clone()));
+    let host = async {
+        if preview_mode {
+            okur_runtime::host::run_with_shared_preview(
+                platform,
+                config,
+                exits,
+                SessionId::FIRST,
+                ROUTE,
+                owner,
+            )
+            .await
+        } else {
+            okur_runtime::host::run_with_shared_reading(
+                platform,
+                config,
+                exits,
+                SessionId::FIRST,
+                ROUTE,
+                owner,
+            )
+            .await
+        }
     };
-    let host = okur_runtime::host::run_with_shared_reading(
-        platform,
-        config,
-        exits,
-        SessionId::FIRST,
-        ROUTE,
-        Box::new(SharedOwner(state.clone())),
-    );
     tokio::pin!(host);
     let reason = tokio::select! {
         biased;
@@ -1330,7 +1629,17 @@ pub async fn qualify_native_reading(
         }
         result = &mut host => result,
     }.map_err(failure)?;
-    if !matches!(reason, ExitReason::Interrupted)
+    let expected_exit = if let Some(preview) = state.preview.as_ref() {
+        reason == ExitReason::Command
+            && preview.reading_done.load(Ordering::Acquire)
+            && preview.command_paired.load(Ordering::Acquire)
+            && preview.command_completed.load(Ordering::Acquire)
+            && preview.ready.load(Ordering::Acquire)
+            && preview.drained.load(Ordering::Acquire)
+    } else {
+        reason == ExitReason::Interrupted
+    };
+    if !expected_exit
         || state.failed.load(Ordering::Acquire)
         || !state.paired.load(Ordering::Acquire)
         || !state.cleaned.load(Ordering::Acquire)
@@ -1349,6 +1658,9 @@ pub async fn qualify_native_reading(
         }
     {
         return Err(format!("native executable did not complete: {reason:?}"));
+    }
+    if preview_mode {
+        eprintln!("private preview original selected modal owner drained; no ordinary input rearm");
     }
     Ok(())
 }
@@ -1395,7 +1707,7 @@ mod startup_finalization_tests {
     #[test]
     fn original_preflight_stop_closes_start_channel_and_joins() -> Result<(), String> {
         let exits = Exits::new();
-        let state = new_state(&exits, false);
+        let state = new_state(&exits, false, false);
         let closed = Arc::new(AtomicBool::new(false));
         let observed = closed.clone();
         let mut source = unstarted_source(state.clone(), move |start| {
@@ -1419,7 +1731,7 @@ mod startup_finalization_tests {
     #[test]
     fn original_preflight_drop_joins_unstarted_worker() {
         let exits = Exits::new();
-        let state = new_state(&exits, false);
+        let state = new_state(&exits, false, false);
         let closed = Arc::new(AtomicBool::new(false));
         let observed = closed.clone();
         let source = unstarted_source(state.clone(), move |start| {
@@ -1439,7 +1751,7 @@ mod startup_finalization_tests {
     #[test]
     fn original_preflight_worker_failure_stays_failure_after_join() {
         let exits = Exits::new();
-        let state = new_state(&exits, false);
+        let state = new_state(&exits, false, false);
         let mut source = unstarted_source(state.clone(), move |start| {
             if start.recv().is_ok() {
                 return Err("unexpected native start".into());
@@ -1460,7 +1772,7 @@ mod startup_finalization_tests {
     #[test]
     fn original_preflight_timeout_retains_handle_and_sticky_failure() -> Result<(), String> {
         let exits = Exits::new();
-        let state = new_state(&exits, false);
+        let state = new_state(&exits, false, false);
         let (release, gate) = sync_channel::<()>(1);
         let mut source = unstarted_source(state.clone(), move |start| {
             if start.recv().is_ok() {

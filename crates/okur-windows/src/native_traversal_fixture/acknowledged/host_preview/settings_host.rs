@@ -207,19 +207,23 @@ fn wait_original<T>(
         thread::sleep(PAUSE);
     }
 }
-fn empty_inventory(port: &OutputPort) -> Result<bool, ErrorCode> {
+pub(super) fn empty_inventory(port: &OutputPort) -> Result<bool, ErrorCode> {
     let counts = port.accounting()?;
     Ok(counts.entries == 0
         && counts.rendering == 0
         && counts.charged_bytes == 0
         && counts.native_backing_bytes == 0)
 }
-fn finish(owner: &mut WindowsProfileOwner, port: &OutputPort, state: &State) -> Result<(), String> {
+fn finish(
+    owner: &mut WindowsProfileOwner,
+    port: &OutputPort,
+    drained: &AtomicBool,
+) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match empty_inventory(port).and_then(|empty| owner.finish(empty)) {
             Ok(true) => {
-                state.drained.store(true, Ordering::Release);
+                drained.store(true, Ordering::Release);
                 return Ok(());
             }
             Ok(false) | Err(ErrorCode::Busy) => {}
@@ -304,18 +308,53 @@ fn worker(
     match wait_original(start, state, Some(&sink), startup_deadline) {
         Ok(Some(_)) => {}
         other => {
-            finish(&mut owner, &port, state)?;
+            finish(&mut owner, &port, &state.drained)?;
             return other.map(|_| ());
         }
     }
+    drive_attached_modal(
+        owner,
+        &port,
+        &|| !state.stop.load(Ordering::Acquire) && !sink.is_closed(),
+        startup_deadline,
+        || ready.try_send(Ok(())).map_err(failure),
+        &state.drained,
+    )
+}
+
+/// Service the already attached exact selected route on its original MTA.
+/// This function owns no thread, input hook, document or second scheduler.
+/// The caller must independently retire any prior document and native
+/// output before entry. Readiness follows fresh original health, not UI
+/// construction or an empty shared queue alone.
+pub(super) fn drive_attached_modal(
+    mut owner: WindowsProfileOwner,
+    port: &OutputPort,
+    current: &dyn Fn() -> bool,
+    startup_deadline: Instant,
+    ready: impl FnOnce() -> Result<(), String>,
+    drained: &AtomicBool,
+) -> Result<(), String> {
     let mut pending_health = None;
     let mut last_health = None;
     let result = (|| -> Result<(), String> {
         while last_health.is_none() {
-            if state.stop.load(Ordering::Acquire) || sink.is_closed() {
+            if !current() {
                 return Err("original selected profile startup retired".into());
             }
-            match renew(&owner, &port, &mut pending_health, &mut last_health) {
+            if Instant::now() >= startup_deadline {
+                return Err("original profile health startup deadline".into());
+            }
+            match empty_inventory(port) {
+                Ok(true) => {}
+                Ok(false) => return Err("original modal readiness charged".into()),
+                Err(ErrorCode::Busy) => {
+                    thread::sleep(PAUSE);
+                    continue;
+                }
+                Err(error) => return Err(failure(error)),
+            }
+            match renew(&owner, port, &mut pending_health, &mut last_health) {
                 Ok(()) | Err(ErrorCode::Busy) => {}
                 Err(error) => return Err(failure(error)),
             }
@@ -326,10 +365,12 @@ fn worker(
                 thread::sleep(PAUSE);
             }
         }
-        ready.try_send(Ok(())).map_err(failure)?;
-        let current = || !state.stop.load(Ordering::Acquire) && !sink.is_closed();
+        if !current() || !empty_inventory(port).map_err(failure)? {
+            return Err("original profile modal readiness retired or charged".into());
+        }
+        ready()?;
         while current() {
-            let empty = match empty_inventory(&port) {
+            let empty = match empty_inventory(port) {
                 Ok(empty) => empty,
                 Err(ErrorCode::Busy) => {
                     thread::sleep(PAUSE);
@@ -341,7 +382,7 @@ fn worker(
                 owner.disarm();
                 return Err("unexpected native output inventory in settings-only scope".into());
             }
-            if let Err(error) = owner.poll(true, &current) {
+            if let Err(error) = owner.poll(true, current) {
                 if error != ErrorCode::Busy {
                     // The exact shared failure is available to the UI;
                     // no automatic replay, fallback or new output.
@@ -349,7 +390,7 @@ fn worker(
                 }
             }
             if owner.accepting_output() {
-                match renew(&owner, &port, &mut pending_health, &mut last_health) {
+                match renew(&owner, port, &mut pending_health, &mut last_health) {
                     Ok(()) | Err(ErrorCode::Busy) => {}
                     Err(error) => {
                         eprintln!("original selected profile health lost: {error}");
@@ -365,7 +406,7 @@ fn worker(
         Ok(())
     })();
     let uncertain = owner.failed();
-    let drained = finish(&mut owner, &port, state);
+    let drained = finish(&mut owner, port, drained);
     result.and(drained).and_then(|()| {
         if uncertain {
             Err("selected profile session had an uncertain native effect or health loss".into())
@@ -417,9 +458,7 @@ fn check_private_folder(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Feature-gated private settings experiment; no ordinary product
-/// activation, native input interception, document acquisition or fallback.
-pub async fn run(private_settings: PathBuf) -> Result<(), String> {
+pub(super) fn private_config(private_settings: PathBuf) -> Result<Config, String> {
     check_private_folder(&private_settings)?;
     let folder = SettingsFolder::at(private_settings);
     let layers = folder.load();
@@ -437,6 +476,13 @@ pub async fn run(private_settings: PathBuf) -> Result<(), String> {
     // Exact shared preflight runs before creating the native worker.
     // The shared host independently repeats this same validation.
     okur_runtime::host::validate_selected_settings_config(&config).map_err(failure)?;
+    Ok(config)
+}
+
+/// Feature-gated private settings experiment; no ordinary product
+/// activation, native input interception, document acquisition or fallback.
+pub async fn run(private_settings: PathBuf) -> Result<(), String> {
+    let config = private_config(private_settings)?;
     let requested = SelectedProfile::from_voice(&config.settings.voice).map_err(failure)?;
     // Establish a real console event receiver before any audible native
     // probe. The ordinary host installs its own stop listener only later.

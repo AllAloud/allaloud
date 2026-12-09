@@ -26,6 +26,34 @@ pub(crate) struct NativeSelectedRoute {
     _thread: PhantomData<Rc<()>>,
 }
 
+/// Original selected route custody retained on its MTA while the shared
+/// reader borrows the sole manager through its existing Session slot.
+/// Neither a new synthesizer nor a second manager is constructed.
+pub(crate) struct ReadingRouteOrigin {
+    custody: Arc<()>,
+    factory: Arc<TaggedSapiFactory>,
+    route: Route,
+    observed: SelectedProfile,
+    _thread: PhantomData<Rc<()>>,
+}
+
+impl ReadingRouteOrigin {
+    pub(crate) fn restore_original(
+        self,
+        manager: TtsManager,
+    ) -> Result<NativeSelectedRoute, String> {
+        let restored = NativeSelectedRoute {
+            factory: self.factory,
+            manager,
+            route: self.route,
+            observed: self.observed,
+            _thread: PhantomData,
+        };
+        restored.health().map_err(|error| format!("{error:?}"))?;
+        Ok(restored)
+    }
+}
+
 impl NativeSelectedRoute {
     pub(crate) fn open_while(
         requested: &SelectedProfile,
@@ -105,8 +133,26 @@ impl NativeSelectedRoute {
     pub(crate) fn finish(&self) -> Result<(), ErrorCode> {
         self.factory.finish().map_err(|_| ErrorCode::Fault)
     }
-    pub(crate) fn into_original_parts(self) -> (Arc<TaggedSapiFactory>, TtsManager) {
-        (self.factory, self.manager)
+    pub(crate) fn into_reading_parts(
+        self,
+    ) -> (
+        Arc<TaggedSapiFactory>,
+        OriginalReadingManager,
+        ReadingRouteOrigin,
+    ) {
+        let custody = Arc::new(());
+        let origin = ReadingRouteOrigin {
+            custody: custody.clone(),
+            factory: self.factory.clone(),
+            route: self.route,
+            observed: self.observed,
+            _thread: PhantomData,
+        };
+        let manager = OriginalReadingManager {
+            custody,
+            manager: self.manager,
+        };
+        (self.factory, manager, origin)
     }
 }
 
@@ -361,5 +407,51 @@ impl WindowsProfileOwner {
         drop(self.current.take());
         self.disarm();
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod reading_custody_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "explicit native private PCM qualification; no render endpoint"]
+    fn native_preview_original_manager_custody_pcm() -> Result<(), String> {
+        let _audio = crate::TEST_AUDIO_LOCK.lock().map_err(|_| "audio lock")?;
+        let _mta = crate::com::Mta::enter().map_err(|_| "native MTA")?;
+        let requested = SelectedProfile {
+            voice_id: None,
+            rate: 0,
+            volume: 100,
+        };
+        let engine = profile::select_exact(None, 0, 100).map_err(|e| e.to_string())?;
+        let (factory, stream) =
+            TaggedSapiFactory::bind_selected(engine, false).map_err(|e| e.to_string())?;
+        let stream = stream.ok_or("original controlled PCM destination absent")?;
+        let route = Route {
+            backend_revision: 1,
+            settings_revision: 1,
+        };
+        let original = NativeSelectedRoute::from_proven_factory(factory, &requested, route)?;
+        let before = stream.position().map_err(|e| e.to_string())?;
+        let (factory, manager, origin) = original.into_reading_parts();
+        factory
+            .enable_synthetic_transcript()
+            .map_err(|e| e.to_string())?;
+        factory
+            .retire_synthetic_transcript()
+            .map_err(|e| e.to_string())?;
+        assert!(factory.retire_synthetic_transcript().is_err());
+        let restored = origin.restore_original(manager)?;
+        assert!(Arc::ptr_eq(&factory, &restored.factory));
+        assert!(restored.observed() == &requested);
+        assert_eq!(restored.route(), route);
+        assert_eq!(stream.position().map_err(|e| e.to_string())?, before);
+        restored.finish().map_err(|e| format!("{e:?}"))?;
+        drop(restored);
+        drop(factory);
+        stream.finish().map_err(|e| e.to_string())?;
+        eprintln!("native preview original selected PCM custody: same_factory=true exact_profile=true no_extra_speech=true");
+        Ok(())
     }
 }

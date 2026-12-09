@@ -164,6 +164,7 @@ fn native_profile_owner_fresh_queue_requires_proven_valid_route() -> Result<(), 
     let (factory, stream) = TaggedSapiFactory::prepare_selected(engine, false).map_err(err)?;
     let stream = stream.ok_or("private prepared stream absent")?;
     assert!(factory.enable_synthetic_transcript().is_err());
+    assert!(factory.retire_synthetic_transcript().is_err());
     let before = stream.position().map_err(err)?;
     {
         let mut selected = factory.voice().map_err(err)?;

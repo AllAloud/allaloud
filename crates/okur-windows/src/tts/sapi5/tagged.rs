@@ -520,6 +520,21 @@ impl TaggedSapiFactory {
         Ok(())
     }
 
+    /// Retain the actual selected voice for the one-way private settings
+    /// transition. Unlike finish(), this does not destroy the route.
+    /// Require the same independent fresh-queue proof used before Speak,
+    /// and disable the synthetic-only recorder before any modal work.
+    pub(crate) fn retire_synthetic_transcript(&self) -> Result<(), TtsError> {
+        let mut slot = self.voice()?;
+        let selected = slot.as_mut().ok_or_else(unsupported)?;
+        if !selected.claimed || !selected.synthetic_transcript {
+            return Err(unsupported());
+        }
+        selected.fresh_queue_position()?;
+        selected.synthetic_transcript = false;
+        Ok(())
+    }
+
     pub(crate) fn finish(&self) -> Result<(), TtsError> {
         let mut selected = self.voice()?;
         let voice = selected.as_ref().ok_or_else(unsupported)?;
