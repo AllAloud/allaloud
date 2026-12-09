@@ -163,6 +163,17 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
             and bool(manifest.get("supervisor_release_utc"))
             and type(manifest.get("exit_code")) is int and manifest["exit_code"] == 0,
             "original sealed run did not complete")
+    # Historical seals carry their own historical verifier. This successor
+    # requires the new contract; deleting fields cannot waive containment.
+    require(manifest.get("private_job_contract") == "v1"
+            and manifest.get("job_containment") == "assigned-before-release"
+            and type(manifest.get("job_active_before_release")) is int
+            and manifest["job_active_before_release"] == 1
+            and type(manifest.get("job_active_after_reader_exit")) is int
+            and manifest["job_active_after_reader_exit"] == 0
+            and manifest.get("job_drain") == "observed-empty"
+            and not manifest.get("job_emergency_retirement"),
+            "original private job drain missing or forced")
     require(manifest.get("observer_preflight") == "passed"
             and all(type(manifest.get(key)) is int and 0 <= manifest[key] < bound
                     for key, bound in (("observer_preflight_elapsed_ms", 30000),

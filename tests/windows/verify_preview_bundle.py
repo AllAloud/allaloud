@@ -223,6 +223,11 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
             required_cases = {**required_cases,
                               "pending-foreground-not-authorized": "prelaunch-refused",
                               "pending-wrong-foreground-test": "prelaunch-refused"}
+        job_contract = manifest.get("private_job_containment")
+        require(job_contract in (None, "v1"), "unknown private job containment contract")
+        if job_contract == "v1":
+            require(foreground_controls == "v1" and stack_bound, "private job requires current stack and foreground controls")
+            required_cases = {**required_cases, "crash-residual": "fixture-process-drain-unestablished"}
         require(isinstance(cases, list) and len(cases) == len(required_cases)
                 and all(isinstance(c, dict) and c.get("result") == "PASS"
                         and c.get("case") in required_cases and c.get("expected") == required_cases[c["case"]] for c in cases)

@@ -1,6 +1,11 @@
 // Benign native process for testing the sealed supervisor, never the reader.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Read;
+    // The only descendant used by the crash-containment control.
+    if std::env::args().skip(1).eq(["--benign-owned-sleeper"]) {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        return Ok(());
+    }
     let mode = std::env::var("ALLALOUD_PS51_FIXTURE_MODE")?;
     let mut expected = vec!["qualify-native-reading", "--render-endpoint", "--edge", "--await-supervisor"];
     if matches!(mode.as_str(), "selected" | "preview" | "selected-custom" | "preview-restart") {
@@ -39,6 +44,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "completion" | "interruption" | "selected" | "selected-custom" => {}
         "preview" | "preview-restart" => benign_preview_helper()?,
         "failure" => std::process::exit(23),
+        "crash-residual" => {
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .arg("--benign-owned-sleeper")
+                .spawn()?;
+            std::fs::write("owned-descendant-pid.txt", child.id().to_string())?;
+            // Intentionally leave the synthetic child alive, with inherited
+            // output streams, as an abrupt original reader failure would.
+            std::process::exit(23);
+        },
         "residual" => std::fs::write(std::env::temp_dir().join("owned-marker"), b"fixture")?,
         "deadline" => std::thread::sleep(std::time::Duration::from_secs(120)),
         _ => std::process::exit(24),

@@ -155,6 +155,34 @@ class BundleTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "stack reserve mismatch"):
                         verify_archive(path, SOURCE, "arm64", RUN, sha)
 
+    def test_private_job_seal_requires_abrupt_exit_control(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "bundle.zip"
+            files, manifest = fixture()
+            pe = bytearray(files["okur.exe"])
+            pe.extend(bytes(168 - len(pe)))
+            struct.pack_into("<H", pe, 88, 0x20b)
+            struct.pack_into("<Q", pe, 160, 8388608)
+            files["okur.exe"] = bytes(pe)
+            manifest["executable_sha256"] = digest(pe)
+            manifest["fixture_source_sha256"]["crates/okur/build.rs"] = "c" * 64
+            manifest.update(reader_stack_reserve_bytes=8388608, private_job_containment="v1",
+                            foreground_gate_controls="v1", profile_restart_parameters="exact-private-restart-v1")
+            wrapper = json.loads(files["ps51-receipt.json"])
+            wrapper["sealed_exe_sha256"] = digest(pe)
+            wrapper["cases"].extend({"case": n, "expected": e, "result": "PASS"}
+                                    for n, e in RESTART_CASES.items())
+            wrapper["cases"].extend({"case": n, "expected": "prelaunch-refused", "result": "PASS"}
+                                    for n in ("pending-foreground-not-authorized", "pending-wrong-foreground-test"))
+            def seal():
+                files["ps51-receipt.json"] = json.dumps(wrapper).encode()
+                manifest["wrapper_receipt_sha256"] = digest(files["ps51-receipt.json"])
+                return archive(path, files, manifest)
+            with self.assertRaisesRegex(ValueError, "supervised cases"):
+                verify_archive(path, SOURCE, "arm64", RUN, seal())
+            wrapper["cases"].append({"case": "crash-residual", "expected": "fixture-process-drain-unestablished", "result": "PASS"})
+            self.assertEqual(verify_archive(path, SOURCE, "arm64", RUN, seal())["wrapper_cases"], 23)
+
     def test_new_restart_seal_requires_all_twenty_cases(self):
         with TemporaryDirectory() as root:
             path = Path(root) / "bundle.zip"

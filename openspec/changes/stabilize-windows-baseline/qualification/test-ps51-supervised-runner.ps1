@@ -122,11 +122,16 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
   $phases=Get-Content -Raw -LiteralPath (Join-Path $dir 'observer-phases.txt')
   if ($phases -notmatch 'artifact-digests-verified' -or $phases -notmatch 'observer-parent-verified' -or $phases -notmatch 'preflight-published') { throw 'Independent preflight phase evidence missing' }
   if (!(Test-Path -LiteralPath (Join-Path $dir 'stdout.txt')) -or !(Test-Path -LiteralPath (Join-Path $dir 'stderr.txt'))) { throw "$Name redirected logs absent" }
-  if ($Mode -eq 'failure' -and $r.exit_code -ne 23) { throw 'Nonzero exit was not retained' }
-  if ($Expected -ne 'observer-readiness-unestablished' -and $Mode -ne 'deadline' -and $Mode -ne 'failure' -and ($null -eq $r.exit_code -or $r.exit_code -ne 0)) { throw 'Successful child exit was not retained' }
+  if ($Mode -in @('failure','crash-residual') -and $r.exit_code -ne 23) { throw 'Nonzero exit was not retained' }
+  if ($Expected -ne 'observer-readiness-unestablished' -and $Mode -ne 'deadline' -and $Mode -notin @('failure','crash-residual') -and ($null -eq $r.exit_code -or $r.exit_code -ne 0)) { throw 'Successful child exit was not retained' }
   $launch=Get-Content -Raw -LiteralPath (Join-Path $dir 'launch-receipt.json') | ConvertFrom-Json
   if ($launch.pid -le 0 -or $launch.exe_sha256 -ne $dummyHash -or !$launch.creation_utc -or $launch.launcher_session -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'Original process launch receipt missing' }
   if ($r.log_drain -ne 'passed') { throw 'Original child logs did not drain' }
+  if ($r.job_containment -cne 'assigned-before-release' -or $r.job_active_before_release -ne 1) { throw 'Exact original private job admission missing' }
+  if ($Mode -ceq 'crash-residual') {
+   $descendant=[int](Get-Content -Raw -LiteralPath (Join-Path $dir 'owned-descendant-pid.txt'))
+   if ($r.job_active_after_reader_exit -lt 1 -or $r.job_emergency_retirement -cne 'observed-empty' -or (Get-Process -Id $descendant -ErrorAction SilentlyContinue)) { throw 'Benign orphan process retirement unestablished' }
+  } elseif ($Expected -ceq 'passed-process-pending-independent-review' -and ($r.job_drain -cne 'observed-empty' -or $r.job_active_after_reader_exit -ne 0 -or $r.job_emergency_retirement)) { throw 'Successful native job drain not independently observed' }
   $out=Get-Content -Raw -LiteralPath (Join-Path $dir 'stdout.txt')
   if ($Expected -ceq 'observer-readiness-unestablished') {
    if ($r.supervisor_release_utc -or $out -match 'benign supervisor released original child') { throw 'Original child was released without an observer' }
@@ -166,6 +171,7 @@ $results+=Invoke-Case 'invalid-volume' 'completion' 'invalid-volume' 'prelaunch-
 $results+=Invoke-Case 'wrong-ui-digest' 'preview' 'preview' 'prelaunch-refused' $dummyHash $true $Architecture $observerHash ('0'*64)
 $results+=Invoke-Case 'interruption' 'interruption' 'interruption' 'passed-process-pending-independent-review'
 $results+=Invoke-Case 'nonzero' 'completion' 'failure' 'failed-or-blocked'
+$results+=Invoke-Case 'crash-residual' 'completion' 'crash-residual' 'fixture-process-drain-unestablished'
 $results+=Invoke-Case 'residual' 'completion' 'residual' 'fixture-cleanup-unestablished'
 $results+=Invoke-Case 'wrong-digest' 'completion' 'completion' 'prelaunch-refused' ('0'*64)
 $wrongArchitecture=if ($Architecture -eq 'arm64') {'x64'} else {'arm64'}

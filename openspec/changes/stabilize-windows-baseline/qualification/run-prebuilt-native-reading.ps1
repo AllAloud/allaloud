@@ -53,7 +53,7 @@ if ($guestForeground) {
  $wrapperReceipt=Join-Path $PSScriptRoot 'ps51-receipt.json'
  if ($m.foreground_gate_controls -cne 'v1' -or $m.profile_restart_parameters -cne 'exact-private-restart-v1' -or $m.wrapper_qualification -cne 'native PS5.1 supervised benign child and native idle UI helper; actual reader gate refusal only' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $wrapperReceipt).Hash -ne $m.wrapper_receipt_sha256) { throw 'Original hosted supervisor qualification required for pending build' }
  $wrapper=Get-Content -Raw -LiteralPath $wrapperReceipt | ConvertFrom-Json
- if ($wrapper.source -cne $ExpectedSource -or $wrapper.architecture -cne 'arm64' -or $wrapper.sealed_exe_sha256 -ne $ExpectedExeSha256 -or $wrapper.runner_sha256 -ne $ExpectedRunnerSha256 -or $wrapper.observer_sha256 -ne $ExpectedObserverSha256 -or $wrapper.actual_executable_gate_refusal -cne 'passed' -or $wrapper.cases.Count -ne 22 -or @($wrapper.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Original hosted supervisor receipt incomplete' }
+ if ($wrapper.source -cne $ExpectedSource -or $wrapper.architecture -cne 'arm64' -or $wrapper.sealed_exe_sha256 -ne $ExpectedExeSha256 -or $wrapper.runner_sha256 -ne $ExpectedRunnerSha256 -or $wrapper.observer_sha256 -ne $ExpectedObserverSha256 -or $wrapper.actual_executable_gate_refusal -cne 'passed' -or $wrapper.cases.Count -ne 23 -or $m.private_job_containment -cne 'v1' -or @($wrapper.cases | Where-Object {$_.case -ceq 'crash-residual' -and $_.expected -ceq 'fixture-process-drain-unestablished'}).Count -ne 1 -or @($wrapper.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Original hosted supervisor receipt incomplete' }
  $hosted=Get-Content -Raw -LiteralPath $hostedReceipt | ConvertFrom-Json
  if ($hosted.source -cne $ExpectedSource -or $hosted.architecture -cne 'arm64' -or $hosted.ui_executable_sha256 -ne $ExpectedUiSha256 -or $hosted.test_sha256 -ne $ExpectedForegroundTestSha256 -or $hosted.shown -ne $false -or $hosted.forced -ne $false -or $hosted.original_window_present_at_failure -ne $true -or $null -eq $hosted.observed_exit_code -or $hosted.observed_exit_code -ne 0 -or $hosted.helper_diagnostic.Trim() -cne 'okur-ui: original dialog foreground confirmation expired') { throw 'Hosted failure is not the isolated clean foreground refusal' }
 } elseif ($AuthorizeGuestForegroundCheck -or $ExpectedForegroundTestSha256) { throw 'Guest foreground check is only for a separately sealed pending artifact' }
@@ -133,7 +133,87 @@ $stdoutFile=$null
 $stderrFile=$null
 $stdoutCopy=$null
 $stderrCopy=$null
+$job=$null
 try {
+
+# Private unnamed job: only the original gated reader and its descendants
+# enter this job. It is never attached to an existing browser or user process.
+# The handle is non-inheritable; supervisor loss closes the last handle.
+if (!('AllAloudPrivateFixtureJobV1' -as [type])) {
+ Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class AllAloudPrivateFixtureJobV1 {
+ [StructLayout(LayoutKind.Sequential)]
+ private struct BasicLimits {
+  public long PerProcessTime, PerJobTime;
+  public uint Flags;
+  public UIntPtr MinimumWorkingSet, MaximumWorkingSet;
+  public uint ActiveProcessLimit;
+  public UIntPtr Affinity;
+  public uint PriorityClass, SchedulingClass;
+ }
+ [StructLayout(LayoutKind.Sequential)]
+ private struct IoCounters {
+  public ulong ReadOperations, WriteOperations, OtherOperations;
+  public ulong ReadBytes, WriteBytes, OtherBytes;
+ }
+ [StructLayout(LayoutKind.Sequential)]
+ private struct ExtendedLimits {
+  public BasicLimits Basic;
+  public IoCounters Io;
+  public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemory, PeakJobMemory;
+ }
+ [StructLayout(LayoutKind.Sequential)]
+ private struct Accounting {
+  public long TotalUser, TotalKernel, PeriodUser, PeriodKernel;
+  public uint TotalPageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
+ }
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+ private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
+ [DllImport("kernel32.dll", SetLastError=true)]
+ private static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref ExtendedLimits info, uint length);
+ [DllImport("kernel32.dll", SetLastError=true)]
+ private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+ [DllImport("kernel32.dll", SetLastError=true)]
+ private static extern bool IsProcessInJob(IntPtr process, SafeFileHandle job, out bool member);
+ [DllImport("kernel32.dll", SetLastError=true)]
+ private static extern bool QueryInformationJobObject(SafeFileHandle job, int kind, out Accounting info, uint length, IntPtr returnedLength);
+ [DllImport("kernel32.dll", SetLastError=true)]
+ private static extern bool TerminateJobObject(SafeFileHandle job, uint exitCode);
+ private static Win32Exception Error() { return new Win32Exception(Marshal.GetLastWin32Error()); }
+ public static SafeFileHandle Create() {
+  SafeFileHandle job = CreateJobObject(IntPtr.Zero, null);
+  if (job.IsInvalid) { var error = Error(); job.Dispose(); throw error; }
+  try {
+   ExtendedLimits limits = new ExtendedLimits();
+   limits.Basic.Flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+   if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits)))) throw Error();
+   return job;
+  } catch { job.Dispose(); throw; }
+ }
+ public static void Attach(SafeFileHandle job, IntPtr process) {
+  if (!AssignProcessToJobObject(job, process)) throw Error();
+  bool member;
+  if (!IsProcessInJob(process, job, out member)) throw Error();
+  if (!member) throw new InvalidOperationException("Original private process not in job");
+ }
+ public static uint Active(SafeFileHandle job) {
+  Accounting accounting;
+  if (!QueryInformationJobObject(job, 1, out accounting, (uint)Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero)) throw Error();
+  return accounting.ActiveProcesses;
+ }
+ public static void Retire(SafeFileHandle job) {
+  if (!TerminateJobObject(job, 1)) throw Error();
+ }
+}
+"@
+}
+
+ $job=[AllAloudPrivateFixtureJobV1]::Create()
+ $result.private_job_contract='v1'
  $arguments=@('qualify-native-reading','--render-endpoint','--edge','--await-supervisor')
  if ($NaturalVoiceId) {
   $arguments+=@('--selected-profile','--profile-voice',$NaturalVoiceId)
@@ -204,6 +284,12 @@ try {
  $childClock=[Diagnostics.Stopwatch]::StartNew()
  if (!$process.Start()) { throw 'Original child launch did not create a process' }
  $started=$true
+ # The reader is still blocked on its inherited stdin readiness gate.
+ # Refuse release if this exact original process cannot be contained.
+ [AllAloudPrivateFixtureJobV1]::Attach($job,$process.Handle)
+ $result.job_active_before_release=[AllAloudPrivateFixtureJobV1]::Active($job)
+ if ($result.job_active_before_release -ne 1 -or $process.HasExited) { throw 'Original private job admission unestablished' }
+ $result.job_containment='assigned-before-release'
  $stdoutCopy=$process.StandardOutput.BaseStream.CopyToAsync($stdoutFile)
  $stderrCopy=$process.StandardError.BaseStream.CopyToAsync($stderrFile)
  $launch=[ordered]@{pid=$process.Id;creation_utc=$process.StartTime.ToUniversalTime().ToString('o');launcher_pid=$intent.launcher_pid;launcher_creation_utc=$intent.launcher_creation_utc;launcher_session=$intent.launcher_session;image_path=$exe;exe_sha256=$exeHash}
@@ -264,6 +350,18 @@ try {
  $exitCode=$process.ExitCode
  if ($null -eq $exitCode) { throw 'Original native process exit code unavailable' }
  $result.exit_code=$exitCode
+ $jobClock=[Diagnostics.Stopwatch]::StartNew()
+ $active=[AllAloudPrivateFixtureJobV1]::Active($job)
+ while ($active -ne 0 -and $jobClock.ElapsedMilliseconds -lt 2000) {
+  Start-Sleep -Milliseconds 20
+  $active=[AllAloudPrivateFixtureJobV1]::Active($job)
+ }
+ $result.job_active_after_reader_exit=$active
+ if ($active -ne 0) {
+  $result.native_protocol='fixture-process-drain-unestablished'
+  throw "Private fixture descendants remain; native exit code: $exitCode; no successful qualification"
+ }
+ $result.job_drain='observed-empty'
  if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutCopy,$stderrCopy),2000)) {
   $result.native_protocol='log-drain-unestablished'
   throw "Original redirected logs did not close; native exit code: $exitCode; no successful qualification"
@@ -277,12 +375,33 @@ try {
  $result.native_protocol='passed-process-pending-independent-review'
 } finally {
  try {
-  if ($null -ne $process) {
-   if ($started -and !$process.HasExited) {
+  try {
+   if ($null -ne $process -and $started -and !$process.HasExited) {
     if ($result.native_protocol -eq 'failed-or-blocked') { $result.native_protocol='emergency-termination-unestablished-drain' }
     $process.Kill()
     if (!$process.WaitForExit(2000)) { throw 'Emergency termination unestablished; stop test slot' }
    }
+  } finally {
+   if ($null -ne $job) {
+    try {
+     if ([AllAloudPrivateFixtureJobV1]::Active($job) -ne 0) {
+      # Forced retirement is a failure receipt, never native drain proof.
+      $result.job_emergency_retirement='unestablished'
+      [AllAloudPrivateFixtureJobV1]::Retire($job)
+      $jobClock=[Diagnostics.Stopwatch]::StartNew()
+      while ([AllAloudPrivateFixtureJobV1]::Active($job) -ne 0 -and $jobClock.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 20 }
+      if ([AllAloudPrivateFixtureJobV1]::Active($job) -eq 0) { $result.job_emergency_retirement='observed-empty' }
+     }
+    } catch {
+     $result.job_emergency_retirement='unestablished'
+    } finally {
+     # KILL_ON_JOB_CLOSE also covers unexpected supervisor exit.
+     $job.Dispose()
+     $job=$null
+    }
+   }
+  }
+  if ($null -ne $process) {
    if ($null -ne $stdoutCopy -and $null -ne $stderrCopy -and $result.log_drain -ne 'passed') {
     try {
      if ([Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutCopy,$stderrCopy),2000)) {

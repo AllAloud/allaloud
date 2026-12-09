@@ -349,3 +349,23 @@ build script and manifest. This is a bounded mitigation, not a measured call-fra
 root cause or proof of a fixed runtime. Requalify both architectures and perform
 a new authorized guest completion slot only after original residual ownership
 and cleanup are established. No timeout, observer or drain gate is relaxed.
+
+### Crash-contained private process tree
+
+The failed 3b8cceaf test left eight matching Edge processes in the exact
+private fixture. The original window was subsequently closed normally and
+all eight matching processes disappeared; no unrelated browser was stopped.
+Original logs and residual files were preserved. The successor supervisor
+creates a new unnamed, non-inheritable Windows job with kill-on-close,
+assigns only the gated original reader before releasing its stdin, and
+requires one active process at admission and zero at normal completion.
+Any remaining descendant causes a failure, even if emergency retirement
+subsequently empties the job. The original observer and process exit receipt
+remain independent. No normal browser or existing process enters the job.
+The additional benign abrupt-exit control intentionally leaves one owned
+sleeper with inherited streams; native PS5.1 must retain exit 23, observe
+residual job membership, retire the job, observe zero active processes and
+close both original pipes. This changes the seal to 23 supervisor cases.
+Nested job compatibility on both Windows architectures is an actual gate;
+assignment failure must refuse release. No native reader or acoustic pass
+is inferred from this synthetic control.

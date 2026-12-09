@@ -124,7 +124,10 @@ def sealed_fixture(directory, case="completion"):
                  "observer_creation_utc": ready["observer_creation_utc"],
                  "retained_launcher_handle": True}
     manifest.update(observer_sha256="C" * 64, observer_preflight="passed",
-                    observer_preflight_elapsed_ms=900, child_readiness_elapsed_ms=130)
+                    observer_preflight_elapsed_ms=900, child_readiness_elapsed_ms=130,
+                    private_job_contract="v1", job_containment="assigned-before-release",
+                    job_active_before_release=1, job_active_after_reader_exit=0,
+                    job_drain="observed-empty")
     for name, receipt in (("launch-intent", intent), ("observer-preflight", preflight),
                           ("launch-receipt", launch), ("observer-ready", ready),
                           ("observer-finish", finish), ("run-manifest", manifest)):
@@ -216,6 +219,27 @@ class SealedReaderTests(unittest.TestCase):
                 self.assertEqual(result["terminal_anchors"], 4 if case == "completion" else 0)
                 self.assertEqual(result["sealed_run_receipts"], "passed")
                 self.assertEqual(result["acoustic"], "not-established-by-transcript")
+
+    def test_original_job_must_be_empty_without_emergency_retirement(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            sealed_fixture(directory)
+            path = directory / "run-manifest.json"
+            original = json.loads(path.read_text(encoding="utf-8"))
+            for field, value in (("private_job_contract", None),
+                                 ("job_containment", None),
+                                 ("job_active_before_release", 2),
+                                 ("job_active_after_reader_exit", 1),
+                                 ("job_drain", None),
+                                 ("job_emergency_retirement", "observed-empty")):
+                invalid = {**original, field: value}
+                if value is None:
+                    invalid.pop(field)
+                path.write_text(json.dumps(invalid), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "private job drain"):
+                    verify_run(directory, SOURCE, EXE, PROFILE)
+            path.write_text(json.dumps(original), encoding="utf-8")
+            self.assertEqual(verify_run(directory, SOURCE, EXE, PROFILE)["operations"], 4)
 
     def test_cold_prelaunch_budget_is_distinct_from_live_child_gate(self):
         with TemporaryDirectory() as root:
