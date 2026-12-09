@@ -12,6 +12,7 @@ $info.StandardInputEncoding=[Text.UTF8Encoding]::new($false)
 $info.StandardOutputEncoding=[Text.UTF8Encoding]::new($false)
 $info.StandardErrorEncoding=[Text.UTF8Encoding]::new($false)
 $helper=[Diagnostics.Process]::Start($info)
+$stderr=$null
 $record=[ordered]@{classification='native synthetic dialog protocol only; no reader, keyboard or acoustic claim';pid=$helper.Id;shown=$false;clean_exit=$false;stdout_eof=$false;stderr_eof=$false;forced=$false;exit_code=$null}
 try {
  $stderr=$helper.StandardError.ReadToEndAsync()
@@ -49,9 +50,20 @@ try {
 } finally {
  try {
   if (!$helper.HasExited) {
-   $record.forced=$true
-   $helper.Kill()
-   $record.forced_exit_observed=$helper.WaitForExit(2000)
+   # No successful receipt on this path, even if closing the original
+   # pipe lets an unshown helper exit normally.
+   $record.original_window_present_at_failure=($helper.MainWindowHandle -ne [IntPtr]::Zero)
+   try { $helper.StandardInput.Close() } catch {}
+   if (!$helper.WaitForExit(2000)) {
+    $record.forced=$true
+    $helper.Kill()
+    $record.forced_exit_observed=$helper.WaitForExit(2000)
+   }
+  }
+  if ($helper.HasExited) { $record.observed_exit_code=$helper.ExitCode }
+  if ($null -ne $stderr -and $stderr.Wait(2000)) {
+   # Only this fixed synthetic helper's diagnostics, never general desktop data.
+   $record.helper_diagnostic=$stderr.Result.Substring(0,[Math]::Min(4096,$stderr.Result.Length))
   }
  } finally {
   $helper.Dispose()

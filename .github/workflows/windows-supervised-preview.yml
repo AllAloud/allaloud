@@ -238,7 +238,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UI PE import inspection failed' }
           $uiDlls=@($uiImports | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
           if (!$uiDlls.Count) { throw 'No UI imports identified' }
-          $fixtureFiles=@('crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/private_ui.rs','crates/okur-runtime/src/ui_host.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
+          $fixtureFiles=@('crates/okur-ui/src/dialog.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/private_ui.rs','crates/okur-runtime/src/ui_host.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
           $fixtureHashes=[ordered]@{}
           foreach ($file in $fixtureFiles) { $fixtureHashes[$file]=(Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash }
           $newReceipts=[ordered]@{}
@@ -312,15 +312,23 @@ jobs:
           Copy-Item -LiteralPath $receiptPath -Destination $bundle
           $m | ConvertTo-Json -Depth 7 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $bundle 'build-manifest.json')
           $m | ConvertTo-Json -Depth 7
+      - name: Native dialog bounded foreground observation regression
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-ui --bin okur-ui original_dialog_observation_requires_foreground_within_existing_bound -- --nocapture 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/native-dialog-foreground.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/native-dialog-foreground.txt"
+          if ($log -notmatch 'test result: ok. 1 passed; 0 failed; 0 ignored') { throw 'Bounded foreground observation test did not execute' }
       - name: Actual native synthetic dialog shown and original helper closure
         shell: pwsh
         run: |
           & ./openspec/changes/stabilize-windows-baseline/qualification/test-native-ui-dialog.ps1 -Executable 'target/debug/okur-ui.exe' -ReceiptPath "$env:RUNNER_TEMP/native-ui-dialog.json"
           $r=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json" | ConvertFrom-Json
           if (!$r.shown -or !$r.clean_exit -or !$r.stdout_eof -or !$r.stderr_eof -or $r.forced -or $r.exit_code -ne 0) { throw 'Actual original native helper dialog receipt incomplete' }
-          Copy-Item -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json" -Destination "$env:RUNNER_TEMP/allaloud-native-test-only"
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json","$env:RUNNER_TEMP/native-dialog-foreground.txt" -Destination "$env:RUNNER_TEMP/allaloud-native-test-only"
           $manifest=Join-Path $env:RUNNER_TEMP 'allaloud-native-test-only/build-manifest.json'
           $m=Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+          $m | Add-Member -NotePropertyName native_dialog_foreground_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/native-dialog-foreground.txt").Hash
           $m | Add-Member -NotePropertyName native_ui_dialog_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/native-ui-dialog.json").Hash
           $m | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding utf8
       - uses: actions/upload-artifact@v4
@@ -330,6 +338,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-preview-custody.txt
             ${{ runner.temp }}/native-ui-dialog.json
+            ${{ runner.temp }}/native-dialog-foreground.txt
             ${{ runner.temp }}/native-startup-finalization.txt
             ${{ runner.temp }}/shared-compatibility.txt
             ${{ runner.temp }}/foreground-preflight.txt

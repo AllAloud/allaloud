@@ -171,3 +171,18 @@ preflight refusal distinguishes script startup, artifact verification,
 launcher handle and parent verification. No process is released on
 elapsed time alone. The independent receipt verifier distinguishes the
 two preparation limits, with positive boundary and negative controls.
+
+### Native dialog activation receipt
+
+fe331be9 qualified all 14 PS5.1 cases on both architectures; x64 passed
+the entire matrix, while ARM64 did not deliver DialogShown in the final
+native synthetic dialog test. The original dialog code checked foreground
+only immediately after showing. The actual cause of the ARM64 failure is
+not established by the old receipt. The successor observes only the
+same requested dialog for up to the existing two-second held-key bound,
+without further foreground requests or input, consumes the receipt once,
+and cancels observation on close/destruction or expiry. An unconfirmed
+dialog still cannot produce a successful terminal. The hosted failure
+receipt preserves the original helper's fixed synthetic diagnostics and
+attempts ordinary EOF closure before emergency retirement. No synthetic
+foreground witness, no change to the native reader readiness deadline.

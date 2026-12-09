@@ -3,7 +3,10 @@
 //! controls start with the description's values; each change, and each button, is told to
 //! Okur, which decides what happens.
 
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 
 use okur_ui_model::{ControlKind, DialogKey, DialogSpec, FromUi, TreeItem, Value};
 use windows::core::PWSTR;
@@ -30,12 +33,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CreateDialogIndirectParamW, DestroyWindow, GetClientRect, GetDlgCtrlID,
     GetDlgItem, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsDialogMessageW, IsHungAppWindow, IsWindow, SendMessageW,
-    SetForegroundWindow, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
-    CBN_EDITCHANGE, CBN_SELCHANGE, CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN,
-    CB_RESETCONTENT, CB_SETCURSEL, DLGTEMPLATE, EN_CHANGE, LBN_SELCHANGE, LB_ADDSTRING,
-    LB_DELETESTRING, LB_GETCURSEL, LB_INSERTSTRING, LB_RESETCONTENT, LB_SETCURSEL, MSG, SW_SHOW,
-    WM_COMMAND, WM_HSCROLL, WM_INITDIALOG, WM_NCDESTROY, WM_NOTIFY,
+    GetWindowThreadProcessId, IsDialogMessageW, IsHungAppWindow, IsWindow, KillTimer, SendMessageW,
+    SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK,
+    BN_CLICKED, CBN_EDITCHANGE, CBN_SELCHANGE, CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT,
+    CB_GETLBTEXTLEN, CB_RESETCONTENT, CB_SETCURSEL, DLGTEMPLATE, EN_CHANGE, LBN_SELCHANGE,
+    LB_ADDSTRING, LB_DELETESTRING, LB_GETCURSEL, LB_INSERTSTRING, LB_RESETCONTENT, LB_SETCURSEL,
+    MSG, SW_SHOW, WM_COMMAND, WM_HSCROLL, WM_INITDIALOG, WM_NCDESTROY, WM_NOTIFY, WM_TIMER,
 };
 
 use crate::template::{self, IDCANCEL};
@@ -86,6 +89,8 @@ struct OpenDialog {
     controls: Vec<OpenControl>,
     /// A wizard's page: a child of its sheet, whose keys the sheet's dialog manager runs.
     page: bool,
+    /// Bounded observation of the exact foreground window after show.
+    pending_shown: Option<Instant>,
     /// The dialog's own keys ([`okur_ui_model::DialogShortcut`]), as virtual key and
     /// modifiers, with the control each goes to and the one the focus must be in.
     keys: Vec<(Chord, String, Option<String>)>,
@@ -174,7 +179,7 @@ fn window_of(id: u32) -> Option<HWND> {
 pub fn show(spec: &DialogSpec) {
     if let Some(window) = window_of(spec.id) {
         bring_forward(window);
-        tell_shown(spec.id, window);
+        observe_show(window);
         return;
     }
     // SAFETY: a plain query.
@@ -223,6 +228,7 @@ pub fn show(spec: &DialogSpec) {
                 previous,
                 controls,
                 page: false,
+                pending_shown: None,
                 keys: spec
                     .keys
                     .iter()
@@ -233,7 +239,95 @@ pub fn show(spec: &DialogSpec) {
     });
     fill_all(window, &spec.controls, &layout.ids);
     bring_forward(window);
-    tell_shown(spec.id, window);
+    observe_show(window);
+}
+
+// A native activation can arrive just after SetForegroundWindow returns.
+// Observe only our exact requested dialog, within the existing two-second
+// held-key bound. No further activation attempt or input is synthesized.
+const SHOW_TIMER: usize = 0x4f4b;
+const SHOW_WAIT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ShowObservation {
+    Pending,
+    Confirmed,
+    Expired,
+}
+
+fn show_observation(elapsed: Duration, foreground: bool) -> ShowObservation {
+    if elapsed >= SHOW_WAIT {
+        ShowObservation::Expired
+    } else if foreground {
+        ShowObservation::Confirmed
+    } else {
+        ShowObservation::Pending
+    }
+}
+
+fn observe_show(window: HWND) {
+    // SAFETY: cancel a prior timer on this original dialog only.
+    let _ = unsafe { KillTimer(Some(window), SHOW_TIMER) };
+    DIALOGS.with(|d| {
+        if let Ok(mut dialogs) = d.try_borrow_mut() {
+            if let Some(dialog) = dialogs.iter_mut().find(|o| o.window == window && !o.page) {
+                dialog.pending_shown = Some(Instant::now());
+            }
+        }
+    });
+    if observe_pending_show(window) {
+        // SAFETY: timer messages are delivered to our own dialog procedure.
+        if unsafe { SetTimer(Some(window), SHOW_TIMER, 25, None) } == 0 {
+            cancel_pending_show(window);
+            eprintln!("okur-ui: original dialog observation timer unavailable");
+        }
+    }
+}
+
+fn cancel_pending_show(window: HWND) {
+    // SAFETY: only our own dialog timer.
+    let _ = unsafe { KillTimer(Some(window), SHOW_TIMER) };
+    DIALOGS.with(|d| {
+        if let Ok(mut dialogs) = d.try_borrow_mut() {
+            if let Some(dialog) = dialogs.iter_mut().find(|o| o.window == window) {
+                dialog.pending_shown = None;
+            }
+        }
+    });
+}
+
+/// True only while this original request is still awaiting foreground.
+/// Consume the pending receipt before publishing it so timer messages or
+/// reactivation cannot send a duplicate acknowledgement.
+fn observe_pending_show(window: HWND) -> bool {
+    let foreground = unsafe { GetForegroundWindow() } == window;
+    let observation = DIALOGS.with(|d| {
+        let mut dialogs = d.try_borrow_mut().ok()?;
+        let dialog = dialogs.iter_mut().find(|o| o.window == window && !o.page)?;
+        let started = dialog.pending_shown?;
+        let observed = show_observation(started.elapsed(), foreground);
+        if observed != ShowObservation::Pending {
+            dialog.pending_shown = None;
+        }
+        Some((dialog.id, observed))
+    });
+    match observation {
+        Some((_, ShowObservation::Pending)) => true,
+        Some((id, ShowObservation::Confirmed)) => {
+            let _ = unsafe { KillTimer(Some(window), SHOW_TIMER) };
+            crate::win32::tell(&FromUi::DialogShown { id });
+            false
+        }
+        Some((_, ShowObservation::Expired)) => {
+            let _ = unsafe { KillTimer(Some(window), SHOW_TIMER) };
+            eprintln!("okur-ui: original dialog foreground confirmation expired");
+            false
+        }
+        None => {
+            let _ = unsafe { KillTimer(Some(window), SHOW_TIMER) };
+            false
+        }
+    }
 }
 
 /// Tells Okur that dialog `id` is shown with the keyboard in it, once its window is in front:
@@ -1725,6 +1819,7 @@ pub(crate) fn adopt_page(window: HWND, spec: &DialogSpec, ids: &[u16]) {
                 previous: HWND::default(),
                 controls,
                 page: true,
+                pending_shown: None,
                 keys: Vec::new(),
             });
         }
@@ -1976,6 +2071,10 @@ pub(crate) unsafe extern "system" fn dialog_proc(
         // The dialog manager puts the focus on the first control.
         // A pane takes no focus as it is made: the focus stays where it is.
         WM_INITDIALOG => isize::from(lparam.0 != PANE),
+        WM_TIMER if wparam.0 == SHOW_TIMER => {
+            observe_pending_show(window);
+            1
+        }
         // The cell's editor lost the focus: its text is kept.
         WM_CELL_EDIT_LEFT => {
             end_cell_edit(true);
@@ -2291,6 +2390,7 @@ pub(crate) unsafe extern "system" fn dialog_proc(
         // 2026-10-25, finding 9). `close` forgets its dialog first, so it is not told twice; a
         // pane, a child sharing its dialog's id, is not the dialog.
         WM_NCDESTROY => {
+            cancel_pending_show(window);
             use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
             // SAFETY: a query on the window being destroyed, still valid in this message.
             let top_level = unsafe { GetAncestor(window, GA_ROOT) } == window;
@@ -2374,5 +2474,28 @@ fn chosen_text(item: HWND) -> String {
         .0;
         let copied = usize::try_from(copied).unwrap_or(0);
         String::from_utf16_lossy(buffer.get(..copied).unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod foreground_observation_tests {
+    use super::*;
+
+    #[test]
+    fn original_dialog_observation_requires_foreground_within_existing_bound() {
+        assert_eq!(
+            show_observation(Duration::ZERO, true),
+            ShowObservation::Confirmed
+        );
+        assert_eq!(
+            show_observation(Duration::from_millis(1), false),
+            ShowObservation::Pending
+        );
+        assert_eq!(
+            show_observation(Duration::from_millis(1999), true),
+            ShowObservation::Confirmed
+        );
+        assert_eq!(show_observation(SHOW_WAIT, true), ShowObservation::Expired);
+        assert_eq!(show_observation(SHOW_WAIT, false), ShowObservation::Expired);
     }
 }
