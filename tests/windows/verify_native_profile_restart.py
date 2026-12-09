@@ -53,9 +53,9 @@ def saved_and_initial(directory):
             private_bytes(directory / "initial-private-settings.toml"))
 
 
-def verify_saved(directory, source, exe, ui, before, after):
+def verify_saved(directory, source, exe, ui, before, after, foreground_test=None):
     require(before != after, "a different independent profile is required to qualify persistence")
-    result = verify_run(directory, source, exe, before, ui)
+    result = verify_run(directory, source, exe, before, ui, foreground_test)
     require(result["case"] == "preview", "first private modal run required")
     manifest = decode_json(read_bounded(directory / "run-manifest.json"))
     require(type(manifest.get("selected_rate")) is int and type(manifest.get("selected_volume")) is int
@@ -71,13 +71,13 @@ def verify_saved(directory, source, exe, ui, before, after):
                    "restart": "not-yet-established"}
 
 
-def verify_restart(previous, restarted, source, exe, ui, before, after, expected_saved_hash):
+def verify_restart(previous, restarted, source, exe, ui, before, after, expected_saved_hash, foreground_test=None):
     require(previous.resolve() != restarted.resolve(), "distinct original test directories required")
-    saved, result = verify_saved(previous, source, exe, ui, before, after)
+    saved, result = verify_saved(previous, source, exe, ui, before, after, foreground_test)
     require(re.fullmatch(r"[a-fA-F0-9]{64}", expected_saved_hash or "") is not None
             and expected_saved_hash.lower() == result["saved_profile_sha256"],
             "independently reviewed persisted digest mismatch")
-    second = verify_run(restarted, source, exe, after, ui)
+    second = verify_run(restarted, source, exe, after, ui, foreground_test)
     require(second["case"] == "preview", "new private modal restart required")
     manifest = decode_json(read_bounded(restarted / "run-manifest.json"))
     require(type(manifest.get("selected_rate")) is int and type(manifest.get("selected_volume")) is int
@@ -113,6 +113,7 @@ def main():
     parser.add_argument("--after-rate", type=int, required=True)
     parser.add_argument("--after-volume", type=int, required=True)
     parser.add_argument("--expected-saved-hash")
+    parser.add_argument("--expected-foreground-test")
     args = parser.parse_args()
     try:
         before = profile(args.before_voice, args.before_rate, args.before_volume)
@@ -120,10 +121,10 @@ def main():
         if args.restarted:
             result = verify_restart(args.previous, args.restarted, args.expected_source,
                                     args.expected_exe, args.expected_ui, before, after,
-                                    args.expected_saved_hash)
+                                    args.expected_saved_hash, args.expected_foreground_test)
         else:
             _, result = verify_saved(args.previous, args.expected_source, args.expected_exe,
-                                     args.expected_ui, before, after)
+                                     args.expected_ui, before, after, args.expected_foreground_test)
         print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"private settings persistence refused: {error}\n")

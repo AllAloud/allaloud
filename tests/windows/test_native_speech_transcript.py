@@ -1,5 +1,6 @@
 """Independent synthetic oracle controls; these are not native execution."""
 import copy
+import hashlib
 import json
 import unittest
 from pathlib import Path
@@ -163,6 +164,38 @@ def preview_fixture(directory):
 
 
 class SealedReaderTests(unittest.TestCase):
+    def test_pending_guest_requires_fresh_exact_foreground_receipt(self):
+        test_hash = "D" * 64
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            sealed_fixture(directory)
+            with self.assertRaises(ValueError):
+                verify_run(directory, SOURCE, EXE, PROFILE, UI_SHA, test_hash)
+            receipt = {"source": SOURCE, "architecture": "arm64", "session": 1, "pid": 44,
+                       "creation_utc": "original helper", "ui_executable_sha256": UI_SHA, "test_sha256": test_hash,
+                       "shown": True, "clean_exit": True, "stdout_eof": True, "stderr_eof": True,
+                       "forced": False, "exit_code": 0}
+            def bind():
+                raw = json.dumps(receipt).encode()
+                (directory / "guest-foreground.json").write_bytes(raw)
+                fields = {"guest_foreground_sha256": hashlib.sha256(raw).hexdigest(),
+                          "guest_foreground_test_sha256": test_hash, "ui_executable_sha256": UI_SHA}
+                for name in ("run-manifest.json", "launch-intent.json"):
+                    path = directory / name
+                    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **fields}), encoding="utf-8")
+            bind()
+            self.assertEqual(verify_run(directory, SOURCE, EXE, PROFILE, UI_SHA, test_hash)["guest_foreground"], "passed")
+            with self.assertRaises(ValueError):
+                verify_run(directory, SOURCE, EXE, PROFILE)
+            for field, value in (("shown", False), ("forced", True), ("session", 2),
+                                 ("ui_executable_sha256", "0" * 64), ("test_sha256", "0" * 64)):
+                old = receipt[field]
+                receipt[field] = value
+                bind()
+                with self.assertRaises(ValueError):
+                    verify_run(directory, SOURCE, EXE, PROFILE, UI_SHA, test_hash)
+                receipt[field] = old
+
     def test_golden_fixture_independent_title_and_utf8_anchors(self):
         expected, offsets = fixture_expectation(ORIGIN, PID)
         self.assertEqual(expected, EXPECTED)

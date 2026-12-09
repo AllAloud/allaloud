@@ -116,12 +116,15 @@ def verify_source(repository, manifest, archive):
     for name in ("run-prebuilt-native-reading.ps1", "observe-native-reading.ps1",
                  "windows-prebuilt-native-reading.md"):
         require(blob(qualification + name) == archive.read(name), "archive/source mismatch: " + name)
+    if manifest.get("foreground_qualification") == "guest-required-v1":
+        require(blob(qualification + "test-native-ui-dialog.ps1") == archive.read("test-native-ui-dialog.ps1"),
+                "pending diagnostic script/source mismatch")
     require(blob("tests/windows/verify_native_speech_transcript.py") ==
             archive.read("verify_native_speech_transcript.py"), "archive/source transcript verifier mismatch")
 
 
 def verify_archive(path, expected_source, expected_arch, expected_run, expected_digest,
-                   repository=None):
+                   repository=None, pending_guest=False):
     require(re.fullmatch(r"[a-f0-9]{40}", expected_source or "") is not None
             and expected_arch in ARCH and re.fullmatch(r"[1-9][0-9]*", expected_run or "") is not None,
             "independent source, architecture and Actions run required")
@@ -168,6 +171,14 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
             require("crates/okur-ui/src/dialog.rs" not in fixture,
                     "new dialog qualification receipt missing")
             del bound["native_dialog_foreground_receipt_sha256"]
+        pending = manifest.get("foreground_qualification") == "guest-required-v1"
+        require(pending == pending_guest and manifest.get("foreground_qualification") in (None, "guest-required-v1"),
+                "pending build must be reviewed explicitly, not as a qualified hosted package")
+        if pending:
+            require(expected_arch == "arm64" and manifest.get("foreground_gate_controls") == "v1"
+                    and manifest.get("profile_restart_parameters") == "exact-private-restart-v1",
+                    "pending build requires all current controls")
+            bound["foreground_test_sha256"] = "test-native-ui-dialog.ps1"
         members = set(bound.values()) | {k + ".txt" for k in controls} | {
             "build-manifest.json", "windows-prebuilt-native-reading.md"
         }
@@ -197,14 +208,34 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
         restart_version = manifest.get("profile_restart_parameters")
         require(restart_version in (None, "exact-private-restart-v1"), "unknown restart qualification contract")
         required_cases = CASES if restart_version is None else {**CASES, **RESTART_CASES}
+        foreground_controls = manifest.get("foreground_gate_controls")
+        require(foreground_controls in (None, "v1"), "unknown foreground controls")
+        if foreground_controls == "v1":
+            required_cases = {**required_cases,
+                              "pending-foreground-not-authorized": "prelaunch-refused",
+                              "pending-wrong-foreground-test": "prelaunch-refused"}
         require(isinstance(cases, list) and len(cases) == len(required_cases)
                 and all(isinstance(c, dict) and c.get("result") == "PASS"
                         and c.get("case") in required_cases and c.get("expected") == required_cases[c["case"]] for c in cases)
                 and {c["case"] for c in cases} == set(required_cases), "exact supervised cases missing")
         dialog = decode_json(archive.read("native-ui-dialog.json").decode("utf-8-sig"))
-        require(all(dialog.get(k) is True for k in ("shown", "clean_exit", "stdout_eof", "stderr_eof"))
-                and dialog.get("forced") is False and type(dialog.get("exit_code")) is int
-                and dialog["exit_code"] == 0, "native helper dialog receipt incomplete")
+        if pending:
+            require(dialog.get("source") == expected_source and dialog.get("architecture") == "arm64"
+                    and valid_hash(dialog.get("ui_executable_sha256"))
+                    and dialog["ui_executable_sha256"].lower() == manifest["ui_executable_sha256"].lower()
+                    and valid_hash(dialog.get("test_sha256"))
+                    and dialog["test_sha256"].lower() == manifest["foreground_test_sha256"].lower()
+                    and dialog.get("shown") is False and dialog.get("forced") is False
+                    and dialog.get("original_window_present_at_failure") is True
+                    and type(dialog.get("observed_exit_code")) is int and dialog["observed_exit_code"] == 0
+                    and isinstance(dialog.get("helper_diagnostic"), str)
+                    and dialog["helper_diagnostic"].strip() == "okur-ui: original dialog foreground confirmation expired",
+                    "pending build is not an isolated clean hosted foreground refusal")
+            require(repository is not None, "pending build requires independent exact source review")
+        else:
+            require(all(dialog.get(k) is True for k in ("shown", "clean_exit", "stdout_eof", "stderr_eof"))
+                    and dialog.get("forced") is False and type(dialog.get("exit_code")) is int
+                    and dialog["exit_code"] == 0, "native helper dialog receipt incomplete")
         if "native_dialog_foreground_receipt_sha256" in bound:
             require(b"test result: ok. 1 passed; 0 failed; 0 ignored" in archive.read("native-dialog-foreground.txt"),
                     "new foreground regression did not execute")
@@ -215,8 +246,9 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
             "source": expected_source, "architecture": expected_arch, "github_run_id": expected_run,
             "archive_sha256": digest(data), "manifest_sha256": digest(archive.read("build-manifest.json")),
             "verified_members": len(bound) + len(controls), "archive_members": len(names),
-            "wrapper_cases": len(cases), "native_dialog": "passed",
-            "hosted_package": "passed",
+            "wrapper_cases": len(cases), "native_dialog": "guest-required" if pending else "passed",
+            "hosted_package": "not-qualified-foreground" if pending else "passed",
+            "staging_only": pending,
             "native_reader": "not-established-by-package",
             "physical_input": "not-established-by-package",
             "acoustic": "not-established-by-package",
@@ -308,12 +340,15 @@ def main():
     parser.add_argument("--expected-archive-sha256", required=True)
     parser.add_argument("--source-repository", type=Path, help="locally available exact Git source")
     parser.add_argument("--helper-only", action="store_true", help="review diagnostic archive; no reader authorization")
+    parser.add_argument("--pending-guest", action="store_true", help="review staged build only; fresh exact guest foreground test still required")
     args = parser.parse_args()
     try:
+        require(not (args.helper_only and args.pending_guest), "choose one review mode")
         verify = verify_helper_diagnostic if args.helper_only else verify_archive
+        options = {"pending_guest": args.pending_guest} if not args.helper_only else {}
         print(json.dumps(verify(args.archive, args.expected_source,
                                         args.expected_architecture, args.expected_run,
-                                        args.expected_archive_sha256, args.source_repository), sort_keys=True))
+                                        args.expected_archive_sha256, args.source_repository, **options), sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, f"private preview bundle refused: {error}\n")
 

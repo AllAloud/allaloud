@@ -5,6 +5,7 @@ oracle, never from the submitted records. This validates the exact accepted
 text and native receipt order, not acoustic output or independent stop.
 """
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -139,7 +140,7 @@ def read_bounded(path):
     return path.read_text(encoding="utf-8-sig")
 
 
-def verify_run(directory, expected_source, expected_exe, expected_profile=None, expected_ui=None):
+def verify_run(directory, expected_source, expected_exe, expected_profile=None, expected_ui=None, expected_foreground_test=None):
     """Verify captured receipts; not a substitute for native stop or hearing."""
     require(re.fullmatch(r"[a-f0-9]{40}", expected_source or "") is not None
             and re.fullmatch(r"[a-fA-F0-9]{64}", expected_exe or "") is not None,
@@ -232,6 +233,36 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
                 "selected-profile run requires independent expected voice")
     result = verify(log, expected, "completion" if case == "preview" else case, expected_profile)
     result["case"] = case
+    foreground_hash = manifest.get("guest_foreground_sha256")
+    if expected_foreground_test is not None:
+        require(re.fullmatch(r"[a-fA-F0-9]{64}", expected_foreground_test) is not None
+                and re.fullmatch(r"[a-fA-F0-9]{64}", expected_ui or "") is not None
+                and re.fullmatch(r"[a-fA-F0-9]{64}", foreground_hash or "") is not None
+                and foreground_hash == intent.get("guest_foreground_sha256")
+                and all(isinstance(v, str) and v.lower() == expected_foreground_test.lower()
+                        for v in (manifest.get("guest_foreground_test_sha256"), intent.get("guest_foreground_test_sha256"))),
+                "independent fresh guest foreground identity missing")
+        receipt_path = directory / "guest-foreground.json"
+        require(receipt_path.is_file() and not receipt_path.is_symlink()
+                and 0 < receipt_path.stat().st_size <= 16384, "fresh guest foreground receipt absent")
+        raw = receipt_path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == foreground_hash.lower(), "guest foreground receipt digest mismatch")
+        guest = decode_json(raw.decode("utf-8-sig"))
+        require(isinstance(guest, dict) and guest.get("source") == expected_source
+                and guest.get("architecture") == "arm64" and guest.get("session") == launch.get("launcher_session")
+                and type(guest.get("pid")) is int and guest["pid"] > 0 and bool(guest.get("creation_utc"))
+                and all(isinstance(v, str) and v.lower() == expected_ui.lower()
+                        for v in (guest.get("ui_executable_sha256"), manifest.get("ui_executable_sha256"), intent.get("ui_executable_sha256")))
+                and isinstance(guest.get("test_sha256"), str) and guest["test_sha256"].lower() == expected_foreground_test.lower()
+                and all(guest.get(k) is True for k in ("shown", "clean_exit", "stdout_eof", "stderr_eof"))
+                and guest.get("forced") is False and type(guest.get("exit_code")) is int and guest["exit_code"] == 0,
+                "actual fresh guest foreground and clean exit not established")
+        result["guest_foreground"] = "passed"
+    else:
+        require(not foreground_hash and not intent.get("guest_foreground_sha256")
+                and not manifest.get("guest_foreground_test_sha256")
+                and not intent.get("guest_foreground_test_sha256"),
+                "pending guest run requires independently approved foreground test digest")
     if case == "preview":
         require(expected_profile is not None
                 and re.fullmatch(r"[a-fA-F0-9]{64}", expected_ui or "") is not None,
@@ -274,7 +305,7 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
         result["ui_cleanup"] = "passed"
         result["settings_apply_and_restart"] = "not-established-by-transition"
     else:
-        require(expected_ui is None and not manifest.get("ui_cleanup"),
+        require((expected_ui is None or expected_foreground_test is not None) and not manifest.get("ui_cleanup"),
                 "unexpected modal evidence in reader-only test")
     anchors = []
     for line in log.split("\n"):
@@ -295,7 +326,8 @@ def main():
     parser.add_argument("--run-directory", type=Path, help="sealed reader evidence directory")
     parser.add_argument("--expected-source")
     parser.add_argument("--expected-exe")
-    parser.add_argument("--expected-ui", help="independently approved UI helper SHA256 for preview")
+    parser.add_argument("--expected-ui", help="independently approved UI helper SHA256")
+    parser.add_argument("--expected-foreground-test", help="independently approved fresh guest foreground diagnostic SHA256")
     parser.add_argument("--expected", type=Path,
                         help="independent JSON array of exact expected native input strings")
     parser.add_argument("--case", choices=("completion", "interruption"), default="completion")
@@ -309,7 +341,7 @@ def main():
         if args.run_directory:
             require(args.log is None and args.expected is None,
                     "sealed run and raw transcript modes are mutually exclusive")
-            result = verify_run(args.run_directory, args.expected_source, args.expected_exe, profile, args.expected_ui)
+            result = verify_run(args.run_directory, args.expected_source, args.expected_exe, profile, args.expected_ui, args.expected_foreground_test)
         else:
             require(args.log is not None and args.expected is not None,
                     "raw mode needs both log and independent expected array")

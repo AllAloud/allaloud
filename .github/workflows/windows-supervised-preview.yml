@@ -324,9 +324,10 @@ jobs:
           $receiptPath=Join-Path $env:RUNNER_TEMP 'ps51-receipt.json'
           $r=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
           $m=Get-Content -Raw -LiteralPath (Join-Path $bundle 'build-manifest.json') | ConvertFrom-Json
-          if ($r.source -cne $m.source -or $r.sealed_exe_sha256 -ne $m.executable_sha256 -or $r.runner_sha256 -ne $m.runner_sha256 -or $r.browser -cne 'edge' -or $r.cases.Count -ne 20 -or $r.observer_sha256 -ne $m.observer_sha256 -or $r.actual_executable_gate_refusal -cne 'passed' -or $r.qualified_runtime_assembly -cne 'mscorlib' -or !$r.psreadline_version -or @($r.cases | Where-Object {$_.case -ceq 'wrong-architecture' -and $_.expected -ceq 'prelaunch-refused'}).Count -ne 1 -or @($r.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Wrapper receipt mismatch' }
+          if ($r.source -cne $m.source -or $r.sealed_exe_sha256 -ne $m.executable_sha256 -or $r.runner_sha256 -ne $m.runner_sha256 -or $r.browser -cne 'edge' -or $r.cases.Count -ne 22 -or $r.observer_sha256 -ne $m.observer_sha256 -or $r.actual_executable_gate_refusal -cne 'passed' -or $r.qualified_runtime_assembly -cne 'mscorlib' -or !$r.psreadline_version -or @($r.cases | Where-Object {$_.case -ceq 'wrong-architecture' -and $_.expected -ceq 'prelaunch-refused'}).Count -ne 1 -or @($r.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Wrapper receipt mismatch' }
           $m | Add-Member -NotePropertyName wrapper_qualification -NotePropertyValue 'native PS5.1 supervised benign child and native idle UI helper; actual reader gate refusal only'
           $m | Add-Member -NotePropertyName profile_restart_parameters -NotePropertyValue 'exact-private-restart-v1'
+          $m | Add-Member -NotePropertyName foreground_gate_controls -NotePropertyValue 'v1'
           $m | Add-Member -NotePropertyName wrapper_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath $receiptPath).Hash
           Copy-Item -LiteralPath $receiptPath -Destination $bundle
           $m | ConvertTo-Json -Depth 7 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $bundle 'build-manifest.json')
@@ -373,6 +374,37 @@ jobs:
         with:
           name: windows-ui-diagnostic-only-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/allaloud-ui-diagnostic-only
+          if-no-files-found: error
+          retention-days: 7
+      - name: Stage only an otherwise qualified ARM64 build for fresh guest foreground qualification
+        id: pending-guest
+        if: matrix.arch == 'arm64' && steps.native-dialog.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $bundle=Join-Path $env:RUNNER_TEMP 'allaloud-native-test-only'
+          $m=Get-Content -Raw -LiteralPath (Join-Path $bundle 'build-manifest.json') | ConvertFrom-Json
+          $receipt=Join-Path $env:RUNNER_TEMP 'native-ui-dialog.json'
+          $foreground=Join-Path $env:RUNNER_TEMP 'native-dialog-foreground.txt'
+          $test='openspec/changes/stabilize-windows-baseline/qualification/test-native-ui-dialog.ps1'
+          $r=Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+          $testHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $test).Hash
+          if ($r.source -cne $m.source -or $r.architecture -cne 'arm64' -or $r.ui_executable_sha256 -ne $m.ui_executable_sha256 -or $r.test_sha256 -ne $testHash -or $r.shown -ne $false -or $r.forced -ne $false -or $r.original_window_present_at_failure -ne $true -or $null -eq $r.observed_exit_code -or $r.observed_exit_code -ne 0 -or $r.helper_diagnostic.Trim() -cne 'okur-ui: original dialog foreground confirmation expired') { throw 'Not an isolated clean hosted foreground refusal; no reader staging' }
+          $dir=Join-Path $env:RUNNER_TEMP 'allaloud-pending-guest'
+          [void](New-Item -ItemType Directory -Path $dir)
+          Copy-Item -LiteralPath (Get-ChildItem -LiteralPath $bundle -File).FullName -Destination $dir
+          Copy-Item -LiteralPath $receipt,$foreground,$test -Destination $dir
+          $m | Add-Member -NotePropertyName foreground_qualification -NotePropertyValue 'guest-required-v1'
+          $m | Add-Member -NotePropertyName foreground_test_sha256 -NotePropertyValue $testHash
+          $m | Add-Member -NotePropertyName native_dialog_foreground_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath $foreground).Hash
+          $m | Add-Member -NotePropertyName native_ui_dialog_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath $receipt).Hash
+          $m | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $dir 'build-manifest.json') -Encoding utf8
+          Write-Host 'BUILD ONLY, GUEST FOREGROUND REQUIRED. The normal hosted gate remains failed.'
+          'staged=true' >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: steps.pending-guest.outputs.staged == 'true'
+        with:
+          name: windows-preview-build-only-pending-guest-${{ github.sha }}
+          path: ${{ runner.temp }}/allaloud-pending-guest
           if-no-files-found: error
           retention-days: 7
       - name: Actual native synthetic dialog qualification (mandatory final gate)

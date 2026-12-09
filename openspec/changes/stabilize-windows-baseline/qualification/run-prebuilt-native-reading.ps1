@@ -15,6 +15,8 @@ param(
  [ValidateRange(0,100)][int]$ProfileVolume=100,
  [string]$PreviousPreviewEvidence,
  [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSavedProfileSha256,
+ [switch]$AuthorizeGuestForegroundCheck,
+ [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedForegroundTestSha256,
  [Parameter(Mandatory)][switch]$AuthorizedTestSlot
 )
 $ErrorActionPreference='Stop'
@@ -37,6 +39,24 @@ $uiExe=Join-Path $PSScriptRoot 'okur-ui.exe'
 if ($Case -ceq 'preview') {
  if (!$NaturalVoiceId -or !$ExpectedUiSha256 -or !$m.ui_executable_sha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash -ne $ExpectedUiSha256 -or $m.ui_executable_sha256 -ne $ExpectedUiSha256) { throw 'Private preview requires exact selected natural voice and sealed UI helper' }
 }
+# A separate build-only ARM64 staging artifact may lack only the hosted
+# foreground witness. It must perform the same actual helper test here,
+# before creating any reader or observer. No receipt supplied by a caller
+# can substitute for this fresh test.
+$guestForeground=$m.foreground_qualification -ceq 'guest-required-v1'
+if ($m.foreground_qualification -and !$guestForeground) { throw 'Unknown foreground qualification contract' }
+if ($guestForeground) {
+ if ($Architecture -cne 'arm64' -or !$AuthorizeGuestForegroundCheck -or !$ExpectedForegroundTestSha256 -or !$ExpectedUiSha256) { throw 'Explicit exact guest foreground qualification required' }
+ $foregroundScript=Join-Path $PSScriptRoot 'test-native-ui-dialog.ps1'
+ $hostedReceipt=Join-Path $PSScriptRoot 'native-ui-dialog.json'
+ if ($m.foreground_test_sha256 -ne $ExpectedForegroundTestSha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $foregroundScript).Hash -ne $ExpectedForegroundTestSha256 -or $m.ui_executable_sha256 -ne $ExpectedUiSha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash -ne $ExpectedUiSha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $hostedReceipt).Hash -ne $m.native_ui_dialog_receipt_sha256) { throw 'Exact guest foreground test identity mismatch' }
+ $wrapperReceipt=Join-Path $PSScriptRoot 'ps51-receipt.json'
+ if ($m.foreground_gate_controls -cne 'v1' -or $m.profile_restart_parameters -cne 'exact-private-restart-v1' -or $m.wrapper_qualification -cne 'native PS5.1 supervised benign child and native idle UI helper; actual reader gate refusal only' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $wrapperReceipt).Hash -ne $m.wrapper_receipt_sha256) { throw 'Original hosted supervisor qualification required for pending build' }
+ $wrapper=Get-Content -Raw -LiteralPath $wrapperReceipt | ConvertFrom-Json
+ if ($wrapper.source -cne $ExpectedSource -or $wrapper.architecture -cne 'arm64' -or $wrapper.sealed_exe_sha256 -ne $ExpectedExeSha256 -or $wrapper.runner_sha256 -ne $ExpectedRunnerSha256 -or $wrapper.observer_sha256 -ne $ExpectedObserverSha256 -or $wrapper.actual_executable_gate_refusal -cne 'passed' -or $wrapper.cases.Count -ne 22 -or @($wrapper.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Original hosted supervisor receipt incomplete' }
+ $hosted=Get-Content -Raw -LiteralPath $hostedReceipt | ConvertFrom-Json
+ if ($hosted.source -cne $ExpectedSource -or $hosted.architecture -cne 'arm64' -or $hosted.ui_executable_sha256 -ne $ExpectedUiSha256 -or $hosted.test_sha256 -ne $ExpectedForegroundTestSha256 -or $hosted.shown -ne $false -or $hosted.forced -ne $false -or $hosted.original_window_present_at_failure -ne $true -or $null -eq $hosted.observed_exit_code -or $hosted.observed_exit_code -ne 0 -or $hosted.helper_diagnostic.Trim() -cne 'okur-ui: original dialog foreground confirmation expired') { throw 'Hosted failure is not the isolated clean foreground refusal' }
+} elseif ($AuthorizeGuestForegroundCheck -or $ExpectedForegroundTestSha256) { throw 'Guest foreground check is only for a separately sealed pending artifact' }
 $stream=[IO.File]::OpenRead($exe)
 $reader=[IO.BinaryReader]::new($stream)
 try {
@@ -76,6 +96,15 @@ if ($PreviousPreviewEvidence -or $ExpectedSavedProfileSha256) {
 $evidence=[IO.Path]::GetFullPath($EvidenceDirectory).TrimEnd([char]92)
 if (Test-Path -LiteralPath $evidence) { throw 'New private evidence directory required' }
 [void](New-Item -ItemType Directory -Path $evidence)
+$guestForegroundHash=$null
+if ($guestForeground) {
+ $guestReceipt=Join-Path $evidence 'guest-foreground.json'
+ & $foregroundScript -Executable $uiExe -ReceiptPath $guestReceipt -ExpectedSource $ExpectedSource -ExpectedUiSha256 $ExpectedUiSha256 -ExpectedTestSha256 $ExpectedForegroundTestSha256 -Architecture $Architecture -AuthorizedDiagnostic
+ $fresh=Get-Content -Raw -LiteralPath $guestReceipt | ConvertFrom-Json
+ if ($fresh.source -cne $ExpectedSource -or $fresh.architecture -cne $Architecture -or $fresh.ui_executable_sha256 -ne $ExpectedUiSha256 -or $fresh.test_sha256 -ne $ExpectedForegroundTestSha256 -or $fresh.session -ne [Diagnostics.Process]::GetCurrentProcess().SessionId -or !$fresh.creation_utc -or $fresh.pid -le 0 -or $fresh.shown -ne $true -or $fresh.clean_exit -ne $true -or $fresh.stdout_eof -ne $true -or $fresh.stderr_eof -ne $true -or $fresh.forced -ne $false -or $null -eq $fresh.exit_code -or $fresh.exit_code -ne 0) { throw 'Fresh guest foreground qualification incomplete; reader not launched' }
+ $guestForegroundHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $guestReceipt).Hash
+ Write-Host 'Actual exact guest helper foreground and clean exit verified; original reader supervision may begin.'
+}
 $fixtureRoot=Join-Path $evidence 'fixture-temp'
 [void](New-Item -ItemType Directory -Path $fixtureRoot)
 if ($Case -ceq 'preview') {
@@ -95,7 +124,7 @@ if ($Case -ceq 'preview') {
 }
 $observerTemp=Join-Path $evidence 'observer-temp'
 [void](New-Item -ItemType Directory -Path $observerTemp)
-$result=[ordered]@{source=$ExpectedSource;target=$target;case=$Case;browser=$Browser;executable_sha256=$exeHash;runner_sha256=$runnerHash;observer_sha256=$observerHash;selected_natural_voice=$NaturalVoiceId;selected_rate=$ProfileRate;selected_volume=$ProfileVolume;restart_saved_profile_sha256=$ExpectedSavedProfileSha256;ui_executable_sha256=$ExpectedUiSha256;start_utc=[DateTime]::UtcNow.ToString('o');native_protocol='failed-or-blocked';acoustic='requires-independent-witness';physical_input='not-tested';coexistence='not-tested';rollback='not-tested'}
+$result=[ordered]@{source=$ExpectedSource;target=$target;case=$Case;browser=$Browser;executable_sha256=$exeHash;runner_sha256=$runnerHash;observer_sha256=$observerHash;guest_foreground_sha256=$guestForegroundHash;guest_foreground_test_sha256=$ExpectedForegroundTestSha256;selected_natural_voice=$NaturalVoiceId;selected_rate=$ProfileRate;selected_volume=$ProfileVolume;restart_saved_profile_sha256=$ExpectedSavedProfileSha256;ui_executable_sha256=$ExpectedUiSha256;start_utc=[DateTime]::UtcNow.ToString('o');native_protocol='failed-or-blocked';acoustic='requires-independent-witness';physical_input='not-tested';coexistence='not-tested';rollback='not-tested'}
 $process=$null
 $observer=$null
 $observerStarted=$false
@@ -140,7 +169,7 @@ try {
  $clock=[Diagnostics.Stopwatch]::StartNew()
  $launcher=[Diagnostics.Process]::GetCurrentProcess()
  try {
-  $intent=[ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$launcher.StartTime.ToUniversalTime().ToString('o');launcher_session=$launcher.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$exeHash;observer_sha256=$observerHash;case=$Case;selected_natural_voice=$NaturalVoiceId;selected_rate=$ProfileRate;selected_volume=$ProfileVolume;restart_saved_profile_sha256=$ExpectedSavedProfileSha256;ui_executable_sha256=$ExpectedUiSha256;slot_start_utc=[DateTimeOffset]::UtcNow.ToString('o')}
+  $intent=[ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$launcher.StartTime.ToUniversalTime().ToString('o');launcher_session=$launcher.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$exeHash;observer_sha256=$observerHash;case=$Case;guest_foreground_sha256=$guestForegroundHash;guest_foreground_test_sha256=$ExpectedForegroundTestSha256;selected_natural_voice=$NaturalVoiceId;selected_rate=$ProfileRate;selected_volume=$ProfileVolume;restart_saved_profile_sha256=$ExpectedSavedProfileSha256;ui_executable_sha256=$ExpectedUiSha256;slot_start_utc=[DateTimeOffset]::UtcNow.ToString('o')}
   $intent | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'launch-intent.json')
  } finally { $launcher.Dispose() }
  $observerInfo=[Diagnostics.ProcessStartInfo]::new()

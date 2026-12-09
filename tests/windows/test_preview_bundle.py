@@ -1,6 +1,7 @@
 import json
 import struct
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -145,6 +146,54 @@ class BundleTests(unittest.TestCase):
             manifest["wrapper_receipt_sha256"] = digest(files["ps51-receipt.json"])
             sha = archive(path, files, manifest)
             self.assertEqual(verify_archive(path, SOURCE, "arm64", RUN, sha)["wrapper_cases"], 20)
+
+    def test_pending_build_never_counts_as_hosted_qualification(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "pending.zip"
+            files, manifest = fixture()
+            script = b"fixed diagnostic"
+            files["test-native-ui-dialog.ps1"] = script
+            manifest.update(foreground_qualification="guest-required-v1",
+                            foreground_test_sha256=digest(script), foreground_gate_controls="v1",
+                            profile_restart_parameters="exact-private-restart-v1")
+            wrapper = json.loads(files["ps51-receipt.json"])
+            wrapper["cases"].extend({"case": n, "expected": e, "result": "PASS"}
+                                    for n, e in RESTART_CASES.items())
+            wrapper["cases"].extend({"case": n, "expected": "prelaunch-refused", "result": "PASS"}
+                                    for n in ("pending-foreground-not-authorized", "pending-wrong-foreground-test"))
+            files["ps51-receipt.json"] = json.dumps(wrapper).encode()
+            manifest["wrapper_receipt_sha256"] = digest(files["ps51-receipt.json"])
+            receipt = {
+                "source": SOURCE, "architecture": "arm64",
+                "ui_executable_sha256": manifest["ui_executable_sha256"], "test_sha256": digest(script),
+                "shown": False, "forced": False, "original_window_present_at_failure": True,
+                "observed_exit_code": 0, "helper_diagnostic": "okur-ui: original dialog foreground confirmation expired",
+            }
+            def seal():
+                files["native-ui-dialog.json"] = json.dumps(receipt).encode()
+                manifest["native_ui_dialog_receipt_sha256"] = digest(files["native-ui-dialog.json"])
+                return archive(path, files, manifest)
+            sha = seal()
+            with self.assertRaises(ValueError):
+                verify_archive(path, SOURCE, "arm64", RUN, sha)
+            with self.assertRaises(ValueError):
+                verify_archive(path, SOURCE, "arm64", RUN, sha, pending_guest=True)
+            # Synthetic receipt test only. The actual source comparison is
+            # independently exercised against real hosted ZIPs.
+            with patch("verify_preview_bundle.verify_source") as review:
+                result = verify_archive(path, SOURCE, "arm64", RUN, sha, Path(root), pending_guest=True)
+                self.assertEqual(result["hosted_package"], "not-qualified-foreground")
+                self.assertTrue(result["staging_only"])
+                self.assertEqual(result["wrapper_cases"], 22)
+                review.assert_called_once()
+                for field, value in (("forced", True), ("observed_exit_code", 1),
+                                     ("original_window_present_at_failure", False),
+                                     ("helper_diagnostic", "unrelated failure")):
+                    old = receipt[field]
+                    receipt[field] = value
+                    with self.assertRaises(ValueError):
+                        verify_archive(path, SOURCE, "arm64", RUN, seal(), Path(root), pending_guest=True)
+                    receipt[field] = old
 
     def test_helper_diagnostic_is_never_reader_qualification(self):
         with TemporaryDirectory() as root:

@@ -86,10 +86,20 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
   $saved=Join-Path $parameters.PreviousPreviewEvidence 'preview-settings/settings.toml'
   $parameters.ExpectedSavedProfileSha256=if ($Mode -eq 'wrong-restart-digest') { '0'*64 } else { (Get-FileHash -Algorithm SHA256 -LiteralPath $saved).Hash }
  }
+ if ($Mode -eq 'pending-wrong-foreground-test') {
+  $parameters.AuthorizeGuestForegroundCheck=$true
+  $parameters.ExpectedUiSha256=$uiHash
+  $parameters.ExpectedForegroundTestSha256='0'*64
+ }
  try { & $mockRunner @parameters } catch { $caught=$_.Exception.Message }
  if ($env:TEMP -ne $originalTemp -or $env:TMP -ne $originalTmp) { throw "$Name did not restore process environment" }
  if ($Expected -eq 'prelaunch-refused') {
   if (!$caught -or (Test-Path -LiteralPath $dir)) { throw "$Name was not refused before launch" }
+  if ($Name -eq 'pending-foreground-not-authorized' -and $caught -cne 'Explicit exact guest foreground qualification required') { throw "Pending foreground refusal occurred at wrong boundary: $caught" }
+  if ($Name -eq 'pending-wrong-foreground-test') {
+   $wanted=if ($Architecture -eq 'arm64') {'Exact guest foreground test identity mismatch'} else {'Explicit exact guest foreground qualification required'}
+   if ($caught -cne $wanted) { throw "Wrong pending diagnostic refusal boundary: $caught" }
+  }
   if ($Name -eq 'wrong-architecture' -and $caught -cne 'Native Windows and PowerShell architecture required') { throw "Wrong-architecture refusal occurred at the wrong boundary: $caught" }
  } else {
   $r=Get-Content -Raw -LiteralPath (Join-Path $dir 'run-manifest.json') | ConvertFrom-Json
@@ -190,6 +200,16 @@ try {
  $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dummy 'build-manifest.json')
 }
 
+# Negative controls only: never open a real dialog or release a reader.
+# This pending contract is only meaningful on ARM64; x64 also refuses.
+$manifest | Add-Member -NotePropertyName foreground_qualification -NotePropertyValue 'guest-required-v1'
+$manifest | Add-Member -NotePropertyName foreground_test_sha256 -NotePropertyValue ('1'*64)
+$manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dummy 'build-manifest.json')
+$results+=Invoke-Case 'pending-foreground-not-authorized' 'completion' 'completion' 'prelaunch-refused'
+$results+=Invoke-Case 'pending-wrong-foreground-test' 'completion' 'pending-wrong-foreground-test' 'prelaunch-refused'
+$manifest.PSObject.Properties.Remove('foreground_qualification')
+$manifest.PSObject.Properties.Remove('foreground_test_sha256')
+$manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dummy 'build-manifest.json')
 $env:ALLALOUD_PS51_FIXTURE_MODE=$null
 [ordered]@{classification='PS5.1 supervised benign child and actual idle UI helper; actual reader gate refused before native work';actual_executable_gate_refusal='passed';observer_sha256=$observerHash;source=$source;sealed_exe_sha256=$exeHash;runner_sha256=$runnerHash;browser='edge';fixture_sha256=$dummyHash;architecture=$Architecture;ps_version=$PSVersionTable.PSVersion.ToString();interactive=$true;psreadline_version=$readline.Version.ToString();unqualified_runtime_assembly=$unqualifiedAssembly;qualified_runtime_assembly=$qualifiedAssembly;cases=$results} | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath $Receipt
 Get-Content -LiteralPath $Receipt

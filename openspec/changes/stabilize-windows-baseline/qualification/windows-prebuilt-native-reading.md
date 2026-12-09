@@ -290,3 +290,46 @@ restart, and the actual selected native profile readback from the second
 reader. It never launches the reader or modifies settings. Human
 acoustic/physical input, coexistence and the actual settings edits still
 require acceptance. No ordinary activation.
+
+### Target-guest foreground prerequisite for an otherwise qualified ARM64 build
+
+38e07e1a x64 complete qualification passed, 20 supervisor cases and
+22 bound members independently checked against the exact Git tree.
+ARM64 passed all 20 supervisor cases and preceding native controls,
+but the exact hosted synthetic window was created without confirmed
+foreground. The helper then exited normally without forced termination.
+The same exact ARM64 helper-only artifact passed the actual founder
+Parallels guest test: DialogShown, clean exit and both original pipes
+closed, no forced termination, no residual Okur processes. Earlier
+native helper baseline successes are not substitutes for the exact build.
+
+The normal hosted qualification gate is retained, and a failed hosted
+job still cannot upload the normal qualified reader bundle. Only if all
+other native controls pass and the sole remaining ARM64 failure is the
+exact original window present, no foreground, no forced stop, exit zero
+and exact foreground-expiry diagnostic, a separate BUILD ONLY archive
+may be staged with the original hosted failure and exact diagnostic
+script. No other failure permits this staging. The independently
+approved source, archive, executable, runner, observer, UI and diagnostic
+hashes must be checked; verify_preview_bundle.py --pending-guest requires
+the original source tree and returns staging_only, not hosted success.
+
+For each such pending candidate test slot, the runner requires explicit
+AuthorizeGuestForegroundCheck and independently approved ExpectedUiSha256
+and ExpectedForegroundTestSha256, the exact hosted failure receipt and
+all 22 hosted supervisor controls. It invokes the sealed diagnostic in
+the same actual interactive native guest session, creates a new receipt
+and requires genuine DialogShown, clean original exit and both pipes
+closed, no forced termination. No previously generated or user-supplied
+receipt is accepted in place of the fresh test. The original reader
+and observer are not created unless that prerequisite passes; their
+90-second total, readiness and emergency deadlines remain unchanged.
+The subsequent run verifier requires --expected-foreground-test and
+--expected-ui for all cases from the staged build. It checks the actual
+fresh receipt digest and session, source, helper identity and successful
+lifecycle. The private persistence/restart verifier has the same
+independent foreground parameter. Two new native PS5.1 negative controls
+require refusal without explicit authorization or with an incorrect
+diagnostic hash, before creating a reader. No foreground witness is
+synthesized, no native test is declared passed from staging, no ordinary
+input or production activation is authorized.
