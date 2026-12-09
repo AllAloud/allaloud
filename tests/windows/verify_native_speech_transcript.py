@@ -214,6 +214,18 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
     if expected_profile is not None:
         require(manifest.get("selected_natural_voice") == expected_profile.get("voice_id"),
                 "requested sealed voice mismatch")
+        if any(key in manifest or key in intent for key in ("selected_rate", "selected_volume")):
+            require(intent.get("selected_natural_voice") == expected_profile["voice_id"]
+                    and all(type(manifest.get(key)) is int
+                            and type(intent.get(key)) is int
+                            and manifest[key] == intent[key] == expected_profile[field]
+                            for key, field in (("selected_rate", "rate"), ("selected_volume", "volume"))),
+                    "requested sealed rate/volume mismatch")
+            require(manifest.get("restart_saved_profile_sha256") == intent.get("restart_saved_profile_sha256"),
+                    "requested private restart digest mismatch")
+        else:
+            require(expected_profile.get("rate") == 0 and expected_profile.get("volume") == 100,
+                    "earlier wrapper cannot qualify custom rate/volume")
     else:
         require(not manifest.get("selected_natural_voice")
                 and not any(line.startswith(PROFILE_PREFIX) for line in log.split("\n")),

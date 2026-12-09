@@ -11,6 +11,10 @@ param(
  [Parameter(Mandatory)][string]$EvidenceDirectory,
  [ValidatePattern('^HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\TokenEnums\\NaturalVoiceEnumerator\\MicrosoftWindows\.Voice\.[A-Za-z0-9.-]+$')][string]$NaturalVoiceId,
  [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedUiSha256,
+ [ValidateRange(-10,10)][int]$ProfileRate=0,
+ [ValidateRange(0,100)][int]$ProfileVolume=100,
+ [string]$PreviousPreviewEvidence,
+ [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSavedProfileSha256,
  [Parameter(Mandatory)][switch]$AuthorizedTestSlot
 )
 $ErrorActionPreference='Stop'
@@ -46,6 +50,29 @@ try {
  $expected=if ($Architecture -eq 'arm64') {0xaa64} else {0x8664}
  if ($machine -ne $expected -or $machine -ne $m.pe_machine) { throw 'PE architecture mismatch' }
 } finally { $reader.Dispose() }
+if (!$NaturalVoiceId -and ($PSBoundParameters.ContainsKey('ProfileRate') -or $PSBoundParameters.ContainsKey('ProfileVolume'))) { throw 'Explicit voice required for rate/volume' }
+$restartBytes=$null
+if ($PreviousPreviewEvidence -or $ExpectedSavedProfileSha256) {
+ if ($Case -cne 'preview' -or !$PreviousPreviewEvidence -or !$ExpectedSavedProfileSha256 -or !$NaturalVoiceId) { throw 'Restart requires a prior private preview, exact saved digest and selected voice' }
+ $prior=[IO.Path]::GetFullPath($PreviousPreviewEvidence)
+ $priorRoot=Get-Item -LiteralPath $prior
+ $priorSettings=Get-Item -LiteralPath (Join-Path $prior 'preview-settings')
+ $priorManifest=Get-Item -LiteralPath (Join-Path $prior 'run-manifest.json')
+ $priorMarker=Get-Item -LiteralPath (Join-Path $priorSettings.FullName 'allaloud-private-selected-settings.marker')
+ $priorFile=Get-Item -LiteralPath (Join-Path $priorSettings.FullName 'settings.toml')
+ if (!$priorRoot.PSIsContainer -or !$priorSettings.PSIsContainer -or $priorManifest.PSIsContainer -or $priorMarker.PSIsContainer -or $priorFile.PSIsContainer -or @($priorRoot,$priorSettings,$priorManifest,$priorMarker,$priorFile | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -ne 0 -or $priorManifest.Length -gt 16384 -or $priorMarker.Length -gt 128 -or $priorFile.Length -gt 65536) { throw 'Original marked private restart evidence unavailable' }
+ if ([IO.File]::ReadAllText($priorMarker.FullName) -cne ("allaloud-private-selected-settings-v1"+[char]10)) { throw 'Original private marker mismatch' }
+ $previous=Get-Content -Raw -LiteralPath $priorManifest.FullName | ConvertFrom-Json
+ if ($previous.source -cne $ExpectedSource -or $previous.executable_sha256 -ne $ExpectedExeSha256 -or $previous.case -cne 'preview' -or $previous.native_protocol -cne 'passed-process-pending-independent-review' -or $previous.ui_cleanup -cne 'original-clean-exit-observed' -or $previous.independent_observer -cne 'original-exit-observed' -or $previous.log_drain -cne 'passed' -or $null -eq $previous.exit_code -or $previous.exit_code -ne 0) { throw 'Original private preview not completed' }
+ # Hash the exact bytes retained for the new private file, not a second
+ # read of a file that might have changed. The Rust private loader checks
+ # the requested profile before any native initialization.
+ $restartBytes=[IO.File]::ReadAllBytes($priorFile.FullName)
+ if ($restartBytes.Length -eq 0 -or $restartBytes.Length -gt 65536) { throw 'Original saved private profile size invalid' }
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try { $actual=([BitConverter]::ToString($sha.ComputeHash($restartBytes))).Replace('-','') } finally { $sha.Dispose() }
+ if ($actual -ne $ExpectedSavedProfileSha256) { throw 'Original saved private profile digest mismatch' }
+}
 $evidence=[IO.Path]::GetFullPath($EvidenceDirectory).TrimEnd([char]92)
 if (Test-Path -LiteralPath $evidence) { throw 'New private evidence directory required' }
 [void](New-Item -ItemType Directory -Path $evidence)
@@ -55,13 +82,20 @@ if ($Case -ceq 'preview') {
  $settings=Join-Path $evidence 'preview-settings'
  [void](New-Item -ItemType Directory -Path $settings)
  [IO.File]::WriteAllText((Join-Path $settings 'allaloud-private-selected-settings.marker'),"allaloud-private-selected-settings-v1"+[char]10,[Text.UTF8Encoding]::new($false))
- $voiceJson=ConvertTo-Json -InputObject $NaturalVoiceId -Compress
- $toml='speech_mode = "full"'+[char]10+'[voice]'+[char]10+'synthesizer = "sapi5"'+[char]10+'voice = '+$voiceJson+[char]10+'rate = 0'+[char]10+'volume = 100'+[char]10
- [IO.File]::WriteAllText((Join-Path $settings 'settings.toml'),$toml,[Text.UTF8Encoding]::new($false))
+ if ($null -ne $restartBytes) {
+  [IO.File]::WriteAllBytes((Join-Path $settings 'settings.toml'),$restartBytes)
+ } else {
+  $voiceJson=ConvertTo-Json -InputObject $NaturalVoiceId -Compress
+  $toml='speech_mode = "full"'+[char]10+'[voice]'+[char]10+'synthesizer = "sapi5"'+[char]10+'voice = '+$voiceJson+[char]10+'rate = '+$ProfileRate.ToString([Globalization.CultureInfo]::InvariantCulture)+[char]10+'volume = '+$ProfileVolume.ToString([Globalization.CultureInfo]::InvariantCulture)+[char]10
+  [IO.File]::WriteAllText((Join-Path $settings 'settings.toml'),$toml,[Text.UTF8Encoding]::new($false))
+ }
+ # Preserve just the original private settings bytes for independent
+ # before/after/restart comparison. Never copy an ordinary user profile.
+ [IO.File]::Copy((Join-Path $settings 'settings.toml'),(Join-Path $evidence 'initial-private-settings.toml'),$false)
 }
 $observerTemp=Join-Path $evidence 'observer-temp'
 [void](New-Item -ItemType Directory -Path $observerTemp)
-$result=[ordered]@{source=$ExpectedSource;target=$target;case=$Case;browser=$Browser;executable_sha256=$exeHash;runner_sha256=$runnerHash;observer_sha256=$observerHash;selected_natural_voice=$NaturalVoiceId;ui_executable_sha256=$ExpectedUiSha256;start_utc=[DateTime]::UtcNow.ToString('o');native_protocol='failed-or-blocked';acoustic='requires-independent-witness';physical_input='not-tested';coexistence='not-tested';rollback='not-tested'}
+$result=[ordered]@{source=$ExpectedSource;target=$target;case=$Case;browser=$Browser;executable_sha256=$exeHash;runner_sha256=$runnerHash;observer_sha256=$observerHash;selected_natural_voice=$NaturalVoiceId;selected_rate=$ProfileRate;selected_volume=$ProfileVolume;restart_saved_profile_sha256=$ExpectedSavedProfileSha256;ui_executable_sha256=$ExpectedUiSha256;start_utc=[DateTime]::UtcNow.ToString('o');native_protocol='failed-or-blocked';acoustic='requires-independent-witness';physical_input='not-tested';coexistence='not-tested';rollback='not-tested'}
 $process=$null
 $observer=$null
 $observerStarted=$false
@@ -72,7 +106,11 @@ $stdoutCopy=$null
 $stderrCopy=$null
 try {
  $arguments=@('qualify-native-reading','--render-endpoint','--edge','--await-supervisor')
- if ($NaturalVoiceId) { $arguments+=@('--selected-profile','--profile-voice',$NaturalVoiceId) }
+ if ($NaturalVoiceId) {
+  $arguments+=@('--selected-profile','--profile-voice',$NaturalVoiceId)
+  if ($PSBoundParameters.ContainsKey('ProfileRate')) { $arguments+=@('--profile-rate',$ProfileRate.ToString([Globalization.CultureInfo]::InvariantCulture)) }
+  if ($PSBoundParameters.ContainsKey('ProfileVolume')) { $arguments+=@('--profile-volume',$ProfileVolume.ToString([Globalization.CultureInfo]::InvariantCulture)) }
+ }
  if ($Case -eq 'interruption') {$arguments+='--interrupt-after-start'}
  if ($Case -ceq 'preview') { $arguments+=@('--private-preview-settings',('"'+$settings+'"')) }
  Write-Host 'Private synthetic test. Ctrl+C in this console requests cooperative stop after host attachment. Speech is held until the independent observer retains the live original process.'
@@ -102,7 +140,7 @@ try {
  $clock=[Diagnostics.Stopwatch]::StartNew()
  $launcher=[Diagnostics.Process]::GetCurrentProcess()
  try {
-  $intent=[ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$launcher.StartTime.ToUniversalTime().ToString('o');launcher_session=$launcher.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$exeHash;observer_sha256=$observerHash;case=$Case;ui_executable_sha256=$ExpectedUiSha256;slot_start_utc=[DateTimeOffset]::UtcNow.ToString('o')}
+  $intent=[ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$launcher.StartTime.ToUniversalTime().ToString('o');launcher_session=$launcher.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$exeHash;observer_sha256=$observerHash;case=$Case;selected_natural_voice=$NaturalVoiceId;selected_rate=$ProfileRate;selected_volume=$ProfileVolume;restart_saved_profile_sha256=$ExpectedSavedProfileSha256;ui_executable_sha256=$ExpectedUiSha256;slot_start_utc=[DateTimeOffset]::UtcNow.ToString('o')}
   $intent | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'launch-intent.json')
  } finally { $launcher.Dispose() }
  $observerInfo=[Diagnostics.ProcessStartInfo]::new()

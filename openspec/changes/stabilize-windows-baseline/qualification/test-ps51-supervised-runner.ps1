@@ -75,8 +75,17 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
  $env:ALLALOUD_PS51_FIXTURE_MODE=$Mode
  $caught=$null
  $parameters=@{ExpectedSource=$source;ExpectedExeSha256=$Hash;ExpectedRunnerSha256=$runnerHash;ExpectedObserverSha256=$ObserverDigest;Architecture=$RequestedArchitecture;Case=$Case;Browser='edge';EvidenceDirectory=$dir;AuthorizedTestSlot=$Authorized}
- if ($Mode -in @('selected','preview')) { $parameters.NaturalVoiceId='HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2' }
+ if ($Mode -in @('selected','preview','selected-custom','preview-restart','wrong-restart-digest','invalid-rate','invalid-volume')) { $parameters.NaturalVoiceId='HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2' }
  if ($Case -ceq 'preview') { $parameters.ExpectedUiSha256=$UiDigest }
+ if ($Mode -in @('selected-custom','preview-restart')) { $parameters.ProfileRate=-2; $parameters.ProfileVolume=73 }
+ if ($Mode -eq 'invalid-rate') { $parameters.ProfileRate=-11 }
+ if ($Mode -eq 'invalid-volume') { $parameters.ProfileVolume=101 }
+ if ($Mode -eq 'profile-without-voice') { $parameters.ProfileRate=1 }
+ if ($Mode -in @('preview-restart','wrong-restart-digest')) {
+  $parameters.PreviousPreviewEvidence=Join-Path $root 'preview-helper'
+  $saved=Join-Path $parameters.PreviousPreviewEvidence 'preview-settings/settings.toml'
+  $parameters.ExpectedSavedProfileSha256=if ($Mode -eq 'wrong-restart-digest') { '0'*64 } else { (Get-FileHash -Algorithm SHA256 -LiteralPath $saved).Hash }
+ }
  try { & $mockRunner @parameters } catch { $caught=$_.Exception.Message }
  if ($env:TEMP -ne $originalTemp -or $env:TMP -ne $originalTmp) { throw "$Name did not restore process environment" }
  if ($Expected -eq 'prelaunch-refused') {
@@ -116,6 +125,13 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
    if ($Mode -ceq 'selected' -and $r.selected_natural_voice -cne 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2') { throw 'Exact selected-profile argument missing' }
   }
 
+  if ($Mode -in @('selected-custom','preview-restart')) {
+   if ($r.selected_rate -ne -2 -or $r.selected_volume -ne 73) { throw 'Exact selected rate/volume receipt absent' }
+  }
+  if ($Mode -eq 'preview-restart') {
+   $copy=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dir 'initial-private-settings.toml')).Hash
+   if ($copy -ne $parameters.ExpectedSavedProfileSha256 -or $r.restart_saved_profile_sha256 -ne $copy) { throw 'Exact original saved private bytes not used on restart' }
+  }
   if ($Case -ceq 'preview' -and ($r.ui_cleanup -cne 'original-clean-exit-observed' -or $out -notmatch 'benign original UI helper observed and cleanly exited')) { throw 'Benign exact UI custody/exit evidence missing' }
   if ($Mode -eq 'deadline' -and (Get-Process -Id $launch.pid -ErrorAction SilentlyContinue)) { throw 'Original benign deadline process remains (or PID reused; not a pass)' }
  }
@@ -124,6 +140,19 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
 $results+=Invoke-Case 'completion' 'completion' 'completion' 'passed-process-pending-independent-review'
 $results+=Invoke-Case 'selected-natural' 'completion' 'selected' 'passed-process-pending-independent-review'
 $results+=Invoke-Case 'preview-helper' 'preview' 'preview' 'passed-process-pending-independent-review'
+# This is a benign persistence-copy control only, not actual application
+# settings persistence. Change only the earlier disposable fixture.
+$saved=Join-Path $root 'preview-helper/preview-settings/settings.toml'
+$originalSaved=[IO.File]::ReadAllText($saved)
+$updated=$originalSaved.Replace('rate = 0','rate = -2').Replace('volume = 100','volume = 73')
+if ($updated -ceq $originalSaved) { throw 'Benign restart fixture did not change' }
+[IO.File]::WriteAllText($saved,$updated,[Text.UTF8Encoding]::new($false))
+$results+=Invoke-Case 'selected-custom' 'completion' 'selected-custom' 'passed-process-pending-independent-review'
+$results+=Invoke-Case 'preview-restart' 'preview' 'preview-restart' 'passed-process-pending-independent-review'
+$results+=Invoke-Case 'wrong-restart-digest' 'preview' 'wrong-restart-digest' 'prelaunch-refused'
+$results+=Invoke-Case 'profile-without-voice' 'completion' 'profile-without-voice' 'prelaunch-refused'
+$results+=Invoke-Case 'invalid-rate' 'completion' 'invalid-rate' 'prelaunch-refused'
+$results+=Invoke-Case 'invalid-volume' 'completion' 'invalid-volume' 'prelaunch-refused'
 $results+=Invoke-Case 'wrong-ui-digest' 'preview' 'preview' 'prelaunch-refused' $dummyHash $true $Architecture $observerHash ('0'*64)
 $results+=Invoke-Case 'interruption' 'interruption' 'interruption' 'passed-process-pending-independent-review'
 $results+=Invoke-Case 'nonzero' 'completion' 'failure' 'failed-or-blocked'

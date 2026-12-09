@@ -237,3 +237,56 @@ ordinary reader launch. No missing hosted gate is reclassified as pass.
 If the helper does not obtain foreground in the guest, record the
 failure and require direct user observation of the native dialog before
 further actual reader testing.
+
+### Native guest helper and persisted private restart successor
+
+The 28995668 hosted pre-browser synthetic dialog step was initially
+displayed as successful because its failure was retained for diagnosis.
+Both final native jobs correctly failed: the original PowerShell 5.1
+input writer selected a UTF-8 preamble, the fixed protocol guard refused
+before sending any dialog request, and the helper retired normally.
+This is a test-harness encoding refusal, not native foreground evidence.
+The hosted synthetic dialog uses PowerShell 7's explicit per-child
+BOM-free UTF-8 input encoding; the reader's separate supervised wrapper
+and its benign tests remain native PowerShell 5.1.
+
+The independently verified current 28995668 ARM64 helper-only artifact
+was executed in the founder's actual Parallels guest, native PS5.1,
+with an input encoding without a preamble. Actual DialogShown, clean
+original exit, both pipe closures, no forced termination and no remaining
+Okur processes were observed. This is exact helper lifecycle evidence,
+not actual reader qualification. No ordinary settings or audio changed.
+
+The successor adds explicit ProfileRate and ProfileVolume arguments
+for a selected natural token, and PreviousPreviewEvidence plus
+ExpectedSavedProfileSha256 for a second private preview. A restart
+requires a completed earlier private preview from the same exact
+executable/source, its original marker and primary saved file, a new
+evidence directory and the separately approved saved-byte digest.
+The runner retains those exact bytes in the new marked private folder
+and preserves the initial bytes for independent review; the existing
+native private-config loader verifies the requested exact profile before
+native initialization. No ordinary user settings are loaded or modified.
+
+The original 14 supervised wrapper cases remain mandatory. Six new
+benign controls check explicit signed rate/volume, exact private restart
+copy, incorrect saved hash, profile parameters without an exact voice,
+and out-of-range rate/volume. These do not claim native apply or
+persistence. The independent bundle verifier distinguishes the new
+20-case seal from historical 14-case seals.
+
+For the real persistence test, choose the before and after token/rate/
+volume independently, apply the change in the actual private Settings
+Center, acknowledge status and close it. The read-only
+tests/windows/verify_native_profile_restart.py compares the original
+native transcript and primary saved file against those independent
+values; it returns the reviewed saved-file SHA256. For the second
+supervised preview use the same exact source and executable, the saved
+file's digest, the previous evidence directory and the independently
+expected changed token/rate/volume. Close that second modal without
+further edits. The independent restart verifier requires distinct
+original process identities, exact saved bytes at initial and final
+restart, and the actual selected native profile readback from the second
+reader. It never launches the reader or modifies settings. Human
+acoustic/physical input, coexistence and the actual settings edits still
+require acceptance. No ordinary activation.

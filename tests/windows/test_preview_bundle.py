@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from verify_preview_bundle import ARCH, BOUND, CASES, CONTROLS, digest, verify_archive, verify_helper_diagnostic
+from verify_preview_bundle import ARCH, BOUND, CASES, CONTROLS, RESTART_CASES, digest, verify_archive, verify_helper_diagnostic
 
 SOURCE = "a" * 40
 RUN = "12345"
@@ -129,6 +129,22 @@ class BundleTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_archive(path, SOURCE, "arm64", RUN, sha)
 
+
+    def test_new_restart_seal_requires_all_twenty_cases(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "bundle.zip"
+            files, manifest = fixture()
+            manifest["profile_restart_parameters"] = "exact-private-restart-v1"
+            sha = archive(path, files, manifest)
+            with self.assertRaises(ValueError):
+                verify_archive(path, SOURCE, "arm64", RUN, sha)
+            wrapper = json.loads(files["ps51-receipt.json"])
+            wrapper["cases"].extend({"case": n, "expected": e, "result": "PASS"}
+                                    for n, e in RESTART_CASES.items())
+            files["ps51-receipt.json"] = json.dumps(wrapper).encode()
+            manifest["wrapper_receipt_sha256"] = digest(files["ps51-receipt.json"])
+            sha = archive(path, files, manifest)
+            self.assertEqual(verify_archive(path, SOURCE, "arm64", RUN, sha)["wrapper_cases"], 20)
 
     def test_helper_diagnostic_is_never_reader_qualification(self):
         with TemporaryDirectory() as root:

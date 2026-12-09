@@ -3,14 +3,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Read;
     let mode = std::env::var("ALLALOUD_PS51_FIXTURE_MODE")?;
     let mut expected = vec!["qualify-native-reading", "--render-endpoint", "--edge", "--await-supervisor"];
-    if mode == "selected" || mode == "preview" {
+    if matches!(mode.as_str(), "selected" | "preview" | "selected-custom" | "preview-restart") {
         expected.extend(["--selected-profile", "--profile-voice", r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2"]);
+    }
+    if matches!(mode.as_str(), "selected-custom" | "preview-restart") {
+        expected.extend(["--profile-rate", "-2", "--profile-volume", "73"]);
     }
     if mode == "interruption" {
         expected.push("--interrupt-after-start");
     }
     let mut expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
-    if mode == "preview" {
+    if matches!(mode.as_str(), "preview" | "preview-restart") {
         expected.push("--private-preview-settings".into());
         expected.push(std::env::current_dir()?.join("preview-settings").to_string_lossy().into_owned());
     }
@@ -33,8 +36,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("benign supervisor released original child");
     eprintln!("benign process fixture stderr");
     match mode.as_str() {
-        "completion" | "interruption" | "selected" => {}
-        "preview" => benign_preview_helper()?,
+        "completion" | "interruption" | "selected" | "selected-custom" => {}
+        "preview" | "preview-restart" => benign_preview_helper()?,
         "failure" => std::process::exit(23),
         "residual" => std::fs::write(std::env::temp_dir().join("owned-marker"), b"fixture")?,
         "deadline" => std::thread::sleep(std::time::Duration::from_secs(120)),

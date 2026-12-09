@@ -67,6 +67,16 @@ CASES = {
 }
 
 
+RESTART_CASES = {
+    "selected-custom": "passed-process-pending-independent-review",
+    "preview-restart": "passed-process-pending-independent-review",
+    "wrong-restart-digest": "prelaunch-refused",
+    "profile-without-voice": "prelaunch-refused",
+    "invalid-rate": "prelaunch-refused",
+    "invalid-volume": "prelaunch-refused",
+}
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -184,10 +194,13 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
             require(valid_hash(wrapper.get(key)) and wrapper[key].lower() == manifest[manifest_key].lower(),
                     "original wrapper seal mismatch: " + key)
         cases = wrapper.get("cases")
-        require(isinstance(cases, list) and len(cases) == len(CASES)
+        restart_version = manifest.get("profile_restart_parameters")
+        require(restart_version in (None, "exact-private-restart-v1"), "unknown restart qualification contract")
+        required_cases = CASES if restart_version is None else {**CASES, **RESTART_CASES}
+        require(isinstance(cases, list) and len(cases) == len(required_cases)
                 and all(isinstance(c, dict) and c.get("result") == "PASS"
-                        and c.get("case") in CASES and c.get("expected") == CASES[c["case"]] for c in cases)
-                and {c["case"] for c in cases} == set(CASES), "exact supervised cases missing")
+                        and c.get("case") in required_cases and c.get("expected") == required_cases[c["case"]] for c in cases)
+                and {c["case"] for c in cases} == set(required_cases), "exact supervised cases missing")
         dialog = decode_json(archive.read("native-ui-dialog.json").decode("utf-8-sig"))
         require(all(dialog.get(k) is True for k in ("shown", "clean_exit", "stdout_eof", "stderr_eof"))
                 and dialog.get("forced") is False and type(dialog.get("exit_code")) is int
