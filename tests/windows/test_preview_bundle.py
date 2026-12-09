@@ -182,6 +182,14 @@ class BundleTests(unittest.TestCase):
                 verify_archive(path, SOURCE, "arm64", RUN, seal())
             wrapper["cases"].append({"case": "crash-residual", "expected": "fixture-process-drain-unestablished", "result": "PASS"})
             self.assertEqual(verify_archive(path, SOURCE, "arm64", RUN, seal())["wrapper_cases"], 23)
+            manifest["private_scratch_retirement"] = "v1"
+            with self.assertRaisesRegex(ValueError, "supervised cases"):
+                verify_archive(path, SOURCE, "arm64", RUN, seal())
+            wrapper["cases"].append({"case": "sqlite-scratch", "expected": "passed-process-pending-independent-review", "result": "PASS"})
+            with self.assertRaisesRegex(ValueError, "supervised cases"):
+                verify_archive(path, SOURCE, "arm64", RUN, seal())
+            wrapper["cases"].append({"case": "invalid-sqlite-scratch", "expected": "fixture-cleanup-unestablished", "result": "PASS"})
+            self.assertEqual(verify_archive(path, SOURCE, "arm64", RUN, seal())["wrapper_cases"], 25)
 
     def test_new_restart_seal_requires_all_twenty_cases(self):
         with TemporaryDirectory() as root:

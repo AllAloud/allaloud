@@ -132,6 +132,9 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
    $descendant=[int](Get-Content -Raw -LiteralPath (Join-Path $dir 'owned-descendant-pid.txt'))
    if ($r.job_active_after_reader_exit -lt 1 -or $r.job_emergency_retirement -cne 'observed-empty' -or (Get-Process -Id $descendant -ErrorAction SilentlyContinue)) { throw 'Benign orphan process retirement unestablished' }
   } elseif ($Expected -ceq 'passed-process-pending-independent-review' -and ($r.job_drain -cne 'observed-empty' -or $r.job_active_after_reader_exit -ne 0 -or $r.job_emergency_retirement)) { throw 'Successful native job drain not independently observed' }
+  if ($Mode -ceq 'sqlite-scratch' -and ($r.fixture_scratch_cleanup -cne 'sqlite-family-retired' -or @(Get-ChildItem -LiteralPath (Join-Path $dir 'fixture-temp') -Force).Count -ne 0)) { throw 'Private SQLite family retirement missing' }
+  if ($Mode -ceq 'invalid-sqlite-scratch' -and @(Get-ChildItem -LiteralPath (Join-Path $dir 'fixture-temp') -Force).Count -ne 4) { throw 'Invalid private family was partially removed' }
+  if ($Mode -ceq 'residual' -and !(Test-Path -LiteralPath (Join-Path $dir 'fixture-temp/owned-marker'))) { throw 'Unknown residual was removed' }
   $out=Get-Content -Raw -LiteralPath (Join-Path $dir 'stdout.txt')
   if ($Expected -ceq 'observer-readiness-unestablished') {
    if ($r.supervisor_release_utc -or $out -match 'benign supervisor released original child') { throw 'Original child was released without an observer' }
@@ -173,6 +176,8 @@ $results+=Invoke-Case 'interruption' 'interruption' 'interruption' 'passed-proce
 $results+=Invoke-Case 'nonzero' 'completion' 'failure' 'failed-or-blocked'
 $results+=Invoke-Case 'crash-residual' 'completion' 'crash-residual' 'fixture-process-drain-unestablished'
 $results+=Invoke-Case 'residual' 'completion' 'residual' 'fixture-cleanup-unestablished'
+$results+=Invoke-Case 'sqlite-scratch' 'completion' 'sqlite-scratch' 'passed-process-pending-independent-review'
+$results+=Invoke-Case 'invalid-sqlite-scratch' 'completion' 'invalid-sqlite-scratch' 'fixture-cleanup-unestablished'
 $results+=Invoke-Case 'wrong-digest' 'completion' 'completion' 'prelaunch-refused' ('0'*64)
 $wrongArchitecture=if ($Architecture -eq 'arm64') {'x64'} else {'arm64'}
 $results+=Invoke-Case 'wrong-architecture' 'completion' 'completion' 'prelaunch-refused' $dummyHash $true $wrongArchitecture

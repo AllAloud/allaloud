@@ -127,7 +127,7 @@ def sealed_fixture(directory, case="completion"):
                     observer_preflight_elapsed_ms=900, child_readiness_elapsed_ms=130,
                     private_job_contract="v1", job_containment="assigned-before-release",
                     job_active_before_release=1, job_active_after_reader_exit=0,
-                    job_drain="observed-empty")
+                    job_drain="observed-empty", fixture_scratch_cleanup="empty")
     for name, receipt in (("launch-intent", intent), ("observer-preflight", preflight),
                           ("launch-receipt", launch), ("observer-ready", ready),
                           ("observer-finish", finish), ("run-manifest", manifest)):
@@ -267,6 +267,8 @@ class SealedReaderTests(unittest.TestCase):
                      ("observer-finish", "forced", True),
                      ("observer-finish", "exit_code", 1),
                      ("run-manifest", "supervisor_release_utc", None),
+                     ("run-manifest", "fixture_scratch_cleanup", None),
+                     ("run-manifest", "fixture_scratch_cleanup", "unknown"),
                      ("run-manifest", "native_protocol", "fixture-cleanup-unestablished")]
         for name, key, value in mutations:
             with self.subTest(name=name, key=key), TemporaryDirectory() as root:

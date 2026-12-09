@@ -383,3 +383,22 @@ foreground/identity observation; it does not arm new input or extend the old
 deadline on Busy. Normal publication and negative invalidation retain their
 fail-closed policy. No lease or shutdown deadline is increased. Native
 completion and acoustic proof remain pending.
+
+### Private auxiliary SQLite scratch retirement
+
+The cc3dfe0f founder ARM64 completion read the title and three paragraphs
+and recorded all 16 speech receipts, four exact terminal anchors, zero
+output/backing charges, original exit 0 and zero active job processes,
+with closed logs and no force. The founder heard all content. The strict
+private cleanup gate still refused because the fresh child TEMP contained
+one flat 32-hex SQLite database with WAL, SHM and session sidecars. All four
+were exclusively openable, no matching Edge processes remained. The exact
+native producer was not independently attributed. Preserve the original
+failed seal; do not change its classification. Successor only: after clean
+original exit, observed empty private job and original EOFs, retire the
+exact bounded four-file shape after checking names, creation times, file
+types, exclusive access, database/WAL headers and sidecar sizes. No recursive
+cleanup, no unknown file removal, no user TEMP changes. Require empty final
+private inventory and an explicit cleanup receipt. Add positive shape-only
+and invalid-header negative supervisor cases; existing unknown residual
+negative remains mandatory. Native PS5.1 qualification now requires 25 cases.

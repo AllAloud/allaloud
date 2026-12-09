@@ -213,6 +213,8 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
             and finish.get("forced") is False
             and type(finish.get("exit_code")) is int and finish["exit_code"] == 0,
             "independent original exit evidence absent or forced")
+    require(manifest.get("fixture_scratch_cleanup") in ("empty", "sqlite-family-retired"),
+            "private scratch retirement receipt missing")
     for name in ("fixture-temp", "observer-temp"):
         scratch = directory / name
         require(scratch.is_dir() and not any(scratch.iterdir()),

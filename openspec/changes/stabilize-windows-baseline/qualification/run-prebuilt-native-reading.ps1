@@ -20,6 +20,51 @@ param(
  [Parameter(Mandatory)][switch]$AuthorizedTestSlot
 )
 $ErrorActionPreference='Stop'
+# A fresh child-only TEMP may contain native auxiliary SQLite scratch
+# even after a successful reader exit. Only the observed flat family is
+# eligible; never sweep an unknown directory or unrelated user TEMP.
+# Called only after original zero exit, empty private job and both EOFs.
+function Retire-PrivateSqliteScratch([string]$Root,[DateTime]$CreatedAfter) {
+ $rootItem=Get-Item -LiteralPath $Root -Force
+ if (!$rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Private scratch root identity refused' }
+ $items=@(Get-ChildItem -LiteralPath $Root -Force)
+ if ($items.Count -eq 0) { return 'empty' }
+ if ($items.Count -ne 4) { throw 'Unknown private scratch inventory' }
+ $db=@($items | Where-Object {$_.Name -cmatch '^[0-9a-f]{32}\.db$'})
+ if ($db.Count -ne 1) { throw 'Unknown private scratch database identity' }
+ $names=@($db[0].Name,($db[0].Name+'-shm'),($db[0].Name+'-wal'),($db[0].Name+'.ses'))
+ $handles=@()
+ try {
+  foreach ($name in $names) {
+   $match=@($items | Where-Object {$_.Name -ceq $name})
+   if ($match.Count -ne 1) { throw 'Incomplete private scratch family' }
+   $file=$match[0]
+   if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.CreationTimeUtc -lt $CreatedAfter -or $file.Length -le 0 -or $file.Length -gt 8388608) { throw 'Private scratch file identity or bound refused' }
+   $handle=[IO.File]::Open($file.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+   $handles+=@($handle)
+   if ($handle.Length -ne $file.Length) { throw 'Private scratch extent changed' }
+   if ($name -ceq $db[0].Name) {
+    $bytes=New-Object byte[] 16
+    if ($handle.Read($bytes,0,16) -ne 16 -or [BitConverter]::ToString($bytes) -cne '53-51-4C-69-74-65-20-66-6F-72-6D-61-74-20-33-00') { throw 'Private SQLite header refused' }
+   } elseif ($name.EndsWith('-wal')) {
+    $bytes=New-Object byte[] 4
+    if ($handle.Read($bytes,0,4) -ne 4 -or [BitConverter]::ToString($bytes) -cnotin @('37-7F-06-82','37-7F-06-83')) { throw 'Private WAL header refused' }
+   } elseif ($name.EndsWith('-shm')) {
+    if ($handle.Length -lt 32768 -or $handle.Length % 32768 -ne 0) { throw 'Private SHM extent refused' }
+   } elseif ($handle.Length -gt 4096) { throw 'Private session sidecar extent refused' }
+  }
+ } finally { foreach ($handle in $handles) { $handle.Dispose() } }
+ # Validate the whole family before deleting any exact path. Nonrecursive,
+ # no wildcard, and final empty inventory is independently required.
+ foreach ($name in $names) {
+  $path=Join-Path $Root $name
+  $file=Get-Item -LiteralPath $path -Force
+  if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.CreationTimeUtc -lt $CreatedAfter) { throw 'Private scratch identity changed before retirement' }
+  [IO.File]::Delete($path)
+ }
+ if (@(Get-ChildItem -LiteralPath $Root -Force).Count -ne 0) { throw 'Private scratch retirement incomplete' }
+ return 'sqlite-family-retired'
+}
 if (!$AuthorizedTestSlot) { throw 'D0-coordinated authorized test slot required' }
 if (![Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Interactive session required' }
 # PSReadLine 2.0.0 in an interactive PS5.1 console defines a conflicting
@@ -53,7 +98,7 @@ if ($guestForeground) {
  $wrapperReceipt=Join-Path $PSScriptRoot 'ps51-receipt.json'
  if ($m.foreground_gate_controls -cne 'v1' -or $m.profile_restart_parameters -cne 'exact-private-restart-v1' -or $m.wrapper_qualification -cne 'native PS5.1 supervised benign child and native idle UI helper; actual reader gate refusal only' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $wrapperReceipt).Hash -ne $m.wrapper_receipt_sha256) { throw 'Original hosted supervisor qualification required for pending build' }
  $wrapper=Get-Content -Raw -LiteralPath $wrapperReceipt | ConvertFrom-Json
- if ($wrapper.source -cne $ExpectedSource -or $wrapper.architecture -cne 'arm64' -or $wrapper.sealed_exe_sha256 -ne $ExpectedExeSha256 -or $wrapper.runner_sha256 -ne $ExpectedRunnerSha256 -or $wrapper.observer_sha256 -ne $ExpectedObserverSha256 -or $wrapper.actual_executable_gate_refusal -cne 'passed' -or $wrapper.cases.Count -ne 23 -or $m.private_job_containment -cne 'v1' -or @($wrapper.cases | Where-Object {$_.case -ceq 'crash-residual' -and $_.expected -ceq 'fixture-process-drain-unestablished'}).Count -ne 1 -or @($wrapper.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Original hosted supervisor receipt incomplete' }
+ if ($wrapper.source -cne $ExpectedSource -or $wrapper.architecture -cne 'arm64' -or $wrapper.sealed_exe_sha256 -ne $ExpectedExeSha256 -or $wrapper.runner_sha256 -ne $ExpectedRunnerSha256 -or $wrapper.observer_sha256 -ne $ExpectedObserverSha256 -or $wrapper.actual_executable_gate_refusal -cne 'passed' -or $wrapper.cases.Count -ne 25 -or $m.private_scratch_retirement -cne 'v1' -or @($wrapper.cases | Where-Object {$_.case -ceq 'sqlite-scratch' -and $_.expected -ceq 'passed-process-pending-independent-review'}).Count -ne 1 -or @($wrapper.cases | Where-Object {$_.case -ceq 'invalid-sqlite-scratch' -and $_.expected -ceq 'fixture-cleanup-unestablished'}).Count -ne 1 -or $m.private_job_containment -cne 'v1' -or @($wrapper.cases | Where-Object {$_.case -ceq 'crash-residual' -and $_.expected -ceq 'fixture-process-drain-unestablished'}).Count -ne 1 -or @($wrapper.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Original hosted supervisor receipt incomplete' }
  $hosted=Get-Content -Raw -LiteralPath $hostedReceipt | ConvertFrom-Json
  if ($hosted.source -cne $ExpectedSource -or $hosted.architecture -cne 'arm64' -or $hosted.ui_executable_sha256 -ne $ExpectedUiSha256 -or $hosted.test_sha256 -ne $ExpectedForegroundTestSha256 -or $hosted.shown -ne $false -or $hosted.forced -ne $false -or $hosted.original_window_present_at_failure -ne $true -or $null -eq $hosted.observed_exit_code -or $hosted.observed_exit_code -ne 0 -or $hosted.helper_diagnostic.Trim() -cne 'okur-ui: original dialog foreground confirmation expired') { throw 'Hosted failure is not the isolated clean foreground refusal' }
 } elseif ($AuthorizeGuestForegroundCheck -or $ExpectedForegroundTestSha256) { throw 'Guest foreground check is only for a separately sealed pending artifact' }
@@ -107,6 +152,7 @@ if ($guestForeground) {
 }
 $fixtureRoot=Join-Path $evidence 'fixture-temp'
 [void](New-Item -ItemType Directory -Path $fixtureRoot)
+$fixtureCreated=(Get-Item -LiteralPath $fixtureRoot).CreationTimeUtc
 if ($Case -ceq 'preview') {
  $settings=Join-Path $evidence 'preview-settings'
  [void](New-Item -ItemType Directory -Path $settings)
@@ -368,10 +414,10 @@ public static class AllAloudPrivateFixtureJobV1 {
  }
  $result.log_drain='passed'
  if ($exitCode -ne 0) { throw "Native qualification failed: $exitCode" }
- if (@(Get-ChildItem -LiteralPath $fixtureRoot -Force).Count -ne 0 -or @(Get-ChildItem -LiteralPath $observerTemp -Force).Count -ne 0) {
-  $result.native_protocol='fixture-cleanup-unestablished'
-  throw 'Private fixture resources remain; review before another test'
- }
+ $result.native_protocol='fixture-cleanup-unestablished'
+ if (@(Get-ChildItem -LiteralPath $observerTemp -Force).Count -ne 0) { throw 'Private observer resources remain; review before another test' }
+ $result.fixture_scratch_cleanup=Retire-PrivateSqliteScratch $fixtureRoot $fixtureCreated
+ if (@(Get-ChildItem -LiteralPath $fixtureRoot -Force).Count -ne 0) { throw 'Private fixture resources remain; review before another test' }
  $result.native_protocol='passed-process-pending-independent-review'
 } finally {
  try {

@@ -229,6 +229,13 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
         if job_contract == "v1":
             require(foreground_controls == "v1" and stack_bound, "private job requires current stack and foreground controls")
             required_cases = {**required_cases, "crash-residual": "fixture-process-drain-unestablished"}
+        scratch_contract = manifest.get("private_scratch_retirement")
+        require(scratch_contract in (None, "v1"), "unknown private scratch contract")
+        if scratch_contract == "v1":
+            require(job_contract == "v1", "private scratch requires original job containment")
+            required_cases = {**required_cases,
+                              "sqlite-scratch": "passed-process-pending-independent-review",
+                              "invalid-sqlite-scratch": "fixture-cleanup-unestablished"}
         require(isinstance(cases, list) and len(cases) == len(required_cases)
                 and all(isinstance(c, dict) and c.get("result") == "PASS"
                         and c.get("case") in required_cases and c.get("expected") == required_cases[c["case"]] for c in cases)

@@ -54,6 +54,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(23);
         },
         "residual" => std::fs::write(std::env::temp_dir().join("owned-marker"), b"fixture")?,
+        "sqlite-scratch" | "invalid-sqlite-scratch" => {
+            // Shape-only control, not a real database or native provider.
+            let root = std::env::temp_dir();
+            let name = "1234567890abcdef1234567890abcdef.db";
+            let mut db = vec![0u8; 4096];
+            db[..16].copy_from_slice(b"SQLite format 3\0");
+            if mode == "invalid-sqlite-scratch" {
+                db[0] = 0;
+            }
+            std::fs::write(root.join(name), db)?;
+            std::fs::write(root.join(format!("{name}-shm")), vec![0u8; 32768])?;
+            let mut wal = vec![0u8; 32];
+            wal[..4].copy_from_slice(&[0x37, 0x7f, 0x06, 0x82]);
+            std::fs::write(root.join(format!("{name}-wal")), wal)?;
+            std::fs::write(root.join(format!("{name}.ses")), b"synthetic")?;
+        },
         "deadline" => std::thread::sleep(std::time::Duration::from_secs(120)),
         _ => std::process::exit(24),
     }
