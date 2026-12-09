@@ -99,3 +99,12 @@ Do not start the interactive modal variant until independent helper
 process custody and bounded cleanup are qualified. The real UI, audio,
 physical gestures, setting apply/persistence/restart and coexistence
 remain manual acceptance gates; no production activation is authorized.
+
+The preceding x64 native PS5.1 wrapper passed all eleven cases. ARM64
+refused cold observer startup at the original 15-second readiness limit
+before releasing any child work. This successor performs cold
+observer/launcher identity and CIM preflight before creating the reader;
+the separate child live-handle check retains its original 15-second
+limit. The outer 90-second slot includes observer preflight, rather than
+extending the native deadline. Both prelaunch and postlaunch observer
+refusal are benign controls. No child readiness follows preflight alone.

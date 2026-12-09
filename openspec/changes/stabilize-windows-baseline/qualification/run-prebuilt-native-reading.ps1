@@ -81,24 +81,16 @@ try {
  $info.EnvironmentVariables['TMP']=$fixtureRoot
  $process=[Diagnostics.Process]::new()
  $process.StartInfo=$info
+ # Prewarm the observer while no native child exists. The total slot
+ # still uses the original 90-second bound, starting at preflight.
  $clock=[Diagnostics.Stopwatch]::StartNew()
- if (!$process.Start()) { throw 'Original child launch did not create a process' }
- $started=$true
- # Drain both pipes concurrently; never block on a full stderr pipe.
- $stdoutCopy=$process.StandardOutput.BaseStream.CopyToAsync($stdoutFile)
- $stderrCopy=$process.StandardError.BaseStream.CopyToAsync($stderrFile)
- # Preserve exact original process identity. The child cannot perform
- # native work until the independently retained handle is acknowledged.
  $launcher=[Diagnostics.Process]::GetCurrentProcess()
  try {
-  [ordered]@{pid=$process.Id;creation_utc=$process.StartTime.ToUniversalTime().ToString('o');launcher_pid=$launcher.Id;launcher_creation_utc=$launcher.StartTime.ToUniversalTime().ToString('o');launcher_session=$launcher.SessionId;image_path=$exe;exe_sha256=$exeHash} |
-   ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'launch-receipt.json')
+  $intent=[ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$launcher.StartTime.ToUniversalTime().ToString('o');launcher_session=$launcher.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$exeHash;observer_sha256=$observerHash;slot_start_utc=[DateTimeOffset]::UtcNow.ToString('o')}
+  $intent | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'launch-intent.json')
  } finally { $launcher.Dispose() }
- $launch=Get-Content -Raw -LiteralPath (Join-Path $evidence 'launch-receipt.json') | ConvertFrom-Json
  $observerInfo=[Diagnostics.ProcessStartInfo]::new()
  $observerInfo.FileName=Join-Path $PSHOME 'powershell.exe'
- # Both paths name files/directories in the newly created private slot.
- # Windows filenames cannot contain quotes; neither path ends in a slash.
  $observerInfo.Arguments='-NoProfile -NonInteractive -File "'+$observerScript+'" -ExpectedSource '+$ExpectedSource+' -ExpectedExeSha256 '+$exeHash+' -ExpectedObserverSha256 '+$observerHash+' -Architecture '+$Architecture+' -EvidenceDirectory "'+$evidence+'"'
  $observerInfo.UseShellExecute=$false
  $observerInfo.CreateNoWindow=$true
@@ -109,19 +101,45 @@ try {
  $observer.StartInfo=$observerInfo
  if (!$observer.Start()) { throw 'Independent observer launch failed' }
  $observerStarted=$true
+ $preflightPath=Join-Path $evidence 'observer-preflight.json'
+ while (!(Test-Path -LiteralPath $preflightPath)) {
+  if ($clock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited) {
+   $result.native_protocol='observer-preflight-unestablished'
+   throw 'Independent observer preflight unavailable; original child never launched'
+  }
+  Start-Sleep -Milliseconds 50
+ }
+ $preflight=Get-Content -Raw -LiteralPath $preflightPath | ConvertFrom-Json
+ if ($clock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited -or !$preflight.retained_launcher_handle -or $preflight.launcher_pid -ne $intent.launcher_pid -or $preflight.launcher_creation_utc -cne $intent.launcher_creation_utc -or $preflight.launcher_session -ne $intent.launcher_session -or $preflight.source -cne $ExpectedSource -or $preflight.image_path -cne $exe -or $preflight.exe_sha256 -ne $exeHash -or $preflight.observer_sha256 -ne $observerHash -or $preflight.observer_pid -ne $observer.Id -or $preflight.observer_creation_utc -cne $observer.StartTime.ToUniversalTime().ToString('o')) {
+  $result.native_protocol='observer-preflight-unestablished'
+  throw 'Independent observer preflight identity mismatch; original child never launched'
+ }
+ $result.observer_preflight='passed'
+ $result.observer_preflight_elapsed_ms=$clock.ElapsedMilliseconds
+ $childClock=[Diagnostics.Stopwatch]::StartNew()
+ if (!$process.Start()) { throw 'Original child launch did not create a process' }
+ $started=$true
+ $stdoutCopy=$process.StandardOutput.BaseStream.CopyToAsync($stdoutFile)
+ $stderrCopy=$process.StandardError.BaseStream.CopyToAsync($stderrFile)
+ $launch=[ordered]@{pid=$process.Id;creation_utc=$process.StartTime.ToUniversalTime().ToString('o');launcher_pid=$intent.launcher_pid;launcher_creation_utc=$intent.launcher_creation_utc;launcher_session=$intent.launcher_session;image_path=$exe;exe_sha256=$exeHash}
+ $launchPath=Join-Path $evidence 'launch-receipt.json'
+ $partial=$launchPath+'.partial'
+ $launch | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath $partial
+ [IO.File]::Move($partial,$launchPath)
  $readyPath=Join-Path $evidence 'observer-ready.json'
  while (!(Test-Path -LiteralPath $readyPath)) {
-  if ($clock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited -or $process.HasExited) {
+  if ($childClock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited -or $process.HasExited) {
    $result.native_protocol='observer-readiness-unestablished'
    throw 'Independent original live-handle readiness unestablished; speech never released'
   }
   Start-Sleep -Milliseconds 50
  }
  $ready=Get-Content -Raw -LiteralPath $readyPath | ConvertFrom-Json
- if ($clock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited -or $process.HasExited -or !$ready.retained_original_handle -or $ready.pid -ne $launch.pid -or $ready.creation_utc -cne $launch.creation_utc -or $ready.launcher_pid -ne $launch.launcher_pid -or $ready.launcher_creation_utc -cne $launch.launcher_creation_utc -or $ready.launcher_session -ne $launch.launcher_session -or $ready.image_path -cne $exe -or $ready.exe_sha256 -ne $exeHash -or $ready.observer_pid -ne $observer.Id -or $ready.observer_creation_utc -cne $observer.StartTime.ToUniversalTime().ToString('o')) {
+ if ($childClock.ElapsedMilliseconds -ge 15000 -or $observer.HasExited -or $process.HasExited -or !$ready.retained_original_handle -or $ready.pid -ne $launch.pid -or $ready.creation_utc -cne $launch.creation_utc -or $ready.launcher_pid -ne $launch.launcher_pid -or $ready.launcher_creation_utc -cne $launch.launcher_creation_utc -or $ready.launcher_session -ne $launch.launcher_session -or $ready.image_path -cne $exe -or $ready.exe_sha256 -ne $exeHash -or $ready.observer_pid -ne $observer.Id -or $ready.observer_creation_utc -cne $observer.StartTime.ToUniversalTime().ToString('o')) {
   $result.native_protocol='observer-readiness-unestablished'
   throw 'Independent live-handle identity mismatch; speech never released'
  }
+ $result.child_readiness_elapsed_ms=$childClock.ElapsedMilliseconds
  $result.independent_observer='retained-original-handle'
  # Write fixed ASCII bytes directly to the inherited anonymous pipe,
  # not through PowerShell's overload binder or console text encoding.

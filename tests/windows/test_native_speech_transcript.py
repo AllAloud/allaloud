@@ -116,7 +116,16 @@ def sealed_fixture(directory, case="completion"):
                 "log_drain": "passed", "independent_observer": "original-exit-observed",
                 "supervisor_release_utc": "original-release",
                 "exit_code": 0, "selected_natural_voice": PROFILE["voice_id"]}
-    for name, receipt in (("launch-receipt", launch), ("observer-ready", ready),
+    intent = {key: launch[key] for key in ("launcher_pid", "launcher_creation_utc",
+                                         "launcher_session", "image_path", "exe_sha256")}
+    intent.update(source=SOURCE, observer_sha256="C" * 64, slot_start_utc="slot-start")
+    preflight = {**intent, "observer_pid": ready["observer_pid"],
+                 "observer_creation_utc": ready["observer_creation_utc"],
+                 "retained_launcher_handle": True}
+    manifest.update(observer_sha256="C" * 64, observer_preflight="passed",
+                    observer_preflight_elapsed_ms=900, child_readiness_elapsed_ms=130)
+    for name, receipt in (("launch-intent", intent), ("observer-preflight", preflight),
+                          ("launch-receipt", launch), ("observer-ready", ready),
                           ("observer-finish", finish), ("run-manifest", manifest)):
         (directory / (name + ".json")).write_text(json.dumps(receipt), encoding="utf-8")
     for name in ("fixture-temp", "observer-temp"):
@@ -152,7 +161,12 @@ class SealedReaderTests(unittest.TestCase):
                 self.assertEqual(result["acoustic"], "not-established-by-transcript")
 
     def test_rejects_wrong_process_forced_exit_or_missing_gate(self):
-        mutations = [("observer-ready", "pid", 99),
+        mutations = [("observer-preflight", "observer_pid", 99),
+                     ("observer-preflight", "retained_launcher_handle", False),
+                     ("launch-intent", "launcher_session", 99),
+                     ("run-manifest", "observer_preflight_elapsed_ms", 15000),
+                     ("run-manifest", "child_readiness_elapsed_ms", 15000),
+                     ("observer-ready", "pid", 99),
                      ("observer-ready", "retained_original_handle", False),
                      ("observer-finish", "forced", True),
                      ("observer-finish", "exit_code", 1),

@@ -34,24 +34,37 @@ $launcher=$null
 $self=$null
 $result=[ordered]@{status='refused';forced=$false;observer_pid=$PID}
 try {
+ # Cold PowerShell/CIM initialization before the native child exists.
+ $intentPath=Join-Path $evidence 'launch-intent.json'
+ $intentFile=Get-Item -LiteralPath $intentPath
+ if (($intentFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $intentFile.Length -gt 16384) { throw 'Invalid launch intent' }
+ $intent=Get-Content -Raw -LiteralPath $intentPath | ConvertFrom-Json
+ if ($intent.launcher_pid -le 0 -or $intent.launcher_pid -eq $PID -or $intent.image_path -cne $exe -or $intent.exe_sha256 -ne $ExpectedExeSha256 -or $intent.source -cne $ExpectedSource -or $intent.observer_sha256 -ne $ExpectedObserverSha256) { throw 'Original launch intent mismatch' }
+ $self=[Diagnostics.Process]::GetCurrentProcess()
+ $launcher=Get-Process -Id ([int]$intent.launcher_pid) -ErrorAction Stop
+ $launcherHandle=$launcher.Handle
+ if ($launcherHandle -eq [IntPtr]::Zero -or $launcher.HasExited -or $self.SessionId -eq 0 -or $launcher.SessionId -ne $self.SessionId -or $intent.launcher_session -ne $self.SessionId -or $launcher.StartTime.ToUniversalTime().ToString('o') -cne $intent.launcher_creation_utc) { throw 'Original launcher preflight identity unavailable' }
+ $ownParent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
+ if ($ownParent.ParentProcessId -ne $launcher.Id -or $launcher.HasExited) { throw 'Original observer parent relationship unestablished' }
+ $result.phase='launcher-preflight'
+ Publish-PrivateReceipt ([ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$intent.launcher_creation_utc;launcher_session=$self.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$ExpectedExeSha256;observer_sha256=$ExpectedObserverSha256;observer_pid=$PID;observer_creation_utc=$self.StartTime.ToUniversalTime().ToString('o');retained_launcher_handle=$true}) 'observer-preflight.json'
+ $preflightClock=[Diagnostics.Stopwatch]::StartNew()
  $receiptPath=Join-Path $evidence 'launch-receipt.json'
+ while (!(Test-Path -LiteralPath $receiptPath)) {
+  if ($launcher.HasExited -or $preflightClock.ElapsedMilliseconds -ge 15000) { throw 'Original child launch absent after observer preflight' }
+  Start-Sleep -Milliseconds 50
+ }
  $receipt=Get-Item -LiteralPath $receiptPath
  if (($receipt.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $receipt.Length -gt 16384) { throw 'Invalid launch receipt' }
  $launch=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
- if ($launch.pid -le 0 -or $launch.launcher_pid -le 0 -or $launch.pid -eq $launch.launcher_pid -or $launch.pid -eq $PID -or $launch.launcher_pid -eq $PID -or $launch.exe_sha256 -ne $ExpectedExeSha256 -or $launch.image_path -cne $exe) { throw 'Unexpected original launch identity' }
- $self=[Diagnostics.Process]::GetCurrentProcess()
- $launcher=Get-Process -Id ([int]$launch.launcher_pid) -ErrorAction Stop
+ if ($launch.pid -le 0 -or $launch.pid -eq $launcher.Id -or $launch.pid -eq $PID -or $launch.launcher_pid -ne $intent.launcher_pid -or $launch.launcher_creation_utc -cne $intent.launcher_creation_utc -or $launch.launcher_session -ne $intent.launcher_session -or $launch.exe_sha256 -ne $ExpectedExeSha256 -or $launch.image_path -cne $exe) { throw 'Unexpected original launch identity' }
+ $result.phase='child-readiness'
  $child=Get-Process -Id ([int]$launch.pid) -ErrorAction Stop
- # Open and retain both original handles before any acknowledgement.
- $launcherHandle=$launcher.Handle
  $childHandle=$child.Handle
- if ($launcherHandle -eq [IntPtr]::Zero -or $childHandle -eq [IntPtr]::Zero -or $launcher.HasExited -or $child.HasExited) { throw 'Live original handles unavailable' }
- if ($self.SessionId -eq 0 -or $launcher.SessionId -ne $self.SessionId -or $child.SessionId -ne $self.SessionId -or $launch.launcher_session -ne $self.SessionId -or $launcher.StartTime.ToUniversalTime().ToString('o') -cne $launch.launcher_creation_utc -or $child.StartTime.ToUniversalTime().ToString('o') -cne $launch.creation_utc -or $child.MainModule.FileName -ine $exe) { throw 'Live original creation/session/image mismatch' }
- # Both observer and test executable must be actual children of the
- # original launcher. A forged receipt for an unrelated process fails.
- $ownParent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
+ if ($childHandle -eq [IntPtr]::Zero -or $launcher.HasExited -or $child.HasExited) { throw 'Live original handles unavailable' }
+ if ($child.SessionId -ne $self.SessionId -or $child.StartTime.ToUniversalTime().ToString('o') -cne $launch.creation_utc -or $child.MainModule.FileName -ine $exe) { throw 'Live original creation/session/image mismatch' }
  $childParent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$child.Id)
- if ($ownParent.ParentProcessId -ne $launcher.Id -or $childParent.ParentProcessId -ne $launcher.Id -or $launcher.HasExited -or $child.HasExited) { throw 'Original launcher relationship unestablished' }
+ if ($childParent.ParentProcessId -ne $launcher.Id -or $launcher.HasExited -or $child.HasExited) { throw 'Original launcher relationship unestablished' }
  $elapsed=([DateTime]::UtcNow-$child.StartTime.ToUniversalTime()).TotalMilliseconds
  if ($elapsed -lt 0 -or $elapsed -ge 15000) { throw 'Observer arrived outside the original startup window' }
  $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -60,7 +73,10 @@ try {
  $result.image_path=$exe
  $result.exe_sha256=$ExpectedExeSha256
  Publish-PrivateReceipt ([ordered]@{pid=$child.Id;creation_utc=$launch.creation_utc;launcher_pid=$launcher.Id;launcher_creation_utc=$launch.launcher_creation_utc;launcher_session=$self.SessionId;image_path=$exe;exe_sha256=$ExpectedExeSha256;observer_pid=$PID;observer_creation_utc=$self.StartTime.ToUniversalTime().ToString('o');retained_original_handle=$true}) 'observer-ready.json'
- $remaining=[Math]::Max(0,[int](90000-$elapsed-$clock.ElapsedMilliseconds))
+ $slotStart=[DateTimeOffset]::Parse($intent.slot_start_utc,[Globalization.CultureInfo]::InvariantCulture)
+ $slotElapsed=([DateTimeOffset]::UtcNow-$slotStart).TotalMilliseconds
+ if ($slotElapsed -lt 0) { throw 'Original supervisor slot clock invalid' }
+ $remaining=[Math]::Max(0,[int][Math]::Min(90000-$elapsed-$clock.ElapsedMilliseconds,90000-$slotElapsed))
  if (!$child.WaitForExit($remaining)) {
   $result.status='deadline-unestablished-drain'
   $result.forced=$true

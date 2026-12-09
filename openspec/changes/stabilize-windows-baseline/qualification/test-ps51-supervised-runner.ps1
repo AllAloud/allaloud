@@ -91,6 +91,12 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
    throw "$Name unexpected evidence: $($r.native_protocol)"
   }
   if (($Expected -eq 'passed-process-pending-independent-review') -eq [bool]$caught) { throw "$Name unexpected exit classification" }
+  if ($Expected -ceq 'observer-preflight-unestablished') {
+   if (!$caught -or $r.supervisor_release_utc -or (Test-Path -LiteralPath (Join-Path $dir 'launch-receipt.json'))) { throw 'Child launched or released without independent preflight' }
+   return [pscustomobject]@{case=$Name;result='PASS';expected=$Expected}
+  }
+  $preflight=Get-Content -Raw -LiteralPath (Join-Path $dir 'observer-preflight.json') | ConvertFrom-Json
+  if ($r.observer_preflight -cne 'passed' -or !$preflight.retained_launcher_handle -or $r.observer_preflight_elapsed_ms -ge 15000) { throw 'Independent launcher preflight evidence missing' }
   if (!(Test-Path -LiteralPath (Join-Path $dir 'stdout.txt')) -or !(Test-Path -LiteralPath (Join-Path $dir 'stderr.txt'))) { throw "$Name redirected logs absent" }
   if ($Mode -eq 'failure' -and $r.exit_code -ne 23) { throw 'Nonzero exit was not retained' }
   if ($Expected -ne 'observer-readiness-unestablished' -and $Mode -ne 'deadline' -and $Mode -ne 'failure' -and ($null -eq $r.exit_code -or $r.exit_code -ne 0)) { throw 'Successful child exit was not retained' }
@@ -126,6 +132,17 @@ $results+=Invoke-Case 'wrong-observer-digest' 'completion' 'completion' 'prelaun
 $dummyObserver=Join-Path $dummy 'observe-native-reading.ps1'
 try {
  Set-Content -LiteralPath $dummyObserver -Encoding UTF8 -Value 'exit 17'
+ $refusalHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $dummyObserver).Hash
+ $manifest.observer_sha256=$refusalHash
+ $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dummy 'build-manifest.json')
+ $results+=Invoke-Case 'observer-preflight-refusal' 'completion' 'completion' 'observer-preflight-unestablished' $dummyHash $true $Architecture $refusalHash
+ # The benign-only negative retains real launcher preflight, then
+ # refuses after receipt of its child identity, before any ready file.
+ $observerText=Get-Content -Raw -LiteralPath $observer
+ $needle=" " + '$result.phase=' + "'child-readiness'"
+ if (!$observerText.Contains($needle)) { throw 'Exact benign refusal point missing' }
+ $observerText=$observerText.Replace($needle,($needle+[Environment]::NewLine+" throw 'controlled original child readiness refusal'"))
+ Set-Content -LiteralPath $dummyObserver -Encoding UTF8 -Value $observerText
  $refusalHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $dummyObserver).Hash
  $manifest.observer_sha256=$refusalHash
  $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dummy 'build-manifest.json')

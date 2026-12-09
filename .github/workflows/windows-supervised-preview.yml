@@ -281,7 +281,7 @@ jobs:
           $receiptPath=Join-Path $env:RUNNER_TEMP 'ps51-receipt.json'
           $r=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
           $m=Get-Content -Raw -LiteralPath (Join-Path $bundle 'build-manifest.json') | ConvertFrom-Json
-          if ($r.source -cne $m.source -or $r.sealed_exe_sha256 -ne $m.executable_sha256 -or $r.runner_sha256 -ne $m.runner_sha256 -or $r.browser -cne 'edge' -or $r.cases.Count -ne 11 -or $r.observer_sha256 -ne $m.observer_sha256 -or $r.actual_executable_gate_refusal -cne 'passed' -or $r.qualified_runtime_assembly -cne 'mscorlib' -or !$r.psreadline_version -or @($r.cases | Where-Object {$_.case -ceq 'wrong-architecture' -and $_.expected -ceq 'prelaunch-refused'}).Count -ne 1 -or @($r.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Wrapper receipt mismatch' }
+          if ($r.source -cne $m.source -or $r.sealed_exe_sha256 -ne $m.executable_sha256 -or $r.runner_sha256 -ne $m.runner_sha256 -or $r.browser -cne 'edge' -or $r.cases.Count -ne 12 -or $r.observer_sha256 -ne $m.observer_sha256 -or $r.actual_executable_gate_refusal -cne 'passed' -or $r.qualified_runtime_assembly -cne 'mscorlib' -or !$r.psreadline_version -or @($r.cases | Where-Object {$_.case -ceq 'wrong-architecture' -and $_.expected -ceq 'prelaunch-refused'}).Count -ne 1 -or @($r.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Wrapper receipt mismatch' }
           $m | Add-Member -NotePropertyName wrapper_qualification -NotePropertyValue 'native PS5.1 supervised benign child; actual gate refusal only'
           $m | Add-Member -NotePropertyName wrapper_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath $receiptPath).Hash
           Copy-Item -LiteralPath $receiptPath -Destination $bundle
@@ -300,6 +300,8 @@ jobs:
             ${{ runner.temp }}/edge-native-document.txt
             ${{ runner.temp }}/ps51-receipt.json
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/run-manifest.json
+            ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/observer-*.json
+            ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/launch-*.json
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/stdout.txt
             ${{ runner.temp }}/ps51-runner-only-${{ matrix.arch }}/**/stderr.txt
           if-no-files-found: warn

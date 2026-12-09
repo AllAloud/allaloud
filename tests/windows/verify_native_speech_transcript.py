@@ -145,10 +145,13 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None):
             and re.fullmatch(r"[a-fA-F0-9]{64}", expected_exe or "") is not None,
             "independently approved source and executable digest required")
     manifest = decode_json(read_bounded(directory / "run-manifest.json"))
+    intent = decode_json(read_bounded(directory / "launch-intent.json"))
+    preflight = decode_json(read_bounded(directory / "observer-preflight.json"))
     launch = decode_json(read_bounded(directory / "launch-receipt.json"))
     ready = decode_json(read_bounded(directory / "observer-ready.json"))
     finish = decode_json(read_bounded(directory / "observer-finish.json"))
-    require(all(isinstance(item, dict) for item in (manifest, launch, ready, finish)),
+    require(all(isinstance(item, dict) for item in
+                (manifest, intent, preflight, launch, ready, finish)),
             "malformed run receipts")
     require(manifest.get("source") == expected_source
             and isinstance(manifest.get("executable_sha256"), str)
@@ -159,6 +162,26 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None):
             and bool(manifest.get("supervisor_release_utc"))
             and type(manifest.get("exit_code")) is int and manifest["exit_code"] == 0,
             "original sealed run did not complete")
+    require(manifest.get("observer_preflight") == "passed"
+            and all(type(manifest.get(key)) is int and 0 <= manifest[key] < 15000
+                    for key in ("observer_preflight_elapsed_ms", "child_readiness_elapsed_ms"))
+            and preflight.get("retained_launcher_handle") is True
+            and bool(intent.get("slot_start_utc"))
+            and intent.get("source") == preflight.get("source") == expected_source,
+            "independent observer preflight absent or outside original bounds")
+    for key in ("launcher_pid", "launcher_creation_utc", "launcher_session",
+                "image_path", "exe_sha256"):
+        require(intent.get(key) is not None
+                and intent[key] == preflight.get(key) == launch.get(key),
+                "preflight original launcher/artifact identity mismatch: " + key)
+    require(isinstance(manifest.get("observer_sha256"), str)
+            and re.fullmatch(r"[a-fA-F0-9]{64}", manifest["observer_sha256"]) is not None
+            and manifest["observer_sha256"] == intent.get("observer_sha256")
+                == preflight.get("observer_sha256")
+            and preflight.get("observer_pid") == ready.get("observer_pid")
+            and bool(preflight.get("observer_creation_utc"))
+            and preflight.get("observer_creation_utc") == ready.get("observer_creation_utc"),
+            "preflight original observer identity mismatch")
     require(isinstance(launch.get("exe_sha256"), str)
             and launch["exe_sha256"].lower() == expected_exe.lower(),
             "original launched executable mismatch")
