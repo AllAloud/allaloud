@@ -1,0 +1,134 @@
+import json
+import struct
+import unittest
+import zipfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from verify_preview_bundle import ARCH, BOUND, CASES, CONTROLS, digest, verify_archive
+
+SOURCE = "a" * 40
+RUN = "12345"
+
+
+def fixture(arch="arm64"):
+    target, machine = ARCH[arch]
+    pe = bytearray(70)
+    pe[:2] = b"MZ"
+    struct.pack_into("<I", pe, 60, 64)
+    pe[64:68] = b"PE\0\0"
+    struct.pack_into("<H", pe, 68, machine)
+    files = {name: b"fixed synthetic receipt" for name in BOUND.values()}
+    files.update({"okur.exe": bytes(pe), "okur-ui.exe": bytes(pe)})
+    files["windows-prebuilt-native-reading.md"] = b"synthetic documentation"
+    files["native-dialog-foreground.txt"] = b"test result: ok. 1 passed; 0 failed; 0 ignored"
+    files["native-ui-dialog.json"] = json.dumps({
+        "shown": True, "clean_exit": True, "stdout_eof": True,
+        "stderr_eof": True, "forced": False, "exit_code": 0,
+    }).encode()
+    wrapper = {
+        "source": SOURCE, "architecture": arch, "browser": "edge",
+        "actual_executable_gate_refusal": "passed",
+        "qualified_runtime_assembly": "mscorlib", "interactive": True,
+        "psreadline_version": "2.0.0",
+        "sealed_exe_sha256": digest(files["okur.exe"]),
+        "runner_sha256": digest(files["run-prebuilt-native-reading.ps1"]),
+        "observer_sha256": digest(files["observe-native-reading.ps1"]),
+        "cases": [{"case": name, "result": "PASS", "expected": expected}
+                  for name, expected in CASES.items()],
+    }
+    files["ps51-receipt.json"] = json.dumps(wrapper).encode()
+    for name, count in CONTROLS.items():
+        files[name + ".txt"] = f"test result: ok. {count} passed; 0 failed; 0 ignored".encode()
+    manifest = {
+        "source": SOURCE, "architecture": arch, "target": target,
+        "pe_machine": machine, "github_run_id": RUN, "build": "passed",
+        "source_gates": "passed", "browser": "edge", "browser_native_tests": "passed",
+        "native_execution": "not-run", "acoustic": "not-tested", "physical_input": "not-tested",
+        "lock_audit": "passed-required-exact-workflow-job",
+        "wrapper_qualification": "native PS5.1 supervised benign child and native idle UI helper; actual reader gate refusal only",
+        "cargo_lock_sha256": "b" * 64,
+        "fixture_source_sha256": {f"crates/example/{n}.rs": "c" * 64 for n in range(15)},
+        "new_control_receipt_sha256": {n: digest(files[n + ".txt"]) for n in CONTROLS},
+    }
+    manifest["fixture_source_sha256"]["crates/okur-ui/src/dialog.rs"] = "d" * 64
+    manifest.update({key: digest(files[name]) for key, name in BOUND.items()})
+    return files, manifest
+
+
+def archive(path, files, manifest):
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+        z.writestr("build-manifest.json", json.dumps(manifest))
+    return digest(path.read_bytes())
+
+
+class BundleTests(unittest.TestCase):
+    def test_both_architectures(self):
+        for arch in ARCH:
+            with self.subTest(arch=arch), TemporaryDirectory() as root:
+                path = Path(root) / "bundle.zip"
+                files, manifest = fixture(arch)
+                sha = archive(path, files, manifest)
+                result = verify_archive(path, SOURCE, arch, RUN, sha)
+                self.assertEqual(result["wrapper_cases"], 14)
+                self.assertEqual(result["native_reader"], "not-established-by-package")
+
+    def test_refuses_unapproved_archive_identity(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "bundle.zip"
+            files, manifest = fixture()
+            sha = archive(path, files, manifest)
+            for source, arch, run, value in (
+                ("f" * 40, "arm64", RUN, sha), (SOURCE, "x64", RUN, sha),
+                (SOURCE, "arm64", "22222", sha), (SOURCE, "arm64", RUN, "0" * 64),
+            ):
+                with self.assertRaises(ValueError):
+                    verify_archive(path, source, arch, run, value)
+
+    def test_refuses_bad_members_and_unbound_evidence(self):
+        for mode in ("path", "case-alias", "extra", "missing", "digest", "machine",
+                     "dialog", "wrapper", "foreground", "test-count"):
+            with self.subTest(mode=mode), TemporaryDirectory() as root:
+                path = Path(root) / "bundle.zip"
+                files, manifest = fixture()
+                if mode == "path":
+                    files["../unexpected"] = b"unapproved"
+                elif mode == "case-alias":
+                    files["OKUR.EXE"] = files["okur.exe"]
+                elif mode == "extra":
+                    files["unexpected.exe"] = files["okur.exe"]
+                elif mode == "missing":
+                    del files["okur-ui.exe"]
+                elif mode == "digest":
+                    files["okur-ui.exe"] += b"unapproved change"
+                elif mode == "machine":
+                    wrong = bytearray(files["okur-ui.exe"])
+                    struct.pack_into("<H", wrong, 68, ARCH["x64"][1])
+                    files["okur-ui.exe"] = bytes(wrong)
+                    manifest["ui_executable_sha256"] = digest(files["okur-ui.exe"])
+                elif mode == "dialog":
+                    receipt = json.loads(files["native-ui-dialog.json"])
+                    receipt["forced"] = True
+                    files["native-ui-dialog.json"] = json.dumps(receipt).encode()
+                    manifest["native_ui_dialog_receipt_sha256"] = digest(files["native-ui-dialog.json"])
+                elif mode == "wrapper":
+                    receipt = json.loads(files["ps51-receipt.json"])
+                    receipt["cases"][-1] = receipt["cases"][0]
+                    files["ps51-receipt.json"] = json.dumps(receipt).encode()
+                    manifest["wrapper_receipt_sha256"] = digest(files["ps51-receipt.json"])
+                elif mode == "foreground":
+                    del files["native-dialog-foreground.txt"]
+                    del manifest["native_dialog_foreground_receipt_sha256"]
+                elif mode == "test-count":
+                    selector = "natural_default_"
+                    files[selector + ".txt"] = b"test result: ok. 0 passed; 0 failed; 0 ignored"
+                    manifest["new_control_receipt_sha256"][selector] = digest(files[selector + ".txt"])
+                sha = archive(path, files, manifest)
+                with self.assertRaises(ValueError):
+                    verify_archive(path, SOURCE, "arm64", RUN, sha)
+
+
+if __name__ == "__main__":
+    unittest.main()

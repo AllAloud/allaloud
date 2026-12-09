@@ -1,0 +1,234 @@
+"""Offline integrity and qualification check for an exact Windows preview zip.
+
+This review utility never extracts or executes an archive. Supply the source,
+architecture, Actions run and archive digest independently of its contents.
+A passing result qualifies only the hosted package, not native reader execution,
+physical input, acoustic output, profile persistence or coexistence.
+"""
+import argparse
+import hashlib
+import io
+import json
+import re
+import stat
+import struct
+import subprocess
+import zipfile
+from pathlib import Path
+
+from verify_native_speech_transcript import decode_json, require
+
+MAX_ARCHIVE = 64 * 1024 * 1024
+MAX_MEMBER = 32 * 1024 * 1024
+MAX_TOTAL = 128 * 1024 * 1024
+ARCH = {"x64": ("x86_64-pc-windows-msvc", 0x8664),
+        "arm64": ("aarch64-pc-windows-msvc", 0xaa64)}
+BOUND = {
+    "executable_sha256": "okur.exe",
+    "ui_executable_sha256": "okur-ui.exe",
+    "runner_sha256": "run-prebuilt-native-reading.ps1",
+    "observer_sha256": "observe-native-reading.ps1",
+    "evidence_verifier_sha256": "verify_native_speech_transcript.py",
+    "native_preview_custody_receipt_sha256": "native-preview-custody.txt",
+    "wrapper_receipt_sha256": "ps51-receipt.json",
+    "native_ui_dialog_receipt_sha256": "native-ui-dialog.json",
+    "native_dialog_foreground_receipt_sha256": "native-dialog-foreground.txt",
+    "browser_receipt_sha256": "edge-native-document.txt",
+    "startup_receipt_sha256": "native-startup-finalization.txt",
+    "shared_compatibility_receipt_sha256": "shared-compatibility.txt",
+    "foreground_receipt_sha256": "foreground-preflight.txt",
+    "sapi_fresh_queue_receipt_sha256": "sapi-fresh-queue.txt",
+    "sapi_fresh_queue_native_receipt_sha256": "sapi-fresh-queue-native.txt",
+}
+CONTROLS = {
+    "native_reading_supervisor_requires_complete_exact_closed_pipe": 1,
+    "natural_default_": 2,
+    "native_profile_owner_": 4,
+    "fixture_browser_auxiliary_temp_is_private_and_removed": 1,
+    "sapi_synthetic_transcript_disabled_by_default_and_exact_unicode": 1,
+    "synthetic_fixture_golden_pronunciation_is_exact": 1,
+    "native_preview_modal_handoff_does_not_claim_readiness_from_request": 1,
+}
+CASES = {
+    "completion": "passed-process-pending-independent-review",
+    "selected-natural": "passed-process-pending-independent-review",
+    "preview-helper": "passed-process-pending-independent-review",
+    "wrong-ui-digest": "prelaunch-refused",
+    "interruption": "passed-process-pending-independent-review",
+    "nonzero": "failed-or-blocked",
+    "residual": "fixture-cleanup-unestablished",
+    "wrong-digest": "prelaunch-refused",
+    "wrong-architecture": "prelaunch-refused",
+    "unauthorized": "prelaunch-refused",
+    "deadline": "deadline-unestablished-drain",
+    "wrong-observer-digest": "prelaunch-refused",
+    "observer-preflight-refusal": "observer-preflight-unestablished",
+    "observer-refusal": "observer-readiness-unestablished",
+}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def valid_hash(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]{64}", value) is not None
+
+
+def match_hash(data, expected, label):
+    require(valid_hash(expected) and digest(data) == expected.lower(),
+            "digest mismatch: " + label)
+
+
+def pe_machine(data, name, machine):
+    require(len(data) >= 64 and data[:2] == b"MZ", "invalid native MZ: " + name)
+    offset = struct.unpack_from("<I", data, 60)[0]
+    require(64 <= offset <= len(data) - 6 and data[offset:offset+4] == b"PE\0\0"
+            and struct.unpack_from("<H", data, offset + 4)[0] == machine,
+            "native PE machine mismatch: " + name)
+
+
+def verify_source(repository, manifest, archive):
+    """Compare manifest-bound source files against the independently pinned Git tree."""
+    def blob(path):
+        require(re.fullmatch(r"[A-Za-z0-9_./-]+", path) is not None
+                and not any(part in ("", ".", "..") for part in path.split("/")),
+                "invalid fixture source path")
+        result = subprocess.run(
+            ["git", "-C", str(repository), "show", manifest["source"] + ":" + path],
+            check=True, capture_output=True, timeout=10,
+        )
+        return result.stdout
+    match_hash(blob("Cargo.lock"), manifest["cargo_lock_sha256"], "source Cargo.lock")
+    for path, value in manifest["fixture_source_sha256"].items():
+        match_hash(blob(path), value, "source " + path)
+    qualification = "openspec/changes/stabilize-windows-baseline/qualification/"
+    for name in ("run-prebuilt-native-reading.ps1", "observe-native-reading.ps1",
+                 "windows-prebuilt-native-reading.md"):
+        require(blob(qualification + name) == archive.read(name), "archive/source mismatch: " + name)
+    require(blob("tests/windows/verify_native_speech_transcript.py") ==
+            archive.read("verify_native_speech_transcript.py"), "archive/source transcript verifier mismatch")
+
+
+def verify_archive(path, expected_source, expected_arch, expected_run, expected_digest,
+                   repository=None):
+    require(re.fullmatch(r"[a-f0-9]{40}", expected_source or "") is not None
+            and expected_arch in ARCH and re.fullmatch(r"[1-9][0-9]*", expected_run or "") is not None,
+            "independent source, architecture and Actions run required")
+    require(path.is_file() and 0 < path.stat().st_size <= MAX_ARCHIVE, "archive absent or oversized")
+    data = path.read_bytes()
+    match_hash(data, expected_digest, "archive")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        infos = archive.infolist()
+        names = [i.filename for i in infos]
+        require(len(names) == len(set(n.casefold() for n in names)) <= 64
+                and all(re.fullmatch(r"[A-Za-z0-9_.-]+", n) and n not in (".", "..") for n in names)
+                and all(not i.is_dir() and not stat.S_ISLNK(i.external_attr >> 16)
+                        and 0 < i.file_size <= MAX_MEMBER for i in infos)
+                and sum(i.file_size for i in infos) <= MAX_TOTAL,
+                "unexpected archive paths, duplicate names or sizes")
+        require("build-manifest.json" in names, "manifest missing")
+        manifest = decode_json(archive.read("build-manifest.json").decode("utf-8-sig"))
+        require(isinstance(manifest, dict), "manifest malformed")
+        target, machine = ARCH[expected_arch]
+        require(manifest.get("source") == expected_source and manifest.get("architecture") == expected_arch
+                and manifest.get("target") == target and manifest.get("pe_machine") == machine
+                and str(manifest.get("github_run_id")) == expected_run,
+                "manifest source/run/architecture mismatch")
+        for key, value in {
+            "build": "passed", "source_gates": "passed", "browser": "edge",
+            "browser_native_tests": "passed", "native_execution": "not-run",
+            "acoustic": "not-tested", "physical_input": "not-tested",
+            "lock_audit": "passed-required-exact-workflow-job",
+            "wrapper_qualification": "native PS5.1 supervised benign child and native idle UI helper; actual reader gate refusal only",
+        }.items():
+            require(manifest.get(key) == value, "manifest qualification mismatch: " + key)
+        require(valid_hash(manifest.get("cargo_lock_sha256")), "Cargo.lock digest absent")
+        fixture = manifest.get("fixture_source_sha256")
+        require(isinstance(fixture, dict) and len(fixture) >= 15
+                and all(isinstance(k, str) and k.startswith("crates/") and valid_hash(v)
+                        for k, v in fixture.items()), "fixture source digest inventory absent")
+        controls = manifest.get("new_control_receipt_sha256")
+        require(isinstance(controls, dict) and set(controls) == set(CONTROLS),
+                "exact control receipt inventory mismatch")
+        # The new delayed-foreground regression is required for successors.
+        # Older complete seals are inspectable without this new member.
+        bound = dict(BOUND)
+        if "native_dialog_foreground_receipt_sha256" not in manifest:
+            require("crates/okur-ui/src/dialog.rs" not in fixture,
+                    "new dialog qualification receipt missing")
+            del bound["native_dialog_foreground_receipt_sha256"]
+        members = set(bound.values()) | {k + ".txt" for k in controls} | {
+            "build-manifest.json", "windows-prebuilt-native-reading.md"
+        }
+        require(set(names) == members, "exact archive member inventory mismatch")
+        for key, name in bound.items():
+            match_hash(archive.read(name), manifest.get(key), name)
+        for selector, count in CONTROLS.items():
+            name = selector + ".txt"
+            receipt = archive.read(name)
+            match_hash(receipt, controls[selector], name)
+            require(f"test result: ok. {count} passed; 0 failed; 0 ignored".encode() in receipt,
+                    "exact test control count missing: " + selector)
+        for name in ("okur.exe", "okur-ui.exe"):
+            pe_machine(archive.read(name), name, machine)
+        wrapper = decode_json(archive.read("ps51-receipt.json").decode("utf-8-sig"))
+        require(wrapper.get("source") == expected_source and wrapper.get("architecture") == expected_arch
+                and wrapper.get("browser") == "edge" and wrapper.get("actual_executable_gate_refusal") == "passed"
+                and wrapper.get("qualified_runtime_assembly") == "mscorlib"
+                and wrapper.get("interactive") is True and wrapper.get("psreadline_version"),
+                "original wrapper qualification identity mismatch")
+        for key, manifest_key in (("sealed_exe_sha256", "executable_sha256"),
+                                  ("runner_sha256", "runner_sha256"),
+                                  ("observer_sha256", "observer_sha256")):
+            require(valid_hash(wrapper.get(key)) and wrapper[key].lower() == manifest[manifest_key].lower(),
+                    "original wrapper seal mismatch: " + key)
+        cases = wrapper.get("cases")
+        require(isinstance(cases, list) and len(cases) == len(CASES)
+                and all(isinstance(c, dict) and c.get("result") == "PASS"
+                        and c.get("case") in CASES and c.get("expected") == CASES[c["case"]] for c in cases)
+                and {c["case"] for c in cases} == set(CASES), "exact supervised cases missing")
+        dialog = decode_json(archive.read("native-ui-dialog.json").decode("utf-8-sig"))
+        require(all(dialog.get(k) is True for k in ("shown", "clean_exit", "stdout_eof", "stderr_eof"))
+                and dialog.get("forced") is False and type(dialog.get("exit_code")) is int
+                and dialog["exit_code"] == 0, "native helper dialog receipt incomplete")
+        if "native_dialog_foreground_receipt_sha256" in bound:
+            require(b"test result: ok. 1 passed; 0 failed; 0 ignored" in archive.read("native-dialog-foreground.txt"),
+                    "new foreground regression did not execute")
+        if repository is not None:
+            verify_source(repository, manifest, archive)
+        return {
+            "source_tree": "verified" if repository is not None else "not-checked",
+            "source": expected_source, "architecture": expected_arch, "github_run_id": expected_run,
+            "archive_sha256": digest(data), "manifest_sha256": digest(archive.read("build-manifest.json")),
+            "verified_members": len(bound) + len(controls), "archive_members": len(names),
+            "wrapper_cases": len(cases), "native_dialog": "passed",
+            "hosted_package": "passed",
+            "native_reader": "not-established-by-package",
+            "physical_input": "not-established-by-package",
+            "acoustic": "not-established-by-package",
+            "settings_apply_and_restart": "not-established-by-package",
+            "coexistence": "not-established-by-package",
+            "approved_digests": {name: manifest[key].lower() for key, name in bound.items()},
+        }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--expected-source", required=True)
+    parser.add_argument("--expected-architecture", choices=ARCH, required=True)
+    parser.add_argument("--expected-run", required=True)
+    parser.add_argument("--expected-archive-sha256", required=True)
+    parser.add_argument("--source-repository", type=Path, help="locally available exact Git source")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(verify_archive(args.archive, args.expected_source,
+                                        args.expected_architecture, args.expected_run,
+                                        args.expected_archive_sha256, args.source_repository), sort_keys=True))
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+        parser.exit(1, f"private preview bundle refused: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

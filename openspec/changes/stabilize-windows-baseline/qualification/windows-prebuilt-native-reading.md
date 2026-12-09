@@ -186,3 +186,27 @@ dialog still cannot produce a successful terminal. The hosted failure
 receipt preserves the original helper's fixed synthetic diagnostics and
 attempts ordinary EOF closure before emergency retirement. No synthetic
 foreground witness, no change to the native reader readiness deadline.
+
+### Independent portable package review before staging
+
+Run tests/windows/verify_preview_bundle.py on the original downloaded ZIP
+on the review machine, with the expected source, architecture, run ID and
+archive SHA256 independently obtained from the approved completed Actions
+run. Use --source-repository pointing to the reviewed local Git repository.
+The checker does not execute or extract any member. It verifies the exact
+archive inventory, all bound file digests, both native PE machines, all
+14 distinct PowerShell case outcomes, actual native dialog receipt, new
+dialog observation test when applicable, and manifest-bound Git source
+files. A refusal stops staging. Successful review is a hosted-package
+receipt only, not a physical or native-reader acceptance receipt.
+
+Review sequence: completion with explicit Aria token; then interruption
+with a distinct new evidence directory; then preview with the separately
+approved UI helper hash and a fresh marked private profile. Independently
+verify each case with verify_native_speech_transcript.py before beginning
+the next one. Do not rerun a failed case merely to obtain a pass. A clean
+modal transition does not establish actual applied settings or persistence;
+inspect the resulting private settings file and the next original selected
+route readback separately. Do not copy that file to the real user's profile.
+Ordinary physical keyboard use, acoustic quality and coexistence are separate
+human gates. No personal desktop or incumbent screen reader is modified.
