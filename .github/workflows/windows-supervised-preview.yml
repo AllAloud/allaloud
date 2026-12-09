@@ -326,7 +326,8 @@ jobs:
           $m=Get-Content -Raw -LiteralPath (Join-Path $bundle 'build-manifest.json') | ConvertFrom-Json
           if ($r.source -cne $m.source -or $r.sealed_exe_sha256 -ne $m.executable_sha256 -or $r.runner_sha256 -ne $m.runner_sha256 -or $r.browser -cne 'edge' -or $r.cases.Count -ne 20 -or $r.observer_sha256 -ne $m.observer_sha256 -or $r.actual_executable_gate_refusal -cne 'passed' -or $r.qualified_runtime_assembly -cne 'mscorlib' -or !$r.psreadline_version -or @($r.cases | Where-Object {$_.case -ceq 'wrong-architecture' -and $_.expected -ceq 'prelaunch-refused'}).Count -ne 1 -or @($r.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Wrapper receipt mismatch' }
           $m | Add-Member -NotePropertyName wrapper_qualification -NotePropertyValue 'native PS5.1 supervised benign child and native idle UI helper; actual reader gate refusal only'
-          $m | Add-Member -NotePropertyName profile_restart_parameters -NotePropertyValue 'exact-private-restart-v1'\n          $m | Add-Member -NotePropertyName wrapper_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath $receiptPath).Hash
+          $m | Add-Member -NotePropertyName profile_restart_parameters -NotePropertyValue 'exact-private-restart-v1'
+          $m | Add-Member -NotePropertyName wrapper_receipt_sha256 -NotePropertyValue (Get-FileHash -Algorithm SHA256 -LiteralPath $receiptPath).Hash
           Copy-Item -LiteralPath $receiptPath -Destination $bundle
           $m | ConvertTo-Json -Depth 7 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $bundle 'build-manifest.json')
           $m | ConvertTo-Json -Depth 7
