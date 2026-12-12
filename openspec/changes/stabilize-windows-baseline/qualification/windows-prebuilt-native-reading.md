@@ -565,3 +565,45 @@ native call at deadline. Extend existing deterministic refusal cases
 to cover both original and cleared queue status and all independent
 drain prerequisites. Native qualification and actual guest evidence
 remain mandatory. No retry of the failed executable.
+
+
+### Actual interruption and recovery accepted by independent receipt review; preview transition refused, 2026-12-13
+
+Exact 5777232f run 49034478901: x64 all gates passed; ARM64 only
+isolated hosted foreground refusal, independently verified staging and
+helper archives. Actual guest interruption 270ecf82: original active
+START, successful NULL purge, genuine END, current=queued=0, idle,
+completion signalled, pending events=0, HRESULT=0, original Cancelled
+receipt, interrupted=1, completed=failed=unknown=0, all charges zero.
+Original voice/browser finalization, independent original exit0, empty
+job/pipes/scratch, no residual processes. Independent verifier passed
+one operation/four receipts/zero completed anchors. Exact same binary
+recovery 414de13c: four completed operations, sixteen verified receipts,
+four terminal anchors, zero residual charges/processes/scratch, actual
+founder confirms complete uninterrupted speech. This is fresh-process
+recovery, not an in-process resume or physical keyboard qualification.
+
+Distinct preview 02a355ef: all four speech operations completed,
+original helper launched and retained by observer, no actual modal,
+reader exit1/helper exit0 without force, browser cleanup passed, four
+scratch files retained. Original owner Stale and modeled settings
+command readiness failure. Source inspection finds concrete second
+preparation defect: fixture witness() returned epoch 1 for BOTH
+preparations; CommandAdmission::publish explicitly refuses a new
+preparation with input_epoch <= last_input_epoch. Correct private
+fixture's two one-shot modeled input phases, epoch1 reading and epoch2
+settings, same scope/layout; only offer second input after successful
+second publication and original pair release. Ordinary native owner
+and C1 rules unchanged. Add phase-specific failure diagnostics and
+C1 regression for reused epoch rejection, fresh publication, exact
+paired settings command and one-way cut. Require all three existing/new
+preview C1 controls in native custody receipt on both architectures.
+Actual dialog/persistence still require guest test. The logged Stale
+is consistent with this concrete defect, not proof that no other
+handoff failure remains. No deadline increase or bypass.
+
+The synthetic fixture deliberately includes the document title as its
+first reading operation. Ordinary browser Say All should be separately
+qualified for starting at the actual reading cursor and not injecting
+a redundant tab announcement. Do not revise the historical golden
+transcript or claim ordinary browser behavior from the synthetic case.

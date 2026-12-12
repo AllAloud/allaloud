@@ -3930,6 +3930,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn selected_profile_preview_second_preparation_requires_fresh_epoch() -> Result<(), String> {
+        let (mut f, _output, _connection, _native) = typed_reading_fixture_with_policy(true)?;
+        let generation = f.eligibility.lease.generation;
+        // Exercise the actual C1 publication and paired settings command.
+        // A second preparation in the original scope cannot reuse an epoch.
+        f.eligibility.mode = ReaderMode::NativeFocus;
+        f.admission.publish_fixture_readiness(generation, false);
+        rearm(&mut f)?;
+        let first = f.eligibility.native;
+        let stale_preparation = f.admission.begin_prepare().checked()?;
+        f.eligibility.observed_at = Instant::now();
+        assert_eq!(
+            f.admission.publish(stale_preparation, f.eligibility),
+            Err(ActivationError::Stale)
+        );
+        rearm(&mut f)?;
+        assert_eq!(f.eligibility.native.input_epoch, first.input_epoch + 1);
+        assert_eq!(f.eligibility.native.scope, first.scope);
+        let id = queue_preview_settings(&mut f)?;
+        let work = f.reducer.take_next().checked()?;
+        assert_eq!(work.id(), id);
+        assert_eq!(work.intent().command, &Command::SettingsCenter);
+        work.cut_preview_settings_input().checked()?;
+        work.finish(TerminalOutcome::CancelledBeforeExecution)
+            .checked()?;
+        assert!(!f.admission.ready_for_generation(generation));
+        assert!(rearm(&mut f).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn selected_profile_preview_stale_command_cannot_cut_replacement() -> Result<(), String> {
         let (mut f, _output, _connection, _native) = typed_reading_fixture_with_policy(true)?;
         let generation = f.eligibility.lease.generation;

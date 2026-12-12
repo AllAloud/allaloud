@@ -58,9 +58,11 @@ fn rejected(e: DocumentAdmissionError) -> ErrorCode {
         ErrorCode::Stale
     }
 }
-fn witness() -> NativeWitness {
+// Distinct, one-shot modeled preparations in this private fixture only.
+// The ordinary native input owner must establish its own witness.
+fn witness(settings_phase: bool) -> NativeWitness {
     NativeWitness {
-        input_epoch: 1,
+        input_epoch: if settings_phase { 2 } else { 1 },
         layout_revision: 1,
         scope: fixture_context().0.resolved.scope,
     }
@@ -872,7 +874,11 @@ fn native_loop(
                     }))
                 && admission.ready_for_generation(generation)
             {
-                let preparation = admission.begin_prepare().map_err(failure)?;
+                let settings_phase = state.armed.load(Ordering::Acquire);
+                let preparation = admission.begin_prepare().map_err(|error| {
+                    eprintln!("original modeled preparation refused: settings_phase={settings_phase} error={error:?}");
+                    failure(error)
+                })?;
                 let lease = sink
                     .live_lease(ProviderInstanceId::FIRST)
                     .ok_or("missing lease")?;
@@ -885,7 +891,7 @@ fn native_loop(
                         Eligibility {
                             observed_at: Instant::now(),
                             lease,
-                            native: witness(),
+                            native: witness(settings_phase),
                             document_epoch: epoch,
                             mode: ReaderMode::BrowseDocument,
                             composition: Composition::Idle,
@@ -895,12 +901,16 @@ fn native_loop(
                             expires_at,
                         },
                     )
-                    .map_err(failure)?;
+                    .map_err(|error| {
+                        eprintln!("original modeled publication refused: settings_phase={settings_phase} input_epoch={} error={error:?}", witness(settings_phase).input_epoch);
+                        failure(error)
+                    })?;
                 if state.armed.swap(true, Ordering::AcqRel) {
                     let preview = state
                         .preview
                         .as_ref()
                         .ok_or("unexpected second original input preparation")?;
+                    eprintln!("private preview second modeled input preparation published: input_epoch={}", witness(true).input_epoch);
                     preview.command_armed.store(true, Ordering::Release);
                 }
             }
@@ -1228,6 +1238,7 @@ impl KeyboardHook for Hook {
                     }
                     thread::sleep(PAUSE);
                 }
+                let settings_phase = Cell::new(false);
                 let input = |key, code, down| NativeInput {
                     physical: PhysicalKey {
                         device: Some(1),
@@ -1235,7 +1246,7 @@ impl KeyboardHook for Hook {
                         side: KeySide::Unspecified,
                     },
                     logical: KeyEvent::new(key, Modifiers::none(), down),
-                    authority: NativeAuthority::Current(witness()),
+                    authority: NativeAuthority::Current(witness(settings_phase.get())),
                     origin: InputOrigin::Physical,
                     system: SystemGesture::Eligible,
                     composition: Composition::Idle,
@@ -1273,6 +1284,9 @@ impl KeyboardHook for Hook {
                         }
                         thread::sleep(PAUSE);
                     }
+                    // The reading pair has been fully released. Only the
+                    // successfully published second preparation is offered.
+                    settings_phase.set(true);
                     if !matches!(
                         owner.offer(&input(Key::Insert, 50, true)),
                         InputDecision::ConsumeLocal(_)
