@@ -510,3 +510,26 @@ mandatory in both native architectures. No changed stop deadline, lease,
 or resource limit; no acoustic claim from automatic tests. Actual
 native purge-only END/idle behavior and acoustic interruption still
 require the distinct supervised guest slot.
+
+
+### Large traversal renewal contention, 2026-12-12
+
+Exact ad29004c native run 49025836211 passed both new purge-only
+deterministic regressions on both architectures. ARM64 Edge 2/2 passed;
+the sole hosted ARM64 failure remains the isolated dialog foreground gate.
+x64 small Edge passed but large traversal failed at pages14850, nodes7426,
+fields3713: renew-context Busy, sink_closed=true, epoch_matches=false,
+last_observed_lease_expired=false, since_renew_us=11464. Browser cleanup
+succeeded. This path still used general fail-closed publication for its
+unchanged fixture heartbeat; the already qualified exact original renewal
+API avoids faulting on contention and refuses stale, expired or changed
+authority. Replace only this fixture heartbeat, retaining initial
+publication and all native projection, cache, coverage, refetch and
+retirement assertions. Retry Busy only before the original observed
+expiry, with fresh original fixture/ticket/epoch checks before each
+attempt; no new page acquisition or lease extension on Busy. Non-Busy
+errors remain terminal. Add deterministic caller-side retry, expiry,
+negative reobservation and fatal-error controls to the existing sealed
+Edge receipt on both architectures. No extension of the 250ms lease,
+no change to ordinary production publication, no weakened native gate.
+Both original job failures remain recorded.

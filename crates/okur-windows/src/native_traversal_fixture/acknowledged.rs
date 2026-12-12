@@ -611,6 +611,132 @@ struct HostPublication {
 type PublishHost<'a> =
     dyn for<'b> FnMut(&OwnedStructureOrigin<'b>, HostPublication) -> Result<(), String> + 'a;
 
+// Renew only the same original authority. Contention is not evidence of
+// provider loss, but must never extend an expired lease or allow a new
+// native acquisition before the original lease is positively renewed.
+fn renew_fixture_context_until(
+    deadline: Instant,
+    mut current: impl FnMut() -> bool,
+    mut renew: impl FnMut() -> Result<Instant, ErrorCode>,
+    mut now: impl FnMut() -> Instant,
+    mut on_busy: impl FnMut(),
+) -> Result<Instant, ErrorCode> {
+    loop {
+        if now() >= deadline {
+            return Err(ErrorCode::Stale);
+        }
+        if !current() || now() >= deadline {
+            return Err(ErrorCode::Stale);
+        }
+        match renew() {
+            Ok(expiry) => return Ok(expiry),
+            Err(ErrorCode::Busy) => on_busy(),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[test]
+fn fixture_context_renewal_retries_only_original_unexpired_authority() {
+    use std::time::Duration;
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(10);
+    let clock = Cell::new(start);
+    let observed = Cell::new(0);
+    let attempts = Cell::new(0);
+    let expiry = start + Duration::from_millis(250);
+    assert_eq!(
+        renew_fixture_context_until(
+            deadline,
+            || {
+                observed.set(observed.get() + 1);
+                true
+            },
+            || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    Err(ErrorCode::Busy)
+                } else {
+                    Ok(expiry)
+                }
+            },
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_millis(1)),
+        ),
+        Ok(expiry)
+    );
+    assert_eq!((observed.get(), attempts.get()), (2, 2));
+
+    // Busy cannot create a fresh lifetime or permit another attempt at
+    // the original expiry, even if the provider still appears current.
+    attempts.set(0);
+    clock.set(start);
+    assert_eq!(
+        renew_fixture_context_until(
+            deadline,
+            || true,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(ErrorCode::Busy)
+            },
+            || clock.get(),
+            || clock.set(deadline),
+        ),
+        Err(ErrorCode::Stale)
+    );
+    assert_eq!(attempts.get(), 1);
+
+    // A negative reobservation after Busy must not reacquire or restamp.
+    attempts.set(0);
+    clock.set(start);
+    assert_eq!(
+        renew_fixture_context_until(
+            deadline,
+            || attempts.get() == 0,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(ErrorCode::Busy)
+            },
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_millis(1)),
+        ),
+        Err(ErrorCode::Stale)
+    );
+    assert_eq!(attempts.get(), 1);
+    // Neither fatal authority loss nor expiry during observation retries.
+    for error in [ErrorCode::ProviderLost, ErrorCode::Fault, ErrorCode::Stale] {
+        attempts.set(0);
+        clock.set(start);
+        assert_eq!(
+            renew_fixture_context_until(
+                deadline,
+                || true,
+                || {
+                    attempts.set(attempts.get() + 1);
+                    Err(error)
+                },
+                || clock.get(),
+                || panic!("non-Busy must not retry"),
+            ),
+            Err(error)
+        );
+        assert_eq!(attempts.get(), 1);
+    }
+    assert_eq!(
+        renew_fixture_context_until(
+            deadline,
+            || {
+                clock.set(deadline);
+                true
+            },
+            || panic!("expired observation must not renew"),
+            || clock.get(),
+            || panic!("expired observation must not retry"),
+        ),
+        Err(ErrorCode::Stale)
+    );
+}
+
 fn acknowledged_walk(
     sink: &EventSink,
     case: OwnedStructureOrigin<'_>,
@@ -711,16 +837,25 @@ fn acknowledged_walk(
         if !(case.current)() || !original_local() {
             return Err("original fixture lost".into());
         }
-        if sink
-            .publish_live_contexts(generation, &[context])
-            .map_err(|error| {
-                report("renew-context", &error);
-                failure(error)
-            })?
-            != generation
-        {
-            return Err("fixture generation changed".into());
-        }
+        let deadline = last_positive_expiry.get().ok_or("original lease missing")?;
+        let renewed = renew_fixture_context_until(
+            deadline,
+            || {
+                (case.current)()
+                    && !case.cancel.is_cancelled()
+                    && original_ticket.validate().is_ok()
+                    && !sink.is_closed()
+                    && sink.document_epoch().current() == epoch
+            },
+            || sink.renew_original_live_contexts(generation, epoch, &[context]),
+            Instant::now,
+            || std::thread::sleep(std::time::Duration::from_millis(1)),
+        )
+        .map_err(|error| {
+            report("renew-context", &error);
+            failure(error)
+        })?;
+        last_positive_expiry.set(Some(renewed));
         last_renewed.set(Some(Instant::now()));
         Ok(())
     };
