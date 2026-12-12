@@ -455,3 +455,29 @@ Public behavior references (not implementation dependencies):
 - https://chromium.googlesource.com/chromium/src/+/refs/heads/main/components/update_client/background_downloader_win.cc
 - https://chromium.googlesource.com/chromium/src/+/refs/heads/main/chrome/common/chrome_switches.h
 - https://chromium.googlesource.com/chromium/src/+/refs/tags/145.0.7597.0/components/component_updater/component_updater_command_line_config_policy.cc
+
+### Original active interruption failure, 2026-12-12
+
+Exact 7ce03381 ARM64 completion passed all sixteen native receipts,
+original exit zero, empty job and both scratch roots; D0 independently
+accepted the private review copy. The separate founder interruption
+slot produced route probe START/END and first original document START,
+then original context loss and OutcomeUnknown. The founder heard only
+the route probe. Browser finalization succeeded, original exit was 1,
+no forced process termination, job empty and logs closed; four SQLite
+scratch files remained (wrapper correctly did not retire after failure).
+No native cancellation terminal, no acoustic interruption claim.
+
+The loop may observe a closed sink after its initial retirement check.
+Reclassify intentional interruption/closed sink after the actual context
+observation as retirement, not new context loss, and disallow further
+health renewal/preparation on that path. Preserve genuine context loss
+when neither retirement condition is present. The truth-table regression
+checks all eight combinations. This is a real race in the source, not
+proof of the exact cause of OutcomeUnknown. The native stop adapter now
+records content-free original status/active evidence, purge stream number
+and backend stop errors before the shared fence maps them to OutcomeUnknown.
+Do not relax the exact original/purge stream ordering, active oracle,
+resource bounds or shutdown deadlines based on this failed run.
+Requalify both architectures and review exact new package before a
+separate supervised interruption attempt. Prior failure remains binding.

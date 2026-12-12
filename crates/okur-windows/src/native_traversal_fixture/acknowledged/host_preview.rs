@@ -104,6 +104,29 @@ impl State {
         self.exit.send(ExitReason::RuntimeFault);
     }
 }
+// The host may close its sink between the loop's initial retirement
+// check and the native context observation. A deliberate retirement
+// must not be reported as a fresh context fault or grant new authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ContextDisposition {
+    Current,
+    Retiring,
+    Lost,
+}
+fn original_context_disposition(
+    current: bool,
+    interrupt_requested: bool,
+    sink_closed: bool,
+) -> ContextDisposition {
+    if interrupt_requested || sink_closed {
+        ContextDisposition::Retiring
+    } else if current {
+        ContextDisposition::Current
+    } else {
+        ContextDisposition::Lost
+    }
+}
+
 enum ReadingManager {
     Fixture(TtsManager),
     Selected(OriginalReadingManager),
@@ -738,7 +761,16 @@ fn native_loop(
         }
         if !sink.is_closed() && !exiting {
             let mut renewal_busy = false;
-            if !current() {
+            let observed = current();
+            let disposition = original_context_disposition(
+                observed,
+                state.interrupt_requested.load(Ordering::Acquire),
+                sink.is_closed(),
+            );
+            if disposition == ContextDisposition::Retiring {
+                exiting = true;
+                pending_health = None;
+            } else if disposition == ContextDisposition::Lost {
                 shutdown_failure = Some(("context", "original native context lost".into()));
             } else if state
                 .preview
@@ -768,7 +800,8 @@ fn native_loop(
             }
             // Do not acquire or report a new health witness after a
             // negative observation of the original document context.
-            if shutdown_failure.is_none()
+            if !exiting
+                && shutdown_failure.is_none()
                 && !renewal_busy
                 && pending_health.is_none()
                 && health_renewed.is_none_or(|t| t.elapsed() >= Duration::from_millis(70))
@@ -795,7 +828,8 @@ fn native_loop(
                     Err(error) => shutdown_failure = Some(("health", failure(error))),
                 }
             }
-            if let Some((ticket, evidence)) = pending_health.filter(|_| shutdown_failure.is_none())
+            if let Some((ticket, evidence)) =
+                pending_health.filter(|_| !exiting && shutdown_failure.is_none())
             {
                 match port.report_health(ticket, evidence) {
                     Ok(output) => {
@@ -827,7 +861,8 @@ fn native_loop(
                 state.fail();
                 exiting = true;
                 pending_health = None;
-            } else if !renewal_busy
+            } else if !exiting
+                && !renewal_busy
                 && health_renewed.is_some()
                 && (!state.armed.load(Ordering::Acquire)
                     || state.preview.as_ref().is_some_and(|preview| {
@@ -1881,6 +1916,27 @@ mod startup_finalization_tests {
         assert!(source.stop().is_err());
         assert!(!state.cleaned.load(Ordering::Acquire));
         Ok(())
+    }
+
+    #[test]
+    fn original_context_shutdown_is_not_context_loss() {
+        for current in [false, true] {
+            for interrupted in [false, true] {
+                for closed in [false, true] {
+                    let expected = if interrupted || closed {
+                        ContextDisposition::Retiring
+                    } else if current {
+                        ContextDisposition::Current
+                    } else {
+                        ContextDisposition::Lost
+                    };
+                    assert_eq!(
+                        original_context_disposition(current, interrupted, closed),
+                        expected
+                    );
+                }
+            }
+        }
     }
 
     #[test]

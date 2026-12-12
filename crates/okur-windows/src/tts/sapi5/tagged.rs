@@ -842,7 +842,7 @@ impl TtsEngine for TaggedEngine {
         identity: NativeOperationIdentity,
         control: NativePlaybackControl,
     ) -> Result<(), TtsError> {
-        self.with_voice(|selected| {
+        let result = self.with_voice(|selected| {
             let operation = selected.operation.as_mut().ok_or_else(unsupported)?;
             if operation.identity != identity
                 || operation.purge.is_some()
@@ -878,6 +878,19 @@ impl TtsEngine for TaggedEngine {
                 && status.dwRunningState == SPRS_IS_SPEAKING.0 as u32
                 && active == WAIT_TIMEOUT
                 && status.hrLastResult.is_ok();
+            if selected.synthetic_transcript {
+                eprintln!(
+                    "original SAPI stop preflight: stream={:?} current={} queued={} running={} started={} ended={} completion_signalled={} active_proven={}",
+                    operation.stream,
+                    status.ulCurrentStream,
+                    status.ulLastStreamQueued,
+                    status.dwRunningState,
+                    operation.started,
+                    operation.ended,
+                    active == WAIT_OBJECT_0,
+                    operation.active_stop_observed,
+                );
+            }
             let empty = [0u16; 1];
             let mut purge = 0u32;
             // SAFETY: this private voice owns only the exact operation.
@@ -890,13 +903,25 @@ impl TtsEngine for TaggedEngine {
                 )
             }
             .map_err(|e| stage("ISpVoice::Speak(original purge)", e))?;
+            if selected.synthetic_transcript {
+                eprintln!(
+                    "original SAPI stop submission: previous={} purge={purge}",
+                    selected.last_stream
+                );
+            }
             if purge <= selected.last_stream {
                 return Err(failure("SAPI purge stream number not fresh"));
             }
             selected.last_stream = purge;
             operation.purge = Some(purge);
             Ok(())
-        })
+        });
+        if let Err(error) = &result {
+            // The shared output fence intentionally maps a backend stop
+            // error to OutcomeUnknown. Retain its content-free reason here.
+            eprintln!("original tagged SAPI stop failed: {error}");
+        }
+        result
     }
 
     // All controls other than exact W2 stop remain unsupported in this

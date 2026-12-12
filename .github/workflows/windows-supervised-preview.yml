@@ -164,7 +164,7 @@ jobs:
           cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification startup_finalization_tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/native-startup-finalization.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/native-startup-finalization.txt"
-          if ($log -notmatch 'test result: ok. 7 passed; 0 failed; 0 ignored' -or $log -notmatch 'original_post_drain_cleanup_budget_is_single_bounded_and_not_retroactive.*ok' -or $log -notmatch 'original_preflight_timeout_retains_handle_and_sticky_failure.*ok' -or $log -notmatch 'original_preflight_revoked_before_launch_does_not_exercise.*ok') { throw 'Exact native startup finalization evidence missing' }
+          if ($log -notmatch 'test result: ok. 8 passed; 0 failed; 0 ignored' -or $log -notmatch 'original_context_shutdown_is_not_context_loss.*ok' -or $log -notmatch 'original_post_drain_cleanup_budget_is_single_bounded_and_not_retroactive.*ok' -or $log -notmatch 'original_preflight_timeout_retains_handle_and_sticky_failure.*ok' -or $log -notmatch 'original_preflight_revoked_before_launch_does_not_exercise.*ok') { throw 'Exact native startup finalization evidence missing' }
       - name: Exact original foreground preflight refusal and one-shot regressions
         shell: pwsh
         run: |
