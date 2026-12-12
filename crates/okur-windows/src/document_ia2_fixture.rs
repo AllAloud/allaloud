@@ -243,6 +243,32 @@ fn private_browser_temp(command: &mut Command, directory: &std::path::Path) -> R
     Ok(())
 }
 
+/// This disposable, local-only accessibility fixture has no dependency
+/// on remotely downloaded browser components. Do not let an out-of-process
+/// component update retain its private TEMP beyond the original browser.
+fn configure_private_chromium(
+    command: &mut Command,
+    directory: &std::path::Path,
+) -> Result<(), String> {
+    private_browser_temp(command, directory)?;
+    command
+        .arg(format!(
+            "--user-data-dir={}",
+            directory.join("profile").display()
+        ))
+        .args([
+            "--new-window",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-mode",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--component-updater=disable-background-downloads",
+            "--force-renderer-accessibility",
+        ]);
+    Ok(())
+}
+
 /// Start only a newly created private Chromium profile and local fixture.
 fn launch_owned_browser(body: &str) -> Result<(Browser, u32, Vec<u16>), String> {
     launch_owned_browser_with(|file| std::io::Write::write_all(file, body.as_bytes()))
@@ -293,20 +319,8 @@ fn launch_selected_browser_with(
         return Err("original native fixture retired before browser launch".into());
     }
     let mut command = Command::new(executable);
-    private_browser_temp(&mut command, &browser.directory)?;
+    configure_private_chromium(&mut command, &browser.directory)?;
     let child = command
-        .arg(format!(
-            "--user-data-dir={}",
-            browser.directory.join("profile").display()
-        ))
-        .args([
-            "--new-window",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-mode",
-            "--disable-background-networking",
-            "--force-renderer-accessibility",
-        ])
         .arg(page)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1573,7 +1587,29 @@ fn fixture_browser_auxiliary_temp_is_private_and_removed() -> Result<(), String>
     let original_temp = std::env::var_os("TEMP");
     let original_tmp = std::env::var_os("TMP");
     let mut command = Command::new("unused-fixture-executable");
-    private_browser_temp(&mut command, &browser.directory)?;
+    configure_private_chromium(&mut command, &browser.directory)?;
+    let arguments: Vec<_> = command.get_args().collect();
+    for required in [
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--component-updater=disable-background-downloads",
+        "--force-renderer-accessibility",
+    ] {
+        assert_eq!(
+            arguments
+                .iter()
+                .filter(|arg| **arg == std::ffi::OsStr::new(required))
+                .count(),
+            1
+        );
+    }
+    let expected_profile = format!(
+        "--user-data-dir={}",
+        browser.directory.join("profile").display()
+    );
+    assert!(arguments
+        .iter()
+        .any(|arg| *arg == std::ffi::OsStr::new(&expected_profile)));
     let private = browser.directory.join("temp");
     assert!(private.is_dir());
     for key in ["TEMP", "TMP"] {

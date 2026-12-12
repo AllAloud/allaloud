@@ -422,3 +422,36 @@ cleanup or delete a replacement directory. Explicit content-free phase diagnosti
 distinguish voice finalization, browser finalization and worker join. The
 original evidence remains classified as failed; no human retry before successor
 hosted qualification and exact fresh guest package review.
+
+### Isolated Chromium component transfer prevention
+
+The ad457cfb founder ARM64 run on December 12 again produced all four native
+START/END/drain operations and zero output charges. The founder heard all
+content. Exact original voice finalization completed and the single post-drain
+allowance was admitted. Browser finalization returned Windows sharing violation
+32; original worker returned the exact error rather than timing out. Original
+reader exit 1, empty private job, closed logs and no forced reader termination
+were independently observed. The only surviving browser file was a private
+TEMP msedgeedge_BITS directory containing a 2,772,537-byte BIT temporary file.
+Subsequent read-only current-user BITS inventory matched exactly one Edge
+Component Updater job to this fixture directory: Transferred, all 2,772,537
+bytes transferred. No matching private Edge processes remained. This directly
+attributes the residual transfer to the component updater, not an unresolved
+voice or document owner. The original failed evidence and transfer remain
+untouched.
+
+The synthetic Chromium command now explicitly requests no component updates
+and no background component downloads for its own temporary profile only.
+No Windows services, registry, ordinary Edge settings, user profiles or
+security policies change. The existing exact browser cleanup, empty private
+job and scratch retirement gates remain mandatory, with all deadlines unchanged.
+The existing native private browser TEMP regression also asserts the exact
+component switches, disposable profile and accessibility switch. Both hosted
+architectures must requalify actual native Edge acquisition/refetch and all
+existing controls; switch effectiveness against proprietary Edge is not
+established until the real target guest completes.
+
+Public behavior references (not implementation dependencies):
+- https://chromium.googlesource.com/chromium/src/+/refs/heads/main/components/update_client/background_downloader_win.cc
+- https://chromium.googlesource.com/chromium/src/+/refs/heads/main/chrome/common/chrome_switches.h
+- https://chromium.googlesource.com/chromium/src/+/refs/tags/145.0.7597.0/components/component_updater/component_updater_command_line_config_policy.cc
