@@ -7,7 +7,7 @@ use super::*;
 use crate::document_ia2_fixture::{FixtureBrowser, STRUCTURAL_FIELDS};
 use crate::document_text_probe::{decode_fixture_utf8, MAX_PROBE_UTF16};
 use crate::retained_refetch::{AcquiredRefetch, RefetchStep, WindowsRetainedRefetch};
-use okur_core::semantic_contract::{DocumentTextField, FragmentCoordinate, OffsetUnit};
+use okur_core::semantic_contract::{DocumentTextField, ErrorCode, FragmentCoordinate, OffsetUnit};
 use okur_runtime::events::document_publication::{
     ClosedBlockInstallation, ClosedCoverageStatus, ClosedPageProgress,
     ClosedProviderEndObservation, ClosedRefetchCredit, ClosedRefetchObservation,
