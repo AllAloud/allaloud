@@ -704,8 +704,10 @@ fn fixture_context_renewal_retries_only_original_unexpired_authority() {
     );
     assert_eq!(attempts.get(), 1);
     // Neither fatal authority loss nor expiry during observation retries.
+    let busy_calls = Cell::new(0);
     for error in [ErrorCode::ProviderLost, ErrorCode::Fault, ErrorCode::Stale] {
         attempts.set(0);
+        busy_calls.set(0);
         clock.set(start);
         assert_eq!(
             renew_fixture_context_until(
@@ -716,12 +718,14 @@ fn fixture_context_renewal_retries_only_original_unexpired_authority() {
                     Err(error)
                 },
                 || clock.get(),
-                || panic!("non-Busy must not retry"),
+                || busy_calls.set(busy_calls.get() + 1),
             ),
             Err(error)
         );
-        assert_eq!(attempts.get(), 1);
+        assert_eq!((attempts.get(), busy_calls.get()), (1, 0));
     }
+    attempts.set(0);
+    busy_calls.set(0);
     assert_eq!(
         renew_fixture_context_until(
             deadline,
@@ -729,12 +733,16 @@ fn fixture_context_renewal_retries_only_original_unexpired_authority() {
                 clock.set(deadline);
                 true
             },
-            || panic!("expired observation must not renew"),
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(ErrorCode::Fault)
+            },
             || clock.get(),
-            || panic!("expired observation must not retry"),
+            || busy_calls.set(busy_calls.get() + 1),
         ),
         Err(ErrorCode::Stale)
     );
+    assert_eq!((attempts.get(), busy_calls.get()), (0, 0));
 }
 
 fn acknowledged_walk(
