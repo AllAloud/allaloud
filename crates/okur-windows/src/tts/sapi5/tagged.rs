@@ -59,10 +59,31 @@ struct Operation {
     identity: NativeOperationIdentity,
     stream: Option<u32>,
     purge_requested: bool,
+    purge_last_status: Option<PurgeStatus>,
     started: bool,
     ended: bool,
     pcm_before: Option<u64>,
     active_stop_observed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PurgeStatus {
+    ended: bool,
+    completion: bool,
+    current: u32,
+    queued: u32,
+    running: u32,
+    pending: u32,
+    result: i32,
+}
+
+impl PurgeStatus {
+    fn report(&self, phase: &str, original: Option<u32>) {
+        eprintln!(
+            "original SAPI {phase}: stream={original:?} ended={} current={} queued={} running={} completion_signalled={} pending_events={} result={:#x}",
+            self.ended, self.current, self.queued, self.running, self.completion, self.pending, self.result
+        );
+    }
 }
 
 // A purge-only request submits no new text and has no new utterance
@@ -100,10 +121,21 @@ fn original_purge_drained(
     ended: bool,
     completion: bool,
     idle: bool,
+    current_stream: u32,
     last_queued: u32,
     pending_events: u32,
 ) -> bool {
-    original != 0 && ended && completion && idle && last_queued == original && pending_events == 0
+    // NULL-text purge does not queue another utterance. Zero is absence
+    // of a queue/current identifier, not a replacement operation. It is
+    // admissible only together with the exact original END and independent
+    // completed, idle, empty native queue. Foreign IDs are never accepted.
+    original != 0
+        && ended
+        && completion
+        && idle
+        && (current_stream == 0 || current_stream == original)
+        && (last_queued == 0 || last_queued == original)
+        && pending_events == 0
 }
 
 pub(crate) const BACKING_BYTES: usize = std::mem::size_of::<[u16; UTF16_CAPACITY]>()
@@ -126,6 +158,9 @@ struct SelectedVoice {
     original_thread: ThreadId,
     operation: Option<Operation>,
     last_stream: u32,
+    // Exact last queue status established by probe, submission or a
+    // fully verified purge drain. Zero is never an utterance identity.
+    last_queue_status: u32,
     // Equality-only identity from this original thread; never recreate
     // an interface or transfer a stream object to the reducer.
     route: SelectedRoute,
@@ -188,6 +223,7 @@ impl SelectedVoice {
             .map_err(|e| stage("previous SAPI native result", e))?;
         verify_fresh_queue(
             self.last_stream,
+            self.last_queue_status,
             info.ulCount,
             done == WAIT_OBJECT_0,
             status.dwRunningState == SPRS_DONE.0 as u32,
@@ -218,6 +254,7 @@ impl SelectedVoice {
             self.last_stream
         );
         self.last_stream = stream;
+        self.last_queue_status = stream;
         Ok(stream)
     }
 }
@@ -226,14 +263,21 @@ impl SelectedVoice {
 /// exact terminal and empty queue are the boundary, not numeric ordering.
 fn verify_fresh_queue(
     previous: u32,
+    verified_queue_status: u32,
     queued: u32,
     completion: bool,
     idle: bool,
     last_queued: u32,
 ) -> Result<(), TtsError> {
-    if previous == 0 || queued != 0 || !completion || !idle || last_queued != previous {
+    if previous == 0
+        || (verified_queue_status != 0 && verified_queue_status != previous)
+        || queued != 0
+        || !completion
+        || !idle
+        || last_queued != verified_queue_status
+    {
         return Err(failure(format!(
-            "original SAPI fresh queue unestablished: previous={previous} queued={queued} completion={completion} idle={idle} last_queued={last_queued}"
+            "original SAPI fresh queue unestablished: previous={previous} verified_queue_status={verified_queue_status} queued={queued} completion={completion} idle={idle} last_queued={last_queued}"
         )));
     }
     Ok(())
@@ -437,6 +481,7 @@ impl TaggedSapiFactory {
                 return Err(failure("original profile retired before route receipt"));
             }
             voice.last_stream = stream;
+            voice.last_queue_status = stream;
             voice.route_proven = true;
             Ok(())
         })();
@@ -475,6 +520,7 @@ impl TaggedSapiFactory {
             let last_stream = ControlledStream::probe(&voice.engine, controlled.as_ref())?;
             voice.route.check(&voice.engine)?;
             voice.last_stream = last_stream;
+            voice.last_queue_status = last_stream;
             voice.route_proven = true;
             Ok(())
         })();
@@ -528,6 +574,7 @@ impl TaggedSapiFactory {
             original_thread: thread::current().id(),
             operation: None,
             last_stream: 0,
+            last_queue_status: 0,
             route,
             claimed: false,
             configuration_valid: true,
@@ -574,6 +621,22 @@ impl TaggedSapiFactory {
         Ok(())
     }
 
+    // Failure diagnostics only: report the last actual bounded native
+    // observation. No new native call or release is authorized at expiry.
+    pub(crate) fn report_unresolved_purge(&self) {
+        if let Ok(slot) = self.voice() {
+            if let Some(voice) = slot.as_ref().filter(|voice| voice.synthetic_transcript) {
+                if let Some(operation) = voice.operation.as_ref() {
+                    if let Some(status) = operation.purge_last_status.as_ref() {
+                        status.report("last unresolved purge status", operation.stream);
+                    } else if operation.purge_requested {
+                        eprintln!("original SAPI purge still owned; no post-purge status observed");
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn finish(&self) -> Result<(), TtsError> {
         let mut selected = self.voice()?;
         let voice = selected.as_ref().ok_or_else(unsupported)?;
@@ -595,7 +658,7 @@ impl TaggedSapiFactory {
             let done = unsafe { WaitForSingleObject(voice.engine.voice.SpeakCompleteEvent(), 0) };
             if done != WAIT_OBJECT_0
                 || status.dwRunningState != SPRS_DONE.0 as u32
-                || status.ulLastStreamQueued != voice.last_stream
+                || status.ulLastStreamQueued != voice.last_queue_status
                 || status.hrLastResult.is_err()
                 || event_source_info(&voice.engine)?.ulCount != 0
             {
@@ -689,34 +752,57 @@ impl TaggedSapiFactory {
         // Completion event is a borrowed handle owned by this exact voice.
         // Zero timeout, no release of this handle by the caller.
         let done = unsafe { WaitForSingleObject(voice.SpeakCompleteEvent(), 0) };
-        if done == WAIT_TIMEOUT {
-            return Ok(None);
-        }
-        if done != WAIT_OBJECT_0 {
+        if done != WAIT_OBJECT_0 && done != WAIT_TIMEOUT {
             return Err(failure("SAPI completion event failed"));
+        }
+        if !operation.purge_requested && done == WAIT_TIMEOUT {
+            return Ok(None);
         }
         let mut status = SPVOICESTATUS::default();
         unsafe { voice.GetStatus(&mut status, std::ptr::null_mut()) }.map_err(failure)?;
         let last = operation.stream.ok_or_else(unsupported)?;
-        if status.ulLastStreamQueued != last || status.dwRunningState != SPRS_DONE.0 as u32 {
-            return Ok(None);
+        if !operation.purge_requested {
+            if status.ulLastStreamQueued != last || status.dwRunningState != SPRS_DONE.0 as u32 {
+                return Ok(None);
+            }
+            selected.route.check(&selected.engine)?;
         }
-        selected.route.check(&selected.engine)?;
         let terminal = if operation.purge_requested {
             let pending = event_source_info(&selected.engine)?.ulCount;
+            if transcript {
+                let observed = PurgeStatus {
+                    ended: operation.ended,
+                    completion: done == WAIT_OBJECT_0,
+                    current: status.ulCurrentStream,
+                    queued: status.ulLastStreamQueued,
+                    running: status.dwRunningState,
+                    pending,
+                    result: status.hrLastResult.0,
+                };
+                if operation.purge_last_status.is_none() {
+                    observed.report("first post-purge status", operation.stream);
+                }
+                operation.purge_last_status = Some(observed);
+            }
             if !original_purge_drained(
                 last,
                 operation.ended,
                 done == WAIT_OBJECT_0,
                 status.dwRunningState == SPRS_DONE.0 as u32,
+                status.ulCurrentStream,
                 status.ulLastStreamQueued,
                 pending,
             ) {
                 return Ok(None);
             }
+            selected.route.check(&selected.engine)?;
+            // Preserve the independently observed exact queue state for
+            // final retirement and any later explicitly admitted dispatch.
+            selected.last_queue_status = status.ulLastStreamQueued;
             if transcript {
                 eprintln!(
-                    "original SAPI purge-only drain: stream={last} native_end=true completion_signalled=true idle=true pending_events=0"
+                    "original SAPI purge-only drain: stream={last} current={} queued={} native_end=true completion_signalled=true idle=true pending_events=0",
+                    status.ulCurrentStream, status.ulLastStreamQueued
                 );
             }
             if status.hrLastResult.is_err() {
@@ -843,6 +929,7 @@ impl TtsEngine for TaggedEngine {
                     identity,
                     stream: None,
                     purge_requested: false,
+                    purge_last_status: None,
                     started: false,
                     ended: false,
                     pcm_before,
@@ -1054,16 +1141,20 @@ mod fresh_queue_tests {
 
     #[test]
     fn sapi_fresh_queue_refuses_unproven_previous_terminal() {
-        assert!(verify_fresh_queue(1, 0, true, true, 1).is_ok());
-        for invalid in [
-            (0, 0, true, true, 0),
-            (1, 1, true, true, 1),
-            (1, 0, false, true, 1),
-            (1, 0, true, false, 1),
-            (1, 0, true, true, 2),
+        assert!(verify_fresh_queue(1, 1, 0, true, true, 1).is_ok());
+        assert!(verify_fresh_queue(1, 0, 0, true, true, 0).is_ok());
+        for (previous, verified, queued, completion, idle, last) in [
+            (0, 0, 0, true, true, 0),
+            (1, 1, 1, true, true, 1),
+            (1, 1, 0, false, true, 1),
+            (1, 1, 0, true, false, 1),
+            (1, 1, 0, true, true, 2),
+            (1, 1, 0, true, true, 0),
+            (1, 0, 0, true, true, 1),
+            (1, 2, 0, true, true, 2),
         ] {
             assert!(
-                verify_fresh_queue(invalid.0, invalid.1, invalid.2, invalid.3, invalid.4).is_err()
+                verify_fresh_queue(previous, verified, queued, completion, idle, last).is_err()
             );
         }
     }
@@ -1097,18 +1188,22 @@ mod fresh_queue_tests {
 
     #[test]
     fn sapi_fresh_queue_purge_only_requires_original_end_and_empty_queue() {
-        assert!(original_purge_drained(1, true, true, true, 1, 0));
-        for (original, ended, completion, idle, last, pending) in [
-            (0, true, true, true, 0, 0),
-            (1, false, true, true, 1, 0),
-            (1, true, false, true, 1, 0),
-            (1, true, true, false, 1, 0),
-            (1, true, true, true, 0, 0),
-            (1, true, true, true, 2, 0),
-            (1, true, true, true, 1, 1),
+        for (current, last) in [(1, 1), (0, 1), (1, 0), (0, 0)] {
+            assert!(original_purge_drained(
+                1, true, true, true, current, last, 0
+            ));
+        }
+        for (original, ended, completion, idle, current, last, pending) in [
+            (0, true, true, true, 0, 0, 0),
+            (1, false, true, true, 0, 0, 0),
+            (1, true, false, true, 0, 0, 0),
+            (1, true, true, false, 0, 0, 0),
+            (1, true, true, true, 2, 0, 0),
+            (1, true, true, true, 0, 2, 0),
+            (1, true, true, true, 0, 0, 1),
         ] {
             assert!(!original_purge_drained(
-                original, ended, completion, idle, last, pending
+                original, ended, completion, idle, current, last, pending
             ));
         }
     }

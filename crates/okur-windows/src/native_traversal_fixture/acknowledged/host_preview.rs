@@ -1014,6 +1014,20 @@ fn native_loop(
         .take()
         .ok_or("owner lost")?;
     if !exiting || !session.drained() || session.fetching || session.demand.is_some() {
+        factory.report_unresolved_purge();
+        eprintln!(
+            "original owner unresolved drain: exiting={exiting} prepared={} dispatch={} backing={} observed={} progress={} mark_due={} terminal={} anchor={} fetching={} demand={}",
+            session.prepared.is_some(),
+            session.dispatch.is_some(),
+            session.backing.is_some(),
+            session.observed.is_some(),
+            session.progress.is_some(),
+            session.mark_due,
+            session.terminal.is_some(),
+            session.anchor_pending.is_some(),
+            session.fetching,
+            session.demand.is_some(),
+        );
         return Err("native owner stopped before exact drain".into());
     }
     let counts = port.accounting().map_err(failure)?;

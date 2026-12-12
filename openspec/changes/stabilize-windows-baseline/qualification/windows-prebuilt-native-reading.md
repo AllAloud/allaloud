@@ -533,3 +533,35 @@ negative reobservation and fatal-error controls to the existing sealed
 Edge receipt on both architectures. No extension of the 250ms lease,
 no change to ordinary production publication, no weakened native gate.
 Both original job failures remain recorded.
+
+
+### Original END observed after purge-only; drain still unestablished, 2026-12-13
+
+Exact f131a4ce native run49030479348: x64 all gates passed; ARM64
+all pre-foreground gates passed, including both actual Edge fixtures and
+the added renewal controls; isolated hosted foreground refusal only.
+Independent bundle verification of all three archives succeeded; fresh
+guest foreground passed and exact ARM64 build was staged. Distinct
+guest interruption: actual active original START, purge-only submitted
+successfully, genuine original END received, but no native drain receipt.
+Original worker stopped before exact drain, exit1, independent observer
+no force, empty job, both pipes closed, browser cleanup success, zero
+reader/helper processes. Four SQLite files retained. No acoustic claim.
+Preserve prior failed runs; previous stream-number rejection is resolved.
+
+A NULL-text purge does not create another utterance. Separate the last
+original nonzero stream identity from the last independently verified
+native queue status. Permit zero as absence of a queue/current number
+only after a successful scoped purge and the original genuine END,
+completed event, idle state, no foreign stream number, empty native
+event queue and exact selected route. Keep that verified queue status
+for final retirement and later fresh-queue checks; unprobed zero is
+never authority. No normal completion or deadline relaxation.
+This addresses a possible cleared queue status, not an established
+explanation of the failed drain; previous logs did not expose these
+status fields. Record the first and last actual bounded post-purge
+status and remaining owner inventory on failure, without another
+native call at deadline. Extend existing deterministic refusal cases
+to cover both original and cleared queue status and all independent
+drain prerequisites. Native qualification and actual guest evidence
+remain mandatory. No retry of the failed executable.
