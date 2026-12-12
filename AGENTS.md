@@ -27,6 +27,10 @@ verification guidance remains useful where consistent with this file.
   target, not a current runtime; Linux remains experimental. Preserve offline operation.
   Familiar JAWS-style defaults and documented ARIA-AT improvements are goals;
   do not claim universal parity, nor sacrifice access and safety to imitate a defect.
+  Follow [ADR-13](docs/allaloud/architecture/adr-13-jaws-compatible-defaults.md):
+  preserve established safe JAWS-profile observable behavior by default.
+  Evidence precedes semantic changes; intentional departures are documented
+  opt-in choices, with separately reviewed access/privacy/safety exceptions.
 
 ## Reference integrity and privacy
 

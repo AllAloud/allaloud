@@ -607,3 +607,16 @@ first reading operation. Ordinary browser Say All should be separately
 qualified for starting at the actual reading cursor and not injecting
 a redundant tab announcement. Do not revise the historical golden
 transcript or claim ordinary browser behavior from the synthetic case.
+
+
+### ADR-13 owner clarification, 2026-12-13
+
+Superseding interpretation of the preceding title observation: preserve
+the HTML title at the top of Say All in the JAWS-compatible profile.
+The committed JAWS Chrome corpus establishes 56/56 reviewed top starts
+with title and 9/9 interior starts without an injected title prefix.
+The golden fixture is unchanged. See
+[ADR-13](../../../../docs/allaloud/architecture/adr-13-jaws-compatible-defaults.md)
+for the reference cases, limitations and ordinary browser acceptance
+requirements. Do not infer Edge or physical-keyboard parity from Chrome
+reference captures. Optional concise behavior is not the default.
