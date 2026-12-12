@@ -58,13 +58,52 @@ fn event_source_info(engine: &Sapi5Engine) -> Result<SPEVENTSOURCEINFO, TtsError
 struct Operation {
     identity: NativeOperationIdentity,
     stream: Option<u32>,
-    purge: Option<u32>,
+    purge_requested: bool,
     started: bool,
     ended: bool,
     pcm_before: Option<u64>,
-    purge_started: bool,
-    purge_ended: bool,
     active_stop_observed: bool,
+}
+
+// A purge-only request submits no new text and has no new utterance
+// identity. Only the original stream's genuine events are admissible.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OriginalStreamEvent {
+    Started,
+    Ended,
+}
+fn original_stream_event(
+    expected: Option<u32>,
+    started: bool,
+    ended: bool,
+    stream: u32,
+    kind: i32,
+) -> Result<OriginalStreamEvent, TtsError> {
+    if stream == 0 || expected != Some(stream) {
+        return Err(failure("unexpected SAPI stream identity"));
+    }
+    if kind == SPEI_START_INPUT_STREAM.0 && !started && !ended {
+        Ok(OriginalStreamEvent::Started)
+    } else if kind == SPEI_END_INPUT_STREAM.0 && !ended {
+        Ok(OriginalStreamEvent::Ended)
+    } else {
+        Err(failure("unexpected SAPI event order"))
+    }
+}
+
+// A successful purge return is not a terminal event. Keep the original
+// reservation until its END and independent native idle/empty-queue
+// observations agree. The same stream number can be reused only after
+// this original ownership boundary has closed.
+fn original_purge_drained(
+    original: u32,
+    ended: bool,
+    completion: bool,
+    idle: bool,
+    last_queued: u32,
+    pending_events: u32,
+) -> bool {
+    original != 0 && ended && completion && idle && last_queued == original && pending_events == 0
 }
 
 pub(crate) const BACKING_BYTES: usize = std::mem::size_of::<[u16; UTF16_CAPACITY]>()
@@ -601,7 +640,7 @@ impl TaggedSapiFactory {
 
     /// The actual selected provider's exact start/end events are retained
     /// by its bounded native owner. A cancellation requires independently
-    /// observed drain of this voice after the scoped purge stream.
+    /// observed drain of this voice after the scoped purge-only request.
     pub(crate) fn observe(&self) -> Result<Option<StreamObservation>, TtsError> {
         let mut selected = self.voice()?;
         let selected = selected.as_mut().ok_or_else(unsupported)?;
@@ -614,48 +653,38 @@ impl TaggedSapiFactory {
         unsafe { voice.GetEvents(1, &mut event, &mut fetched) }.map_err(failure)?;
         if fetched != 0 {
             let kind = event_kind(&event, fetched)?;
-            if Some(event.ulStreamNum) == operation.purge {
-                // Purge control stream is never the original utterance.
-                if kind == SPEI_START_INPUT_STREAM.0
-                    && !operation.purge_started
-                    && !operation.purge_ended
-                {
-                    operation.purge_started = true;
-                } else if kind == SPEI_END_INPUT_STREAM.0 && !operation.purge_ended {
-                    operation.purge_ended = true;
-                } else {
-                    return Err(failure("unexpected purge stream event"));
+            match original_stream_event(
+                operation.stream,
+                operation.started,
+                operation.ended,
+                event.ulStreamNum,
+                kind,
+            )? {
+                OriginalStreamEvent::Started => {
+                    operation.started = true;
+                    synthetic_receipt(
+                        transcript,
+                        "started",
+                        operation.identity,
+                        event.ulStreamNum,
+                        None,
+                        None,
+                    );
+                    return Ok(Some(StreamObservation::Started(operation.identity)));
                 }
-                return Ok(None);
+                OriginalStreamEvent::Ended => {
+                    operation.ended = true;
+                    synthetic_receipt(
+                        transcript,
+                        "ended",
+                        operation.identity,
+                        event.ulStreamNum,
+                        None,
+                        None,
+                    );
+                    return Ok(None);
+                }
             }
-            if Some(event.ulStreamNum) != operation.stream {
-                return Err(failure("unexpected SAPI stream identity"));
-            }
-            if kind == SPEI_START_INPUT_STREAM.0 && !operation.started && !operation.ended {
-                operation.started = true;
-                synthetic_receipt(
-                    transcript,
-                    "started",
-                    operation.identity,
-                    event.ulStreamNum,
-                    None,
-                    None,
-                );
-                return Ok(Some(StreamObservation::Started(operation.identity)));
-            }
-            if kind == SPEI_END_INPUT_STREAM.0 && !operation.ended {
-                operation.ended = true;
-                synthetic_receipt(
-                    transcript,
-                    "ended",
-                    operation.identity,
-                    event.ulStreamNum,
-                    None,
-                    None,
-                );
-                return Ok(None);
-            }
-            return Err(failure("unexpected SAPI event order"));
         }
         // Completion event is a borrowed handle owned by this exact voice.
         // Zero timeout, no release of this handle by the caller.
@@ -668,20 +697,27 @@ impl TaggedSapiFactory {
         }
         let mut status = SPVOICESTATUS::default();
         unsafe { voice.GetStatus(&mut status, std::ptr::null_mut()) }.map_err(failure)?;
-        let last = operation
-            .purge
-            .or(operation.stream)
-            .ok_or_else(unsupported)?;
+        let last = operation.stream.ok_or_else(unsupported)?;
         if status.ulLastStreamQueued != last || status.dwRunningState != SPRS_DONE.0 as u32 {
             return Ok(None);
         }
         selected.route.check(&selected.engine)?;
-        let terminal = if operation.purge.is_some() {
-            // A native purge return and idle status alone are not proof
-            // of actual tagged drain. Keep original backing if the
-            // independent exact purge/started original terminal is absent.
-            if !operation.purge_ended || (operation.started && !operation.ended) {
+        let terminal = if operation.purge_requested {
+            let pending = event_source_info(&selected.engine)?.ulCount;
+            if !original_purge_drained(
+                last,
+                operation.ended,
+                done == WAIT_OBJECT_0,
+                status.dwRunningState == SPRS_DONE.0 as u32,
+                status.ulLastStreamQueued,
+                pending,
+            ) {
                 return Ok(None);
+            }
+            if transcript {
+                eprintln!(
+                    "original SAPI purge-only drain: stream={last} native_end=true completion_signalled=true idle=true pending_events=0"
+                );
             }
             if status.hrLastResult.is_err() {
                 NativeTerminal::Failed
@@ -806,12 +842,10 @@ impl TtsEngine for TaggedEngine {
                 selected.operation = Some(Operation {
                     identity,
                     stream: None,
-                    purge: None,
+                    purge_requested: false,
                     started: false,
                     ended: false,
                     pcm_before,
-                    purge_started: false,
-                    purge_ended: false,
                     active_stop_observed: false,
                 });
                 let stream = selected.submit_fresh_stream(&wide)?;
@@ -845,7 +879,7 @@ impl TtsEngine for TaggedEngine {
         let result = self.with_voice(|selected| {
             let operation = selected.operation.as_mut().ok_or_else(unsupported)?;
             if operation.identity != identity
-                || operation.purge.is_some()
+                || operation.purge_requested
                 || control != NativePlaybackControl::Stop
             {
                 return Err(unsupported());
@@ -891,29 +925,28 @@ impl TtsEngine for TaggedEngine {
                     operation.active_stop_observed,
                 );
             }
-            let empty = [0u16; 1];
-            let mut purge = 0u32;
+            // ISpVoice::Speak permits NULL text with PURGEBEFORESPEAK
+            // to discard pending synthesis without another utterance.
+            // Do not request or invent a second stream number. In the
+            // real ARM64 run an empty *string* purge returned stream 1
+            // again while original stream 1 was still active.
             // SAFETY: this private voice owns only the exact operation.
             // No other client/voice is purged. Return is not terminal.
             unsafe {
                 selected.engine.voice.Speak(
-                    PCWSTR(empty.as_ptr()),
-                    (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0 | SPF_IS_NOT_XML.0) as u32,
-                    Some(&mut purge),
+                    PCWSTR::null(),
+                    (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32,
+                    None,
                 )
             }
-            .map_err(|e| stage("ISpVoice::Speak(original purge)", e))?;
+            .map_err(|e| stage("ISpVoice::Speak(original purge-only)", e))?;
+            operation.purge_requested = true;
             if selected.synthetic_transcript {
                 eprintln!(
-                    "original SAPI stop submission: previous={} purge={purge}",
-                    selected.last_stream
+                    "original SAPI purge-only submitted: original_stream={:?}",
+                    operation.stream
                 );
             }
-            if purge <= selected.last_stream {
-                return Err(failure("SAPI purge stream number not fresh"));
-            }
-            selected.last_stream = purge;
-            operation.purge = Some(purge);
             Ok(())
         });
         if let Err(error) = &result {
@@ -1032,6 +1065,51 @@ mod fresh_queue_tests {
             assert!(
                 verify_fresh_queue(invalid.0, invalid.1, invalid.2, invalid.3, invalid.4).is_err()
             );
+        }
+    }
+
+    #[test]
+    fn sapi_fresh_queue_purge_only_keeps_original_event_identity() {
+        let start = SPEI_START_INPUT_STREAM.0;
+        let end = SPEI_END_INPUT_STREAM.0;
+        assert!(matches!(
+            original_stream_event(Some(1), false, false, 1, start),
+            Ok(OriginalStreamEvent::Started)
+        ));
+        assert!(matches!(
+            original_stream_event(Some(1), true, false, 1, end),
+            Ok(OriginalStreamEvent::Ended)
+        ));
+        // No duplicate START, foreign END or second terminal can be
+        // reinterpreted as a purge event, including equal stream IDs.
+        for (expected, started, ended, stream, kind) in [
+            (Some(1), true, false, 1, start),
+            (Some(1), true, false, 2, end),
+            (Some(1), true, true, 1, end),
+            (Some(1), true, true, 1, start),
+            (Some(1), true, false, 1, 99),
+            (None, false, false, 1, start),
+            (Some(0), false, false, 0, start),
+        ] {
+            assert!(original_stream_event(expected, started, ended, stream, kind).is_err());
+        }
+    }
+
+    #[test]
+    fn sapi_fresh_queue_purge_only_requires_original_end_and_empty_queue() {
+        assert!(original_purge_drained(1, true, true, true, 1, 0));
+        for (original, ended, completion, idle, last, pending) in [
+            (0, true, true, true, 0, 0),
+            (1, false, true, true, 1, 0),
+            (1, true, false, true, 1, 0),
+            (1, true, true, false, 1, 0),
+            (1, true, true, true, 0, 0),
+            (1, true, true, true, 2, 0),
+            (1, true, true, true, 1, 1),
+        ] {
+            assert!(!original_purge_drained(
+                original, ended, completion, idle, last, pending
+            ));
         }
     }
 

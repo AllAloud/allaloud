@@ -481,3 +481,32 @@ Do not relax the exact original/purge stream ordering, active oracle,
 resource bounds or shutdown deadlines based on this failed run.
 Requalify both architectures and review exact new package before a
 separate supervised interruption attempt. Prior failure remains binding.
+
+
+### Exact cancellation root cause and purge-only correction, 2026-12-12
+
+The distinct supervised ARM64 interruption on 99589325 confirmed original
+START, current=queued=1, running=2, completion_signalled=false,
+active_proven=true, then previous=1 purge=1. The backend rejected its
+own assumption of a strictly increasing purge stream number. No context
+loss was reported. Original browser finalization succeeded, original
+exit1, observer no force, job empty, log EOFs, zero reader/helper processes.
+Four private SQLite files retained following failed exit. Founder heard
+only the probe. Preserve both failed interruption runs.
+
+Microsoft ISpVoice::Speak documentation explicitly permits NULL text
+with SPF_PURGEBEFORESPEAK and describes stream numbers as normally 1:
+https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ms719820(v=vs.85)
+
+Use the documented asynchronous NULL-text purge-only call once on the
+same owned voice, with no returned stream number and no second utterance.
+Retain original operation identity, original START/END, exact selected
+route, independent active status before purge, completion handle, idle
+status, original last queued stream, and empty native event queue.
+Reject duplicate/foreign events; never infer terminal from purge return.
+Do not release original backing without the exact native terminal.
+New deterministic event-identity and drain-refusal regressions are
+mandatory in both native architectures. No changed stop deadline, lease,
+or resource limit; no acoustic claim from automatic tests. Actual
+native purge-only END/idle behavior and acoustic interruption still
+require the distinct supervised guest slot.

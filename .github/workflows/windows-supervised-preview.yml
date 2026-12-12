@@ -178,7 +178,7 @@ jobs:
           cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification sapi_fresh_queue_ -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/sapi-fresh-queue.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/sapi-fresh-queue.txt"
-          if ($log -notmatch 'test result: ok. 2 passed; 0 failed; 2 ignored' -or $log -notmatch 'sapi_fresh_queue_refuses_unproven_previous_terminal.*ok' -or $log -notmatch 'sapi_fresh_queue_preserves_native_text_boundary.*ok' -or $log -notmatch 'sapi_fresh_queue_actual_original_render_serial_streams.*ignored') { throw 'Exact fresh queue refusal regression evidence missing' }
+          if ($log -notmatch 'test result: ok. 4 passed; 0 failed; 2 ignored' -or $log -notmatch 'sapi_fresh_queue_purge_only_keeps_original_event_identity.*ok' -or $log -notmatch 'sapi_fresh_queue_purge_only_requires_original_end_and_empty_queue.*ok' -or $log -notmatch 'sapi_fresh_queue_refuses_unproven_previous_terminal.*ok' -or $log -notmatch 'sapi_fresh_queue_preserves_native_text_boundary.*ok' -or $log -notmatch 'sapi_fresh_queue_actual_original_render_serial_streams.*ignored') { throw 'Exact fresh queue refusal regression evidence missing' }
           cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --features native-preview-qualification tts::sapi5::tagged::fresh_queue_tests::sapi_fresh_queue_actual_original_voice_serial_streams -- --exact --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/sapi-fresh-queue-native.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/sapi-fresh-queue-native.txt"
@@ -302,7 +302,7 @@ jobs:
             shared_compatibility_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/shared-compatibility.txt").Hash
             foreground_preflight='four-controlled-one-shot-and-refusal-regressions-passed'
             foreground_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/foreground-preflight.txt").Hash
-            sapi_fresh_queue='two-controlled-regressions-passed'
+            sapi_fresh_queue='four-controlled-regressions-including-purge-only-passed'
             sapi_pcm_synthesis='three-exact-serial-synthesis-segments-passed-no-playback-claim'
             sapi_render_events='requires-independent-interactive-reading-test'
             sapi_fresh_queue_receipt_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath "$env:RUNNER_TEMP/sapi-fresh-queue.txt").Hash
