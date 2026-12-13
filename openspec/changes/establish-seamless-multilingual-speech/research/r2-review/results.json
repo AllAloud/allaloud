@@ -1,0 +1,474 @@
+{
+  "distractor_hypothesis_vs_effective": {
+    "script": {
+      "total": 50,
+      "hypothesis_wrong": 40,
+      "effective_supported_voice": 50,
+      "effective_en": 20,
+      "effective_ru": 20,
+      "effective_he": 10,
+      "hypothesis_abstained": 10,
+      "abstained_effective_en": 10
+    },
+    "script+orthography": {
+      "total": 50,
+      "hypothesis_wrong": 35,
+      "effective_supported_voice": 50,
+      "effective_en": 25,
+      "effective_ru": 15,
+      "hypothesis_abstained": 15,
+      "abstained_effective_en": 15,
+      "effective_he": 10
+    }
+  },
+  "full_run_sequence_and_offset_checks": {
+    "script": 300,
+    "orthography": 300
+  },
+  "controls": [
+    {
+      "id": "known-unsupported-exact",
+      "runs": [
+        [
+          0,
+          5,
+          "en",
+          "EN-ID",
+          0
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          5,
+          "fr",
+          "unsupported-tag",
+          "fr",
+          "en",
+          "fallback"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "same-script-uncertain",
+      "runs": [
+        [
+          0,
+          5,
+          "ru",
+          "RU-ID",
+          -2
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          5,
+          "ru",
+          "script",
+          "ru",
+          "ru",
+          "selected"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "same-script-abstention",
+      "runs": [
+        [
+          0,
+          4,
+          "en",
+          "EN-ID",
+          0
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "und",
+          "orthographic-abstention",
+          "und",
+          "en",
+          "fallback"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "unknown-script",
+      "runs": [
+        [
+          0,
+          5,
+          "en",
+          "EN-ID",
+          0
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          5,
+          "und",
+          "unknown-script",
+          "und",
+          "en",
+          "fallback"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "supported-missing",
+      "runs": [
+        [
+          0,
+          4,
+          "en",
+          "EN-ID",
+          0
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "he",
+          "script",
+          "he",
+          "en",
+          "fallback"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "supported-offline-disallowed",
+      "runs": [
+        [
+          0,
+          4,
+          "en",
+          "EN-ID",
+          0
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "he",
+          "script",
+          "he",
+          "en",
+          "fallback"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "supported-unavailable-no-fallback",
+      "runs": [
+        [
+          0,
+          4,
+          null,
+          null,
+          null
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "he",
+          "script",
+          "he",
+          null,
+          "unavailable"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "unsupported-no-fallback",
+      "runs": [
+        [
+          0,
+          5,
+          null,
+          null,
+          null
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          5,
+          "fr",
+          "unsupported-tag",
+          "fr",
+          null,
+          "unavailable"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "coalesced-fallback-not-recognition",
+      "runs": [
+        [
+          0,
+          10,
+          "en",
+          "EN-ID",
+          0
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          5,
+          "en",
+          "script",
+          "en",
+          "en",
+          "selected"
+        ],
+        [
+          6,
+          10,
+          "he",
+          "script",
+          "he",
+          "en",
+          "fallback"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "conflict-auto",
+      "runs": [
+        [
+          0,
+          4,
+          "he",
+          "HE-ID",
+          2
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "he",
+          "script-conflict",
+          "he",
+          "he",
+          "selected"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "conflict-metadata",
+      "runs": [
+        [
+          0,
+          4,
+          "en",
+          "EN-ID",
+          0
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "en",
+          "exact",
+          "en",
+          "en",
+          "selected"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "manual",
+      "runs": [
+        [
+          0,
+          4,
+          "ru",
+          "RU-ID",
+          -2
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "ru",
+          "manual",
+          "ru",
+          "ru",
+          "selected"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "off",
+      "runs": [
+        [
+          0,
+          4,
+          "en",
+          "EN-ID",
+          0
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "und",
+          "off",
+          "en",
+          "en",
+          "selected"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "literal-code",
+      "runs": [
+        [
+          0,
+          16,
+          "he",
+          "HE-ID",
+          2
+        ]
+      ],
+      "evidence": [
+        [
+          3,
+          13,
+          "und",
+          "literal",
+          "he",
+          "he",
+          "selected"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "literal-URL",
+      "runs": [
+        [
+          0,
+          23,
+          "he",
+          "HE-ID",
+          2
+        ]
+      ],
+      "evidence": [
+        [
+          3,
+          20,
+          "und",
+          "literal",
+          "he",
+          "he",
+          "selected"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "inherited-not-exact",
+      "runs": [
+        [
+          0,
+          4,
+          "he",
+          "HE-ID",
+          2
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "he",
+          "script-over-inherited",
+          "he",
+          "he",
+          "selected"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "explicit-unsupported-metadata",
+      "runs": [
+        [
+          0,
+          5,
+          "en",
+          "EN-ID",
+          0
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          5,
+          "fr",
+          "exact",
+          "fr",
+          "en",
+          "fallback"
+        ]
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "unavailable-fallback-itself",
+      "runs": [
+        [
+          0,
+          4,
+          null,
+          null,
+          null
+        ]
+      ],
+      "evidence": [
+        [
+          0,
+          4,
+          "und",
+          "orthographic-abstention",
+          "und",
+          null,
+          "unavailable"
+        ]
+      ],
+      "diagnostics": []
+    }
+  ],
+  "unique_voice_texts": 9,
+  "local_pcm_trials": 90,
+  "limits": "Stored R2 distractor evidence; single untimed pass over 300 isolated cases per candidate; synthetic controls only, no actual voice, native output, or independent human review."
+}
