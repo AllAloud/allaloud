@@ -143,6 +143,12 @@ jobs:
               & $q -Executable 'target/debug/okur-ui.exe' -ReceiptPath (Join-Path $dir ($name+'-receipt.json')) -ExpectedSource $env:GITHUB_SHA -ExpectedUiSha256 $ui -ExpectedTestSha256 $test -Architecture '${{ matrix.arch }}' -GuiFixture $fixture -ExpectedFixtureSha256 (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -ScreenshotPath (Join-Path $dir ($name+'.png')) -AuthorizedDiagnostic
             } catch { $failed=$true; Write-Warning $_ }
           }
+          foreach($name in @('private-profile','ordinary-synthesizer','ordinary-search')){
+            $receipt=Join-Path $dir ($name+'-receipt.json')
+            if (!(Test-Path -LiteralPath $receipt)) { $failed=$true; continue }
+            $r=Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+            if (!$r.gui_pass -or !$r.clean_exit -or !$r.requested_focus_verified) { $failed=$true }
+          }
           if($failed){throw 'Native GUI screenshot or geometry qualification incomplete'}
       - uses: actions/upload-artifact@v4
         if: always()

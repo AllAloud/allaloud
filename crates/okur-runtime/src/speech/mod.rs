@@ -1108,11 +1108,13 @@ mod tests {
     fn portable_verified_startup_refuses_compatibility_fallback_and_preserves_profile(
     ) -> Result<(), String> {
         use okur_core::settings::{VoiceContext, VoiceSettings};
-        let mut voice = VoiceSettings::default();
-        voice.synthesizer = Synthesizer::Sapi5;
-        voice.voice = Some("exact-saved-id".into());
-        voice.rate = 2;
-        voice.volume = 76;
+        let mut voice = VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            voice: Some("exact-saved-id".into()),
+            rate: 2,
+            volume: 76,
+            ..VoiceSettings::default()
+        };
         voice.contexts.get_mut(VoiceContext::PcCursor).rate = Some(3);
         let original = voice.clone();
         let legacy = Arc::new(Trying {

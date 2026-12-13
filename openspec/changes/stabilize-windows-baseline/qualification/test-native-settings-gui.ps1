@@ -198,8 +198,13 @@ try {
  if (!$record.shown) { throw 'Original native DialogShown not established' }
 
  Send-FixedDialog ($fixture.pane | ConvertTo-Json -Depth 30 -Compress -EscapeHandling EscapeNonAscii)
+ $currentPage=$fixture.pane.page
  foreach($update in $fixture.transition){
-  if($update.id -ne $id -or $update.type -cnotin @('dialog_set','dialog_items','dialog_label','dialog_swap')){throw 'Unexpected synthetic GUI transition'}
+  if($update.id -ne $id -or $update.type -cnotin @('dialog_set','dialog_items','dialog_label','dialog_swap','dialog_pane')){throw 'Unexpected synthetic GUI transition'}
+  if($update.type -ceq 'dialog_pane'){
+   if($update.page.id -ne $id -or @($update.page.controls).Count -gt 128){throw 'Unexpected synthetic pane replacement'}
+   $currentPage=$update.page
+  }
   Send-FixedDialog ($update | ConvertTo-Json -Depth 30 -Compress -EscapeHandling EscapeNonAscii)
  }
  Send-FixedDialog ($fixture.focus | ConvertTo-Json -Depth 30 -Compress -EscapeHandling EscapeNonAscii)
@@ -242,7 +247,7 @@ try {
   $nativeId=if($idName -ceq 'ok'){1}elseif($idName -ceq 'cancel'){2}else{100+$index}
   if(@($children | Where-Object Id -EQ $nativeId).Count -ne 1){$record.geometry_problems+=('missing original control '+$idName)}
  }
- for ($i=0;$i -lt $fixture.pane.page.controls.Count;$i++) {
+ for ($i=0;$i -lt $currentPage.controls.Count;$i++) {
   if (@($paneChildren | Where-Object Id -EQ (100+$i)).Count -ne 1) {$record.geometry_problems+=('missing pane control index '+$i)}
  }
  # Capture the actual screen pixels of the owned foreground window only.
@@ -279,6 +284,9 @@ try {
  $record.stderr_eof=$stderr.Wait(2000)
  if ($record.exit_code -ne 0 -or !$record.stdout_eof -or !$record.stderr_eof) { throw 'Original native helper exit/pipe closure missing' }
  $record.clean_exit=$true
+} catch {
+ $record.failure_reason=$_.Exception.Message
+ throw
 } finally {
  try {
   if (!$helper.HasExited) {

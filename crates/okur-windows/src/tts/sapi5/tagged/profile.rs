@@ -124,6 +124,7 @@ fn exact_installed_token(
 
 /// Complete native catalog, not the compatibility list that can be partial.
 /// Names are presentation metadata, never a selection key.
+#[cfg(feature = "native-preview-qualification")]
 pub(super) fn installed_catalog() -> Result<Vec<okur_core::speech::InstalledVoice>, TtsError> {
     let mut catalog: Vec<okur_core::speech::InstalledVoice> = Vec::new();
     let mut bytes = 0usize;
