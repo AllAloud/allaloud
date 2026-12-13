@@ -35,6 +35,36 @@ try {
  if ($binary.ReadUInt32() -ne 0x4550 -or $binary.ReadUInt16() -ne $machine) { throw 'UI PE architecture mismatch' }
 } finally { $binary.Dispose() }
 
+# Query the actual retained creation handle, not the loader's module
+# enumeration (MainModule can be unavailable during early initialization).
+# Compile before creating the helper; do not spend its lifetime loading
+# the interop implementation. No PID reopen or fallback identity.
+if (-not ('AllAloud.PrivateHelperImageV1' -as [type])) {
+ Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+namespace AllAloud {
+ public static class PrivateHelperImageV1 {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+  [return:MarshalAs(UnmanagedType.Bool)]
+  public static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder path, ref uint length);
+ }
+}
+'@
+}
+function Confirm-OriginalHelperImage([IntPtr]$Handle,[string]$ExpectedPath) {
+ if ($Handle -eq [IntPtr]::Zero) { throw 'Original helper handle absent' }
+ $path=[Text.StringBuilder]::new(32768)
+ [uint32]$length=$path.Capacity
+ if (![AllAloud.PrivateHelperImageV1]::QueryFullProcessImageNameW($Handle,0,$path,[ref]$length)) {
+  $code=[Runtime.InteropServices.Marshal]::GetLastWin32Error()
+  throw ('Original retained helper image query failed: Win32 '+$code)
+ }
+ if ($length -eq 0 -or $length -ge $path.Capacity -or $path.ToString() -ine $ExpectedPath) {
+  throw 'Original retained helper image mismatch'
+ }
+}
 $info=[Diagnostics.ProcessStartInfo]::new()
 $info.FileName=$exe
 $info.UseShellExecute=$false
@@ -49,7 +79,15 @@ $stderr=$null
 $record=[ordered]@{source=$ExpectedSource;architecture=$Architecture;ui_executable_sha256=$ExpectedUiSha256;test_sha256=$ExpectedTestSha256;session=[Diagnostics.Process]::GetCurrentProcess().SessionId;ps_version=$PSVersionTable.PSVersion.ToString();creation_utc=$helper.StartTime.ToUniversalTime().ToString('o');classification='native synthetic dialog protocol only; no reader, keyboard or acoustic claim';pid=$helper.Id;shown=$false;clean_exit=$false;stdout_eof=$false;stderr_eof=$false;forced=$false;exit_code=$null}
 try {
  $stderr=$helper.StandardError.ReadToEndAsync()
- if ($helper.HasExited -or $helper.Handle -eq [IntPtr]::Zero -or $helper.SessionId -ne $record.session -or $helper.MainModule.FileName -ine $exe) { throw 'Original retained helper identity unavailable' }
+ $record.identity_check='original-handle-unverified'
+ $originalHandle=$helper.Handle
+ if ($helper.HasExited) { throw 'Original helper exited before identity verification' }
+ if ($originalHandle -eq [IntPtr]::Zero) { throw 'Original helper handle absent' }
+ if ($helper.SessionId -ne $record.session) { throw 'Original helper session mismatch' }
+ $record.identity_check='original-session-verified'
+ Confirm-OriginalHelperImage $originalHandle $exe
+ if ($helper.HasExited -or $helper.Handle -ne $originalHandle -or $helper.StartTime.ToUniversalTime().ToString('o') -cne $record.creation_utc) { throw 'Original helper identity changed before protocol release' }
+ $record.identity_check='retained-original-handle-image-verified'
  if ($helper.StandardInput.Encoding.GetPreamble().Length -ne 0) { throw 'Unexpected original helper input preamble; no dialog released' }
  function Send-FixedDialog([string]$Message) {
   if ($Message -match '[^\x20-\x7e]') { throw 'Only fixed ASCII dialog protocol permitted' }
@@ -110,4 +148,4 @@ try {
   $record | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ReceiptPath -Encoding utf8
  }
 }
-if (!$record.shown -or !$record.clean_exit -or $record.forced) { throw 'Native dialog protocol qualification incomplete' }
+if ($record.identity_check -cne 'retained-original-handle-image-verified' -or !$record.shown -or !$record.clean_exit -or $record.forced) { throw 'Native dialog protocol qualification incomplete' }

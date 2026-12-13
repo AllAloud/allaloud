@@ -654,3 +654,37 @@ survives. Busy retries only while the original lease and independent
 browser observation remain valid; no lease/deadline enlargement.
 Require the new C1 regression plus the preceding three on both native
 architectures. Actual modal readiness/apply/restart remain unqualified.
+
+
+### Intermittent pre-dialog helper identity refusal, 2026-12-13
+
+Exact 9fd09121 guest preview 16c6066e failed before creating the
+reader or observer: the synthetic helper's combined identity condition
+refused, with no DialogShown, no original window at failure, exit0
+observed after stdin closure, no forced stop, no diagnostic text and
+no residual reader/helper processes. The previous c0002981 complete
+modal opening/closing acceptance remains valid. This new refusal is
+not the previous provider-retirement fault, nor the earlier foreground
+confirmation expiry. The old combined condition cannot identify which
+predicate failed.
+
+Eight isolated idle starts of the exact ARM64 helper on the same guest
+verified both MainModule and QueryFullProcessImageNameW on the original
+retained process handle, same session, live process, exit0 and both
+empty pipes after stdin closure. No dialog request was released. The
+intermittent refusal did not reproduce in these eight samples. Replace
+the early loader-module enumeration with direct retained-handle native
+image verification, add explicit failure-phase diagnostics and recheck
+the original live creation identity immediately before protocol release.
+No relaxation of source/executable/script digest, session, foreground,
+handle, dialog or cleanup requirements. No retries of failed dialog
+qualification, no new process lookup by PID, no deadline extension.
+The cause of the historical refusal is not proven; the revised identity
+path must qualify on both native architectures before use.
+
+Settings persistence is still open. The 4ba0e1aa modal interaction
+timed out at 90s after real DialogShown; profile unchanged and no
+clean drain claim. The selected-profile-only fixture deliberately
+refuses unrelated subdialogs; the full ordinary JAWS-compatible
+settings surface is not qualified. Next human edit remains exact
+Synthesizer > Rate 0 to 2, OK and acknowledge all status dialogs.
