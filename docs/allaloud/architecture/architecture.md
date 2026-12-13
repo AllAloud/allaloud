@@ -58,3 +58,9 @@ source offsets and logical RTL, layer 15 transactional settings and layer
 16 independent stop. VoiceOver-quality switching is the measured target,
 not an accepted capability. See establish-seamless-multilingual-speech.
 D0/W2 must approve the exact shared interface before native adaptation.
+
+
+### Renderer direction (2026-12-13)
+Retain shared semantic UI model and independent helper, native Windows
+through beta, native recovery regardless of future main renderer.
+Compare AppKit and GPUI Kit in deferred evaluation, not in active runtime.

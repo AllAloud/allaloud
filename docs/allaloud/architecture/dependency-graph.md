@@ -36,6 +36,8 @@ flowchart TD
   W0_ML_RESEARCH["W0-ML-RESEARCH isolated design and evidence"]
   W2_ML_WIN["W2-ML-WIN shared and Windows implementation"]
   W5_ML_WIN["W5-ML-WIN Israeli closed alpha acceptance"]
+  W0_UI_EVAL["W0-UI-EVAL deferred renderer comparison"]
+  W0_INTEGRATION --> W0_UI_EVAL
   W0_INTEGRATION --> W0_ML_RESEARCH
   W0_ML_RESEARCH --> W2_ML_WIN
   W2_OUTPUT --> W2_ML_WIN
@@ -109,7 +111,7 @@ flowchart TD
   W0_INTEGRATION --> W0_MAC_PILOT
 ```
 
-Topological order: W0-INTEGRATION, W0-IDENTITY, W0-CONTRACT, W0-LAB, W0-BRL-DESIGN, W1-ARBITRATION, W1-COMMAND, W1-WINDOWS, W1-MAC, W1-LINUX, W2-OUTPUT, W2-VOICE, W2-CONFIG, W3-TEXT, W3-WEB, W1-HOST, W3-BB, W4-BRL, W3-APP-FIXTURES, W3-APP-WIN, W4-EXT-BASE, W4-EXT-TRUST, W3-APP-MAC, W3-APP-LINUX, W5-QUALIFY-WIN, W5-QUALIFY-MAC, W5-QUALIFY-LINUX, W5-QUALIFY-BRL, W0-MAC-PILOT, W0-ML-RESEARCH, W2-ML-WIN, W5-ML-WIN.
+Topological order: W0-INTEGRATION, W0-IDENTITY, W0-CONTRACT, W0-LAB, W0-BRL-DESIGN, W1-ARBITRATION, W1-COMMAND, W1-WINDOWS, W1-MAC, W1-LINUX, W2-OUTPUT, W2-VOICE, W2-CONFIG, W3-TEXT, W3-WEB, W1-HOST, W3-BB, W4-BRL, W3-APP-FIXTURES, W3-APP-WIN, W4-EXT-BASE, W4-EXT-TRUST, W3-APP-MAC, W3-APP-LINUX, W5-QUALIFY-WIN, W5-QUALIFY-MAC, W5-QUALIFY-LINUX, W5-QUALIFY-BRL, W0-MAC-PILOT, W0-ML-RESEARCH, W2-ML-WIN, W5-ML-WIN, W0-UI-EVAL.
 
 See work-packages.csv for exclusive paths and gates. Shared runtime owner serializes W1-ARBITRATION and W1-COMMAND; native owners cannot alter shared ports. Lab and native fixture edits coordinated. Heavy builds remote, one local heavy job at a time, stop below 5GiB free.
 
@@ -127,3 +129,6 @@ W1-HOST -> W5-QUALIFY-{WIN,MAC,LINUX} edges in this normative graph but
 omitted them in work-packages.csv. This documentation change restores the
 missing CSV dependencies, preserving the existing graph and gate intent.
 No native cross-platform dependency or release acceptance is added.
+
+
+W0-UI-EVAL is deferred; no additional dependency on existing platform qualification.

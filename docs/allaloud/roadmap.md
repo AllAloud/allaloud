@@ -31,3 +31,9 @@ engineering preview remains independently deliverable. Israeli closed alpha
 requires ML-01..09 in establish-seamless-multilingual-speech plus existing
 ordinary task, recovery and packaging gates. Research runs in parallel;
 do not redirect the current Windows stabilization owner or block safety work.
+
+
+Deferred GUI research: evaluate-accessible-cross-platform-ui-renderer
+after native Windows UX/initial feedback and before substantial macOS
+renderer investment, subject to D0 scheduling. Keep native recovery and
+shared settings semantics. Not a prerequisite for current preview.

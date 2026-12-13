@@ -23,3 +23,8 @@ the existing AA-SPK-04 and locale/text requirements rather than replacing
 their historical source crosswalk. The original 129 canonical entries,
 331 source rows and all historical checked tasks remain unchanged.
 New ML acceptance IDs are independent founder requirements.
+
+
+Founder follow-on: evaluate-accessible-cross-platform-ui-renderer is a
+deferred research capability. No historical crosswalk or existing gate
+is superseded.

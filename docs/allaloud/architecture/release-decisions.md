@@ -48,3 +48,14 @@ now; production integration follows accepted settings persistence and
 D0/W2 design approval. Internal engineering preview scope is unchanged.
 No native parity or release claim before independent ML-01..09 plus
 existing applicable safety/app/packaging acceptance.
+
+
+## Founder-approved GUI direction — 2026-12-13
+Keep native Windows settings through the first usable beta, GTK4 Linux,
+the shared Rust model and independent helper; preserve native recovery
+even if a future main renderer changes. Improve UX without migration.
+macOS renderer was absent at inspected 83ac403f. Deferred
+evaluate-accessible-cross-platform-ui-renderer compares native AppKit
+and GPUI Kit before substantial Mac renderer investment. Actual incumbent
+reader/keyboard, RTL, low-vision, graphics failure and native ARM64 evidence
+required. No migration now or new Windows release dependency.

@@ -76,7 +76,7 @@ for sid, row in cross.items():
 changes = ROOT / "openspec" / "changes"
 active = {p.name for p in changes.iterdir() if p.is_dir() and p.name != "archive"}
 # Founder-approved follow-on, separate from pinned historical crosswalk.
-assert len(active) == 19 and "establish-seamless-multilingual-speech" in active
+assert len(active) == 20 and {"establish-seamless-multilingual-speech", "evaluate-accessible-cross-platform-ui-renderer"} <= active
 active_cases = 0
 deferred_cases = 0
 for i, row in cap.items():
