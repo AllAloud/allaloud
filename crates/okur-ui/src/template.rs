@@ -233,7 +233,9 @@ fn settings_center_layout(dialog: &DialogSpec) -> Layout {
                     (MARGIN, MARGIN, SETTINGS_WIDTH - MARGIN),
                 );
                 // SearchBox's existing label is useful to a sighted tester.
-                items[start].style |= WS_VISIBLE;
+                if let Some(label) = items.get_mut(start) {
+                    label.style |= WS_VISIBLE;
+                }
             }
             "tree" | "results" => {
                 items.push(Item {
@@ -311,7 +313,7 @@ fn settings_center_layout(dialog: &DialogSpec) -> Layout {
                     (x, footer),
                 ));
             }
-            _ => unreachable!("settings center shape verified"),
+            _ => return list_layout(dialog),
         }
         if control.hidden {
             for item in &mut items[start..] {
@@ -1310,7 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_center_reserves_pane_and_separate_footer() {
+    fn settings_center_reserves_pane_and_separate_footer() -> Result<(), String> {
         let spec = DialogSpec {
             id: 47,
             title: "Localized settings".into(),
@@ -1364,32 +1366,34 @@ mod tests {
         };
         assert!(is_settings_center(&spec));
         let laid = layout(&spec);
-        let by_id = |index: usize| {
+        let by_id = |index: usize| -> Result<&Item, String> {
+            let id = laid.ids.get(index).ok_or("missing layout ID")?;
             laid.items
                 .iter()
-                .find(|item| item.id == laid.ids[index])
-                .unwrap()
+                .find(|item| item.id == *id)
+                .ok_or_else(|| format!("missing native item {id}"))
         };
-        let tree = by_id(1);
-        let results = by_id(2);
+        let tree = by_id(1)?;
+        let results = by_id(2)?;
         assert_eq!(
             (tree.x, tree.y, tree.cx, tree.cy),
             (results.x, results.y, results.cx, results.cy)
         );
         let pane_right = tree.x + tree.cx + SETTINGS_GAP + PAGE_WIDTH;
         assert!(pane_right <= laid.width - MARGIN);
-        assert!(by_id(3).y > tree.y + SETTINGS_BODY_HEIGHT);
-        let application = by_id(7);
+        assert!(by_id(3)?.y > tree.y + SETTINGS_BODY_HEIGHT);
+        let application = by_id(7)?;
         for i in 4..=6 {
-            assert!(by_id(i).y > by_id(3).y + by_id(3).cy);
-            assert!(by_id(i).x > application.x + application.cx);
-            assert!(by_id(i).x + by_id(i).cx <= laid.width - MARGIN);
+            assert!(by_id(i)?.y > by_id(3)?.y + by_id(3)?.cy);
+            assert!(by_id(i)?.x > application.x + application.cx);
+            assert!(by_id(i)?.x + by_id(i)?.cx <= laid.width - MARGIN);
         }
-        assert!(by_id(4).x + by_id(4).cx < by_id(5).x);
-        assert!(by_id(5).x + by_id(5).cx < by_id(6).x);
+        assert!(by_id(4)?.x + by_id(4)?.cx < by_id(5)?.x);
+        assert!(by_id(5)?.x + by_id(5)?.cx < by_id(6)?.x);
         assert_eq!(laid.ids.len(), spec.controls.len());
-        assert_eq!(by_id(5).id, IDOK);
-        assert_eq!(by_id(6).id, IDCANCEL);
+        assert_eq!(by_id(5)?.id, IDOK);
+        assert_eq!(by_id(6)?.id, IDCANCEL);
+        Ok(())
     }
 
     fn sample() -> DialogSpec {

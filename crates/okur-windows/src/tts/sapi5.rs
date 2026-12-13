@@ -643,9 +643,9 @@ mod catalog_tests {
     }
 }
 
-#[path = "tagged/endpoint.rs"]
+#[path = "sapi5/tagged/endpoint.rs"]
 mod endpoint;
-#[path = "tagged/profile.rs"]
+#[path = "sapi5/tagged/profile.rs"]
 mod profile;
 
 #[cfg(feature = "native-preview-qualification")]

@@ -786,3 +786,17 @@ okur-core/src/command/migration.rs: "explicit binding, ordinary focused object, 
 okur-core/src/command/migration.rs: "local full physical gesture; native delivery qualification"
 okur-core/src/command/migration.rs: "W2-DOCUMENT: placemarker or special mail-link policy"
 okur-core/src/command/migration.rs: "live document identity/revision, W2 origin-fenced output"
+
+# Settings Center native layout protocol control identifiers; never rendered as labels.
+okur-ui/src/dialog.rs: "results"
+okur-ui/src/dialog.rs: "description"
+okur-ui/src/dialog.rs: "application"
+okur-ui/src/dialog.rs: "apply"
+okur-ui/src/dialog.rs: "ok"
+okur-ui/src/dialog.rs: "cancel"
+okur-ui/src/template.rs: "search"
+okur-ui/src/template.rs: "tree"
+okur-ui/src/template.rs: "results"
+okur-ui/src/template.rs: "description"
+okur-ui/src/template.rs: "application"
+okur-ui/src/template.rs: "apply"

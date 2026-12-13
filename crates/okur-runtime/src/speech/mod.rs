@@ -1105,7 +1105,8 @@ mod tests {
     }
 
     #[test]
-    fn portable_verified_startup_refuses_compatibility_fallback_and_preserves_profile() {
+    fn portable_verified_startup_refuses_compatibility_fallback_and_preserves_profile(
+    ) -> Result<(), String> {
         use okur_core::settings::{VoiceContext, VoiceSettings};
         let mut voice = VoiceSettings::default();
         voice.synthesizer = Synthesizer::Sapi5;
@@ -1119,21 +1120,31 @@ mod tests {
             tries: Mutex::default(),
         });
         assert!(TtsManager::verified_startup(legacy.clone(), &voice).is_err());
-        assert!(legacy.tries.lock().unwrap().is_empty());
+        assert!(legacy
+            .tries
+            .lock()
+            .map_err(|_| "legacy test mutex")?
+            .is_empty());
 
         #[derive(Default)]
         struct Refusing {
             requested: Mutex<Vec<VoiceSettings>>,
+            legacy_calls: std::sync::atomic::AtomicUsize,
         }
         impl SynthesizerFactory for Refusing {
             fn make(&self, _: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError> {
-                panic!("portable startup must not call legacy fallback")
+                self.legacy_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(TtsError::Unsupported("unexpected legacy fallback".into()))
             }
             fn make_verified_startup(
                 &self,
                 voice: &VoiceSettings,
             ) -> Result<Box<dyn TtsEngine>, TtsError> {
-                self.requested.lock().unwrap().push(voice.clone());
+                self.requested
+                    .lock()
+                    .map_err(|_| TtsError::InitFailed("test mutex poisoned".into()))?
+                    .push(voice.clone());
                 // Even a returned silent engine must not grant input readiness.
                 Ok(Box::new(NoSpeechEngine::new()))
             }
@@ -1141,10 +1152,20 @@ mod tests {
         let refusing = Arc::new(Refusing::default());
         assert!(TtsManager::verified_startup(refusing.clone(), &voice).is_err());
         assert_eq!(
-            *refusing.requested.lock().unwrap(),
+            *refusing
+                .requested
+                .lock()
+                .map_err(|_| "requested test mutex")?,
             vec![voice.in_context(VoiceContext::PcCursor)]
         );
         assert_eq!(voice, original);
+        assert_eq!(
+            refusing
+                .legacy_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        Ok(())
     }
 
     /// A synthesizer chosen that does not start: the first that does speaks instead, and the
