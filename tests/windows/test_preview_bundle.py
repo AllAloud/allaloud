@@ -205,6 +205,20 @@ class BundleTests(unittest.TestCase):
                 verify_archive(path, SOURCE, "arm64", RUN, seal())
             wrapper["cases"].extend({"case": n, "expected": e, "result": "PASS"} for n,e in new_cases.items())
             self.assertEqual(verify_archive(path, SOURCE, "arm64", RUN, seal())["wrapper_cases"], 33)
+            manifest["settings_controls_contract"] = "private-profile-controls-v1"
+            with self.assertRaisesRegex(ValueError, "private controls source inventory"):
+                verify_archive(path, SOURCE, "arm64", RUN, seal())
+            for source in ("engine.rs", "engine/selected_profile.rs", "ui/settings_tree.rs"):
+                manifest["fixture_source_sha256"]["crates/okur-core/src/" + source] = "c" * 64
+            files["verify_native_profile_restart.py"] = b"fixed synthetic profile verifier"
+            manifest["profile_verifier_sha256"] = digest(files["verify_native_profile_restart.py"])
+            reviewed = verify_archive(path, SOURCE, "arm64", RUN, seal())
+            self.assertEqual(reviewed["approved_digests"]["verify_native_profile_restart.py"],
+                             manifest["profile_verifier_sha256"])
+            files["verify_native_profile_restart.py"] += b" changed"
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                verify_archive(path, SOURCE, "arm64", RUN, seal())
+            files["verify_native_profile_restart.py"] = b"fixed synthetic profile verifier"
             wrapper["cases"][-1]["expected"] = "passed-process-pending-independent-review"
             with self.assertRaisesRegex(ValueError, "supervised cases"):
                 verify_archive(path, SOURCE, "arm64", RUN, seal())

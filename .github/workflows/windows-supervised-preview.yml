@@ -2,7 +2,7 @@
 name: Windows supervised preview build and qualification
 on:
   push:
-    branches: ['review/windows-integrated-selected-settings-14']
+    branches: ['review/windows-integrated-selected-settings-14', 'review/private-settings-controls-15']
 permissions:
   contents: read
 env:
@@ -151,6 +151,15 @@ jobs:
           }
           python -m unittest discover -s tests/windows -p test_native_speech_transcript.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Private profile controls and unchanged-close regression
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-core --lib private_profile_controls_limit_only_private_tree_search_pane_and_events -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-core --lib selected_profile_settings_only_ui_requires_shown_and_refuses_less_speech -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-core --lib selected_profile_private_unchanged_ok_does_not_save -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Native settings-only host preflight and retirement controls
         shell: pwsh
         run: |
@@ -227,7 +236,7 @@ jobs:
           Copy-Item -LiteralPath 'target/debug/okur.exe','target/debug/okur-ui.exe' -Destination $bundle
           $qualification='openspec/changes/stabilize-windows-baseline/qualification'
           Copy-Item -LiteralPath "$qualification/run-prebuilt-native-reading.ps1","$qualification/observe-native-reading.ps1","$qualification/windows-prebuilt-native-reading.md" -Destination $bundle
-          Copy-Item -LiteralPath 'tests/windows/verify_native_speech_transcript.py' -Destination $bundle
+          Copy-Item -LiteralPath 'tests/windows/verify_native_speech_transcript.py','tests/windows/verify_native_profile_restart.py' -Destination $bundle
           $runner=Join-Path $bundle 'run-prebuilt-native-reading.ps1'
           $tokens=$null
           $parseErrors=$null
@@ -281,7 +290,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UI PE import inspection failed' }
           $uiDlls=@($uiImports | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
           if (!$uiDlls.Count) { throw 'No UI imports identified' }
-          $fixtureFiles=@('crates/okur-runtime/src/host.rs','crates/okur-core/src/engine/selected_profile.rs','crates/okur-core/src/engine/page.rs','crates/okur-runtime/src/native_requests.rs','crates/okur-runtime/src/command_admission.rs','crates/okur-runtime/src/events.rs','crates/okur-runtime/src/live_state.rs','crates/okur/build.rs','crates/okur-ui/src/dialog.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/private_ui.rs','crates/okur-runtime/src/ui_host.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
+          $fixtureFiles=@('crates/okur-core/src/engine.rs','crates/okur-core/src/ui/settings_tree.rs','crates/okur-runtime/src/host.rs','crates/okur-core/src/engine/selected_profile.rs','crates/okur-core/src/engine/page.rs','crates/okur-runtime/src/native_requests.rs','crates/okur-runtime/src/command_admission.rs','crates/okur-runtime/src/events.rs','crates/okur-runtime/src/live_state.rs','crates/okur/build.rs','crates/okur-ui/src/dialog.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/private_ui.rs','crates/okur-runtime/src/ui_host.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/preview_handoff.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview/settings_host.rs','crates/okur/src/cli.rs','crates/okur-windows/src/tts/sapi5/tagged/selected_owner.rs','crates/okur-windows/src/tts/sapi5/tagged/profile.rs','crates/okur-windows/src/document_ia2_fixture.rs','crates/okur-windows/src/native_traversal_fixture.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged.rs','crates/okur-windows/src/native_traversal_fixture/acknowledged/host_preview.rs','crates/okur-windows/src/tts/sapi5.rs','crates/okur-windows/src/tts/sapi5/tagged.rs','crates/okur-windows/src/tts/sapi5/tagged/controlled_stream.rs','crates/okur-windows/src/tts/sapi5/tagged/endpoint.rs')
           $fixtureHashes=[ordered]@{}
           foreach ($file in $fixtureFiles) { $fixtureHashes[$file]=(Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash }
           $newReceipts=[ordered]@{}
@@ -306,6 +315,8 @@ jobs:
             executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
             runner_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle 'run-prebuilt-native-reading.ps1')).Hash
             new_control_receipt_sha256=$newReceipts
+            profile_verifier_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle 'verify_native_profile_restart.py')).Hash
+            settings_controls_contract='private-profile-controls-v1'
             evidence_verifier_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle 'verify_native_speech_transcript.py')).Hash
             observer_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle 'observe-native-reading.ps1')).Hash
             fixture_source_sha256=$fixtureHashes

@@ -122,6 +122,9 @@ def verify_source(repository, manifest, archive):
                 "pending diagnostic script/source mismatch")
     require(blob("tests/windows/verify_native_speech_transcript.py") ==
             archive.read("verify_native_speech_transcript.py"), "archive/source transcript verifier mismatch")
+    if manifest.get("settings_controls_contract") == "private-profile-controls-v1":
+        require(blob("tests/windows/verify_native_profile_restart.py") ==
+                archive.read("verify_native_profile_restart.py"), "archive/source profile verifier mismatch")
 
 
 def verify_archive(path, expected_source, expected_arch, expected_run, expected_digest,
@@ -168,6 +171,18 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
         # The new delayed-foreground regression is required for successors.
         # Older complete seals are inspectable without this new member.
         bound = dict(BOUND)
+        controls_contract = manifest.get("settings_controls_contract")
+        require(controls_contract in (None, "private-profile-controls-v1"), "unknown private controls contract")
+        if controls_contract == "private-profile-controls-v1":
+            require(manifest.get("settings_only_qualification") == "supervised-modal-v1"
+                    and all(path in fixture for path in (
+                        "crates/okur-core/src/engine.rs",
+                        "crates/okur-core/src/engine/selected_profile.rs",
+                        "crates/okur-core/src/ui/settings_tree.rs",
+                    )), "private controls source inventory incomplete")
+            bound["profile_verifier_sha256"] = "verify_native_profile_restart.py"
+        else:
+            require("profile_verifier_sha256" not in manifest, "unbound profile verifier")
         if "native_dialog_foreground_receipt_sha256" not in manifest:
             require("crates/okur-ui/src/dialog.rs" not in fixture,
                     "new dialog qualification receipt missing")

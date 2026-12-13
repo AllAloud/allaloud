@@ -771,3 +771,31 @@ Quick Settings, and the selected profile's native apply/save authority
 remain unchanged. This does not establish actual native keyboard focus,
 and requires targeted model tests, independent review and new native
 qualification before replacing the accepted artifact.
+
+
+### Consolidated private controls candidate
+
+After actual original main DialogShown, send one local dialog-focus
+request to the already-selected Rate tree item. This is an accessible
+presentation request, not a physical-focus qualification or a second
+input owner. A foreign/duplicate opening does not grant another request.
+An unchanged OK does not save, and unsupported edits remain rejected.
+
+The successor build binds the profile persistence verifier and changed
+core control source files in its exact archive manifest
+(settings_controls_contract=private-profile-controls-v1). The independent
+review checks both verifier files against the pinned Git tree. Existing
+33 supervision cases and actual foreground checks are unchanged.
+Use this candidate only after exact native and independent review.
+
+Founder task (only in an authorized fresh slot): open the private
+settings-only case at independently fixed Aria rate 0 / volume 100.
+Rate is initially selected in the expanded Synthesizer tree. Once the
+actual dialog is ready, Tab to the tree if necessary; confirm Rate 0,
+press Space once to select Rate 2, then choose OK or Apply. Acknowledge
+the native applied and save status dialogs. If unable to confirm the
+control, cancel; do not guess or change other settings. Verify the exact
+native applied/save receipt and bytes on aiserver before authorizing a
+fresh restart at rate 2 / volume 100, close unchanged using OK.
+Never assume the initial focus request succeeded without native/user
+evidence. Preserve the incumbent reader and independent recovery plan.

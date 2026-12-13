@@ -249,8 +249,18 @@ impl ScreenReaderEngine {
         if !settings && !self.is_message_box_event(message) {
             return false;
         }
-        if settings && matches!(message, crate::ui::FromUi::DialogShown { .. }) {
-            self.selected_settings_shown = true;
+        if !self.selected_settings_shown && matches!(message, crate::ui::FromUi::DialogShown { .. })
+        {
+            if let Some(tree) = self
+                .settings_tree
+                .as_ref()
+                .filter(|tree| id == Some(tree.id))
+            {
+                self.selected_settings_shown = true;
+                if let (Some(ui), Some(focus)) = (&self.ui, tree.private_initial_focus()) {
+                    ui.send(focus);
+                }
+            }
         }
         // A close or change before the real UI acknowledges its opening
         // is not evidence of an interactive session.
@@ -425,7 +435,19 @@ mod tests {
         assert!(!engine.selected_settings_ui(&FromUi::DialogClosed { id }));
         assert!(!engine.selected_settings_tick());
         assert!(!engine.selected_settings_ui(&FromUi::MainMenuCommand { id: "exit".into() }));
+        assert!(!engine.selected_settings_ui(&FromUi::DialogShown { id: id + 1 }));
+        assert!(!engine.selected_settings_shown());
+        assert!(!ui
+            .take()
+            .iter()
+            .any(|m| matches!(m, ToUi::DialogFocus { .. })));
         assert!(engine.selected_settings_ui(&FromUi::DialogShown { id }));
+        assert_eq!(ui.take().iter().filter(|m| matches!(m, ToUi::DialogFocus { id: target, control } if *target == id && control == "tree")).count(), 1);
+        assert!(engine.selected_settings_ui(&FromUi::DialogShown { id }));
+        assert!(!ui
+            .take()
+            .iter()
+            .any(|m| matches!(m, ToUi::DialogFocus { .. })));
         assert!(engine.selected_settings_ui(&FromUi::DialogChanged {
             id,
             control: "pane:speech_mode".into(),

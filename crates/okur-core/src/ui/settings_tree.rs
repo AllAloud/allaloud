@@ -1025,6 +1025,13 @@ impl SettingsTree {
         self
     }
 
+    pub(crate) fn private_initial_focus(&self) -> Option<ToUi> {
+        self.private_profile_only.then(|| ToUi::DialogFocus {
+            id: self.id,
+            control: TREE.to_owned(),
+        })
+    }
+
     pub fn with_voice_catalog(mut self, voices: Vec<crate::speech::InstalledVoice>) -> Self {
         self.voices = voices;
         self
