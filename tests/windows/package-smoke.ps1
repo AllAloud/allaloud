@@ -43,6 +43,10 @@ function Test-Launchers([string]$Path,[string]$Name,[string]$StartName = "START-
     $start = Join-Path $Path $StartName
     $stop = Join-Path $Path 'STOP-ALLALOUD.cmd'
     $startLog=Join-Path $diag "$Name-start.txt"
+    # The real launcher pauses after refusal for a human. Give only this
+    # hosted child an empty stdin so a failed start cannot wait for a key.
+    $emptyInput=Join-Path $base 'launcher-empty-stdin.txt'
+    [IO.File]::WriteAllBytes($emptyInput,[byte[]]@())
     $launcher = $null
     $stopper = $null
     $reader = $null
@@ -50,11 +54,12 @@ function Test-Launchers([string]$Path,[string]$Name,[string]$StartName = "START-
     $duplicate = $null
     $ready = $false
     try {
-        $launcher = Start-Process cmd.exe -ArgumentList ('/d /c call "' + $start + '"') -PassThru -RedirectStandardOutput $startLog -RedirectStandardError (Join-Path $diag "$Name-start-error.txt")
+        $launcher = Start-Process cmd.exe -ArgumentList ('/d /c call "' + $start + '"') -PassThru -RedirectStandardInput $emptyInput -RedirectStandardOutput $startLog -RedirectStandardError (Join-Path $diag "$Name-start-error.txt")
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         do {
             $launcher.Refresh()
-            if ($launcher.HasExited) { throw "Start launcher exited early: $($launcher.ExitCode)" }
+            if ($launcher.HasExited) { throw "Original start launcher exited before admission: $($launcher.ExitCode); see retained native readiness diagnostics" }
+            if ($reader -and $reader.HasExited) { throw "Original reader exited before admission: $($reader.ExitCode); see retained native readiness diagnostics" }
             $running = @(Get-Process okur -ErrorAction SilentlyContinue)
             $helpers = @(Get-Process okur-ui -ErrorAction SilentlyContinue)
             if ($running.Count -eq 1 -and !$reader) {

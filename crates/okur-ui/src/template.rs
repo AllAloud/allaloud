@@ -316,7 +316,7 @@ fn settings_center_layout(dialog: &DialogSpec) -> Layout {
             _ => return list_layout(dialog),
         }
         if control.hidden {
-            for item in &mut items[start..] {
+            for item in items.iter_mut().skip(start) {
                 item.style &= !WS_VISIBLE;
             }
         }

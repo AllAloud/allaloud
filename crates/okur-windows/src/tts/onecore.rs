@@ -369,9 +369,13 @@ mod engine {
                 .name("onecore-speech".into())
                 .spawn(move || worker(rx, worker_shared, ready_tx, settings))
                 .map_err(|e| TtsError::InitFailed(format!("OneCore worker: {e}")))?;
-            let (voices, default_voice) = ready_rx
-                .recv_timeout(Duration::from_secs(5))
-                .map_err(|_| TtsError::InitFailed("OneCore did not start".into()))??;
+            let (voices, default_voice) =
+                ready_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|_| {
+                        tracing::error!("OneCore original worker readiness unavailable");
+                        TtsError::InitFailed("OneCore did not start".into())
+                    })??;
             Ok(Self {
                 commands: tx,
                 shared,
@@ -619,20 +623,40 @@ mod engine {
             };
             // SAFETY: WASAPI activation and initialization with a valid format.
             unsafe {
+                let report = |stage: &'static str, error: windows::core::Error| {
+                    tracing::warn!(
+                        stage,
+                        hresult = error.code().0,
+                        "OneCore render prerequisite failed"
+                    );
+                    error
+                };
                 let enumerator: IMMDeviceEnumerator =
-                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
-                let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-                client.Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                    BUFFER_DURATION,
-                    0,
-                    &wave,
-                    None,
-                )?;
-                let frames = client.GetBufferSize()?;
-                let render: IAudioRenderClient = client.GetService()?;
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                        .map_err(|e| report("enumerator", e))?;
+                let device = enumerator
+                    .GetDefaultAudioEndpoint(eRender, eConsole)
+                    .map_err(|e| report("default-render-endpoint", e))?;
+                let client: IAudioClient = device
+                    .Activate(CLSCTX_ALL, None)
+                    .map_err(|e| report("activate-audio-client", e))?;
+                client
+                    .Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                            | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                        BUFFER_DURATION,
+                        0,
+                        &wave,
+                        None,
+                    )
+                    .map_err(|e| report("initialize-audio-client", e))?;
+                let frames = client
+                    .GetBufferSize()
+                    .map_err(|e| report("buffer-size", e))?;
+                let render: IAudioRenderClient = client
+                    .GetService()
+                    .map_err(|e| report("render-service", e))?;
                 Ok(Self {
                     format,
                     client,
@@ -729,56 +753,79 @@ mod engine {
         default: Option<&str>,
         settings: &VoiceSettings,
     ) -> Result<Output, TtsError> {
-        let fail =
-            || TtsError::InitFailed("OneCore exact startup profile or output unavailable".into());
+        let fail = |stage: &'static str| {
+            tracing::error!(stage, "OneCore portable readiness refused");
+            TtsError::InitFailed(format!("OneCore portable readiness: {stage}"))
+        };
         if !(-10..=10).contains(&settings.rate) || settings.volume > 100 {
-            return Err(fail());
+            return Err(fail("profile-bounds"));
         }
-        let id = settings.voice.as_deref().or(default).ok_or_else(fail)?;
+        let id = settings
+            .voice
+            .as_deref()
+            .or(default)
+            .ok_or_else(|| fail("default-token"))?;
         if id.is_empty() || id.len() > 4096 || id.contains('\0') {
-            return Err(fail());
+            return Err(fail("token-bounds"));
         }
         let mut matched = None;
-        for token in SpeechSynthesizer::AllVoices().map_err(|_| fail())? {
-            let actual = token.Id().map_err(|_| fail())?.to_string();
+        for token in SpeechSynthesizer::AllVoices().map_err(|_| fail("voice-catalog"))? {
+            let actual = token
+                .Id()
+                .map_err(|_| fail("catalog-token-readback"))?
+                .to_string();
             if actual == id {
                 if matched.replace(token).is_some() {
-                    return Err(fail());
+                    return Err(fail("duplicate-token"));
                 }
             }
         }
-        let token = matched.ok_or_else(fail)?;
-        synth.SetVoice(&token).map_err(|_| fail())?;
-        let options = synth.Options().map_err(|_| fail())?;
+        let token = matched.ok_or_else(|| fail("token-not-installed"))?;
+        synth.SetVoice(&token).map_err(|_| fail("set-voice"))?;
+        let options = synth.Options().map_err(|_| fail("native-options"))?;
         let rate = speaking_rate(settings.rate);
         let volume = f64::from(settings.volume) / 100.0;
-        options.SetSpeakingRate(rate).map_err(|_| fail())?;
-        options.SetAudioVolume(volume).map_err(|_| fail())?;
-        let actual_rate = options.SpeakingRate().map_err(|_| fail())?;
-        let actual_volume = options.AudioVolume().map_err(|_| fail())?;
+        options
+            .SetSpeakingRate(rate)
+            .map_err(|_| fail("set-rate"))?;
+        options
+            .SetAudioVolume(volume)
+            .map_err(|_| fail("set-volume"))?;
+        let actual_rate = options.SpeakingRate().map_err(|_| fail("read-rate"))?;
+        let actual_volume = options.AudioVolume().map_err(|_| fail("read-volume"))?;
         if synth
             .Voice()
             .and_then(|v| v.Id())
-            .map_err(|_| fail())?
+            .map_err(|_| fail("read-voice"))?
             .to_string()
             != id
-            || !actual_rate.is_finite()
-            || !actual_volume.is_finite()
-            || (actual_rate - rate).abs() > 1e-6
-            || (actual_volume - volume).abs() > 1e-6
         {
-            return Err(fail());
+            return Err(fail("voice-mismatch"));
         }
-        // Establish an actual usable stream format and initialize the
-        // default WASAPI client without submitting any sample audio.
+        if !actual_rate.is_finite() || (actual_rate - rate).abs() > 1e-6 {
+            return Err(fail("rate-mismatch"));
+        }
+        if !actual_volume.is_finite() || (actual_volume - volume).abs() > 1e-6 {
+            return Err(fail("volume-mismatch"));
+        }
+        // Establish actual stream format and initialize the default WASAPI
+        // client without submitting any sample audio.
         let deadline = Instant::now() + Duration::from_secs(3);
-        let sample = start(synth, "AllAloud").ok_or_else(fail)?;
-        let bytes = finish(&sample, &|| Instant::now() >= deadline).ok_or_else(fail)?;
-        let (format, _) = parse_wav(&bytes).ok_or_else(fail)?;
+        let sample = start(synth, "AllAloud").ok_or_else(|| fail("synthesis-start"))?;
+        let bytes = finish(&sample, &|| Instant::now() >= deadline)
+            .ok_or_else(|| fail("synthesis-completion"))?;
+        let (format, _) = parse_wav(&bytes).ok_or_else(|| fail("pcm-format"))?;
         if Instant::now() >= deadline {
-            return Err(fail());
+            return Err(fail("synthesis-deadline"));
         }
-        Output::open(format).map_err(|_| fail())
+        Output::open(format).map_err(|error| {
+            // HRESULT is a numeric diagnostic, not a provider/endpoint ID.
+            tracing::error!(
+                hresult = error.code().0,
+                "OneCore default render initialization failed"
+            );
+            fail("render-initialize")
+        })
     }
 
     fn worker(

@@ -563,8 +563,8 @@ fn place_settings_pane(id: u32, parent: HWND, pane: HWND) -> bool {
     let left = outer.left.clamp(area.left, area.right - width);
     let top = outer.top.clamp(area.top, area.bottom - height);
     unsafe {
-        if delta != 0 || left != outer.left || top != outer.top {
-            if SetWindowPos(
+        if (delta != 0 || left != outer.left || top != outer.top)
+            && SetWindowPos(
                 parent,
                 None,
                 left,
@@ -574,9 +574,8 @@ fn place_settings_pane(id: u32, parent: HWND, pane: HWND) -> bool {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             )
             .is_err()
-            {
-                return false;
-            }
+        {
+            return false;
         }
         for control in [tree, results] {
             if SetWindowPos(
