@@ -33,3 +33,23 @@ For each case record exact source, OS/arch, provider/voice versions,
 configuration, artifact and independent reviewer. No release on build-only
 evidence. The existing startup, ordinary navigation, coexistence, rollback
 and packaging gates remain mandatory in addition to ML-01 through ML-09.
+
+## Phase R2 research evidence addendum (2026-12-13)
+
+See research/r2/handoff.md and results-and-policy.md for reconciliation
+ML-01..11. No production/native criterion changed to passed. Correct R1
+metric: 50 internal lexical single words, only 40 isolated same-host;
+R2 300 isolated, 50 per directed pair, independently specified synthetic
+labels but not independently human reviewed. Score cross-script accuracy,
+same-script distractor wrong-supported routes and abstention separately;
+do not credit fallback voice as identification. Include length strata,
+exact/inherited/manual modes, EGC/UTF8/UTF16/scalar boundaries, original
+logical order, unavailable local route and protected/unknown redaction.
+Require production long-input bounded fragmentation, evidence/native
+coalescing and mapping, actual charged resources and matched latency;
+prototype fails long-input budgets. A native markup exact-selector/token
+and mark/rate/stop decisive rejection conditions, B same-owner serial
+alternative; no sound claims from callbacks or nonempty PCM. Fresh alpha
+Automatic only after local voice qualification; existing users opt in.
+All R1 numeric thresholds remain provisional. D0 independent acceptance
+and W1-WINDOWS actual native/user qualification remain required.

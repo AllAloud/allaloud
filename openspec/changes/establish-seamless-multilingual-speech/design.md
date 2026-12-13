@@ -106,3 +106,34 @@ not assumed. All native/comparative tests remain NOT RUN.
 Actual selected-settings save and distinct restart acceptance, D0/W2
 architecture approval, and separately authorized native experiments
 remain prerequisites. Existing preview gates are not modified.
+
+## Phase R2 — accepted direction and bounded prototype evidence (2026-12-13)
+
+R1 architecture direction accepted; production integration remains HOLD.
+See [R2 dossier](research/r2/README.md), [policy results](research/r2/results-and-policy.md),
+[native A/B falsification plan](research/r2/native-experiments.md) and
+[handoff](research/r2/handoff.md). Fresh Israeli alpha installation defaults
+Automatic only after required local voices qualify. Existing installations
+retain previous behavior until explicit opt-in; no implicit migration write.
+Automatic, Metadata-only and Off remain accessible and separate from UI/input.
+
+Frozen 430 synthetic cases include 300 isolated words, 50 per directed pair.
+ICU-based research planner passes all 300 and explicit metadata/EGC tests;
+same-script unsupported misroutes remain (40/50 script, 35/50 optional
+orthographic variant). No independent human review or model comparison.
+Separate evidence spans and effective native runs; coalesce identical
+voice/rate without losing source mapping. Compact streaming representation
+and safe original continuation required: Python prototype exceeds latency
+and refuses ordinary longer text. No runtime budget expansion authorized.
+
+A: test unique exact SAPI selector and SPEI_VOICE_CHANGE native token
+witness plus original source/mark/rate/stop and actual audio; reject promptly
+if not provable. B: original owner serial exact preinitialized contexts,
+one audible operation, bounded next-span preparation only after correctness
+and measured benefit. No second scheduler or global configure per word.
+Local installed eSpeak NG renders en/he/ru PCM on Linux only; Windows
+exact availability, offline playback and listening NOT RUN. Contextual
+model downloads/build and new dependencies require separate approval.
+All provisional native/quality budgets require matched measurements.
+D0 independent acceptance and W1-WINDOWS delivery, W2 shared implementation;
+settings persistence/distinct restart and exact architecture approval unchanged.

@@ -30,3 +30,12 @@
 - [ ] Obtain independent review and independently authored holdout, verify grapheme-aware recognition and test any justified contextual candidate; settle license/size evidence before dependency choice.
 - [ ] Obtain separate authorization for matched comparator/native voice inventory and acoustic experiments; settle exact SAPI markup vs serialized child route and empirically calibrate budgets.
 - [ ] D0/W2 review candidate, resolve policy and configuration decisions, accept actual selected-settings persistence/restart; only then release gated implementation.
+
+## 1B. Phase R2 evidence and remaining gates (2026-12-13)
+- [x] Freeze expanded synthetic labels before prototype; correct R1 internal vs isolated metrics; record all six directions and distractor outcomes.
+- [x] Execute isolated ICU grapheme/script/metadata policy, original coordinates, modes/voice/fallback/redaction controls and compact native-run concept; record long-input refusals/performance failures.
+- [x] Evaluate conservative orthographic candidate and screen external models/rights; no dependency adoption, model comparison NOT RUN.
+- [x] Specify bounded native A rejection criteria and B exact owner/context/next-span experiments; locally render installed eSpeak voices to PCM without playback, document limits.
+- [ ] D0 independently review R2; obtain independent native-speaker holdout and calibrate recognition/latency/resource gates, decide whether further lightweight detector experiment justified and authorized.
+- [ ] W2 design compact streaming/evidence mapping and original bounded fragmentation; qualify long ordinary and alternating inputs without truncation or budget inflation.
+- [ ] W1 native exact local voice inventory and A/B feasibility after applicable authorization and prerequisite; no hardware/CI in R2. D0/W2 exact interface and persistence/restart acceptance remain binding before implementation.

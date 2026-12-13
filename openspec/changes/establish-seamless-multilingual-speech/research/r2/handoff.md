@@ -1,0 +1,27 @@
+# Phase R2 handoff and acceptance reconciliation
+
+Binding owner decisions: script-first UAX24/29, explicit metadata/conflict/uncertainty, scoped immutable preferences, original output owner/cancellation; A markup first bounded falsification, B serialized exact native contexts principal alternative, no new scheduler. Fresh Israeli alpha Automatic only after qualified local voices, existing installations retain previous behavior until opt-in (Off migration without implicit rewrite). Settings persist exact bytes/values on distinct restart. D0 issue #6 7672400178 supersedes older W5 role: D0 independent acceptance, W1-WINDOWS sole founder-facing delivery/operational QA, W2 on-call shared implementation, W1-MAC separate gated. R1 remains historical; R2 handoff supersedes R1 defaults/assignment. Current delivery target 01bd15d6874bef79e4939e18429925210cb7952b, W1 successor d479169eb8329e1d4c970d37f7c698ad73e52b52 startup preference proposal, issue #6 comments 7672272727/7672408756; no accepted actual native settings save/distinct restart found. Reconcile actual accepted integration revision before coding, not modify these branches.
+
+| ML | R2 evidence (not production acceptance) | Remaining |
+|---|---|---|
+|01|300/300 isolated, 50/pair, lengths and original coordinates|independent human holdout, production Rust EGC and app text|
+|02|144 metadata mode comparisons, exact/stale/conflict/override/unknown cases|native UIA/IA2 metadata, full tag registry and provenance, generated labels, user config|
+|03|8 explicit EGC oracles, 30 edge partitions, 83 lexical parts|actual cursor/selection/read-all/formatting/fragment map, RTL native navigation|
+|04|synthetic profile/voice/rate and missing/remote controls; Linux voice catalog|Windows x64/ARM64 exact voice readback and accessible persistence/restart|
+|05|three native runs per isolated plan (not audio)|A/B exact voice/mark/continuity audio and matched onset/gaps|
+|06|native protocol and bounds only|actual scoped interruption, stale callbacks, failed drain/recovery and independent escape|
+|07|redaction before detector and max budget refusals; local PCM render|production protected-content/no network evidence, ledger, resource, safe fragmentation|
+|08|synthetic text fixtures|real app tasks and incumbent recovery|
+|09|comparative protocol ready|independent consented listeners on actual platforms|
+|10|40->35 false supported routes, 10->15 abstentions|same-script model comparison blocked, contextual pronunciation; P1|
+|11|optional provider/license screening|same-speaker multilingual neural evidence; P2|
+
+No ML native or release requirement accepted. No existing preview gates changed. Research R2 is ready for independent architectural review with explicit unresolved empirical requirements.
+
+D0: review exact frozen corpus and metric correction, R2 script policy/unknown routing, provisional caps and alpha default decision, reject full production performance claim, commission independent native-speaker author/reviewer for unseen set. Review license/permission for optional bounded contextual build only if valuable; no dependency adoption. Calibrate actual timing/resource budgets; confirm actual selected settings persistence/restart accepted, review W2 API and W1 feasibility plan. No new full CI yet.
+
+W2: once gates satisfied, develop compact Rust grapheme/script and metadata sidecar at exact R1 seams; original text+pronunciation+markup mapping, separate evidence vs native runs, revision/epoch immutable config, source cursor and bounded original continuation with adversarial long input and no lost text. Validate 64/256KiB existing ledger, charge evidence/map/native backing; proposed 256 evidence prototype cap not accepted production limit; no new scheduler, per-word configure or unbounded lookahead. Add accessible profile/migration modes, selected native transaction and exact saved bytes, fresh Automatic only after voices qualify. Coordinate document owner. Portable tests original parity/off, independent goldens, stress and negative controls. No new dependency until review, no production before prerequisite.
+
+W1-WINDOWS: review documented native A event exact token witness and uniqueness preflight; one bounded experiment batch when authorized, promptly reject A if any exact selection/source/rate/stop condition fails. B same-owner serial exact contexts, optional bounded next-span prep after B correctness, preserve native endpoint/custody/purge-only/terminal. Verify native UIA/IA2 attributes and source units, exact local voice inventory incl Hebrew on both architectures, offline fallback and accessible configuration. If Hebrew missing present lawful options; eSpeak local Linux candidate is not Windows solution. Group related experiments, one later approved CI batch, not CI per research tweak. Actual user-facing qualification and comparative audio through authorized sessions only. No Mac/VM now. D0 independently reviews exact receipts and ML01..09 before alpha; founder distribution separate.
+
+Remaining R2 blockers: independent human review/holdout, model accuracy/size/rights not measured (no permission to download/build), general same-script ambiguity, long-input resource/performance and safe fragmentation, generated/dictionary/native mapping, provider exact selection and offline Windows availability, acoustic/real-user evidence. These are not hidden by successful synthetic results. No production change, no other worktree writes, no CI, no installations or purchases.

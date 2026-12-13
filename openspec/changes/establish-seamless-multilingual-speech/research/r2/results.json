@@ -1,0 +1,240 @@
+{
+  "icu_unicode": "16.0.0.0",
+  "corpus_cases": 430,
+  "r1_corrected": {
+    "internal_single_word": 50,
+    "isolated_same_host": 40,
+    "isolated_per_direction": {
+      "he->en": 11,
+      "en->he": 9,
+      "ru->en": 7,
+      "en->ru": 7,
+      "he->ru": 3,
+      "ru->he": 3
+    }
+  },
+  "controls": {
+    "explicit_grapheme_oracles": 8,
+    "metadata_offsets_and_negatives": "PASS",
+    "redaction_before_classifier": "PASS",
+    "modes_and_voices": "PASS",
+    "budget_refusals": "PASS"
+  },
+  "metrics": {
+    "script": {
+      "isolated": {
+        "he->en": {
+          "total": 50,
+          "correct": 50
+        },
+        "en->he": {
+          "total": 50,
+          "correct": 50
+        },
+        "he->ru": {
+          "total": 50,
+          "correct": 50
+        },
+        "ru->he": {
+          "total": 50,
+          "correct": 50
+        },
+        "en->ru": {
+          "total": 50,
+          "correct": 50
+        },
+        "ru->en": {
+          "total": 50,
+          "correct": 50
+        }
+      },
+      "distractors": {
+        "fr": {
+          "total": 10,
+          "wrong": 10
+        },
+        "uk": {
+          "total": 10,
+          "wrong": 10
+        },
+        "bg": {
+          "total": 10,
+          "wrong": 10
+        },
+        "yi": {
+          "total": 10,
+          "wrong": 10
+        },
+        "ar": {
+          "total": 5,
+          "abstained": 5
+        },
+        "ja": {
+          "total": 5,
+          "abstained": 5
+        }
+      },
+      "lengths": {
+        "3-5": {
+          "total": 142,
+          "correct": 142
+        },
+        "6+": {
+          "total": 110,
+          "correct": 110
+        },
+        "1-2": {
+          "total": 48,
+          "correct": 48
+        }
+      },
+      "edge": {
+        "partition_pass": 30,
+        "lexical_parts": 83,
+        "lexical_parts_correct": 83,
+        "nonlexical_labeled_parts_excluded": 3
+      },
+      "metadata_mode_cases": 144,
+      "classification": {
+        "n": 3800,
+        "p50_us": 173.032,
+        "p95_us": 245.512,
+        "p99_us": 343.275
+      },
+      "full_plan": {
+        "n": 3800,
+        "p50_us": 433.787,
+        "p95_us": 609.544,
+        "p99_us": 760.621
+      }
+    },
+    "script+orthography": {
+      "isolated": {
+        "he->en": {
+          "total": 50,
+          "correct": 50
+        },
+        "en->he": {
+          "total": 50,
+          "correct": 50
+        },
+        "he->ru": {
+          "total": 50,
+          "correct": 50
+        },
+        "ru->he": {
+          "total": 50,
+          "correct": 50
+        },
+        "en->ru": {
+          "total": 50,
+          "correct": 50
+        },
+        "ru->en": {
+          "total": 50,
+          "correct": 50
+        }
+      },
+      "distractors": {
+        "fr": {
+          "total": 10,
+          "wrong": 10
+        },
+        "uk": {
+          "total": 10,
+          "wrong": 5,
+          "abstained": 5
+        },
+        "bg": {
+          "total": 10,
+          "wrong": 10
+        },
+        "yi": {
+          "total": 10,
+          "wrong": 10
+        },
+        "ar": {
+          "total": 5,
+          "abstained": 5
+        },
+        "ja": {
+          "total": 5,
+          "abstained": 5
+        }
+      },
+      "lengths": {
+        "3-5": {
+          "total": 142,
+          "correct": 142
+        },
+        "6+": {
+          "total": 110,
+          "correct": 110
+        },
+        "1-2": {
+          "total": 48,
+          "correct": 48
+        }
+      },
+      "edge": {
+        "partition_pass": 30,
+        "lexical_parts": 83,
+        "lexical_parts_correct": 83,
+        "nonlexical_labeled_parts_excluded": 3
+      },
+      "metadata_mode_cases": 0,
+      "classification": {
+        "n": 3800,
+        "p50_us": 188.829,
+        "p95_us": 258.64,
+        "p99_us": 340.407
+      },
+      "full_plan": {
+        "n": 3800,
+        "p50_us": 457.254,
+        "p95_us": 612.931,
+        "p99_us": 762.012
+      }
+    }
+  },
+  "stress": [
+    {
+      "bytes": 16384,
+      "stage": "classify",
+      "status": "ok",
+      "elapsed_us": 51641.284
+    },
+    {
+      "bytes": 16384,
+      "stage": "plan",
+      "status": "ok",
+      "elapsed_us": 128283.139
+    },
+    {
+      "bytes": 5000,
+      "stage": "classify",
+      "status": "ok",
+      "elapsed_us": 12947.065
+    },
+    {
+      "bytes": 5000,
+      "stage": "plan",
+      "status": "evidence budget; fragment at safe original boundary",
+      "elapsed_us": 22192.545
+    },
+    {
+      "bytes": 195,
+      "stage": "classify",
+      "status": "ok",
+      "elapsed_us": 450.159
+    },
+    {
+      "bytes": 195,
+      "stage": "plan",
+      "status": "native span budget; fragment at safe original boundary",
+      "elapsed_us": 975.593
+    }
+  ],
+  "peak_rss_kib_process": 31576,
+  "limitations": "Research Python/ICU process only; warm calls include EGC/offsets; no native synthesis, audio, source-to-formatted-text mapping, or production ledger. RSS is process peak, not increment. No independent human review."
+}

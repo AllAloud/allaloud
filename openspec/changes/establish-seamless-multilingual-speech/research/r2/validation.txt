@@ -1,0 +1,299 @@
+R2 validation 2026-12-13
+d0ba023dfd8808b1e9aff2008b0ac1a98896a759
+R1 manifest:
+README.md: OK
+implementation.md: OK
+comparison.md: OK
+recognition.md: OK
+providers.md: OK
+policy.md: OK
+qualification.md: OK
+handoff.md: OK
+sources.md: OK
+cases.json: OK
+evaluate.py: OK
+goldens.jsonl: OK
+baseline-cases.jsonl: OK
+baseline-result.json: OK
+make_fixture.py: OK
+validation.txt: OK
+Frozen corpus:
+holdout.jsonl: OK
+CORPUS.md: OK
+Deterministic prediction and source goldens verification:
+{
+  "icu_unicode": "16.0.0.0",
+  "corpus_cases": 430,
+  "r1_corrected": {
+    "internal_single_word": 50,
+    "isolated_same_host": 40,
+    "isolated_per_direction": {
+      "he->en": 11,
+      "en->he": 9,
+      "ru->en": 7,
+      "en->ru": 7,
+      "he->ru": 3,
+      "ru->he": 3
+    }
+  },
+  "controls": {
+    "explicit_grapheme_oracles": 8,
+    "metadata_offsets_and_negatives": "PASS",
+    "redaction_before_classifier": "PASS",
+    "modes_and_voices": "PASS",
+    "budget_refusals": "PASS"
+  },
+  "metrics": {
+    "script": {
+      "isolated": {
+        "he->en": {
+          "total": 50,
+          "correct": 50
+        },
+        "en->he": {
+          "total": 50,
+          "correct": 50
+        },
+        "he->ru": {
+          "total": 50,
+          "correct": 50
+        },
+        "ru->he": {
+          "total": 50,
+          "correct": 50
+        },
+        "en->ru": {
+          "total": 50,
+          "correct": 50
+        },
+        "ru->en": {
+          "total": 50,
+          "correct": 50
+        }
+      },
+      "distractors": {
+        "fr": {
+          "total": 10,
+          "wrong": 10
+        },
+        "uk": {
+          "total": 10,
+          "wrong": 10
+        },
+        "bg": {
+          "total": 10,
+          "wrong": 10
+        },
+        "yi": {
+          "total": 10,
+          "wrong": 10
+        },
+        "ar": {
+          "total": 5,
+          "abstained": 5
+        },
+        "ja": {
+          "total": 5,
+          "abstained": 5
+        }
+      },
+      "lengths": {
+        "3-5": {
+          "total": 142,
+          "correct": 142
+        },
+        "6+": {
+          "total": 110,
+          "correct": 110
+        },
+        "1-2": {
+          "total": 48,
+          "correct": 48
+        }
+      },
+      "edge": {
+        "partition_pass": 30,
+        "lexical_parts": 83,
+        "lexical_parts_correct": 83,
+        "nonlexical_labeled_parts_excluded": 3
+      },
+      "metadata_mode_cases": 144,
+      "classification": {
+        "n": 3800,
+        "p50_us": 169.848,
+        "p95_us": 218.655,
+        "p99_us": 325.908
+      },
+      "full_plan": {
+        "n": 3800,
+        "p50_us": 422.84,
+        "p95_us": 552.549,
+        "p99_us": 736.801
+      }
+    },
+    "script+orthography": {
+      "isolated": {
+        "he->en": {
+          "total": 50,
+          "correct": 50
+        },
+        "en->he": {
+          "total": 50,
+          "correct": 50
+        },
+        "he->ru": {
+          "total": 50,
+          "correct": 50
+        },
+        "ru->he": {
+          "total": 50,
+          "correct": 50
+        },
+        "en->ru": {
+          "total": 50,
+          "correct": 50
+        },
+        "ru->en": {
+          "total": 50,
+          "correct": 50
+        }
+      },
+      "distractors": {
+        "fr": {
+          "total": 10,
+          "wrong": 10
+        },
+        "uk": {
+          "total": 10,
+          "wrong": 5,
+          "abstained": 5
+        },
+        "bg": {
+          "total": 10,
+          "wrong": 10
+        },
+        "yi": {
+          "total": 10,
+          "wrong": 10
+        },
+        "ar": {
+          "total": 5,
+          "abstained": 5
+        },
+        "ja": {
+          "total": 5,
+          "abstained": 5
+        }
+      },
+      "lengths": {
+        "3-5": {
+          "total": 142,
+          "correct": 142
+        },
+        "6+": {
+          "total": 110,
+          "correct": 110
+        },
+        "1-2": {
+          "total": 48,
+          "correct": 48
+        }
+      },
+      "edge": {
+        "partition_pass": 30,
+        "lexical_parts": 83,
+        "lexical_parts_correct": 83,
+        "nonlexical_labeled_parts_excluded": 3
+      },
+      "metadata_mode_cases": 0,
+      "classification": {
+        "n": 3800,
+        "p50_us": 182.233,
+        "p95_us": 231.439,
+        "p99_us": 273.369
+      },
+      "full_plan": {
+        "n": 3800,
+        "p50_us": 432.168,
+        "p95_us": 554.038,
+        "p99_us": 599.582
+      }
+    }
+  },
+  "stress": [
+    {
+      "bytes": 16384,
+      "stage": "classify",
+      "status": "ok",
+      "elapsed_us": 47603.926
+    },
+    {
+      "bytes": 16384,
+      "stage": "plan",
+      "status": "ok",
+      "elapsed_us": 121978.183
+    },
+    {
+      "bytes": 5000,
+      "stage": "classify",
+      "status": "ok",
+      "elapsed_us": 12933.359
+    },
+    {
+      "bytes": 5000,
+      "stage": "plan",
+      "status": "evidence budget; fragment at safe original boundary",
+      "elapsed_us": 21661.451
+    },
+    {
+      "bytes": 195,
+      "stage": "classify",
+      "status": "ok",
+      "elapsed_us": 452.348
+    },
+    {
+      "bytes": 195,
+      "stage": "plan",
+      "status": "native span budget; fragment at safe original boundary",
+      "elapsed_us": 1048.952
+    }
+  ],
+  "peak_rss_kib_process": 33056,
+  "limitations": "Research Python/ICU process only; warm calls include EGC/offsets; no native synthesis, audio, source-to-formatted-text mapping, or production ledger. RSS is process peak, not increment. No independent human review."
+}
+Fixture modes and protected exclusion:
+Fixture controls PASS
+Strict OpenSpec:
+- Validating...
+✓ spec/accessibility-model
+✓ spec/build-and-packaging
+✓ change/define-semantic-accessibility-contracts
+✓ change/define-semantic-event-arbitration
+✓ change/establish-allaloud-identity
+✓ change/establish-blindbase-integration-testing
+✓ change/establish-seamless-multilingual-speech
+✓ change/establish-windows-validation-lab
+✓ change/evolve-extension-trust-and-lifecycle
+✓ change/evolve-semantic-output-policy
+✓ change/evolve-shared-document-navigation
+✓ change/harden-accessible-configuration-and-localization
+✓ change/implement-macos-native-foundation
+✓ change/integrate-offline-natural-voices
+✓ change/introduce-braille-presentation-contract
+✓ spec/keyboard-and-navigation
+✓ spec/linux-accessibility
+✓ spec/live-accessibility-testing
+✓ spec/native-ui
+✓ change/prepare-cross-platform-extension-architecture
+✓ change/qualify-application-workflow-compatibility
+✓ change/qualify-cross-platform-native-acceptance
+✓ spec/reference-verification
+✓ spec/screen-reader-runtime
+✓ spec/settings-and-configuration
+✓ spec/speech-output
+✓ change/stabilize-windows-baseline
+✓ change/unify-semantic-command-profiles
+✓ change/unify-text-and-review-semantics
+✓ spec/windows-accessibility
+Totals: 30 passed, 0 failed (30 items)
+Validation PASS

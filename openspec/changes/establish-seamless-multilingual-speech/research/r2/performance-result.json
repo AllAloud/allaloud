@@ -1,0 +1,168 @@
+{
+  "rows": [
+    {
+      "case": "short",
+      "bytes": 41,
+      "scalars": 27,
+      "classification": {
+        "timing": {
+          "n": 100,
+          "p50_us": 104.812,
+          "p95_us": 113.254,
+          "p99_us": 142.082
+        },
+        "status": {
+          "ok": 100
+        }
+      },
+      "full_plan": {
+        "timing": {
+          "n": 100,
+          "p50_us": 251.756,
+          "p95_us": 266.233,
+          "p99_us": 276.22
+        },
+        "status": {
+          "ok": 100
+        }
+      }
+    },
+    {
+      "case": "medium",
+      "bytes": 257,
+      "scalars": 257,
+      "classification": {
+        "timing": {
+          "n": 100,
+          "p50_us": 651.004,
+          "p95_us": 672.427,
+          "p99_us": 712.286
+        },
+        "status": {
+          "ok": 100
+        }
+      },
+      "full_plan": {
+        "timing": {
+          "n": 100,
+          "p50_us": 1855.92,
+          "p95_us": 2004.095,
+          "p99_us": 2133.712
+        },
+        "status": {
+          "ok": 100
+        }
+      }
+    },
+    {
+      "case": "1k",
+      "bytes": 1031,
+      "scalars": 1031,
+      "classification": {
+        "timing": {
+          "n": 50,
+          "p50_us": 2662.475,
+          "p95_us": 3021.387,
+          "p99_us": 3190.976
+        },
+        "status": {
+          "ok": 50
+        }
+      },
+      "full_plan": {
+        "timing": {
+          "n": 50,
+          "p50_us": 6930.47,
+          "p95_us": 8861.623,
+          "p99_us": 9531.641
+        },
+        "status": {
+          "evidence budget; fragment at safe original boundary": 50
+        }
+      }
+    },
+    {
+      "case": "5k_words",
+      "bytes": 5000,
+      "scalars": 5000,
+      "classification": {
+        "timing": {
+          "n": 30,
+          "p50_us": 13200.069,
+          "p95_us": 15162.588,
+          "p99_us": 15907.687
+        },
+        "status": {
+          "ok": 30
+        }
+      },
+      "full_plan": {
+        "timing": {
+          "n": 30,
+          "p50_us": 21645.167,
+          "p95_us": 21916.093,
+          "p99_us": 22482.94
+        },
+        "status": {
+          "evidence budget; fragment at safe original boundary": 30
+        }
+      }
+    },
+    {
+      "case": "16k_no_spaces",
+      "bytes": 16384,
+      "scalars": 16384,
+      "classification": {
+        "timing": {
+          "n": 30,
+          "p50_us": 46471.845,
+          "p95_us": 49981.097,
+          "p99_us": 50666.765
+        },
+        "status": {
+          "ok": 30
+        }
+      },
+      "full_plan": {
+        "timing": {
+          "n": 30,
+          "p50_us": 121167.423,
+          "p95_us": 144713.065,
+          "p99_us": 152555.779
+        },
+        "status": {
+          "ok": 30
+        }
+      }
+    },
+    {
+      "case": "high_switch",
+      "bytes": 195,
+      "scalars": 130,
+      "classification": {
+        "timing": {
+          "n": 50,
+          "p50_us": 410.253,
+          "p95_us": 431.485,
+          "p99_us": 576.269
+        },
+        "status": {
+          "ok": 50
+        }
+      },
+      "full_plan": {
+        "timing": {
+          "n": 50,
+          "p50_us": 962.625,
+          "p95_us": 976.89,
+          "p99_us": 986.583
+        },
+        "status": {
+          "native span budget; fragment at safe original boundary": 50
+        }
+      }
+    }
+  ],
+  "process_peak_rss_kib": 30660,
+  "limits": "Single Python process, warm property cache, no CPU isolation, n=30/50/100 tails descriptive, no native/audio or production allocation claim"
+}

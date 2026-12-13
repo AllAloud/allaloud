@@ -1,0 +1,845 @@
+{
+  "version": "eSpeak NG text-to-speech: 1.52.0  Data at: /usr/lib/x86_64-linux-gnu/espeak-ng-data",
+  "inventory": [
+    " 2  en-us           --/M      English_(America)  gmw/en-US            (en 3)",
+    " 5  he              --/M      Hebrew             sem/he               ",
+    " 5  ru              --/M      Russian            zle/ru               "
+  ],
+  "voices": {
+    "en-us": {
+      "n": 30,
+      "p50_ms": 10.359669,
+      "p95_ms": 13.135178,
+      "p99_ms": 13.266334,
+      "samples": [
+        {
+          "trial": 0,
+          "sample": 0,
+          "process_render_ms": 11.49861,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 1,
+          "sample": 1,
+          "process_render_ms": 10.80409,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 2,
+          "sample": 2,
+          "process_render_ms": 10.215035,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        },
+        {
+          "trial": 3,
+          "sample": 0,
+          "process_render_ms": 9.808976,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 4,
+          "sample": 1,
+          "process_render_ms": 11.794812,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 5,
+          "sample": 2,
+          "process_render_ms": 9.991992,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        },
+        {
+          "trial": 6,
+          "sample": 0,
+          "process_render_ms": 9.495482,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 7,
+          "sample": 1,
+          "process_render_ms": 9.936952,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 8,
+          "sample": 2,
+          "process_render_ms": 9.672771,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        },
+        {
+          "trial": 9,
+          "sample": 0,
+          "process_render_ms": 9.470096,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 10,
+          "sample": 1,
+          "process_render_ms": 13.266334,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 11,
+          "sample": 2,
+          "process_render_ms": 11.096164,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        },
+        {
+          "trial": 12,
+          "sample": 0,
+          "process_render_ms": 11.640129,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 13,
+          "sample": 1,
+          "process_render_ms": 13.135178,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 14,
+          "sample": 2,
+          "process_render_ms": 10.972717,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        },
+        {
+          "trial": 15,
+          "sample": 0,
+          "process_render_ms": 12.31458,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 16,
+          "sample": 1,
+          "process_render_ms": 10.353629,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 17,
+          "sample": 2,
+          "process_render_ms": 9.961975,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        },
+        {
+          "trial": 18,
+          "sample": 0,
+          "process_render_ms": 11.858979,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 19,
+          "sample": 1,
+          "process_render_ms": 10.359669,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 20,
+          "sample": 2,
+          "process_render_ms": 11.205224,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        },
+        {
+          "trial": 21,
+          "sample": 0,
+          "process_render_ms": 10.207695,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 22,
+          "sample": 1,
+          "process_render_ms": 10.49243,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 23,
+          "sample": 2,
+          "process_render_ms": 10.435577,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        },
+        {
+          "trial": 24,
+          "sample": 0,
+          "process_render_ms": 10.142529,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 25,
+          "sample": 1,
+          "process_render_ms": 11.193356,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 26,
+          "sample": 2,
+          "process_render_ms": 10.253624,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        },
+        {
+          "trial": 27,
+          "sample": 0,
+          "process_render_ms": 9.988954,
+          "pcm_bytes": 73868,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1675.0113378684807,
+          "rms": 2363.9321610303787
+        },
+        {
+          "trial": 28,
+          "sample": 1,
+          "process_render_ms": 10.087083,
+          "pcm_bytes": 86760,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1967.3469387755104,
+          "rms": 2422.3092288573457
+        },
+        {
+          "trial": 29,
+          "sample": 2,
+          "process_render_ms": 11.448997,
+          "pcm_bytes": 79614,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1805.3061224489797,
+          "rms": 2829.7441591831284
+        }
+      ]
+    },
+    "he": {
+      "n": 30,
+      "p50_ms": 11.890883,
+      "p95_ms": 15.176341,
+      "p99_ms": 15.56607,
+      "samples": [
+        {
+          "trial": 0,
+          "sample": 0,
+          "process_render_ms": 10.085188,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 1,
+          "sample": 1,
+          "process_render_ms": 10.014542,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 2,
+          "sample": 2,
+          "process_render_ms": 10.632495,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        },
+        {
+          "trial": 3,
+          "sample": 0,
+          "process_render_ms": 9.51556,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 4,
+          "sample": 1,
+          "process_render_ms": 10.399308,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 5,
+          "sample": 2,
+          "process_render_ms": 13.439894,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        },
+        {
+          "trial": 6,
+          "sample": 0,
+          "process_render_ms": 10.486012,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 7,
+          "sample": 1,
+          "process_render_ms": 11.34509,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 8,
+          "sample": 2,
+          "process_render_ms": 12.650572,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        },
+        {
+          "trial": 9,
+          "sample": 0,
+          "process_render_ms": 14.124032,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 10,
+          "sample": 1,
+          "process_render_ms": 12.244032,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 11,
+          "sample": 2,
+          "process_render_ms": 14.732186,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        },
+        {
+          "trial": 12,
+          "sample": 0,
+          "process_render_ms": 11.441904,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 13,
+          "sample": 1,
+          "process_render_ms": 11.470528,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 14,
+          "sample": 2,
+          "process_render_ms": 12.492036,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        },
+        {
+          "trial": 15,
+          "sample": 0,
+          "process_render_ms": 11.168334,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 16,
+          "sample": 1,
+          "process_render_ms": 11.890883,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 17,
+          "sample": 2,
+          "process_render_ms": 15.130016,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        },
+        {
+          "trial": 18,
+          "sample": 0,
+          "process_render_ms": 11.274664,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 19,
+          "sample": 1,
+          "process_render_ms": 13.654997,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 20,
+          "sample": 2,
+          "process_render_ms": 11.496956,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        },
+        {
+          "trial": 21,
+          "sample": 0,
+          "process_render_ms": 11.67735,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 22,
+          "sample": 1,
+          "process_render_ms": 14.530076,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 23,
+          "sample": 2,
+          "process_render_ms": 15.064023,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        },
+        {
+          "trial": 24,
+          "sample": 0,
+          "process_render_ms": 13.023625,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 25,
+          "sample": 1,
+          "process_render_ms": 13.1609,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 26,
+          "sample": 2,
+          "process_render_ms": 12.078933,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        },
+        {
+          "trial": 27,
+          "sample": 0,
+          "process_render_ms": 11.596825,
+          "pcm_bytes": 62446,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1416.0090702947846,
+          "rms": 717.2316322480157
+        },
+        {
+          "trial": 28,
+          "sample": 1,
+          "process_render_ms": 15.176341,
+          "pcm_bytes": 93246,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2114.421768707483,
+          "rms": 1494.0807838718674
+        },
+        {
+          "trial": 29,
+          "sample": 2,
+          "process_render_ms": 15.56607,
+          "pcm_bytes": 71570,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1622.9024943310658,
+          "rms": 1964.6318963240044
+        }
+      ]
+    },
+    "ru": {
+      "n": 30,
+      "p50_ms": 17.530081,
+      "p95_ms": 20.594559,
+      "p99_ms": 48.9786,
+      "samples": [
+        {
+          "trial": 0,
+          "sample": 0,
+          "process_render_ms": 48.9786,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 1,
+          "sample": 1,
+          "process_render_ms": 18.102364,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 2,
+          "sample": 2,
+          "process_render_ms": 18.436923,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        },
+        {
+          "trial": 3,
+          "sample": 0,
+          "process_render_ms": 15.723876,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 4,
+          "sample": 1,
+          "process_render_ms": 16.592672,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 5,
+          "sample": 2,
+          "process_render_ms": 15.506625,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        },
+        {
+          "trial": 6,
+          "sample": 0,
+          "process_render_ms": 16.13518,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 7,
+          "sample": 1,
+          "process_render_ms": 16.699214,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 8,
+          "sample": 2,
+          "process_render_ms": 14.963362,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        },
+        {
+          "trial": 9,
+          "sample": 0,
+          "process_render_ms": 18.407693,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 10,
+          "sample": 1,
+          "process_render_ms": 18.325158,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 11,
+          "sample": 2,
+          "process_render_ms": 16.077911,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        },
+        {
+          "trial": 12,
+          "sample": 0,
+          "process_render_ms": 19.16337,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 13,
+          "sample": 1,
+          "process_render_ms": 19.752987,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 14,
+          "sample": 2,
+          "process_render_ms": 19.939668,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        },
+        {
+          "trial": 15,
+          "sample": 0,
+          "process_render_ms": 20.000435,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 16,
+          "sample": 1,
+          "process_render_ms": 16.462542,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 17,
+          "sample": 2,
+          "process_render_ms": 16.869565,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        },
+        {
+          "trial": 18,
+          "sample": 0,
+          "process_render_ms": 16.107589,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 19,
+          "sample": 1,
+          "process_render_ms": 19.681941,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 20,
+          "sample": 2,
+          "process_render_ms": 16.92402,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        },
+        {
+          "trial": 21,
+          "sample": 0,
+          "process_render_ms": 19.493043,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 22,
+          "sample": 1,
+          "process_render_ms": 20.120437,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 23,
+          "sample": 2,
+          "process_render_ms": 16.76338,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        },
+        {
+          "trial": 24,
+          "sample": 0,
+          "process_render_ms": 17.530081,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 25,
+          "sample": 1,
+          "process_render_ms": 17.69752,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 26,
+          "sample": 2,
+          "process_render_ms": 17.921924,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        },
+        {
+          "trial": 27,
+          "sample": 0,
+          "process_render_ms": 20.594559,
+          "pcm_bytes": 88062,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1996.8707482993198,
+          "rms": 2248.242463583161
+        },
+        {
+          "trial": 28,
+          "sample": 1,
+          "process_render_ms": 17.096927,
+          "pcm_bytes": 101448,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 2300.408163265306,
+          "rms": 2494.5166482337995
+        },
+        {
+          "trial": 29,
+          "sample": 2,
+          "process_render_ms": 16.582372,
+          "pcm_bytes": 61552,
+          "sample_rate": 22050,
+          "pcm_duration_ms": 1395.7369614512472,
+          "rms": 2056.8741808768686
+        }
+      ]
+    }
+  },
+  "limits": "Fresh subprocess per trial, warm filesystem likely; process+render to memory, not synthesis-only or audible onset; nonzero PCM not intelligibility. No audio output/listening, Windows, isolation or distribution qualification."
+}
