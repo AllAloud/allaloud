@@ -2800,10 +2800,18 @@ where
         }
     };
     healthy.store(false, std::sync::atomic::Ordering::Release);
+    // Publish selected-modal retirement before emergency_stop invalidates
+    // its shared output epoch. A concurrent idle health renewal must not
+    // mistake normal closure for loss of the original native voice.
+    if settings_only || preview {
+        event_tx.retire_on_shutdown();
+    }
     if let Some(admission) = &shared_admission {
         admission.emergency_stop();
     }
-    event_tx.retire_on_shutdown();
+    if !settings_only && !preview {
+        event_tx.retire_on_shutdown();
+    }
     tracing::info!(?reason, "Okur stops");
     if console {
         println!("\nShutting down Okur...");

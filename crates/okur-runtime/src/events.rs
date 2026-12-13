@@ -1903,13 +1903,17 @@ impl EventSink {
     /// Close typed authority on normal host shutdown without inventing a
     /// runtime fault or replacing the already selected exit reason.
     pub(crate) fn retire_on_shutdown(&self) {
+        // Native owners must observe the intentional shutdown cut before
+        // a concurrent health report can see its revoked output epoch.
+        if matches!(&self.sender, EventSender::Bounded { .. }) {
+            self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
+        }
         if let Some(admission) = self.command_admission() {
             admission.revoke_output_for_lifecycle(
                 crate::command_admission::OutputAvailability::Unavailable,
             );
         }
         if let EventSender::Bounded { failed, .. } = &self.sender {
-            self.reduction.store(REDUCTION_RETIRED, Ordering::Release);
             if !failed.swap(true, Ordering::AcqRel) {
                 self.document.advance();
             }

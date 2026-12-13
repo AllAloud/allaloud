@@ -94,19 +94,25 @@ Narrator token. Exclude provider-reported cloud/unknown and known HD tokens
 from automatic selection; explicit installed HD voice selection remains
 available. The PCM probe verifies actual selected token readback before
 rendering. This is a private-preview preference, not full native qualification.
-The probe is killed at 35 seconds; fallback uses OneCore first. The launcher clears inherited voice identities for this run
-only, retaining other settings. START-SAFE.cmd skips the probe with a separate
-settings folder. SETUP-NATURAL-VOICES.cmd opens the OS settings and pinned
-official adapter release; it never installs or redistributes native binaries
-or Microsoft models. This owner-approved experiment is not a change to the
+The probe is killed at 35 seconds; fallback uses OneCore first. Discovery is
+performed only for a new absent profile after acquiring the desktop instance;
+existing profiles are loaded without discovery or session defaults. If a
+profile appears during the probe it is reloaded without fresh defaults.
+START-SAFE.cmd skips the probe with a separate settings folder and temporary
+OneCore/default voice, full speech, volume 80, rate and pitch 0, including
+cleared context voice/rate/pitch overrides. Saved settings remain intact.
+SETUP-NATURAL-VOICES.cmd is an explicit, separately consented setup path;
+AllAloud does not redistribute native binaries or Microsoft models. This owner-approved experiment is not a change to the
 general Auto engine or production defaults. Live external COM crash
 isolation and network-disconnected playback are still manual acceptance
 limitations; preflight isolation is not a live provider sandbox.
 
 ## First-run automatic provisioning (owner request, 2026-12-03)
 
-The native portable beta now attempts automatic setup if no local
-voice has passed preflight. The published upstream ARM64 or x64 ZIP
+The earlier automatic-setup experiment is retained as historical design.
+For the first closed alpha, setup is invoked only through the explicit
+setup command, not as an ordinary launcher side effect. The published
+upstream ARM64 or x64 ZIP
 is downloaded from a pinned release only, verified against the
 published SHA-256, and checked for the native PE architecture.
 The archive contains Microsoft Speech SDK dependencies as well as
@@ -123,8 +129,8 @@ The model step requests Microsoft Jenny Natural via the official
 Microsoft Store product ID 9PFS84F4W50P through winget. No blanket
 acceptance of Store agreements, unofficial mirrors or model extraction.
 Store acquisition is best effort; failures return to standard speech.
-Automatic attempts are bounded and marked once per user/version;
-explicit retry is available. Safe start skips setup and preflight.
+Explicit setup attempts remain bounded. Safe start skips setup and preflight;
+ordinary startup never triggers registration or model acquisition.
 UAC and system Store services may finish after a timeout, so do not
 claim cancellation of external service work. A partial registration
 leaves the protected payload available rather than dangling COM paths.

@@ -16,7 +16,7 @@ The reader SHALL permit explicitly selected, compatible installed natural speech
 - **THEN** an isolated native test demonstrates attributable speech with network unavailable and records architecture, voice identity, latency and interruption evidence.
 
 ### Requirement: Consented portable beta natural voice provisioning
-For a new portable settings profile, the portable beta SHALL prefer a preflight-qualified installed local natural voice and MAY automatically initiate the approved pinned, integrity-verified setup when no compatible local voice works, respecting installation and elevation consent, conventional fallback, and safe-start bypass. No proprietary models or unlicensed binaries SHALL be redistributed.
+For a new portable settings profile, the portable alpha SHALL prefer a preflight-qualified installed local natural voice after desktop instance admission. It SHALL NOT initiate adapter registration or model acquisition on ordinary startup. A separate explicit setup command MAY initiate the approved pinned, integrity-verified setup, respecting installation and elevation consent, conventional fallback, and safe-start bypass. No proprietary models or unlicensed binaries SHALL be redistributed.
 
 #### Scenario: Installed local voice already qualifies
 - **WHEN** a compatible installed natural voice passes the local preflight
@@ -33,4 +33,4 @@ For a new portable settings profile, the portable beta SHALL prefer a preflight-
 
 #### Scenario: Explicit safe start
 - **WHEN** the user selects the safe launcher
-- **THEN** it skips discovery and provisioning and requests conventional full speech with temporary default-voice overrides that do not replace saved preferences, while preserving independent stop and existing provider failure handling.
+- **THEN** it skips discovery and provisioning and requests conventional full speech with temporary default-voice, nonzero volume and conventional rate/pitch overrides (including scoped voice contexts) that do not replace saved preferences, while preserving independent stop and existing provider failure handling.

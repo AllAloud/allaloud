@@ -341,24 +341,9 @@ pub async fn main() -> i32 {
                 println!("Safe start: standard Windows speech for this session.");
                 PortableStartup::Safe
             } else if portable_profile_is_new(std::path::Path::new(&settings)) {
-                let voice = bounded_natural_probe().or_else(|| {
-                    if auto_setup_natural(false, false) {
-                        bounded_natural_probe()
-                    } else {
-                        None
-                    }
-                });
-                let voice = match voice {
-                    Some((id, name)) => {
-                        println!("Experimental natural voice: {name}");
-                        Some(id)
-                    }
-                    None => {
-                        println!("No qualified local natural voice; using Windows speech. See SETUP-NATURAL-VOICES.cmd.");
-                        None
-                    }
-                };
-                PortableStartup::Fresh { voice }
+                // Actual discovery occurs after desktop instance admission.
+                // External voice setup remains an explicit separate command.
+                PortableStartup::Fresh { voice: None }
             } else {
                 println!("Restoring saved AllAloud preferences.");
                 PortableStartup::Saved
@@ -444,8 +429,8 @@ pub async fn main() -> i32 {
     0
 }
 
-/// One automatic attempt per user and adapter version. An explicit retry
-/// is available; safe startup and package-smoke tests skip provisioning.
+/// Explicit natural-voice setup. The ordinary portable alpha launcher
+/// does not invoke provisioning; safe startup and smoke tests skip it.
 #[cfg(windows)]
 fn auto_setup_natural(retry: bool, adapter_only: bool) -> bool {
     use std::io::ErrorKind;
@@ -530,7 +515,7 @@ fn setup_command(script: &str, seconds: u64) -> bool {
 /// Run the native probe outside the live reader before any keyboard hook
 /// exists. A hung or crashed adapter cannot prevent ordinary startup here.
 #[cfg(windows)]
-fn bounded_natural_probe() -> Option<(String, String)> {
+pub(crate) fn bounded_natural_probe() -> Option<(String, String)> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     let nonce = std::time::SystemTime::now()

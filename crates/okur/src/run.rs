@@ -162,8 +162,13 @@ impl PortableStartup {
                 layers.set_for_session(&["voice", "voice"], Value::Null);
                 layers.set_for_session(&["voice", "profile"], Value::Null);
                 layers.set_for_session(&["speech_mode"], json!("full"));
+                layers.set_for_session(&["voice", "volume"], json!(80));
+                layers.set_for_session(&["voice", "rate"], json!(0));
+                layers.set_for_session(&["voice", "pitch"], json!(0));
                 for context in ["pc_cursor", "okur_cursor", "keyboard", "message"] {
-                    layers.set_for_session(&["voice", "contexts", context, "voice"], Value::Null);
+                    for field in ["voice", "rate", "pitch"] {
+                        layers.set_for_session(&["voice", "contexts", context, field], Value::Null);
+                    }
                 }
                 if fresh {
                     let before = layers.resolve(None, None);
@@ -252,10 +257,42 @@ pub async fn run(config: RunConfig) {
         .map(|folder| folder.load())
         .unwrap_or_default();
     if let Some(policy) = portable_startup {
+        // Only discover an existing local voice after owning the desktop
+        // instance and confirming that no saved configuration was loaded.
+        // Provisioning is explicit via SETUP-NATURAL-VOICES, never implicit
+        // in a tester's ordinary startup.
+        #[cfg(windows)]
+        let policy = match policy {
+            PortableStartup::Fresh { voice: None }
+                if fresh
+                    && layers == okur_core::settings_layers::SettingsLayers::default()
+                    && settings_folder
+                        .as_ref()
+                        .is_some_and(|folder| portable_profile_is_new(folder.folder())) =>
+            {
+                let voice = crate::cli::bounded_natural_probe().map(|(id, name)| {
+                    println!("Experimental natural voice: {name}");
+                    id
+                });
+                if voice.is_none() {
+                    println!("No qualified local natural voice; using Windows speech. See SETUP-NATURAL-VOICES.cmd.");
+                }
+                PortableStartup::Fresh { voice }
+            }
+            other => other,
+        };
         let still_fresh = fresh
             && settings_folder
                 .as_ref()
                 .is_some_and(|folder| portable_profile_is_new(folder.folder()));
+        if fresh && !still_fresh {
+            // A profile appeared while the optional read-only probe ran.
+            // Load the newly present settings rather than using our stale
+            // empty snapshot; the fresh policy will not overlay them.
+            if let Some(folder) = &settings_folder {
+                layers = folder.load();
+            }
+        }
         policy.apply(&mut layers, still_fresh);
     }
     let saved = layers.resolve(None, None);
@@ -410,15 +447,21 @@ mod tests {
         let mut saved = Settings::default();
         saved.voice.synthesizer = Synthesizer::OneCore;
         saved.voice.rate = 3;
+        saved.voice.volume = 0;
         saved.keyboard = okur_core::settings::KeyboardSettings::for_layout(KeyboardLayout::Desktop);
         let mut layers = SettingsLayers::with_global(&saved);
         let mut scoped = saved.clone();
         scoped.voice.synthesizer = Synthesizer::Sapi5;
         scoped.voice.voice = Some("other-provider".into());
         scoped.voice.profile = Some("other-profile".into());
+        scoped.voice.rate = -10;
+        scoped.voice.volume = 0;
         scoped.speech_mode = okur_core::settings::SpeechMode::Less;
         for context in VoiceContext::ALL {
-            scoped.voice.contexts.get_mut(context).voice = Some("other-context".into());
+            let voice = scoped.voice.contexts.get_mut(context);
+            voice.voice = Some("other-context".into());
+            voice.rate = Some(-10);
+            voice.pitch = Some(10);
         }
         layers.change(
             &Scope::Application("notepad".into()),
@@ -435,9 +478,12 @@ mod tests {
         assert!(effective.voice.voice.is_none());
         assert!(effective.voice.profile.is_none());
         for context in VoiceContext::ALL {
-            assert!(effective.voice.contexts.get(context).voice.is_none());
+            let voice = effective.voice.contexts.get(context);
+            assert!(voice.voice.is_none() && voice.rate.is_none() && voice.pitch.is_none());
         }
-        assert_eq!(effective.voice.rate, 3);
+        assert_eq!(effective.voice.rate, 0);
+        assert_eq!(effective.voice.volume, 80);
+        assert_eq!(effective.voice.pitch, 0);
         assert_eq!(effective.speech_mode, okur_core::settings::SpeechMode::Full);
         assert_eq!(effective.keyboard.layout, KeyboardLayout::Desktop);
         layers.session.clear();

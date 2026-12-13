@@ -235,14 +235,38 @@ fn finish(
         thread::sleep(PAUSE);
     }
 }
+// A stale shared ledger receipt racing an already retired host is not
+// evidence that the native selected voice failed. Never retry that receipt.
+// Native errors and stale receipts while the host is live remain failures.
+fn live_ledger<T>(
+    result: Result<T, ErrorCode>,
+    current: &dyn Fn() -> bool,
+) -> Result<Option<T>, ErrorCode> {
+    match result {
+        Err(ErrorCode::Stale) if !current() => Ok(None),
+        other => other.map(Some),
+    }
+}
+
 fn renew(
     owner: &WindowsProfileOwner,
     port: &OutputPort,
     pending: &mut Option<(HealthTicket, HealthEvidence)>,
     last: &mut Option<Instant>,
-) -> Result<(), ErrorCode> {
+    current: &dyn Fn() -> bool,
+) -> Result<bool, ErrorCode> {
+    if !current() {
+        *pending = None;
+        return Ok(false);
+    }
     if pending.is_none() && last.is_none_or(|time| time.elapsed() >= Duration::from_millis(70)) {
-        let ticket = port.health_ticket()?;
+        let Some(ticket) = live_ledger(port.health_ticket(), current)? else {
+            return Ok(false);
+        };
+        if !current() {
+            return Ok(false);
+        }
+        // Do not classify native health loss as an expected ledger retirement.
         owner.current().ok_or(ErrorCode::Stale)?.health()?;
         *pending = Some((
             ticket,
@@ -252,8 +276,19 @@ fn renew(
         ));
     }
     if let Some((ticket, evidence)) = *pending {
-        let output = port.report_health(ticket, evidence)?;
+        if !current() {
+            *pending = None;
+            return Ok(false);
+        }
+        let Some(output) = live_ledger(port.report_health(ticket, evidence), current)? else {
+            *pending = None;
+            return Ok(false);
+        };
         if output.availability != OutputAvailability::Usable {
+            if !current() {
+                *pending = None;
+                return Ok(false);
+            }
             return Err(ErrorCode::Stale);
         }
         *pending = None;
@@ -261,7 +296,7 @@ fn renew(
             *last = Some(observed_at);
         }
     }
-    Ok(())
+    Ok(true)
 }
 fn worker(
     state: &State,
@@ -362,8 +397,9 @@ pub(super) fn drive_attached_modal(
                 }
                 Err(error) => return Err(failure(error)),
             }
-            match renew(&owner, port, &mut pending_health, &mut last_health) {
-                Ok(()) | Err(ErrorCode::Busy) => {}
+            match renew(&owner, port, &mut pending_health, &mut last_health, current) {
+                Ok(true) | Err(ErrorCode::Busy) => {}
+                Ok(false) => return Err("original selected profile startup retired".into()),
                 Err(error) => return Err(failure(error)),
             }
             if Instant::now() >= startup_deadline {
@@ -397,9 +433,13 @@ pub(super) fn drive_attached_modal(
                     eprintln!("selected native profile transaction refused or uncertain: {error}");
                 }
             }
+            if !current() {
+                break;
+            }
             if owner.accepting_output() {
-                match renew(&owner, port, &mut pending_health, &mut last_health) {
-                    Ok(()) | Err(ErrorCode::Busy) => {}
+                match renew(&owner, port, &mut pending_health, &mut last_health, current) {
+                    Ok(true) | Err(ErrorCode::Busy) => {}
+                    Ok(false) => break,
                     Err(error) => {
                         eprintln!("original selected profile health lost: {error}");
                         owner.disarm();
@@ -645,6 +685,28 @@ mod native_settings_host_tests {
             ready: Mutex::new(ready),
             stop_result: None,
         }
+    }
+
+    #[test]
+    fn native_settings_host_shutdown_stale_ledger_is_not_live_health_loss() {
+        let live = AtomicBool::new(true);
+        let current = || live.load(Ordering::Acquire);
+        assert_eq!(
+            live_ledger::<()>(Err(ErrorCode::Stale), &current),
+            Err(ErrorCode::Stale)
+        );
+        // An already acquired ticket can become stale when the host retires.
+        live.store(false, Ordering::Release);
+        assert_eq!(live_ledger::<()>(Err(ErrorCode::Stale), &current), Ok(None));
+        assert_eq!(
+            live_ledger::<()>(Err(ErrorCode::Fault), &current),
+            Err(ErrorCode::Fault)
+        );
+        assert_eq!(
+            live_ledger::<()>(Err(ErrorCode::Busy), &current),
+            Err(ErrorCode::Busy)
+        );
+        assert_eq!(live_ledger(Ok(7), &current), Ok(Some(7)));
     }
 
     #[test]

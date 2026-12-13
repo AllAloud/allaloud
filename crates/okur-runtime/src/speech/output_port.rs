@@ -6176,6 +6176,31 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn selected_modal_shutdown_rejects_preexisting_health_ticket() -> Result<(), String> {
+        let f = Fixture::new()?;
+        let ticket = f.port.health_ticket().map_err(|e| e.to_string())?;
+        let evidence = HealthEvidence::SelectedUsable {
+            observed_at: Instant::now(),
+        };
+        // Deterministic ordering of the actual ledger and ingress cut:
+        // a renewal captured before shutdown may arrive after retirement.
+        f.sink.retire_on_shutdown();
+        assert!(f.sink.is_closed());
+        f.admission.emergency_stop();
+        let retired = f.admission.output_state();
+        assert_eq!(retired.availability, OutputAvailability::Unavailable);
+        assert_eq!(
+            f.port.report_health(ticket, evidence),
+            Err(ErrorCode::Stale)
+        );
+        assert_eq!(f.admission.output_state(), retired);
+        assert!(f.port.health_deadline().is_err());
+        assert_eq!(f.port.accounting().map_err(|e| e.to_string())?.entries, 0);
+        assert_eq!(f.port.route_ready(ticket.route), Ok(true));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn health_probe_order_and_port_incarnation_are_fenced() -> Result<(), String> {
         let mut a = Fixture::new()?;

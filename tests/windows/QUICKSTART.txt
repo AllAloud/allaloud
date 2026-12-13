@@ -14,8 +14,9 @@ only screen reader. Keep your usual screen reader available and know how to stop
    restore the saved preferences without repeating first-run voice discovery.
    Choose the voice and keyboard layout in settings and save changes.
    START-SAFE.cmd uses a separate settings folder, skips discovery and setup,
-   and temporarily requests full speech using OneCore and its default voice.
-   Safe-mode voice overrides do not replace the saved natural voice profile.
+   and temporarily requests full speech using OneCore and its default voice,
+   volume 80, rate 0, and pitch 0. Safe-mode overrides do not replace saved
+   voice, rate, volume, or scoped context preferences.
 2. Test in Notepad or a browser. Insert+T reads the window title; Insert+Tab
    reads current focus. CapsLock can substitute for Insert in laptop mode.
 3. Run STOP-ALLALOUD.cmd in another window or press Ctrl+C in the reader console.
@@ -32,13 +33,14 @@ See LICENSE and NOTICE for upstream and third-party attribution.
 
 NATURAL VOICES (first use of an absent normal beta settings folder)
 If no local natural voice passes the initial probe, START-ALLALOUD.cmd
-may attempt the previously approved pinned setup: download and verify the upstream
-adapter, register its native DLL under Program Files after Windows UAC
-approval, and acquire Jenny through Microsoft Store if needed. Existing
-adapter installations/settings are preserved. No proprietary binaries or
-models are redistributed by AllAloud. Windows/Store policy may prevent
-installation or require user interaction; standard speech remains available.
-SETUP-NATURAL-VOICES.cmd explicitly retries setup, without launching the reader.
+uses conventional speech. It does not download, install or register a
+provider. SETUP-NATURAL-VOICES.cmd is a separate explicit setup command:
+it may download and verify the pinned upstream adapter, register its native
+DLL under Program Files after Windows UAC approval, and acquire Jenny through
+Microsoft Store if needed. Existing adapter installations/settings are
+preserved. No proprietary binaries or models are redistributed by AllAloud.
+Windows/Store policy may prevent installation or require user interaction;
+standard speech remains available.
 START-SAFE.cmd never performs setup or probes the external provider.
 Existing settings folders, including empty folders, are not considered new.
 If your saved voice is unavailable, use the independent stop and safe

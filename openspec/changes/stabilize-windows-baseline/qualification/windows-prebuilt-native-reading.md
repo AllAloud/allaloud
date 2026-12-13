@@ -799,3 +799,23 @@ native applied/save receipt and bytes on aiserver before authorizing a
 fresh restart at rate 2 / volume 100, close unchanged using OK.
 Never assume the initial focus request succeeded without native/user
 evidence. Preserve the incumbent reader and independent recovery plan.
+
+### Founder-visible settings application and distinct restart (2026-12-13)
+
+Exact 01bd15d6 private settings-only source: actual ARM64 founder-visible
+apply succeeded (Aria.2 rate 0 -> 2, volume 100), one native applied
+receipt, one successful save, zero save failures, clean original Command
+drain, UI and reader exit zero, empty job and scratch. The separate
+original restart loaded exact saved bytes and native rate 2/volume 100;
+the founder confirmed the displayed rate and audible speed increase.
+The restart ended with `original selected profile health lost: Stale`,
+RuntimeFault and exit 1; no forced termination, no subsequent save, exact
+saved bytes unchanged. Preserve the failed restart and prior timed slot.
+Functional persistence demonstrated; clean restart acceptance remains HOLD.
+
+The successor distinguishes stale shared ledger renewal during already
+observed retirement from actual native health loss. Publish the selected
+modal retirement cut before revoking its output epoch, discard a stale
+renewal without rearming, retain native errors and live stale failures,
+and still require original native drain. Regression controls must run
+in the final consolidated native qualification. No native proof yet.
