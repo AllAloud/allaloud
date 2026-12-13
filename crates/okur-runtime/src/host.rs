@@ -1556,6 +1556,7 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
         // A transition failure is not a successful command terminal.
         let mut settings_work: Option<CommandWork> = None;
         let mut settings_opened = settings_exit.is_some();
+        let mut settings_only_shown_reported = false;
         while event_health.load(std::sync::atomic::Ordering::Acquire) {
             let _work = engine_watch.as_ref().map(|watch| watch.begin());
             if let Some(exit) = settings_exit.as_ref() {
@@ -1644,6 +1645,13 @@ impl<O: SharedReadingOwner + ?Sized> EventLoop<O> {
                     if finish_preview_settings_open(&mut settings_work, &engine).is_err() {
                         event_fault.fault("preview settings original terminal failed");
                         break;
+                    }
+                    if preview_exit.is_none()
+                        && engine.selected_settings_shown()
+                        && !settings_only_shown_reported
+                    {
+                        settings_only_shown_reported = true;
+                        eprintln!("private settings-only actual Settings Center DialogShown");
                     }
                     if !engine.selected_settings_shown()
                         && tokio::time::Instant::now() >= settings_start_deadline

@@ -166,6 +166,18 @@ impl ScreenReaderEngine {
             ApplyResult::Applied if current => {
                 let mut after = before.clone();
                 after.voice = pending.requested;
+                if self.selected_settings_only {
+                    // The original native owner returned Applied for this exact
+                    // request and still-current revision; never log a draft.
+                    eprintln!(
+                        "private_settings_applied_profile_json {}",
+                        serde_json::json!({
+                            "voice_id": after.voice.voice,
+                            "rate": after.voice.rate,
+                            "volume": after.voice.volume,
+                        })
+                    );
+                }
                 // Existing layer/history/persistence path, but no second
                 // native configure. Bypass only the request interception.
                 self.commit_settings(&Scope::Global, &before, &after, &[]);

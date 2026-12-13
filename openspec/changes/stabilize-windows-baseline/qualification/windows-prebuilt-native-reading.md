@@ -688,3 +688,30 @@ clean drain claim. The selected-profile-only fixture deliberately
 refuses unrelated subdialogs; the full ordinary JAWS-compatible
 settings surface is not qualified. Next human edit remains exact
 Synthesizer > Rate 0 to 2, OK and acknowledge all status dialogs.
+
+
+### Supervised settings-only entry preparation
+
+The integrated document-to-settings transition was accepted on 9fd09121
+with exact original clean shutdown. Subsequent aa4b89e1 preview timed
+out at the unchanged 90-second outer slot during human navigation,
+before any profile edit. The forced result is not a clean drain or
+persistence receipt. The accepted integrated transition is unchanged.
+
+The settings-only CLI now requires the same original inherited closed
+stdin supervisor barrier before initialization, an independently fixed
+exact token/rate/volume matching the marked private settings file, and
+the original independently retained private UI spawner. Successful
+settings-only completion requires Command and actual original owner
+drain, not Interrupted. Separate actual initial native profile, actual
+DialogShown, applied profile, save result and owner drain markers
+support a later independent settings-only verifier. Hosted negative
+controls exercise invalid and omitted supervisor readiness before
+native work.
+
+This is the first implementation increment, NOT a usable settings-only
+test slot. The existing runner still accepts only completion,
+interruption and integrated preview. Separate supervised settings-only
+case, bounded post-dialog human interaction allowance, receipt
+verification and positive/negative wrapper controls are still required
+before founder execution. Do not invoke the CLI directly.

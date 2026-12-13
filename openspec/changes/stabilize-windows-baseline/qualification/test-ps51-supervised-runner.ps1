@@ -29,7 +29,14 @@ if ($errors.Count -ne 0) { throw "PS5.1 syntax error: $errors" }
 # BEFORE initializing browser, speech or system facilities.
 $gateInfo=[Diagnostics.ProcessStartInfo]::new()
 $gateInfo.FileName=Join-Path $Bundle 'okur.exe'
-$gateInfo.Arguments='qualify-native-reading --render-endpoint --edge --await-supervisor'
+$settingsArguments='qualify-native-settings --render-endpoint --private-settings unused-private-fixture --profile-voice synthetic-token --profile-rate 0 --profile-volume 100'
+$gateCases=@(
+ @{arguments='qualify-native-reading --render-endpoint --edge --await-supervisor';refusal='Private reading supervisor readiness refused'},
+ @{arguments=($settingsArguments+' --await-supervisor');refusal='Private settings supervisor readiness refused'},
+ @{arguments=$settingsArguments;refusal='Private settings supervisor readiness refused'}
+)
+foreach ($gateCase in $gateCases) {
+$gateInfo.Arguments=$gateCase.arguments
 $gateInfo.UseShellExecute=$false
 $gateInfo.CreateNoWindow=$true
 $gateInfo.RedirectStandardInput=$true
@@ -39,15 +46,16 @@ $gate=[Diagnostics.Process]::Start($gateInfo)
 try {
  $gateOut=$gate.StandardOutput.ReadToEndAsync()
  $gateErr=$gate.StandardError.ReadToEndAsync()
- $gate.StandardInput.Write("refused"+[char]10)
+ if ($gateCase.arguments.EndsWith(' --await-supervisor')) { $gate.StandardInput.Write("refused"+[char]10) }
  $gate.StandardInput.Close()
  if (!$gate.WaitForExit(5000)) {
   $gate.Kill()
   if (!$gate.WaitForExit(2000)) { throw 'Invalid-gate child termination unestablished' }
   throw 'Actual executable did not refuse invalid readiness'
  }
- if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($gateOut,$gateErr),2000) -or $gate.ExitCode -ne 1 -or $gateErr.Result -notmatch 'Private reading supervisor readiness refused') { throw 'Actual executable gate refusal missing' }
+ if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($gateOut,$gateErr),2000) -or $gate.ExitCode -ne 1 -or $gateErr.Result -notmatch [regex]::Escape($gateCase.refusal)) { throw 'Actual executable gate refusal missing' }
 } finally { $gate.Dispose() }
+}
 $root=Join-Path $env:RUNNER_TEMP ('ps51-runner-only-'+$Architecture)
 [void](New-Item -ItemType Directory -Path $root)
 $dummy=Join-Path $root 'dummy'

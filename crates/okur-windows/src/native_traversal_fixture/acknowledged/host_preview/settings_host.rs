@@ -285,6 +285,14 @@ fn worker(
             return Err(failure(error));
         }
     };
+    eprintln!(
+        "private_settings_initial_profile_json {}",
+        serde_json::json!({
+            "voice_id": initial.observed().voice_id,
+            "rate": initial.observed().rate,
+            "volume": initial.observed().volume,
+        })
+    );
     let metadata = Initial {
         observed: initial.observed().clone(),
         catalog,
@@ -481,9 +489,15 @@ pub(super) fn private_config(private_settings: PathBuf) -> Result<Config, String
 
 /// Feature-gated private settings experiment; no ordinary product
 /// activation, native input interception, document acquisition or fallback.
-pub async fn run(private_settings: PathBuf) -> Result<(), String> {
+pub async fn run(private_settings: PathBuf, requested: SelectedProfile) -> Result<(), String> {
+    let spawner = super::private_ui::PrivateUiSpawner::new(&private_settings)?;
     let config = private_config(private_settings)?;
-    let requested = SelectedProfile::from_voice(&config.settings.voice).map_err(failure)?;
+    requested.validate().map_err(failure)?;
+    if requested.voice_id.is_none()
+        || SelectedProfile::from_voice(&config.settings.voice).map_err(failure)? != requested
+    {
+        return Err("private settings and independently requested profile differ".into());
+    }
     // Establish a real console event receiver before any audible native
     // probe. The ordinary host installs its own stop listener only later.
     // Do not spawn a second input or console worker.
@@ -563,7 +577,7 @@ pub async fn run(private_settings: PathBuf) -> Result<(), String> {
         keyboard_hook: Box::new(NoSettingsHook),
         event_source: Box::new(source),
         synthesizers: Arc::new(SilentSynthesizers),
-        ui_spawner: Box::new(okur_runtime::ui_host::PlainSpawner),
+        ui_spawner: Box::new(spawner),
         actions: None,
         clock: None,
         sounds: None,
@@ -593,7 +607,7 @@ pub async fn run(private_settings: PathBuf) -> Result<(), String> {
         }
         result = &mut host => result,
     }.map_err(failure)?;
-    if !matches!(reason, ExitReason::Interrupted | ExitReason::Command)
+    if !matches!(reason, ExitReason::Command)
         || state.failed.load(Ordering::Acquire)
         || !state.drained.load(Ordering::Acquire)
     {
@@ -601,6 +615,7 @@ pub async fn run(private_settings: PathBuf) -> Result<(), String> {
             "selected profile host stopped without exact drain: {reason:?}"
         ));
     }
+    eprintln!("private settings-only original modal owner drained after Command");
     Ok(())
 }
 

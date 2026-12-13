@@ -135,6 +135,16 @@ enum Commands {
         /// Existing marked absolute private settings fixture, never default settings.
         #[arg(long)]
         private_settings: std::path::PathBuf,
+        /// Exact sealed profile, independently fixed before launch.
+        #[arg(long)]
+        profile_voice: String,
+        #[arg(long, allow_hyphen_values = true)]
+        profile_rate: i32,
+        #[arg(long)]
+        profile_volume: u16,
+        /// Mandatory original independent supervisor readiness.
+        #[arg(long)]
+        await_supervisor: bool,
     },
     #[cfg(windows)]
     /// Portable beta: prefer a qualified installed natural voice.
@@ -201,6 +211,16 @@ pub async fn main() -> i32 {
         eprintln!("Private reading supervisor readiness refused");
         return 1;
     }
+    #[cfg(all(windows, feature = "native-preview-qualification"))]
+    if let Some(Commands::QualifyNativeSettings {
+        await_supervisor, ..
+    }) = &cli.command
+    {
+        if !await_supervisor || !reading_supervisor_ready() {
+            eprintln!("Private settings supervisor readiness refused");
+            return 1;
+        }
+    }
     init_logging(&cli);
     crate::system::init();
 
@@ -209,12 +229,21 @@ pub async fn main() -> i32 {
         Some(Commands::QualifyNativeSettings {
             render_endpoint,
             private_settings,
+            profile_voice,
+            profile_rate,
+            profile_volume,
+            await_supervisor: _,
         }) => {
             if !render_endpoint {
                 eprintln!("Native settings qualification requires explicit render endpoint");
                 return 1;
             }
-            return match okur_windows::qualify_native_settings(private_settings).await {
+            let requested = okur_core::settings::selected_profile::SelectedProfile {
+                voice_id: Some(profile_voice),
+                rate: profile_rate,
+                volume: profile_volume,
+            };
+            return match okur_windows::qualify_native_settings(private_settings, requested).await {
                 Ok(()) => 0,
                 Err(error) => {
                     eprintln!("Native settings qualification: {error}");

@@ -1140,6 +1140,17 @@ impl ScreenReaderEngine {
                 .render()
         } else {
             let report = store.take_save_report()?;
+            if self.selected_settings_save_pending {
+                eprintln!(
+                    "private_settings_save_result_json {}",
+                    serde_json::json!({
+                        "saved": report.saved,
+                        "failed": report.failed,
+                        "recovery_copy_failed": report.recovery_copy_failed,
+                        "original_preservation_failed": report.original_preservation_failed,
+                    })
+                );
+            }
             self.selected_settings_save_pending = false;
             if report.failed != 0 {
                 msg::settings_files_save_failed(
