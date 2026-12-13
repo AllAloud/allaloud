@@ -451,6 +451,7 @@ fn plain(label: StaticMessage) -> String {
 pub struct SettingsTree {
     pub id: u32,
     flavor: Flavor,
+    private_profile_only: bool,
     places: Vec<Place>,
     place: usize,
     draft: Settings,
@@ -506,6 +507,7 @@ impl SettingsTree {
         let mut tree = Self {
             id,
             flavor,
+            private_profile_only: false,
             places,
             place,
             draft,
@@ -845,6 +847,11 @@ impl SettingsTree {
     /// A setting's group in this dialog; `None` for one it does not show.
     fn group_of(&self, spec: &SettingSpec) -> Option<TreeGroup> {
         spec.label.or(spec.tree_label)?;
+        if self.private_profile_only
+            && !matches!(spec.id, "voice.voice" | "voice.rate" | "voice.volume")
+        {
+            return None;
+        }
         match self.flavor {
             Flavor::Center => center_group(spec.id),
             Flavor::Quick => quick_group(spec.id),
@@ -915,7 +922,7 @@ impl SettingsTree {
         // The items that open dialogs, in Settings Center alone, found by their names.
         let opens: Vec<Opens> = Opens::ALL
             .into_iter()
-            .filter(|_| self.flavor == Flavor::Center)
+            .filter(|_| self.flavor == Flavor::Center && !self.private_profile_only)
             .filter(|o| {
                 let label = o.label().to_lowercase();
                 words.iter().all(|w| label.contains(w))
@@ -962,7 +969,7 @@ impl SettingsTree {
             .filter(|spec| matches(spec))
             .map(Row::Recent)
             .collect();
-        if words.is_empty() || !recent.is_empty() {
+        if !self.private_profile_only && (words.is_empty() || !recent.is_empty()) {
             rows.push(Row::LastChanged);
             rows.extend(recent);
         }
@@ -998,6 +1005,24 @@ impl SettingsTree {
             up = parent.parent();
         }
         names.join(",")
+    }
+
+    /// Limited presentation for private native selected settings only.
+    pub(crate) fn with_private_profile_controls(mut self) -> Self {
+        self.private_profile_only = true;
+        if let Some(global) = self.places.iter().position(|p| p.scope == Scope::Global) {
+            self.change_place(global);
+        }
+        self.open = vec![TreeGroup::Synthesizer];
+        self.recent_open = false;
+        self.rows = self.tree_rows();
+        self.selected = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Setting(spec) if spec.id == "voice.rate"))
+            .unwrap_or(0);
+        self.pane = None;
+        self
     }
 
     pub fn with_voice_catalog(mut self, voices: Vec<crate::speech::InstalledVoice>) -> Self {
@@ -1220,14 +1245,17 @@ impl SettingsTree {
                     msg::settings_cancel().to_string(),
                     ControlKind::Button { default: false },
                 ),
-                control(
-                    PLACE,
-                    msg::settings_tree_application().to_string(),
-                    ControlKind::Choice {
-                        options: self.places.iter().map(|p| p.name.clone()).collect(),
-                        selected: self.place,
-                    },
-                ),
+                Control {
+                    enabled: !self.private_profile_only,
+                    ..control(
+                        PLACE,
+                        msg::settings_tree_application().to_string(),
+                        ControlKind::Choice {
+                            options: self.places.iter().map(|p| p.name.clone()).collect(),
+                            selected: self.place,
+                        },
+                    )
+                },
             ]),
             // "Expand Tree View check box checked", then OK: no Apply and no Cancel [obs, the
             // second walk of Settings Center's questions].
@@ -1270,15 +1298,19 @@ impl SettingsTree {
             from("Shift+Space", RESULT_CHANGE, RESULTS),
         ];
         if self.flavor == Flavor::Center {
-            keys.push(shortcut("Ctrl+Shift+D", DEFAULT_PLACE));
+            if !self.private_profile_only {
+                keys.push(shortcut("Ctrl+Shift+D", DEFAULT_PLACE));
+            }
             // Escape, Cancel and the close box are Okur's to decide: the question first when
             // something changed.
             keys.push(shortcut("Escape", "cancel"));
         }
         // The item's context menu: Last Changed Settings' Remove and Remove All in both, and
         // in Quick Settings a setting's or group's lifetime (JAWS's Quick Settings help).
-        keys.push(from("Shift+F10", LIFETIME, TREE));
-        keys.push(from("Apps", LIFETIME, TREE));
+        if !self.private_profile_only {
+            keys.push(from("Shift+F10", LIFETIME, TREE));
+            keys.push(from("Apps", LIFETIME, TREE));
+        }
         DialogSpec {
             id: self.id,
             title: self.title(),
@@ -1290,7 +1322,9 @@ impl SettingsTree {
     /// The setting `spec`'s next value (`back`: its previous), wrapping around; `None` for one
     /// the tree cannot change, or the place cannot keep.
     fn next_value(&self, spec: &SettingSpec) -> Option<Json> {
-        if !spec.scopes.allows(&self.scope()) {
+        if (self.private_profile_only && self.group_of(spec).is_none())
+            || !spec.scopes.allows(&self.scope())
+        {
             return None;
         }
         let value = registry::get(&self.draft, spec.id).unwrap_or(Json::Null);
@@ -1647,7 +1681,11 @@ impl SettingsTree {
                 .chain(
                     Opens::ALL
                         .into_iter()
-                        .filter(|o| self.flavor == Flavor::Center && o.group() == group)
+                        .filter(|o| {
+                            self.flavor == Flavor::Center
+                                && !self.private_profile_only
+                                && o.group() == group
+                        })
                         .map(|o| Control {
                             id: o.pane_id(),
                             label: o.label(),
@@ -1725,6 +1763,9 @@ impl SettingsTree {
         let Some(spec) = SETTINGS.iter().find(|s| s.id == id) else {
             return Outcome::Nothing;
         };
+        if self.private_profile_only && self.group_of(spec).is_none() {
+            return Outcome::Nothing;
+        }
         let restore = |dialog: &Self| {
             let messages = dialog.pane_control(spec).and_then(|control| {
                 let value = match control.kind {
@@ -1896,7 +1937,9 @@ impl SettingsTree {
                         self.expand_all(*on);
                         Outcome::Send(self.refill())
                     }
-                    (PLACE, Value::Selected(place)) if *place < self.places.len() => {
+                    (PLACE, Value::Selected(place))
+                        if !self.private_profile_only && *place < self.places.len() =>
+                    {
                         self.change_place(*place);
                         Outcome::Send(self.refill())
                     }
@@ -1904,7 +1947,9 @@ impl SettingsTree {
                 }
             }
             // Remove, Remove All, or a lifetime chosen for the menu's setting or group.
-            FromUi::DialogMenuChosen { id, index, .. } if *id == self.id => {
+            FromUi::DialogMenuChosen { id, index, .. }
+                if *id == self.id && !self.private_profile_only =>
+            {
                 let row = self.menu_for.take();
                 match (row, index) {
                     (Some(Row::LastChanged), Some(0)) => return self.forget(None),
@@ -1961,14 +2006,16 @@ impl SettingsTree {
                     id: self.id,
                     control: self.list().to_owned(),
                 }]),
-                LIFETIME => self.context_menu(),
+                LIFETIME if !self.private_profile_only => self.context_menu(),
                 PANE_KEY => self.to_pane(),
                 // A pane button that opens a dialog.
-                pressed if pressed.starts_with(PANE_OPENS) => Opens::ALL
-                    .into_iter()
-                    .find(|o| o.pane_id() == pressed)
-                    .map_or(Outcome::Nothing, Opens::outcome),
-                DEFAULT_PLACE if self.flavor == Flavor::Center => {
+                pressed if !self.private_profile_only && pressed.starts_with(PANE_OPENS) => {
+                    Opens::ALL
+                        .into_iter()
+                        .find(|o| o.pane_id() == pressed)
+                        .map_or(Outcome::Nothing, Opens::outcome)
+                }
+                DEFAULT_PLACE if self.flavor == Flavor::Center && !self.private_profile_only => {
                     self.change_place(0);
                     let mut sent = self.refill();
                     sent.push(ToUi::DialogSet {
@@ -2069,6 +2116,62 @@ mod tests {
         assert!(items
             .iter()
             .any(|i| i.text == "Enable Mouse Echo" && i.checked == Some(false)));
+    }
+
+    #[test]
+    fn private_profile_controls_limit_only_private_tree_search_pane_and_events() {
+        let ordinary = tree(Flavor::Center);
+        assert!(ordinary
+            .rows_matching("")
+            .iter()
+            .any(|row| matches!(row, Row::Opens(_))));
+        let mut private = ordinary.clone().with_private_profile_controls();
+        assert_eq!(private.scope(), Scope::Global);
+        let ids: Vec<_> = private.shown().map(|(_, spec)| spec.id).collect();
+        assert_eq!(ids.len(), 3);
+        for id in ["voice.voice", "voice.rate", "voice.volume"] {
+            assert!(ids.contains(&id));
+        }
+        assert!(private
+            .rows
+            .iter()
+            .all(|row| matches!(row, Row::Group(_) | Row::Setting(_))));
+        assert!(
+            matches!(private.rows.get(private.selected), Some(Row::Setting(spec)) if spec.id == "voice.rate")
+        );
+        assert!(private.open.contains(&TreeGroup::Synthesizer));
+        assert!(private.rows_matching("verbosity").is_empty());
+        let page = private.pane_page(TreeGroup::Synthesizer);
+        assert_eq!(page.controls.len(), 3);
+        assert!(page
+            .controls
+            .iter()
+            .all(|c| ids.iter().any(|id| c.id == format!("{PANE_PREFIX}{id}"))));
+        assert!(private
+            .spec()
+            .controls
+            .iter()
+            .any(|c| c.id == PLACE && !c.enabled));
+        let before = private.draft.clone();
+        let _ = private.pane_changed("voice.synthesizer", &Value::Selected(0));
+        let _ = private.handle(&FromUi::DialogChanged {
+            id: private.id,
+            control: PLACE.to_owned(),
+            value: Value::Selected(1),
+        });
+        assert_eq!(private.scope(), Scope::Global);
+        assert_eq!(private.draft, before);
+        assert!(matches!(private.change(), Outcome::Changed(..)));
+        assert_eq!(private.draft.voice.rate, before.voice.rate + 2);
+        assert!(ordinary
+            .rows_matching("verbosity")
+            .iter()
+            .any(|row| matches!(row, Row::Opens(_))));
+        assert!(ordinary
+            .spec()
+            .controls
+            .iter()
+            .any(|c| c.id == PLACE && c.enabled));
     }
 
     #[test]

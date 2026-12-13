@@ -2912,6 +2912,11 @@ impl ScreenReaderEngine {
                     },
                     self.settings_history.clone(),
                 );
+                let tree = if self.selected_settings_only {
+                    tree.with_private_profile_controls()
+                } else {
+                    tree
+                };
                 if let Some(control) = self.selected_profile_control.as_ref() {
                     tree.with_voice_catalog(control.catalog())
                 } else {

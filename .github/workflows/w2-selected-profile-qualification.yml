@@ -3,7 +3,7 @@
 name: W2 selected-profile targeted qualification
 on:
   push:
-    branches: ["review/w2-selected-profile-13", "review/windows-integrated-selected-settings-14"]
+    branches: ["review/w2-selected-profile-13", "review/windows-integrated-selected-settings-14", "review/private-settings-controls-15"]
     paths:
       - "crates/okur-core/**"
       - "crates/okur-runtime/**"
@@ -30,5 +30,8 @@ jobs:
         run: cargo test --locked -p okur-core --test catalog
       - name: Selected profile core regressions
         run: cargo test --locked -p okur-core --lib selected_profile_ -- --test-threads=1
+      - name: Private-only control inventory and ordinary Settings Center regressions
+        if: github.ref == 'refs/heads/review/private-settings-controls-15'
+        run: cargo test --locked -p okur-core --lib ui::settings_tree::tests -- --test-threads=1
       - name: Actual shared transaction and real file
         run: cargo test --locked -p okur-runtime --lib selected_profile_ -- --test-threads=1

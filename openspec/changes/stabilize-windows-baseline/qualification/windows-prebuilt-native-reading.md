@@ -754,3 +754,20 @@ The benign controls never establish native settings application.
 No founder slot until both hosted custody/supervisor qualifications
 and independent package review pass (ARM64 hosted foreground refusal
 remains separately classified, requires fresh actual guest helper).
+
+
+### Private presentation follow-up (separate review branch)
+
+The qualified b2c396ce candidate is preserved on
+review/windows-integrated-selected-settings-14. This follow-up is
+review/private-settings-controls-15, not an approved native package.
+
+The private selected-settings tree presents only Voice, Rate and Volume,
+with Synthesizer expanded and Rate selected. Unsupported settings and
+subdialogs are omitted from tree, search and pane. Application selection
+and history/context actions are unavailable in this private lane; direct
+out-of-scope pane events do not change the draft. Normal Settings Center,
+Quick Settings, and the selected profile's native apply/save authority
+remain unchanged. This does not establish actual native keyboard focus,
+and requires targeted model tests, independent review and new native
+qualification before replacing the accepted artifact.
